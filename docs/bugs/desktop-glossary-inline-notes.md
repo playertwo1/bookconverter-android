@@ -6,7 +6,7 @@
 
 Se um destino antigo ainda traz ` # ...` colado, edite o termo na série ou reimporte o TXT nessa série. O upsert troca o destino e a nota da mesma origem. Não apague a série se ela tiver livros; use uma série só de teste quando quiser ensaiar o arquivo.
 
-No TXT externo, a nota começa no primeiro `#` depois de um espaço. `C# → C sharp` não tem esse espaço, então a origem continua `C#` na ida e na volta. Um `#` que precise ficar no termo depois de um espaço é ambíguo com a nota: o exportador escreve `\#` e o importador devolve o `#`. Exemplo: destino `Item #1` sai como `Item \#1`. Sem a barra, `Rank → Item #1` é destino `Item` e nota `1`, de propósito. Quebra de linha na nota vira espaço, uma entrada por linha. O snapshot do trabalho não leva nota nem `\#`. Nada disso reescreve glossário já gravado.
+No TXT externo, como no desktop, qualquer `#` inicia a nota. `C# → C sharp` não reimporta como `C#`, e `Rank → Item #1` volta como destino `Item` e nota `1`. A exportação não troca isso por `\#`, porque o desktop não lê a barra. Ela grava o termo como está e avisa, na mensagem da exportação, quais origens contêm `#` na origem ou no destino e podem não sobreviver à reimportação. Quebra de linha na nota vira espaço, uma entrada por linha. O snapshot do trabalho não leva nota. Nada disso reescreve glossário já gravado.
 
 ## Verificação nesta máquina
 

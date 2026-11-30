@@ -304,21 +304,30 @@ class GlossaryAndExportTest {
   }
 
   @Test
-  fun literalHashRoundTripsAndNoteLineBreaksBecomeSpaces() {
+  fun literalHashWarnsOnExportAndNoteLineBreaksBecomeSpaces() {
     val sharp = GlossaryTerm("C#", "C sharp")
-    assertEquals("C# → C sharp", Glossary.formatDesktopTxt(listOf(sharp)))
-    assertEquals(sharp, Glossary.parseDesktopTxt("C# → C sharp").terms.single())
-    assertEquals(sharp, Glossary.parseDesktopTxt("C# -> C sharp").terms.single())
-    assertEquals(listOf(sharp), Glossary.parseDesktopTxt(Glossary.formatDesktopTxt(listOf(sharp))).terms)
+    val ranked = GlossaryTerm("Rank", "Item #1")
+    val exported = Glossary.formatDesktopTxt(listOf(sharp, ranked))
+    assertEquals("C# → C sharp\nRank → Item #1", exported)
+    assertFalse(exported.contains("\\#"))
 
-    val hashedTarget = GlossaryTerm("Rank", "Item #1", "posição")
-    val exportedTarget = Glossary.formatDesktopTxt(listOf(hashedTarget))
-    assertEquals("Rank → Item \\#1 # posição", exportedTarget)
-    assertEquals(hashedTarget, Glossary.parseDesktopTxt(exportedTarget).terms.single())
-    assertEquals(0, Glossary.parseDesktopTxt(exportedTarget).skippedLines)
+    val reimportSharp = Glossary.parseDesktopTxt("C# → C sharp")
+    assertTrue(reimportSharp.terms.isEmpty())
+    assertEquals(1, reimportSharp.skippedLines)
+    val reimportRank = Glossary.parseDesktopTxt("Rank → Item #1")
+    assertEquals(GlossaryTerm("Rank", "Item", "1"), reimportRank.terms.single())
 
-    val bare = Glossary.parseDesktopTxt("Rank → Item #1")
-    assertEquals(GlossaryTerm("Rank", "Item", "1"), bare.terms.single())
+    val warning = Glossary.literalHashExportWarning(listOf(sharp, ranked))
+    assertNotNull(warning)
+    assertTrue(warning!!.contains("qualquer # inicia a nota"))
+    assertTrue(warning.contains("\"C#\""))
+    assertTrue(warning.contains("\"Rank\""))
+    assertEquals(null, Glossary.literalHashExportWarning(listOf(GlossaryTerm("North Gate", "Portão Norte", "nome próprio"))))
+
+    val named = Glossary.parseDesktopTxt("North Gate → Portão Norte # nome próprio").terms.single()
+    assertEquals(GlossaryTerm("North Gate", "Portão Norte", "nome próprio"), named)
+    val reviewed = Glossary.parseDesktopTxt("North Gate -> Portão Norte # redação → revisão").terms.single()
+    assertEquals(GlossaryTerm("North Gate", "Portão Norte", "redação → revisão"), reviewed)
 
     val brokenNote = GlossaryTerm("North Gate", "Portão Norte", "nome\r\npróprio\ncomposto")
     val oneLine = Glossary.formatDesktopTxt(listOf(brokenNote))
@@ -330,11 +339,13 @@ class GlossaryAndExportTest {
       Glossary.parseDesktopTxt(oneLine).terms.single(),
     )
 
-    assertEquals(
-      "C# → C sharp",
-      Glossary.serializeSnapshot(listOf(sharp)),
-    )
+    assertEquals("C# → C sharp", Glossary.serializeSnapshot(listOf(sharp)))
+    assertFalse(Glossary.serializeSnapshot(listOf(sharp)).contains("\\"))
     assertEquals(sharp, Glossary.parseSnapshot("C# → C sharp").single())
+    assertEquals(
+      GlossaryTerm("Rank", "Item #1"),
+      Glossary.parseSnapshot("Rank → Item #1").single(),
+    )
   }
 
   /**
