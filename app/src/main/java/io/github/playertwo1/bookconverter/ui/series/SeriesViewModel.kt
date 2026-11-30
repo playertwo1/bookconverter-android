@@ -23,6 +23,8 @@ import io.github.playertwo1.bookconverter.core.provider.providerClient
 import io.github.playertwo1.bookconverter.core.provider.translationModels
 import io.github.playertwo1.bookconverter.core.translate.Glossary
 import io.github.playertwo1.bookconverter.core.translate.GlossaryTerm
+import io.github.playertwo1.bookconverter.core.translate.ExtractionResult
+import io.github.playertwo1.bookconverter.core.translate.ExtractionStatus
 import io.github.playertwo1.bookconverter.core.translate.SeriesMemoryExtractor
 import io.github.playertwo1.bookconverter.data.AppDatabase
 import io.github.playertwo1.bookconverter.data.Book
@@ -77,6 +79,30 @@ internal fun buildMetadataLookupUiState(response: AggregatedSearchResponse): Boo
         warnings = warnings,
         error = if (allFailed) warnings.joinToString(" ") else null,
     )
+}
+
+/** Message shown after a series-memory scan; "Nenhuma proposta" only for a valid empty analysis. */
+internal fun buildMemoryExtractionMessage(result: ExtractionResult, bookTitle: String): String {
+    val saved = result.proposals.size
+    val tokens = result.inputTokens + result.outputTokens
+    val tokenInfo = if (tokens > 0) " ($tokens tokens consumidos)" else ""
+    return when (result.status) {
+        ExtractionStatus.UNREADABLE ->
+            "Erro ao extrair memória: não foi possível ler o EPUB \"$bookTitle\"."
+        ExtractionStatus.NO_TEXT ->
+            "Erro ao extrair memória: \"$bookTitle\" não tem texto para analisar."
+        ExtractionStatus.FAILED ->
+            "Erro ao extrair memória: nenhum trecho de \"$bookTitle\" foi analisado com sucesso " +
+                "(falha do provedor ou resposta inválida). Tente novamente."
+        ExtractionStatus.PARTIAL ->
+            "Análise parcial de \"$bookTitle\": ${result.chunksFailed} de ${result.chunksTotal} trecho(s) falharam. " +
+                if (saved > 0) "$saved proposta(s) válida(s) salva(s) para revisão$tokenInfo."
+                else "Nenhuma proposta nos trechos analisados."
+        ExtractionStatus.EMPTY ->
+            "Nenhuma proposta de memória gerada a partir de \"$bookTitle\"."
+        ExtractionStatus.SUCCESS ->
+            "Memória extraída: $saved proposta(s) gerada(s) a partir de \"$bookTitle\"$tokenInfo."
+    }
 }
 
 internal suspend fun unlinkMetadataInStorage(
@@ -608,12 +634,8 @@ class SeriesViewModel(app: Application) : AndroidViewModel(app) {
                     withContext(Dispatchers.IO) {
                         seriesDao.insertMemoryEntries(entries)
                     }
-                    val totalTokens = result.inputTokens + result.outputTokens
-                    val tokenInfo = if (totalTokens > 0) " (${totalTokens} tokens consumidos)" else ""
-                    _message.value = "Memória extraída: ${entries.size} proposta(s) gerada(s) a partir de \"${book.title}\"$tokenInfo."
-                } else {
-                    _message.value = "Nenhuma proposta de memória gerada a partir de \"${book.title}\"."
                 }
+                _message.value = buildMemoryExtractionMessage(result, book.title)
             } catch (_: CancellationException) {
                 // Cancelled by user
             } catch (e: Exception) {
