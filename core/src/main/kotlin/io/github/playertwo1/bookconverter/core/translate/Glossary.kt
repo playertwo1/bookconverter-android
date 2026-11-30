@@ -17,7 +17,8 @@ object Glossary {
   /**
    * Parses desktop glossary txt.
    * Empty lines and full-line comments (`# ...`) are ignored.
-   * An inline `#` is the note and is removed before the first `→` or `->` in what remains.
+   * The note is the first ` # ` (a `#` after whitespace), removed before the first `→` or `->`.
+   * A `#` glued to a token, as in `C#`, stays in the term. A hash that must stay after a space is written `\#`.
    * The same source (case-insensitive) with a different clean target is a conflict; the first target is kept.
    * A different note with the same clean target is not a conflict.
    */
@@ -25,12 +26,14 @@ object Glossary {
 
   /**
    * Public desktop text (`source → target`, plus ` # note` when the term has one).
-   * Job snapshots use [serializeSnapshot] and do not carry notes.
+   * A note's line breaks become spaces, so each entry stays on one line.
+   * A `#` at the start of a term or after a space is written `\#`; `C#` is not escaped.
+   * Job snapshots use [serializeSnapshot] and do not carry notes or this escape.
    */
   fun formatDesktopTxt(terms: List<GlossaryTerm>): String {
     return terms.joinToString("\n") { term ->
-      val line = "${term.source} → ${term.target}"
-      val note = term.notes?.trim()?.takeIf { it.isNotEmpty() }
+      val line = "${escapeLiteralHash(term.source)} → ${escapeLiteralHash(term.target)}"
+      val note = term.notes?.let(::oneLineNote)?.takeIf { it.isNotEmpty() }
       if (note == null) line else "$line # $note"
     }
   }
@@ -57,14 +60,9 @@ object Glossary {
       val body: String
       val notes: String?
       if (inlineNotes) {
-        val hash = trimmed.indexOf('#')
-        if (hash >= 0) {
-          body = trimmed.substring(0, hash).trim()
-          notes = trimmed.substring(hash + 1).trim().ifEmpty { null }
-        } else {
-          body = trimmed
-          notes = null
-        }
+        val split = splitInlineNote(trimmed)
+        body = split.first
+        notes = split.second
       } else {
         body = trimmed
         notes = null
@@ -102,6 +100,40 @@ object Glossary {
       skippedLines = skipped,
     )
   }
+
+  /**
+   * Note marker is a `#` after whitespace, unless it is escaped as `\#`.
+   * `\#` in the term becomes a literal `#` before the arrow is chosen.
+   */
+  private fun splitInlineNote(line: String): Pair<String, String?> {
+    var index = 0
+    while (index < line.length) {
+      if (line[index] == '\\' && index + 1 < line.length && line[index + 1] == '#') {
+        index += 2
+        continue
+      }
+      if (line[index] == '#' && index > 0 && line[index - 1].isWhitespace()) {
+        val body = unescapeLiteralHash(line.substring(0, index).trim())
+        val notes = line.substring(index + 1).trim().ifEmpty { null }
+        return body to notes
+      }
+      index++
+    }
+    return unescapeLiteralHash(line) to null
+  }
+
+  private fun escapeLiteralHash(value: String): String = buildString(value.length) {
+    value.forEachIndexed { index, char ->
+      if (char == '#' && (index == 0 || value[index - 1].isWhitespace())) append('\\')
+      append(char)
+    }
+  }
+
+  private fun unescapeLiteralHash(value: String): String = value.replace("\\#", "#")
+
+  /** A note stays on the glossary line: each CR, LF or CRLF becomes one space. */
+  private fun oneLineNote(note: String): String =
+    note.replace("\r\n", " ").replace('\n', ' ').replace('\r', ' ').trim()
 
   /** First `→` or `->` in the line, after the note has already been removed. */
   private fun firstDelimiter(line: String): Pair<Int, Int>? {

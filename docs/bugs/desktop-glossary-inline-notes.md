@@ -4,14 +4,16 @@
 
 ## Correção manual
 
-Se um destino antigo ainda traz ` # ...` colado, edite o termo na série ou reimporte o TXT nessa série. O upsert troca o destino e a nota da mesma origem. Não apague a série se ela tiver livros; use uma série só de teste quando quiser ensaiar o arquivo. Um `#` que faça parte do destino legítimo precisa ser recolocado à mão depois do import, porque no TXT externo `#` inicia a nota.
+Se um destino antigo ainda traz ` # ...` colado, edite o termo na série ou reimporte o TXT nessa série. O upsert troca o destino e a nota da mesma origem. Não apague a série se ela tiver livros; use uma série só de teste quando quiser ensaiar o arquivo.
+
+No TXT externo, a nota começa no primeiro `#` depois de um espaço. `C# → C sharp` não tem esse espaço, então a origem continua `C#` na ida e na volta. Um `#` que precise ficar no termo depois de um espaço é ambíguo com a nota: o exportador escreve `\#` e o importador devolve o `#`. Exemplo: destino `Item #1` sai como `Item \#1`. Sem a barra, `Rank → Item #1` é destino `Item` e nota `1`, de propósito. Quebra de linha na nota vira espaço, uma entrada por linha. O snapshot do trabalho não leva nota nem `\#`. Nada disso reescreve glossário já gravado.
 
 ## Verificação nesta máquina
 
 Feito, sem provedor real e sem dispositivo (`adb devices` vazio):
 
-- `.\gradlew.bat :core:test` — 143 testes passaram; `ProviderSpikeTest` ficou skipped (sem `OPENAI_API_KEY`, `ANTHROPIC_API_KEY` e `GEMINI_API_KEY`).
-- `.\gradlew.bat :app:testDebugUnitTest` — 34 testes passaram.
+- `.\gradlew.bat :core:test` — 144 testes passaram; `ProviderSpikeTest` ficou skipped (sem `OPENAI_API_KEY`, `ANTHROPIC_API_KEY` e `GEMINI_API_KEY`).
+- `.\gradlew.bat :app:testDebugUnitTest` — 34 testes passaram. O teste instrumentado de reimportação não rodou de novo: sem dispositivo.
 - `.\gradlew.bat :app:compileDebugAndroidTestKotlin` — o teste de série descartável `reimportInlineNotesOnDisposableSeries` compilou. Não rodou em aparelho ou emulador.
 
 Não feito: migração automática, chamada a provedor, teste instrumentado no Android, push, merge e release.

@@ -303,6 +303,40 @@ class GlossaryAndExportTest {
     assertEquals(listOf(named), hits)
   }
 
+  @Test
+  fun literalHashRoundTripsAndNoteLineBreaksBecomeSpaces() {
+    val sharp = GlossaryTerm("C#", "C sharp")
+    assertEquals("C# → C sharp", Glossary.formatDesktopTxt(listOf(sharp)))
+    assertEquals(sharp, Glossary.parseDesktopTxt("C# → C sharp").terms.single())
+    assertEquals(sharp, Glossary.parseDesktopTxt("C# -> C sharp").terms.single())
+    assertEquals(listOf(sharp), Glossary.parseDesktopTxt(Glossary.formatDesktopTxt(listOf(sharp))).terms)
+
+    val hashedTarget = GlossaryTerm("Rank", "Item #1", "posição")
+    val exportedTarget = Glossary.formatDesktopTxt(listOf(hashedTarget))
+    assertEquals("Rank → Item \\#1 # posição", exportedTarget)
+    assertEquals(hashedTarget, Glossary.parseDesktopTxt(exportedTarget).terms.single())
+    assertEquals(0, Glossary.parseDesktopTxt(exportedTarget).skippedLines)
+
+    val bare = Glossary.parseDesktopTxt("Rank → Item #1")
+    assertEquals(GlossaryTerm("Rank", "Item", "1"), bare.terms.single())
+
+    val brokenNote = GlossaryTerm("North Gate", "Portão Norte", "nome\r\npróprio\ncomposto")
+    val oneLine = Glossary.formatDesktopTxt(listOf(brokenNote))
+    assertEquals("North Gate → Portão Norte # nome próprio composto", oneLine)
+    assertFalse(oneLine.contains("\n"))
+    assertFalse(oneLine.contains("\r"))
+    assertEquals(
+      GlossaryTerm("North Gate", "Portão Norte", "nome próprio composto"),
+      Glossary.parseDesktopTxt(oneLine).terms.single(),
+    )
+
+    assertEquals(
+      "C# → C sharp",
+      Glossary.serializeSnapshot(listOf(sharp)),
+    )
+    assertEquals(sharp, Glossary.parseSnapshot("C# → C sharp").single())
+  }
+
   /**
    * matchTerms avoiding substring false-positives ("cat" vs "category")
    * and supporting compound terms and Unicode characters.
