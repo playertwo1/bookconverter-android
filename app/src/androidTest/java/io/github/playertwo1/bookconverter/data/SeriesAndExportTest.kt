@@ -9,6 +9,7 @@ import io.github.playertwo1.bookconverter.core.translate.Effort
 import io.github.playertwo1.bookconverter.core.translate.Glossary
 import io.github.playertwo1.bookconverter.core.translate.GlossaryTerm
 import io.github.playertwo1.bookconverter.core.translate.JobOutcome
+import io.github.playertwo1.bookconverter.core.translate.Prompt
 import io.github.playertwo1.bookconverter.core.translate.JobProgress
 import io.github.playertwo1.bookconverter.core.translate.JobStatus as CoreJobStatus
 import io.github.playertwo1.bookconverter.core.translate.StoredChunk
@@ -17,6 +18,7 @@ import io.github.playertwo1.bookconverter.core.translate.TranslationEngine
 import io.github.playertwo1.bookconverter.core.translate.TranslationStore
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -502,5 +504,89 @@ class SeriesAndExportTest {
         assertTrue("PDF longo deve ter tamanho substancial", longPdf.size > 3000)
         val longHeader = String(longPdf.copyOfRange(0, 5), Charsets.US_ASCII)
         assertEquals("%PDF-", longHeader)
+    }
+
+    /**
+     * Série descartável: entrada antiga com a nota colada no destino permanece até o reimport.
+     * O upsert grava destino limpo e nota separada; o prompt usa só o destino.
+     */
+    @Test
+    fun reimportInlineNotesOnDisposableSeries() = runBlocking {
+        val dbName = "glossary-inline-notes.db"
+        deleteDb(dbName)
+        val db = openDb(dbName)
+        try {
+            val now = 1_700_000_000_000L
+            val seriesId = db.series().insertSeries(
+                Series(
+                    name = "Série descartável de notas",
+                    styleNotes = "",
+                    glossaryVersion = 1,
+                    createdAt = now,
+                    updatedAt = now,
+                ),
+            )
+            db.series().importGlossaryEntriesAndBump(
+                seriesId,
+                listOf(
+                    GlossaryEntry(
+                        seriesId = seriesId,
+                        sourceTerm = "North Gate",
+                        targetTerm = "Portão Norte # nome próprio",
+                        notes = null,
+                        updatedAt = now,
+                    ),
+                ),
+                now,
+            )
+            val contaminated = db.series().glossaryForSeries(seriesId).single()
+            assertEquals("Portão Norte # nome próprio", contaminated.targetTerm)
+            assertNull(contaminated.notes)
+
+            val txt = """
+                North Gate → Portão Norte # nome próprio
+                South Gate -> Portão Sul # redação → revisão
+
+                # comentário
+            """.trimIndent()
+            val parsed = Glossary.parseDesktopTxt(txt)
+            assertEquals(0, parsed.conflicts.size)
+            assertEquals(0, parsed.skippedLines)
+            val entries = parsed.terms.map { term ->
+                GlossaryEntry(
+                    seriesId = seriesId,
+                    sourceTerm = term.source,
+                    targetTerm = term.target,
+                    notes = term.notes,
+                    updatedAt = now + 1,
+                )
+            }
+            db.series().importGlossaryEntriesAndBump(seriesId, entries, now + 1)
+
+            val stored = db.series().glossaryForSeries(seriesId).sortedBy { it.sourceTerm }
+            assertEquals(2, stored.size)
+            val north = stored.first { it.sourceTerm == "North Gate" }
+            assertEquals("Portão Norte", north.targetTerm)
+            assertEquals("nome próprio", north.notes)
+            val south = stored.first { it.sourceTerm == "South Gate" }
+            assertEquals("Portão Sul", south.targetTerm)
+            assertEquals("redação → revisão", south.notes)
+
+            val promptTerms = stored.map {
+                GlossaryTerm(source = it.sourceTerm, target = it.targetTerm, notes = it.notes)
+            }
+            val prompt = Prompt.systemPrompt(glossary = promptTerms)
+            assertTrue(prompt.contains("- North Gate → Portão Norte"))
+            assertTrue(prompt.contains("- South Gate → Portão Sul"))
+            assertFalse(prompt.contains("nome próprio"))
+            assertFalse(prompt.contains("redação"))
+            assertEquals(
+                listOf("North Gate"),
+                Glossary.matchTerms("The North Gate stood open.", promptTerms).map { it.source },
+            )
+        } finally {
+            db.close()
+            deleteDb(dbName)
+        }
     }
 }

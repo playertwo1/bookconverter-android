@@ -229,6 +229,80 @@ class GlossaryAndExportTest {
     assertEquals(emptyList<GlossaryTerm>(), Glossary.parseSnapshot("   "))
   }
 
+  @Test
+  fun inlineNotesSplitBeforeDelimiterAndStayOutOfThePrompt() {
+    val unicode = Glossary.parseDesktopTxt("North Gate → Portão Norte # nome próprio")
+    assertEquals(0, unicode.skippedLines)
+    assertEquals(0, unicode.conflicts.size)
+    val named = unicode.terms.single()
+    assertEquals("North Gate", named.source)
+    assertEquals("Portão Norte", named.target)
+    assertEquals("nome próprio", named.notes)
+
+    val ascii = Glossary.parseDesktopTxt("North Gate -> Portão Norte # redação → revisão")
+    val reviewed = ascii.terms.single()
+    assertEquals("North Gate", reviewed.source)
+    assertEquals("Portão Norte", reviewed.target)
+    assertEquals("redação → revisão", reviewed.notes)
+
+    val unchanged = Glossary.parseDesktopTxt("North Gate → Portão Norte")
+    assertEquals(GlossaryTerm("North Gate", "Portão Norte"), unchanged.terms.single())
+
+    val spaced = Glossary.parseDesktopTxt("  North  Gate   →   Portão  Norte   #   nome  próprio  ")
+    assertEquals("North  Gate", spaced.terms.single().source)
+    assertEquals("Portão  Norte", spaced.terms.single().target)
+    assertEquals("nome  próprio", spaced.terms.single().notes)
+
+    val sameTarget = Glossary.parseDesktopTxt(
+      """
+      North Gate → Portão Norte # nome próprio
+      north gate -> Portão Norte # outra nota
+      """.trimIndent(),
+    )
+    assertEquals(0, sameTarget.conflicts.size)
+    assertEquals("nome próprio", sameTarget.terms.single().notes)
+
+    val conflict = Glossary.parseDesktopTxt(
+      """
+      North Gate → Portão Norte # nome próprio
+      North Gate -> Portão Sul # outra
+      """.trimIndent(),
+    )
+    assertEquals(1, conflict.conflicts.size)
+    assertEquals("Portão Norte", conflict.terms.single().target)
+    assertTrue(conflict.conflicts[0].contains("Portão Norte"))
+    assertTrue(conflict.conflicts[0].contains("Portão Sul"))
+
+    val roundTrip = listOf(named, GlossaryTerm("South Gate", "Portão Sul", "redação → revisão"))
+    val exported = Glossary.formatDesktopTxt(roundTrip)
+    assertEquals(
+      "North Gate → Portão Norte # nome próprio\nSouth Gate → Portão Sul # redação → revisão",
+      exported,
+    )
+    assertEquals(roundTrip, Glossary.parseDesktopTxt(exported).terms)
+
+    val snapshot = Glossary.serializeSnapshot(roundTrip)
+    assertEquals("North Gate → Portão Norte\nSouth Gate → Portão Sul", snapshot)
+    val fromSnapshot = Glossary.parseSnapshot(snapshot)
+    assertEquals("Portão Norte", fromSnapshot[0].target)
+    assertEquals(null, fromSnapshot[0].notes)
+
+    val legacySnapshot = "C# → C sharp\nItem #1 → Item número 1\nNorth Gate → Portão Norte # nome próprio\nFoo -> Bar → Baz"
+    val legacy = Glossary.parseSnapshot(legacySnapshot)
+    assertEquals(GlossaryTerm("C#", "C sharp"), legacy[0])
+    assertEquals(GlossaryTerm("Item #1", "Item número 1"), legacy[1])
+    assertEquals(GlossaryTerm("North Gate", "Portão Norte # nome próprio"), legacy[2])
+    assertEquals(GlossaryTerm("Foo -> Bar", "Baz"), legacy[3])
+
+    val prompt = Prompt.systemPrompt(glossary = listOf(named))
+    assertTrue(prompt.contains("Glossário obrigatório (use exatamente estas traduções):"))
+    assertTrue(prompt.contains("- North Gate → Portão Norte"))
+    assertFalse(prompt.contains("nome próprio"))
+    assertFalse(prompt.contains("#"))
+    val hits = Glossary.matchTerms("They reached the North Gate at dawn.", listOf(named))
+    assertEquals(listOf(named), hits)
+  }
+
   /**
    * matchTerms avoiding substring false-positives ("cat" vs "category")
    * and supporting compound terms and Unicode characters.

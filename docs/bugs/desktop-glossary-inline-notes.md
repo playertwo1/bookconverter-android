@@ -1,6 +1,20 @@
 # Corrigir importação de notas do glossário TXT no Android
 
-**Estado:** pedido de correção, sem implementação. Confirmado por leitura do código da v1.1.2 e da main em `fd089a7f`, com exemplos sintéticos. Não foi executado no Android nem enviado texto a um provedor.
+**Estado:** correção no parser de importação. Entradas já gravadas não são reescritas.
+
+## Correção manual
+
+Se um destino antigo ainda traz ` # ...` colado, edite o termo na série ou reimporte o TXT nessa série. O upsert troca o destino e a nota da mesma origem. Não apague a série se ela tiver livros; use uma série só de teste quando quiser ensaiar o arquivo. Um `#` que faça parte do destino legítimo precisa ser recolocado à mão depois do import, porque no TXT externo `#` inicia a nota.
+
+## Verificação nesta máquina
+
+Feito, sem provedor real e sem dispositivo (`adb devices` vazio):
+
+- `.\gradlew.bat :core:test` — 143 testes passaram; `ProviderSpikeTest` ficou skipped (sem `OPENAI_API_KEY`, `ANTHROPIC_API_KEY` e `GEMINI_API_KEY`).
+- `.\gradlew.bat :app:testDebugUnitTest` — 34 testes passaram.
+- `.\gradlew.bat :app:compileDebugAndroidTestKotlin` — o teste de série descartável `reimportInlineNotesOnDisposableSeries` compilou. Não rodou em aparelho ou emulador.
+
+Não feito: migração automática, chamada a provedor, teste instrumentado no Android, push, merge e release.
 
 ## Problema
 
