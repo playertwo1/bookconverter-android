@@ -319,7 +319,8 @@ class GlossaryAndExportTest {
 
     val warning = Glossary.literalHashExportWarning(listOf(sharp, ranked))
     assertNotNull(warning)
-    assertTrue(warning!!.contains("qualquer # inicia a nota"))
+    assertTrue(warning!!.contains("Pode não sobreviver à reimportação deste TXT no app ou no desktop."))
+    assertFalse(warning.contains("TXT do desktop"))
     assertTrue(warning.contains("\"C#\""))
     assertTrue(warning.contains("\"Rank\""))
     assertEquals(null, Glossary.literalHashExportWarning(listOf(GlossaryTerm("North Gate", "Portão Norte", "nome próprio"))))

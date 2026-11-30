@@ -26,7 +26,7 @@ object Glossary {
   /**
    * Public desktop text (`source → target`, plus ` # note` when the term has one).
    * A note's line breaks become spaces, so each entry stays on one line.
-   * A `#` inside the source or target is written as-is. The desktop reader treats any `#` as a note,
+   * A `#` inside the source or target is written as-is. The app and the desktop both treat any `#` as a note,
    * so [literalHashExportWarning] names those terms instead of escaping them.
    * Job snapshots use [serializeSnapshot] and do not carry notes.
    */
@@ -39,14 +39,14 @@ object Glossary {
   }
 
   /**
-   * Terms whose source or target contains `#` may not survive a desktop TXT reimport.
+   * Terms whose source or target contains `#` may not survive reimport in the app or the desktop.
    * Null when every term is safe to round-trip. Does not change [terms].
    */
   fun literalHashExportWarning(terms: List<GlossaryTerm>): String? {
     val hashed = terms.filter { '#' in it.source || '#' in it.target }
     if (hashed.isEmpty()) return null
     val names = hashed.joinToString(", ") { "\"${it.source}\"" }
-    return "Estes termos contêm # e podem não sobreviver à reimportação do TXT do desktop, porque qualquer # inicia a nota: $names."
+    return "Estes termos contêm #: $names. Pode não sobreviver à reimportação deste TXT no app ou no desktop."
   }
 
   /** Job snapshot: `source → target` only. A `#` inside a saved value stays part of that value. */
