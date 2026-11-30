@@ -524,7 +524,12 @@ class SeriesViewModel(app: Application) : AndroidViewModel(app) {
                     stream.write(text.toByteArray(Charsets.UTF_8))
                 } ?: error("Não foi possível gravar no arquivo.")
                 val countMsg = if (terms.size == 1) "1 termo exportado" else "${terms.size} termos exportados"
-                _message.value = "Glossário exportado ($countMsg)."
+                val hashWarning = Glossary.literalHashExportWarning(terms)
+                _message.value = if (hashWarning == null) {
+                    "Glossário exportado ($countMsg)."
+                } else {
+                    "Glossário exportado ($countMsg). $hashWarning"
+                }
             } catch (e: Exception) {
                 _message.value = "Erro na exportação: ${e.message ?: e.javaClass.simpleName}"
             }
