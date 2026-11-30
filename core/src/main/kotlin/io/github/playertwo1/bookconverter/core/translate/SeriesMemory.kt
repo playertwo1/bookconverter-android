@@ -3,7 +3,9 @@ package io.github.playertwo1.bookconverter.core.translate
 import io.github.playertwo1.bookconverter.core.epub.Block
 import io.github.playertwo1.bookconverter.core.epub.Epub
 import io.github.playertwo1.bookconverter.core.provider.ProviderClient
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
@@ -26,11 +28,31 @@ data class MemoryProposal(
   val conflictWarning: String? = null,
 )
 
+enum class ExtractionStatus {
+  /** At least one chunk analysed with proposals and none failed. */
+  SUCCESS,
+  /** Every chunk analysed successfully, but no terms were found. */
+  EMPTY,
+  /** Some chunks failed or returned invalid output; valid proposals are kept. */
+  PARTIAL,
+  /** No chunk produced a valid analysis. */
+  FAILED,
+  /** The EPUB could not be read. */
+  UNREADABLE,
+  /** The EPUB was read but has no text to analyse. */
+  NO_TEXT,
+}
+
 data class ExtractionResult(
   val proposals: List<MemoryProposal>,
   val inputTokens: Long,
   val outputTokens: Long,
+  /** Chunks attempted so far (successful or not). */
   val chunksScanned: Int,
+  val chunksTotal: Int = chunksScanned,
+  val chunksSucceeded: Int = 0,
+  val chunksFailed: Int = 0,
+  val status: ExtractionStatus = ExtractionStatus.SUCCESS,
 )
 
 object SeriesMemoryExtractor {
@@ -70,26 +92,31 @@ object SeriesMemoryExtractor {
   ): ExtractionResult = withContext(Dispatchers.IO) {
     val epub = try {
       epubFile.inputStream().use { Epub.read(it) }
+    } catch (e: CancellationException) {
+      throw e
     } catch (_: Exception) {
-      return@withContext ExtractionResult(emptyList(), 0L, 0L, 0)
+      return@withContext ExtractionResult(emptyList(), 0L, 0L, 0, status = ExtractionStatus.UNREADABLE)
     }
 
     val blocks = epub.blocks()
-    if (blocks.isEmpty() || maxSamples <= 0) {
-      return@withContext ExtractionResult(emptyList(), 0L, 0L, 0)
+    val samples = if (blocks.isEmpty() || maxSamples <= 0) {
+      emptyList()
+    } else {
+      sampleBlocks(blocks, maxSamples = maxSamples, maxCharsPerSample = MAX_CHARS_PER_SAMPLE)
     }
-
-    val samples = sampleBlocks(blocks, maxSamples = maxSamples, maxCharsPerSample = 3000)
     if (samples.isEmpty()) {
-      return@withContext ExtractionResult(emptyList(), 0L, 0L, 0)
+      return@withContext ExtractionResult(emptyList(), 0L, 0L, 0, status = ExtractionStatus.NO_TEXT)
     }
 
     var totalInputTokens = 0L
     var totalOutputTokens = 0L
     var chunksScanned = 0
+    var succeeded = 0
+    var failed = 0
     val rawProposals = mutableListOf<MemoryProposal>()
 
-    for ((index, sampleText) in samples.withIndex()) {
+    for (sampleText in samples) {
+      ensureActive()
       val userPrompt = """
         Livro: "$sourceBookTitle"
 
@@ -106,16 +133,25 @@ object SeriesMemoryExtractor {
           text = userPrompt,
           effort = effort,
         )
+      } catch (e: CancellationException) {
+        throw e
       } catch (_: Exception) {
-        // Tolerates chunk failure gracefully
         null
       }
+      ensureActive()
 
-      if (translation != null) {
+      if (translation == null) {
+        failed++
+      } else {
         totalInputTokens += (translation.inputTokens ?: 0L)
         totalOutputTokens += (translation.outputTokens ?: 0L)
-        val parsed = parseProposals(translation.text, sourceBookTitle, sampleText)
-        rawProposals.addAll(parsed)
+        val parsed = parseProposalsOrNull(translation.text, sourceBookTitle, sampleText)
+        if (parsed == null) {
+          failed++
+        } else {
+          succeeded++
+          rawProposals.addAll(parsed)
+        }
       }
 
       chunksScanned++
@@ -123,25 +159,40 @@ object SeriesMemoryExtractor {
     }
 
     val finalized = applyConflictWarnings(rawProposals, existingTerms)
+    val status = when {
+      succeeded == 0 -> ExtractionStatus.FAILED
+      failed > 0 -> ExtractionStatus.PARTIAL
+      finalized.isEmpty() -> ExtractionStatus.EMPTY
+      else -> ExtractionStatus.SUCCESS
+    }
     ExtractionResult(
       proposals = finalized,
       inputTokens = totalInputTokens,
       outputTokens = totalOutputTokens,
       chunksScanned = chunksScanned,
+      chunksTotal = samples.size,
+      chunksSucceeded = succeeded,
+      chunksFailed = failed,
+      status = status,
     )
   }
 
+  const val MAX_CHARS_PER_SAMPLE = 3000
+
+  /** Each returned sample is at most [maxCharsPerSample] chars, separators included. */
   internal fun sampleBlocks(
     blocks: List<Block>,
     maxSamples: Int = 4,
-    maxCharsPerSample: Int = 3000,
+    maxCharsPerSample: Int = MAX_CHARS_PER_SAMPLE,
   ): List<String> {
     if (blocks.isEmpty() || maxSamples <= 0) return emptyList()
 
     val totalChars = blocks.sumOf { it.text.length }
     if (totalChars <= maxCharsPerSample) {
-      val joined = blocks.joinToString("\n\n") { it.text.trim() }.trim()
-      return if (joined.isNotEmpty()) listOf(joined) else emptyList()
+      val joined = blocks.map { it.text.trim() }.filter { it.isNotEmpty() }.joinToString(SEPARATOR)
+      if (joined.length <= maxCharsPerSample) {
+        return if (joined.isNotEmpty()) listOf(joined) else emptyList()
+      }
     }
 
     val sampleCount = minOf(maxSamples, blocks.size)
@@ -156,14 +207,13 @@ object SeriesMemoryExtractor {
       for (idx in startIndex until endIndex) {
         val text = blocks[idx].text.trim()
         if (text.isEmpty()) continue
-        if (sb.isNotEmpty() && sb.length + text.length + 2 > maxCharsPerSample) {
-          if (sb.isEmpty()) {
-            sb.append(text.take(maxCharsPerSample))
-          }
-          break
+        if (sb.isEmpty()) {
+          sb.append(text.take(maxCharsPerSample))
+          if (text.length >= maxCharsPerSample) break
+        } else {
+          if (sb.length + SEPARATOR.length + text.length > maxCharsPerSample) break
+          sb.append(SEPARATOR).append(text)
         }
-        if (sb.isNotEmpty()) sb.append("\n\n")
-        sb.append(text)
       }
 
       val sample = sb.toString().trim()
@@ -173,6 +223,8 @@ object SeriesMemoryExtractor {
     }
     return samples
   }
+
+  private const val SEPARATOR = "\n\n"
 
   internal fun extractJson(raw: String): String {
     var text = raw.trim()
@@ -204,8 +256,15 @@ object SeriesMemoryExtractor {
     rawJson: String,
     sourceBookTitle: String,
     sampleText: String,
-  ): List<MemoryProposal> {
-    if (rawJson.isBlank()) return emptyList()
+  ): List<MemoryProposal> = parseProposalsOrNull(rawJson, sourceBookTitle, sampleText).orEmpty()
+
+  /** Null means the response is not a valid analysis; an empty list is a valid "nothing found". */
+  internal fun parseProposalsOrNull(
+    rawJson: String,
+    sourceBookTitle: String,
+    sampleText: String,
+  ): List<MemoryProposal>? {
+    if (rawJson.isBlank()) return null
     val cleaned = extractJson(rawJson)
 
     val element = try {
@@ -217,10 +276,10 @@ object SeriesMemoryExtractor {
         try {
           json.parseToJsonElement(cleaned.substring(lastStart, lastEnd + 1))
         } catch (_: Exception) {
-          return emptyList()
+          return null
         }
       } else {
-        return emptyList()
+        return null
       }
     }
 
@@ -228,7 +287,7 @@ object SeriesMemoryExtractor {
       is JsonArray -> element
       is JsonObject -> element.values.firstOrNull { it is JsonArray } as? JsonArray
       else -> null
-    } ?: return emptyList()
+    } ?: return null
 
     val proposals = mutableListOf<MemoryProposal>()
     for (item in array) {

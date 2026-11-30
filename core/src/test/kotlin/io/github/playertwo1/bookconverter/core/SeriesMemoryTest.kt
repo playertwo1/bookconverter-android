@@ -5,7 +5,12 @@ import io.github.playertwo1.bookconverter.core.provider.Translation
 import io.github.playertwo1.bookconverter.core.translate.GlossaryTerm
 import io.github.playertwo1.bookconverter.core.translate.MemoryCategory
 import io.github.playertwo1.bookconverter.core.translate.Prompt
+import io.github.playertwo1.bookconverter.core.epub.Block
+import io.github.playertwo1.bookconverter.core.translate.ExtractionStatus
 import io.github.playertwo1.bookconverter.core.translate.SeriesMemoryExtractor
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
@@ -363,5 +368,148 @@ class SeriesMemoryTest {
     assertTrue(fullPrompt.contains("Exemplos de estilo EN↔PT:"))
     assertTrue(fullPrompt.contains("- \"I am, unfortunately, the Hero of Ages.\" → \"Sou, infelizmente, o Herói das Eras.\""))
     assertTrue(fullPrompt.contains("Notas de estilo da série:\nMantenha o tom sóbrio e épico."))
+  }
+
+  // ---- Series-memory scan regressions (docs/bugs/series-memory-scan.md) ----
+
+  private fun block(i: Int, text: String) = Block(0, i, "<p>$text</p>", text, "h$i")
+
+  private val validJson = """[{"category":"TERM","source":"Allomancy","target":"Alomancia","excerpt":"Allomancy."}]"""
+
+  private fun paragraphs(vararg sizes: Int): List<String> =
+    sizes.mapIndexed { i, n -> "<p>" + ('a' + i % 20).toString().repeat(n) + "</p>" }
+
+  @Test
+  fun firstOversizedBlockIsTruncatedToLimit() {
+    val samples = SeriesMemoryExtractor.sampleBlocks(listOf(block(0, "x".repeat(8000))), maxSamples = 4, maxCharsPerSample = 3000)
+    assertEquals(1, samples.size)
+    assertEquals(3000, samples[0].length)
+  }
+
+  @Test
+  fun oversizedFirstBlockAmongManyIsTruncatedAndEverySampleRespectsLimit() {
+    val blocks = listOf(block(0, "x".repeat(8000))) + (1..7).map { block(it, "y".repeat(900)) }
+    val samples = SeriesMemoryExtractor.sampleBlocks(blocks, maxSamples = 4, maxCharsPerSample = 3000)
+    assertEquals(4, samples.size)
+    assertTrue(samples.all { it.length <= 3000 })
+    assertEquals(3000, samples[0].length)
+  }
+
+  @Test
+  fun separatorsCountTowardLimitOnShortPath() {
+    // 1500 + 2 + 1500 = 3002 > 3000: must not be emitted as one sample.
+    val samples = SeriesMemoryExtractor.sampleBlocks(listOf(block(0, "a".repeat(1500)), block(1, "b".repeat(1500))), 1, 3000)
+    assertTrue(samples.isNotEmpty())
+    assertTrue(samples.all { it.length <= 3000 })
+  }
+
+  @Test
+  fun separatorsAtBoundaryExactlyFitAndOneOverSplits() {
+    val fits = SeriesMemoryExtractor.sampleBlocks(listOf(block(0, "a".repeat(1499)), block(1, "b".repeat(1499))), 1, 3000)
+    assertEquals(1, fits.size)
+    assertEquals(3000, fits[0].length)
+    val over = SeriesMemoryExtractor.sampleBlocks(listOf(block(0, "a".repeat(1500)), block(1, "b".repeat(1500))), 1, 3000)
+    assertTrue(over.all { it.length <= 3000 })
+  }
+
+  @Test
+  fun longPathSamplesNeverExceedLimitAndKeepUpToFourSamples() {
+    val blocks = (0 until 40).map { block(it, "z".repeat(700)) }
+    val samples = SeriesMemoryExtractor.sampleBlocks(blocks, 4, 3000)
+    assertEquals(4, samples.size)
+    assertTrue(samples.all { it.length <= 3000 })
+  }
+
+  @Test
+  fun extractionOfEightThousandCharParagraphSendsBoundedChunk() = runBlocking {
+    val epub = createSyntheticEpub(chapters = paragraphs(8000))
+    val client = FakeProviderClient { _, _, _, _ -> Translation("[]", "fake-model", 1L, 1L) }
+    SeriesMemoryExtractor.extractFromEpub(epub, "Livro", client, "fake-model")
+    assertTrue(client.calls.isNotEmpty())
+    // Prompt wrapper is small; the chunk itself must be capped at 3000.
+    assertTrue(client.calls.all { it.length < 3000 + 300 })
+  }
+
+  @Test
+  fun validEmptyArrayIsSuccessfulEmptyNotFailure() = runBlocking {
+    val client = FakeProviderClient { _, _, _, _ -> Translation("[]", "fake-model", 5L, 2L) }
+    val r = SeriesMemoryExtractor.extractFromEpub(createSyntheticEpub(), "Livro", client, "fake-model")
+    assertEquals(ExtractionStatus.EMPTY, r.status)
+    assertTrue(r.proposals.isEmpty())
+    assertEquals(0, r.chunksFailed)
+    assertEquals(1, r.chunksSucceeded)
+  }
+
+  @Test
+  fun invalidResponseIsFailureNotEmptySuccess() = runBlocking {
+    val client = FakeProviderClient { _, _, _, _ -> Translation("desculpe, não consegui", "fake-model", 5L, 2L) }
+    val r = SeriesMemoryExtractor.extractFromEpub(createSyntheticEpub(), "Livro", client, "fake-model")
+    assertEquals(ExtractionStatus.FAILED, r.status)
+    assertEquals(0, r.chunksSucceeded)
+    assertEquals(1, r.chunksFailed)
+  }
+
+  @Test
+  fun allProviderCallsFailingIsFailed() = runBlocking {
+    val client = FakeProviderClient { _, _, _, _ -> throw java.io.IOException("rede") }
+    val r = SeriesMemoryExtractor.extractFromEpub(createSyntheticEpub(), "Livro", client, "fake-model")
+    assertEquals(ExtractionStatus.FAILED, r.status)
+    assertTrue(r.proposals.isEmpty())
+    assertEquals(r.chunksTotal, r.chunksFailed)
+  }
+
+  @Test
+  fun unreadableEpubIsDistinctFromEmpty() = runBlocking {
+    val bad = tempFolder.newFile("bad.epub").also { it.writeText("não é um zip") }
+    val client = FakeProviderClient { _, _, _, _ -> Translation("[]", "fake-model", 0L, 0L) }
+    val r = SeriesMemoryExtractor.extractFromEpub(bad, "Livro", client, "fake-model")
+    assertEquals(ExtractionStatus.UNREADABLE, r.status)
+    assertTrue(client.calls.isEmpty())
+  }
+
+  @Test
+  fun partialFailureKeepsValidProposals() = runBlocking {
+    val epub = createSyntheticEpub(chapters = paragraphs(2000, 2000, 2000, 2000))
+    var n = 0
+    val client = FakeProviderClient { _, _, _, _ ->
+      n++
+      if (n == 2) throw java.io.IOException("falha") else Translation(validJson, "fake-model", 1L, 1L)
+    }
+    val r = SeriesMemoryExtractor.extractFromEpub(epub, "Livro", client, "fake-model")
+    assertEquals(ExtractionStatus.PARTIAL, r.status)
+    assertEquals(1, r.chunksFailed)
+    assertTrue(r.chunksSucceeded >= 1)
+    assertTrue(r.proposals.isNotEmpty())
+    assertEquals("Allomancy", r.proposals.first().source)
+  }
+
+  @Test
+  fun cancellationDuringProviderCallPropagatesAndStopsFurtherCalls() = runBlocking {
+    val epub = createSyntheticEpub(chapters = paragraphs(2000, 2000, 2000, 2000))
+    val client = FakeProviderClient { _, _, _, _ -> throw CancellationException("cancelado") }
+    var thrown: Throwable? = null
+    try {
+      SeriesMemoryExtractor.extractFromEpub(epub, "Livro", client, "fake-model")
+    } catch (e: CancellationException) {
+      thrown = e
+    }
+    assertNotNull("cancelamento deve propagar, não virar falha do provedor", thrown)
+    assertEquals(1, client.calls.size)
+  }
+
+  @Test
+  fun cancelingJobBetweenChunksStopsAnalysis() = runBlocking {
+    val epub = createSyntheticEpub(chapters = paragraphs(2000, 2000, 2000, 2000))
+    lateinit var job: Job
+    val client = FakeProviderClient { _, _, _, _ ->
+      job.cancel()
+      Translation(validJson, "fake-model", 1L, 1L)
+    }
+    job = launch(kotlinx.coroutines.Dispatchers.Default) {
+      SeriesMemoryExtractor.extractFromEpub(epub, "Livro", client, "fake-model")
+    }
+    job.join()
+    assertTrue(job.isCancelled)
+    assertEquals(1, client.calls.size)
   }
 }
