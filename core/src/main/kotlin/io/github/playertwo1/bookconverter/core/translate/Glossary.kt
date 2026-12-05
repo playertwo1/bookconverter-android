@@ -64,7 +64,8 @@ object Glossary {
 
     content.lineSequence().forEach { rawLine ->
       val trimmed = rawLine.trim()
-      if (trimmed.isEmpty() || trimmed.startsWith("#")) {
+      // Only imported TXT has comment lines; a saved job may contain literal # terms.
+      if (trimmed.isEmpty() || (inlineNotes && trimmed.startsWith("#"))) {
         return@forEach
       }
 
