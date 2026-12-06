@@ -2,6 +2,7 @@ package io.github.playertwo1.bookconverter.core
 
 import io.github.playertwo1.bookconverter.core.epub.ChunkTranslationInput
 import io.github.playertwo1.bookconverter.core.epub.Epub
+import io.github.playertwo1.bookconverter.core.epub.EpubException
 import io.github.playertwo1.bookconverter.core.epub.EpubExporter
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
@@ -105,6 +106,31 @@ class EpubExporterTest {
             put("OEBPS/text/c3.xhtml", c3.toByteArray())
         }
         file.writeBytes(bos.toByteArray())
+    }
+
+    private fun repackEpub(source: File, target: File, transform: (LinkedHashMap<String, ByteArray>) -> Unit) {
+        val entries = LinkedHashMap<String, ByteArray>()
+        ZipInputStream(source.inputStream()).use { zip ->
+            while (true) {
+                val entry = zip.nextEntry ?: break
+                if (!entry.isDirectory) entries[entry.name] = zip.readBytes()
+            }
+        }
+        transform(entries)
+        ZipOutputStream(target.outputStream()).use { zip ->
+            entries.forEach { (name, bytes) ->
+                val entry = ZipEntry(name)
+                if (name == "mimetype") {
+                    entry.method = ZipEntry.STORED
+                    entry.size = bytes.size.toLong()
+                    entry.compressedSize = bytes.size.toLong()
+                    entry.crc = CRC32().apply { update(bytes) }.value
+                }
+                zip.putNextEntry(entry)
+                zip.write(bytes)
+                zip.closeEntry()
+            }
+        }
     }
 
     @Test
@@ -328,6 +354,51 @@ class EpubExporterTest {
         assertFalse(invalidReport.valid)
         assertTrue(invalidReport.issues.isNotEmpty())
         assertTrue(invalidReport.issues.any { it.contains("Capítulo 1") || it.contains("contagem") })
+    }
+
+    @Test
+    fun epub3WithoutUsableNavigationGeneratesNavFromCompleteSpine() {
+        val source = tmp.newFile("epub2.epub")
+        val original = tmp.newFile("epub3-no-nav.epub")
+        val output = tmp.newFile("epub3-export.epub")
+        createSyntheticEpub(source, byteArrayOf(1), "body{}")
+        repackEpub(source, original) { entries ->
+            val opfPath = "OEBPS/content.opf"
+            entries[opfPath] = String(entries.getValue(opfPath), Charsets.UTF_8)
+                .replace("version=\"2.0\"", "version=\"3.0\"")
+                .replace("<item id=\"ncx\" href=\"toc.ncx\" media-type=\"application/x-dtbncx+xml\"/>", "")
+                .replace("<spine toc=\"ncx\">", "<spine>")
+                .toByteArray()
+            entries.remove("OEBPS/toc.ncx")
+        }
+
+        val originalBook = Epub.read(original.readBytes())
+        assertEquals(3, originalBook.declaredSpine.size)
+        assertEquals(listOf("Chapter One", "Chapter Two", "Chapter Three"), originalBook.toc.map { it.title })
+
+        val report = EpubExporter.exportPtBr(original, output, emptyMap())
+        assertTrue("Exportação deve corrigir o índice: ${report.issues}", report.valid)
+        assertTrue(report.warnings.any { it.contains("gerado a partir da ordem") })
+        val exported = Epub.read(output.readBytes())
+        assertEquals(3, exported.spine.size)
+        assertEquals(3, exported.toc.size)
+        assertTrue(String(exported.entries.getValue("OEBPS/content.opf"), Charsets.UTF_8).contains("properties=\"nav\""))
+        assertTrue("OEBPS/nav.xhtml" in exported.entries)
+    }
+
+    @Test
+    fun missingDeclaredSpineFileIsRejectedInsteadOfSilentlyDropped() {
+        val source = tmp.newFile("complete.epub")
+        val invalid = tmp.newFile("missing-spine-file.epub")
+        createSyntheticEpub(source, byteArrayOf(1), "body{}")
+        repackEpub(source, invalid) { it.remove("OEBPS/text/c2.xhtml") }
+
+        try {
+            Epub.read(invalid.readBytes())
+            org.junit.Assert.fail("A spine entry whose file is missing must be rejected")
+        } catch (error: EpubException) {
+            assertTrue(error.message.orEmpty().contains("Arquivo obrigatório da spine ausente"))
+        }
     }
 
     @Test
