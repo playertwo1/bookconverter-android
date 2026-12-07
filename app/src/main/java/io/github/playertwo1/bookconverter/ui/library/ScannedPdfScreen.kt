@@ -316,11 +316,11 @@ private fun TranscribingStep(uiState: ScannedPdfUiState, onEvent: (ScannedPdfEve
             trackColor = Field,
         )
         Spacer(Modifier.height(8.dp))
-        BodyText("Não feche o app. Cancelar descarta o progresso desta sessão.")
+        BodyText("Não feche o app. Cancelar interrompe o envio e preserva as páginas já concluídas para retomada.")
     }
     Spacer(Modifier.height(16.dp))
     ScannedButton(
-        label = "Cancelar sem salvar",
+        label = "Cancelar envio",
         modifier = Modifier.fillMaxWidth(),
         secondary = true,
         onClick = { onEvent(ScannedPdfEvent.CancelProcessing) },

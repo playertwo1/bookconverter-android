@@ -92,4 +92,89 @@ class PdfAgentWorkflowTest {
         val result = workflow.transcribe(listOf(page(1), PdfImagePage("page-2", 2, byteArrayOf())), setOf("page-1"), approval("page-1"))
         assertEquals(listOf("page-1"), result.map { it.pageId })
     }
+
+    @Test
+    fun unavailableAgentIsRejectedWithZeroCalls() = runBlocking {
+        var calls = 0
+        val offlineAgent = object : PdfImageTranscriber {
+            override val id = PdfAgentId.CODEX
+            override val acceptsImageInput = true
+            override fun isAvailable() = false
+            override suspend fun transcribePages(pages: List<PdfImagePage>): List<PdfPageTranscript> {
+                calls++
+                return emptyList()
+            }
+        }
+        val workflow = PdfTranscriptionWorkflow(PdfAgentRegistry(listOf(offlineAgent)))
+        try {
+            workflow.transcribe(listOf(page(1)), setOf("page-1"), approval("page-1"))
+            org.junit.Assert.fail("Agente indisponível deve ser recusado")
+        } catch (error: IllegalStateException) {
+            assertTrue(error.message.orEmpty().contains("indisponível"))
+            assertEquals(0, calls)
+        }
+    }
+
+    @Test
+    fun partialConsentRefusesSendWithZeroCalls() = runBlocking {
+        val agent = FakeTranscriber { emptyList() }
+        val workflow = PdfTranscriptionWorkflow(PdfAgentRegistry(listOf(agent)))
+        val partial = PdfAgentConsent(
+            agentId = PdfAgentId.CODEX,
+            selectedPageIds = setOf("page-1"),
+            externalProcessingConfirmed = true,
+            quotaUseConfirmed = false,
+        )
+        try {
+            workflow.transcribe(listOf(page(1)), setOf("page-1"), partial)
+            org.junit.Assert.fail("Consentimento parcial deve bloquear envio")
+        } catch (_: IllegalArgumentException) {
+            assertEquals(0, agent.calls)
+        }
+    }
+
+    @Test
+    fun repeatedPageInAgentResponseIsRejected() = runBlocking {
+        val agent = FakeTranscriber { selected ->
+            val first = selected.first()
+            listOf(
+                PdfPageTranscript(first.stableId, first.pageNumber, listOf(PdfTranscriptBlock("b0", 0, "A"))),
+                PdfPageTranscript(first.stableId, first.pageNumber, listOf(PdfTranscriptBlock("b1", 0, "B"))),
+            )
+        }
+        val workflow = PdfTranscriptionWorkflow(PdfAgentRegistry(listOf(agent)))
+        try {
+            workflow.transcribe(listOf(page(1), page(2)), setOf("page-1", "page-2"), approval("page-1", "page-2"))
+            org.junit.Assert.fail("Página repetida deve ser recusada")
+        } catch (error: IllegalArgumentException) {
+            assertTrue(error.message.orEmpty().contains("repetiu uma página"))
+        }
+    }
+
+    @Test
+    fun reviewedPagesSortsPagesAndBlocksAndPreservesUnreadableMarkers() {
+        val workflow = PdfTranscriptionWorkflow(PdfAgentRegistry())
+        val reviewed = workflow.reviewedPages(
+            listOf(
+                PdfPageTranscript(
+                    pageId = "page-2",
+                    pageNumber = 2,
+                    blocks = listOf(
+                        PdfTranscriptBlock("b1", 1, "Linha 2"),
+                        PdfTranscriptBlock("b0", 0, "Linha 1"),
+                    ),
+                    unreadableMarker = "Rodapé borrado",
+                ),
+                PdfPageTranscript(
+                    pageId = "page-1",
+                    pageNumber = 1,
+                    blocks = listOf(PdfTranscriptBlock("b0", 0, "A reunião começa às 9h.")),
+                ),
+            ),
+        )
+        assertEquals(listOf(1, 2), reviewed.map { it.sourcePage })
+        assertEquals("A reunião começa às 9h.", reviewed[0].text)
+        assertEquals("Linha 1\n\nLinha 2", reviewed[1].text)
+        assertEquals("Rodapé borrado", reviewed[1].unreadableMarker)
+    }
 }

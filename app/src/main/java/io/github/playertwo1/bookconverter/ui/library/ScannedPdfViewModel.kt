@@ -220,7 +220,14 @@ class ScannedPdfViewModel(app: Application) : AndroidViewModel(app) {
                 _uiState.update { state ->
                     state.copy(
                         pages = state.pages.map {
-                            if (it.pageNumber == event.pageNumber) it.copy(unreadableMarker = event.marker) else it
+                            if (it.pageNumber == event.pageNumber) {
+                                val nextStatus = if (event.marker.isNotBlank() || it.status == ScannedPageStatus.APPROVED) {
+                                    ScannedPageStatus.TRANSCRIBED
+                                } else {
+                                    it.status
+                                }
+                                it.copy(unreadableMarker = event.marker, status = nextStatus, error = null)
+                            } else it
                         },
                         errorMessage = null,
                     )

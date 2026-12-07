@@ -1,5 +1,10 @@
 package io.github.playertwo1.bookconverter.data
 
+import io.github.playertwo1.bookconverter.core.provider.ErrorKind
+import io.github.playertwo1.bookconverter.core.provider.ProviderError
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -88,5 +93,58 @@ class ChatGptPdfImageTranscriberTest {
             callModel = { _, _, _, _ -> error("não deve chamar") },
         )
         assertFalse(transcriber.isAvailable())
+    }
+
+    @Test
+    fun disconnectedSessionThrowsSignedOutWithoutCallingModel() = runBlocking {
+        var calls = 0
+        val transcriber = ChatGptPdfImageTranscriber(
+            isConnected = { false },
+            resolveModel = { "gpt-5" },
+            callModel = { _, _, _, _ ->
+                calls++
+                """{"blocks":[{"order":0,"text":"x"}]}"""
+            },
+        )
+        try {
+            transcriber.transcribePages(listOf(PdfImagePage("p1", 1, byteArrayOf(1))))
+            org.junit.Assert.fail("Sessão desconectada deve falhar com SIGNED_OUT")
+        } catch (e: ProviderError) {
+            assertEquals(ErrorKind.SIGNED_OUT, e.kind)
+            assertEquals(0, calls)
+        }
+    }
+
+    @Test
+    fun cancellationStopsBeforeRemainingPagesWhilePreservingCompletedPages() = runBlocking {
+        val persisted = mutableListOf<Int>()
+        val called = mutableListOf<Int>()
+        try {
+            coroutineScope {
+                val transcriber = ChatGptPdfImageTranscriber(
+                    isConnected = { true },
+                    resolveModel = { "gpt-5" },
+                    callModel = { _, _, prompt, _ ->
+                        val pageNum = if (prompt.contains("página 1")) 1 else 2
+                        called += pageNum
+                        """{"blocks":[{"order":0,"text":"Página $pageNum"}]}"""
+                    },
+                    onPageTranscribed = { transcript ->
+                        persisted += transcript.pageNumber
+                        if (transcript.pageNumber == 1) cancel("cancelado pelo usuário")
+                    },
+                )
+                transcriber.transcribePages(
+                    listOf(
+                        PdfImagePage("p1", 1, byteArrayOf(1)),
+                        PdfImagePage("p2", 2, byteArrayOf(2)),
+                    ),
+                )
+            }
+            org.junit.Assert.fail("Cancelamento deve interromper o lote")
+        } catch (_: CancellationException) {
+            assertEquals(listOf(1), called)
+            assertEquals(listOf(1), persisted)
+        }
     }
 }

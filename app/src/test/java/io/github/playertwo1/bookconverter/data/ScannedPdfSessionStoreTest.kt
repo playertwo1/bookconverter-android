@@ -35,4 +35,12 @@ class ScannedPdfSessionStoreTest {
         store.delete("a1b2c3d4e5f6")
         assertNull(store.load("a1b2c3d4e5f6"))
     }
+
+    @Test
+    fun corruptSessionFileReturnsNullSafely() {
+        val dir = tempFolder.newFolder("corrupt-sessions")
+        java.io.File(dir, "deadbeef.json").writeText("{not valid json")
+        val store = ScannedPdfSessionStore(dir)
+        assertNull(store.load("deadbeef"))
+    }
 }
