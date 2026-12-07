@@ -102,8 +102,8 @@ class Epub private constructor(
     return Verification(
       version = version,
       spineDocs = spine.size,
-      tocEntries = toc.size,
-      tocBroken = tocBrokenCount(toc),
+      tocEntries = tocEntryCount(toc),
+      tocBroken = tocBrokenCount(toc, entries),
       blocks = count,
       chars = inBlocks,
       coverage = if (body == 0L) 1.0 else inBlocks.toDouble() / body,
@@ -210,9 +210,9 @@ class Epub private constructor(
       manifest: Map<String, Element>, spine: List<String>,
     ): Pair<List<TocEntry>, List<String>> {
       val nav = navToc(entries, opfDir, manifest.values)
-      if (nav.isNotEmpty() && nav.all { it.path in entries }) return repairTocAnchors(nav, entries)
+      if (nav.isNotEmpty()) return repairTocAnchors(nav, entries)
       val ncx = ncxToc(entries, opf, opfDir, manifest)
-      if (ncx.isNotEmpty() && ncx.all { it.path in entries }) return repairTocAnchors(ncx, entries)
+      if (ncx.isNotEmpty()) return repairTocAnchors(ncx, entries)
       return generatedToc(entries, spine) to listOf("Índice ausente ou inutilizável; será gerado a partir da spine")
     }
 
@@ -229,10 +229,12 @@ class Epub private constructor(
 
     private fun parseNavList(list: Element, fromPath: String): List<TocEntry> =
       list.children().filter { it.normalName() == "li" }.mapNotNull { li ->
-        val a = li.children().firstOrNull { it.normalName() == "a" && it.hasAttr("href") } ?: return@mapNotNull null
-        val (path, fragment) = target(fromPath, a.attr("href"))
-        val nested = li.children().firstOrNull { it.normalName() == "ol" }?.let { parseNavList(it, fromPath) }.orEmpty()
-        TocEntry(a.text().trim(), path, fragment, nested)
+        val a = li.children().firstOrNull { it.normalName() == "a" && it.hasAttr("href") }
+        val nestedList = li.children().firstOrNull { it.normalName() == "ol" }
+        if (a == null && nestedList == null) return@mapNotNull null
+        val (path, fragment) = a?.let { target(fromPath, it.attr("href")) } ?: (fromPath to null)
+        val nested = nestedList?.let { parseNavList(it, fromPath) }.orEmpty()
+        TocEntry(a?.text()?.trim().orEmpty().ifBlank { nested.firstOrNull()?.title.orEmpty() }, path, fragment, nested)
       }
 
     /** EPUB 2 (or EPUB 3 without nav): the NCX named by <spine toc="…">, else any NCX in the manifest. */
@@ -265,7 +267,7 @@ class Epub private constructor(
     private fun repairTocAnchors(items: List<TocEntry>, entries: Map<String, ByteArray>): Pair<List<TocEntry>, List<String>> {
       var repairs = 0
       fun repair(entry: TocEntry): TocEntry {
-        val valid = entry.fragment?.let { fragment ->
+        val valid = if (entry.path !in entries) true else entry.fragment?.let { fragment ->
           val document = xml(entries.getValue(entry.path))
           document.allElements.any { it.id() == fragment || it.attr("name") == fragment }
         } ?: true
@@ -288,12 +290,14 @@ class Epub private constructor(
       return validAnchor && entry.children.all { validToc(it, entries) }
     }
 
-    private fun countBrokenToc(items: List<TocEntry>): Int = items.sumOf { item ->
-      val broken = if (item.path.isBlank()) 1 else 0
-      broken + countBrokenToc(item.children)
+    private fun tocEntryCount(items: List<TocEntry>): Int = items.sumOf { 1 + tocEntryCount(it.children) }
+
+    private fun countBrokenToc(items: List<TocEntry>, entries: Map<String, ByteArray>): Int = items.sumOf { item ->
+      val broken = if (item.path !in entries) 1 else 0
+      broken + countBrokenToc(item.children, entries)
     }
 
-    private fun tocBrokenCount(items: List<TocEntry>): Int = countBrokenToc(items)
+    private fun tocBrokenCount(items: List<TocEntry>, entries: Map<String, ByteArray>): Int = countBrokenToc(items, entries)
 
     private fun generatedToc(entries: Map<String, ByteArray>, spine: List<String>): List<TocEntry> = spine.mapIndexed { index, path ->
       val doc = xml(entries.getValue(path))
@@ -329,23 +333,31 @@ class Epub private constructor(
         book.toc.isNotEmpty() && book.toc.all { it.path in entries } -> book.toc
         else -> generatedToc(entries, book.spine)
       }
-      val itemId = when {
+      var itemId = when {
         isEpub3 && existingNav != null -> existingNav.attr("id")
         !isEpub3 && existingNcx != null -> existingNcx.attr("id")
         else -> "generated-toc"
       }
-      val fileName = when {
+      var fileName = when {
         isEpub3 && existingNav != null -> existingNav.attr("href")
         !isEpub3 && existingNcx != null -> existingNcx.attr("href")
         isEpub3 -> "nav.xhtml"
         else -> "toc.ncx"
       }
-      val tocPath = resolve(opfDir, fileName)
-      if (existing.any { it.attr("id") == itemId } && itemId != "generated-toc") {
+      if (existing.any { it.attr("id") == itemId } && itemId != "generated-toc" &&
+        (existingNav?.attr("id") == itemId || existingNcx?.attr("id") == itemId)) {
         // Reuse the declared target so broken/missing navigation files are repaired in place.
-      } else if (existing.any { it.attr("id") == itemId || resolve(opfDir, it.attr("href")) == tocPath }) {
-        return emptyList()
+      } else {
+        var suffix = 2
+        while (existing.any { it.attr("id") == itemId || resolve(opfDir, it.attr("href")) == resolve(opfDir, fileName) } ||
+          resolve(opfDir, fileName) in entries) {
+          itemId = "generated-toc-$suffix"
+          val extension = if (isEpub3) "xhtml" else "ncx"
+          fileName = "generated-toc-$suffix.$extension"
+          suffix++
+        }
       }
+      val tocPath = resolve(opfDir, fileName)
       if (isEpub3) {
         if (existingNav == null) manifest.appendElement("item").attr("id", itemId).attr("href", fileName)
           .attr("media-type", "application/xhtml+xml").attr("properties", "nav")
@@ -357,8 +369,13 @@ class Epub private constructor(
       } else {
         if (existingNcx == null) manifest.appendElement("item").attr("id", itemId).attr("href", fileName).attr("media-type", "application/x-dtbncx+xml")
         if (spineElement.attr("toc").isBlank()) spineElement.attr("toc", itemId)
+        val uniqueId = pkg.attr("unique-identifier").takeIf { it.isNotBlank() }
+        val uid = byLocal(opf, "identifier").firstOrNull { it.attr("id") == uniqueId }
+          ?: byLocal(opf, "identifier").firstOrNull()
         entries[tocPath] = buildString {
-          append("<ncx xmlns=\"http://www.daisy.org/z3986/2005/ncx/\" version=\"2005-1\"><head/><docTitle><text>Sumário</text></docTitle><navMap>")
+          append("<ncx xmlns=\"http://www.daisy.org/z3986/2005/ncx/\" version=\"2005-1\"><head>")
+          uid?.text()?.trim()?.takeIf { it.isNotEmpty() }?.let { append("<meta name=\"dtb:uid\" content=\"").append(escapeXml(it)).append("\"/>") }
+          append("</head><docTitle><text>Sumário</text></docTitle><navMap>")
           var order = 0
           toc.forEachIndexed { index, entry ->
             appendNcxEntry(entry, tocPath.substringBeforeLast('/', ""), "generated-${index + 1}", { ++order }, this)
