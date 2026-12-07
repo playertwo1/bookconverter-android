@@ -56,6 +56,7 @@ import io.github.playertwo1.bookconverter.ui.theme.TextSecondary
 fun LibraryScreen(
     onOpenBook: (Long) -> Unit,
     onOpenQuickTranslate: () -> Unit = {},
+    onConvertPdf: () -> Unit = {},
     vm: LibraryViewModel = viewModel(),
 ) {
     val books by vm.books.collectAsStateWithLifecycle()
@@ -105,6 +106,17 @@ fun LibraryScreen(
                 ) {
                     Text("Traduzir texto")
                 }
+            }
+        }
+        item {
+            OutlinedButton(
+                onClick = onConvertPdf,
+                modifier = Modifier.fillMaxWidth().padding(top = 10.dp).defaultMinSize(minHeight = 52.dp),
+                shape = RoundedCornerShape(16.dp),
+                border = BorderStroke(1.dp, Stroke),
+                colors = ButtonDefaults.outlinedButtonColors(containerColor = Surface, contentColor = TextPrimary),
+            ) {
+                Text("Converter PDF em EPUB")
             }
         }
         message?.let { msg ->

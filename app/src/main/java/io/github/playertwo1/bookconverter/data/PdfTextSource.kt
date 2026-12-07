@@ -1,0 +1,122 @@
+package io.github.playertwo1.bookconverter.data
+
+import android.content.ContentResolver
+import android.graphics.pdf.PdfRenderer
+import android.net.Uri
+import android.os.Build
+import android.os.ParcelFileDescriptor
+import android.os.StatFs
+import android.provider.OpenableColumns
+import android.graphics.pdf.content.PdfPageTextContent
+import java.io.Closeable
+import java.io.File
+import java.io.IOException
+
+data class PdfSourceInfo(val name: String, val sizeBytes: Long?)
+
+/** Text extraction is deliberately API 35+, backed only by PdfRenderer's PDF text layer. */
+interface PdfTextSource : Closeable {
+    val pageCount: Int
+    fun textForPage(index: Int): String
+}
+
+object PdfTextSourceFactory {
+    const val MAX_FILE_BYTES = 100L * 1024 * 1024
+    const val MAX_PAGES = 500
+
+    fun info(resolver: ContentResolver, uri: Uri): PdfSourceInfo {
+        var name = "documento.pdf"
+        var size: Long? = null
+        resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE), null, null, null)?.use { cursor ->
+            if (cursor.moveToFirst()) {
+                val nameColumn = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                val sizeColumn = cursor.getColumnIndex(OpenableColumns.SIZE)
+                if (nameColumn >= 0) name = cursor.getString(nameColumn)?.takeIf { it.isNotBlank() } ?: name
+                if (sizeColumn >= 0 && !cursor.isNull(sizeColumn)) size = cursor.getLong(sizeColumn)
+            }
+        }
+        if (size != null && size!! > MAX_FILE_BYTES) throw IOException("PDF excede o limite de 100 MiB")
+        return PdfSourceInfo(name, size)
+    }
+
+    fun open(resolver: ContentResolver, uri: Uri, cacheDir: File): PdfTextSource {
+        if (Build.VERSION.SDK_INT < 35) throw IOException("Extração de texto PDF requer Android 15 (API 35) nesta versão")
+        val sourceSize = info(resolver, uri).sizeBytes ?: 0L
+        val minimumFree = sourceSize + 8L * 1024 * 1024
+        if (StatFs(cacheDir.absolutePath).availableBytes < minimumFree) throw IOException("Espaço livre insuficiente para processar o PDF com segurança")
+        val privateCopy = File.createTempFile("pdf-source-", ".pdf", cacheDir)
+        try {
+            val input = resolver.openInputStream(uri) ?: throw IOException("Não foi possível abrir o PDF selecionado")
+            input.use { source ->
+                val head = ByteArray(5)
+                var headSize = 0
+                while (headSize < head.size) {
+                    val count = source.read(head, headSize, head.size - headSize)
+                    if (count < 0) break
+                    headSize += count
+                }
+                if (headSize < 5 || String(head, Charsets.US_ASCII) != "%PDF-") {
+                    throw IOException("O arquivo selecionado não é um PDF válido")
+                }
+                var total = headSize.toLong()
+                privateCopy.outputStream().use { output ->
+                    output.write(head, 0, headSize)
+                    val buffer = ByteArray(32 * 1024)
+                    while (true) {
+                        val count = source.read(buffer)
+                        if (count < 0) break
+                        total += count
+                        if (total > MAX_FILE_BYTES) throw IOException("PDF excede o limite de 100 MiB")
+                        output.write(buffer, 0, count)
+                    }
+                }
+            }
+            val descriptor = ParcelFileDescriptor.open(privateCopy, ParcelFileDescriptor.MODE_READ_ONLY)
+            val renderer = try {
+                PdfRenderer(descriptor)
+            } catch (error: Exception) {
+                descriptor.close()
+                throw IOException("PDF protegido por senha, corrompido ou ilegível", error)
+            }
+            if (renderer.pageCount !in 1..MAX_PAGES) {
+                renderer.close()
+                throw IOException("PDF deve conter de 1 a ${MAX_PAGES} páginas")
+            }
+            return AndroidPdfTextSource(renderer, privateCopy)
+        } catch (error: Throwable) {
+            privateCopy.delete()
+            if (error is IOException) throw error
+            throw IOException("Falha ao abrir o PDF: ${error.message ?: error.javaClass.simpleName}", error)
+        }
+    }
+}
+
+private class AndroidPdfTextSource(
+    private val renderer: PdfRenderer,
+    private val privateCopy: File,
+) : PdfTextSource {
+    override val pageCount: Int get() = renderer.pageCount
+
+    override fun textForPage(index: Int): String {
+        require(index in 0 until pageCount) { "Página fora do PDF" }
+        val page = renderer.openPage(index)
+        return try {
+            val content: List<PdfPageTextContent> = page.textContents
+            content.withIndex()
+                .sortedWith(compareBy({ it.value.bounds.minOfOrNull { bound -> bound.top } ?: Float.MAX_VALUE }, { it.value.bounds.minOfOrNull { bound -> bound.left } ?: Float.MAX_VALUE }, { it.index }))
+                .map { it.value.text.replace('\u0000', ' ').trim() }
+                .filter { it.isNotEmpty() }
+                .joinToString("\n")
+        } finally {
+            page.close()
+        }
+    }
+
+    override fun close() {
+        try {
+            renderer.close()
+        } finally {
+            privateCopy.delete()
+        }
+    }
+}
