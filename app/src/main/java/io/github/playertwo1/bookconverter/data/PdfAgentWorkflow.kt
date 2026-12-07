@@ -65,14 +65,16 @@ class PdfTranscriptionWorkflow(private val registry: PdfAgentRegistry) {
         require(pages.map { it.stableId }.distinct().size == pages.size && pages.all { it.stableId.isNotBlank() }) {
             "IDs de página ausentes ou duplicados"
         }
-        require(pages.map { it.pageNumber } == pages.map { it.pageNumber }.sorted() && pages.all { it.pageNumber > 0 }) {
+        require(pages.all { it.pageNumber > 0 } && pages.map { it.pageNumber }.distinct().size == pages.size &&
+            pages.map { it.pageNumber } == pages.map { it.pageNumber }.sorted()) {
             "A ordem das páginas selecionáveis é inválida"
         }
         require(selectedPageIds.isNotEmpty() && selectedPageIds.all { id -> pages.any { it.stableId == id } }) {
             "Selecione ao menos uma página deste documento"
         }
         val imageBytes = pages.filter { it.stableId in selectedPageIds }.sumOf { it.jpegBytes.size.toLong() }
-        require(pages.all { it.jpegBytes.isNotEmpty() && it.jpegBytes.size <= MAX_PAGE_IMAGE_BYTES } && imageBytes <= MAX_SELECTED_IMAGE_BYTES) {
+        val selected = pages.filter { it.stableId in selectedPageIds }
+        require(selected.all { it.jpegBytes.isNotEmpty() && it.jpegBytes.size <= MAX_PAGE_IMAGE_BYTES } && imageBytes <= MAX_SELECTED_IMAGE_BYTES) {
             "As imagens selecionadas excedem o limite de envio"
         }
         val approval = consent ?: throw SecurityException("A leitura externa exige consentimento explícito")
@@ -81,19 +83,19 @@ class PdfTranscriptionWorkflow(private val registry: PdfAgentRegistry) {
             "Confirme o destino externo e o possível consumo de cota antes do envio"
         }
         val adapter = registry.get(approval.agentId) ?: throw IllegalStateException("Agente multimodal indisponível")
-        val selected = pages.filter { it.stableId in selectedPageIds }
         val response = adapter.transcribePages(selected)
         require(response.map { it.pageId }.distinct().size == response.size) { "O agente repetiu uma página" }
-        require(response.map { it.pageId }.toSet() == selectedPageIds) { "A resposta omitiu ou acrescentou páginas" }
+        require(response.map { it.pageId } == selected.map { it.stableId }) { "A resposta omitiu, acrescentou ou reordenou páginas" }
         val sourceById = selected.associateBy { it.stableId }
         response.forEach { page ->
             val source = sourceById.getValue(page.pageId)
             require(page.pageNumber == source.pageNumber) { "A ordem da resposta não corresponde ao documento" }
             require(page.blocks.map { it.stableId }.distinct().size == page.blocks.size) { "A resposta repetiu um bloco" }
-            require(page.blocks.map { it.order } == page.blocks.map { it.order }.sorted() && page.blocks.all { it.order >= 0 }) {
+            require(page.blocks.all { it.stableId.isNotBlank() } && page.blocks.map { it.order }.distinct().size == page.blocks.size &&
+                page.blocks.map { it.order } == page.blocks.map { it.order }.sorted() && page.blocks.all { it.order >= 0 }) {
                 "A ordem dos blocos da resposta é inválida"
             }
-            require(page.blocks.all { it.text.isNotBlank() } || !page.unreadableMarker.isNullOrBlank()) {
+            require((page.blocks.isNotEmpty() && page.blocks.all { it.text.isNotBlank() }) || !page.unreadableMarker.isNullOrBlank()) {
                 "Página sem texto nem indicação de trecho ilegível"
             }
         }
