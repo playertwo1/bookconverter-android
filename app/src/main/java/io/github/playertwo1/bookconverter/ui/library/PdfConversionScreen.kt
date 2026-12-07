@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -55,7 +56,7 @@ fun PdfConversionScreen(
     }
 
     LazyColumn(
-        modifier = Modifier.fillMaxSize().navigationBarsPadding(),
+        modifier = Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding(),
         contentPadding = PaddingValues(start = 24.dp, end = 24.dp, top = 24.dp, bottom = 32.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
@@ -99,13 +100,13 @@ fun PdfConversionScreen(
             item {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedTextField(
-                        value = state.previewPageNumber.toString(),
-                        onValueChange = { value -> value.toIntOrNull()?.let(vm::setPreviewPage) },
+                        value = state.previewPageInput,
+                        onValueChange = vm::setPreviewPageInput,
                         label = { Text("Conferir página") },
                         singleLine = true,
                         modifier = Modifier.weight(1f),
                     )
-                    OutlinedButton(onClick = vm::inspectPage, enabled = !state.busy, modifier = Modifier.height(56.dp)) { Text("Ler") }
+                    OutlinedButton(onClick = vm::inspectPage, enabled = !state.busy && state.previewPageInput.toIntOrNull()?.let { it in 1..state.pageCount } == true, modifier = Modifier.height(56.dp)) { Text("Ler") }
                 }
                 Spacer(Modifier.height(4.dp))
                 Button(onClick = vm::analyzeDocument, enabled = !state.busy && state.pageCount > 0, modifier = Modifier.fillMaxWidth().height(52.dp), shape = RoundedCornerShape(14.dp)) {

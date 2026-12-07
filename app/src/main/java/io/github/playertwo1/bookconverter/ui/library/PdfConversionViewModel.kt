@@ -17,6 +17,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -31,6 +32,7 @@ data class PdfConversionUiState(
     val pageCount: Int = 0,
     val previews: List<PdfPagePreview> = emptyList(),
     val previewPageNumber: Int = 1,
+    val previewPageInput: String = "1",
     val busy: Boolean = false,
     val phase: String? = null,
     val progress: Int = 0,
@@ -49,26 +51,29 @@ class PdfConversionViewModel(app: Application) : AndroidViewModel(app) {
     private val database = AppDatabase.get(app)
     private val _state = MutableStateFlow(PdfConversionUiState())
     val state = _state.asStateFlow()
-    private var selectedUri: Uri? = null
+    private var sourceFile: File? = null
     private var sessionDir: File? = null
     private var job: Job? = null
 
     init {
         val cutoff = System.currentTimeMillis() - 24L * 60 * 60 * 1000
-        app.cacheDir.listFiles()?.filter { it.name.startsWith("pdf-convert-") && it.lastModified() < cutoff }?.forEach { it.deleteRecursively() }
+        app.cacheDir.listFiles()?.filter { (it.name.startsWith("pdf-convert-") || it.name.startsWith("pdf-source-")) && it.lastModified() < cutoff }?.forEach { it.deleteRecursively() }
     }
 
     fun selectPdf(uri: Uri) {
         job?.cancel()
         clearSession()
-        selectedUri = uri
+        sourceFile?.delete()
+        sourceFile = null
+        _state.value.outputFile?.delete()
         _state.value = PdfConversionUiState(busy = true, phase = "Lendo prévia")
         job = viewModelScope.launch {
             try {
-                runCatching { resolver.takePersistableUriPermission(uri, android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION) }
                 val info = withContext(Dispatchers.IO) { PdfTextSourceFactory.info(resolver, uri) }
                 val pageCount = withContext(Dispatchers.IO) {
-                    PdfTextSourceFactory.open(resolver, uri, getApplication<Application>().cacheDir).use { source ->
+                    val privateCopy = PdfTextSourceFactory.stage(resolver, uri, getApplication<Application>().cacheDir)
+                    sourceFile = privateCopy
+                    PdfTextSourceFactory.openPrivateCopy(privateCopy).use { source ->
                         val count = source.pageCount
                         val previews = (0 until minOf(2, count)).map { PdfPagePreview(it + 1, source.textForPage(it)) }
                         count to previews
@@ -85,6 +90,8 @@ class PdfConversionViewModel(app: Application) : AndroidViewModel(app) {
             } catch (cancel: CancellationException) {
                 throw cancel
             } catch (error: Exception) {
+                sourceFile?.delete()
+                sourceFile = null
                 _state.value = PdfConversionUiState(message = error.message ?: "Não foi possível ler este PDF")
             }
         }
@@ -92,19 +99,24 @@ class PdfConversionViewModel(app: Application) : AndroidViewModel(app) {
 
     fun setTitle(value: String) { _state.value = _state.value.copy(title = value, message = null) }
     fun setIncompleteAllowed(value: Boolean) { _state.value = _state.value.copy(allowIncomplete = value) }
-    fun setPreviewPage(value: Int) { _state.value = _state.value.copy(previewPageNumber = value.coerceIn(1, _state.value.pageCount.coerceAtLeast(1))) }
+    fun setPreviewPageInput(value: String) {
+        _state.update { current ->
+            val parsed = value.toIntOrNull()?.takeIf { it in 1..current.pageCount }
+            current.copy(previewPageInput = value, previewPageNumber = parsed ?: current.previewPageNumber)
+        }
+    }
 
     fun inspectPage() {
-        val uri = selectedUri ?: return
+        val privateCopy = sourceFile ?: return
         val state = _state.value
-        val number = state.previewPageNumber
+        val number = state.previewPageInput.toIntOrNull()?.takeIf { it in 1..state.pageCount } ?: return
         if (number !in 1..state.pageCount || state.previews.any { it.pageNumber == number }) return
         job?.cancel()
         job = viewModelScope.launch {
             _state.value = _state.value.copy(busy = true, phase = "Lendo página $number", message = null)
             try {
                 val preview = withContext(Dispatchers.IO) {
-                    PdfTextSourceFactory.open(resolver, uri, getApplication<Application>().cacheDir).use { source ->
+                    PdfTextSourceFactory.openPrivateCopy(privateCopy).use { source ->
                         PdfPagePreview(number, source.textForPage(number - 1))
                     }
                 }
@@ -119,7 +131,7 @@ class PdfConversionViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun analyzeDocument() {
-        val uri = selectedUri ?: return
+        val privateCopy = sourceFile ?: return
         if (_state.value.title.isBlank()) {
             _state.value = _state.value.copy(message = "Informe o título do EPUB.")
             return
@@ -127,7 +139,7 @@ class PdfConversionViewModel(app: Application) : AndroidViewModel(app) {
         job?.cancel()
         clearSession()
         job = viewModelScope.launch {
-            _state.value = _state.value.copy(busy = true, phase = "Analisando páginas", progress = 0, analysisComplete = false, message = null)
+            _state.value = _state.value.copy(busy = true, phase = "Analisando páginas", progress = 0, analysisComplete = false, scannedPdfDetected = false, message = null)
             val directory = File(getApplication<Application>().cacheDir, "pdf-convert-${UUID.randomUUID()}")
             sessionDir = directory
             try {
@@ -136,7 +148,7 @@ class PdfConversionViewModel(app: Application) : AndroidViewModel(app) {
                     var totalBytes = 0L
                     var extractedCount = 0
                     val missing = ArrayList<Int>()
-                    PdfTextSourceFactory.open(resolver, uri, getApplication<Application>().cacheDir).use { source ->
+                    PdfTextSourceFactory.openPrivateCopy(privateCopy).use { source ->
                         for (index in 0 until source.pageCount) {
                             coroutineContext.ensureActive()
                             val text = source.textForPage(index).trim()
@@ -147,7 +159,7 @@ class PdfConversionViewModel(app: Application) : AndroidViewModel(app) {
                             }
                             if (text.isBlank()) missing += index + 1 else extractedCount++
                             File(directory, "page-${index + 1}.txt").writeBytes(bytes)
-                            _state.value = _state.value.copy(progress = index + 1, phase = "Analisando páginas")
+                            _state.update { it.copy(progress = index + 1, phase = "Analisando páginas") }
                         }
                     }
                     if (extractedCount == 0) throw ScannedPdfUnavailableException()
@@ -159,6 +171,7 @@ class PdfConversionViewModel(app: Application) : AndroidViewModel(app) {
                         incompletePages = missing,
                         allowIncomplete = false,
                         analysisComplete = true,
+                        scannedPdfDetected = missing.isNotEmpty(),
                         message = if (missing.isEmpty()) "Texto extraído em todas as páginas." else "${missing.size} página(s) sem texto. A conversão completa foi interrompida; confirme se deseja incluir marcadores para elas.",
                     )
                 }
@@ -206,7 +219,7 @@ class PdfConversionViewModel(app: Application) : AndroidViewModel(app) {
                         incompletePages = state.incompletePages.map { it - 1 }.toSet(),
                         readPage = { index ->
                             coroutineContext.ensureActive()
-                            _state.value = _state.value.copy(progress = index + 1)
+                            _state.update { it.copy(progress = index + 1) }
                             File(directory, "page-${index + 1}.txt").readText(Charsets.UTF_8)
                         },
                     )
@@ -244,7 +257,7 @@ class PdfConversionViewModel(app: Application) : AndroidViewModel(app) {
                     }
                 }
                 _state.value = _state.value.copy(busy = false, phase = null, message = "EPUB adicionado à biblioteca.")
-                if (!imported.alreadyInLibrary) onAdded(imported.book.id)
+                onAdded(imported.book.id)
             } catch (error: Exception) {
                 _state.value = _state.value.copy(busy = false, phase = null, message = error.message ?: "Não foi possível adicionar o EPUB")
             }
@@ -267,8 +280,8 @@ class PdfConversionViewModel(app: Application) : AndroidViewModel(app) {
 
     fun reset() {
         job?.cancel()
-        selectedUri?.let { uri -> runCatching { resolver.releasePersistableUriPermission(uri, android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION) } }
-        selectedUri = null
+        sourceFile?.delete()
+        sourceFile = null
         clearSession()
         _state.value.outputFile?.delete()
         _state.value = PdfConversionUiState()
@@ -292,6 +305,7 @@ class PdfConversionViewModel(app: Application) : AndroidViewModel(app) {
 
     override fun onCleared() {
         job?.cancel()
+        sourceFile?.delete()
         clearSession()
         _state.value.outputFile?.delete()
         super.onCleared()

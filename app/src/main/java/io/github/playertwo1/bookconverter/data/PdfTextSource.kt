@@ -39,7 +39,7 @@ object PdfTextSourceFactory {
         return PdfSourceInfo(name, size)
     }
 
-    fun open(resolver: ContentResolver, uri: Uri, cacheDir: File): PdfTextSource {
+    fun stage(resolver: ContentResolver, uri: Uri, cacheDir: File): File {
         if (Build.VERSION.SDK_INT < 35) throw IOException("Extração de texto PDF requer Android 15 (API 35) nesta versão")
         val sourceSize = info(resolver, uri).sizeBytes ?: 0L
         val minimumFree = sourceSize + 8L * 1024 * 1024
@@ -71,29 +71,39 @@ object PdfTextSourceFactory {
                     }
                 }
             }
-            val descriptor = ParcelFileDescriptor.open(privateCopy, ParcelFileDescriptor.MODE_READ_ONLY)
-            val renderer = try {
-                PdfRenderer(descriptor)
-            } catch (error: Exception) {
-                descriptor.close()
-                throw IOException("PDF protegido por senha, corrompido ou ilegível", error)
-            }
-            if (renderer.pageCount !in 1..MAX_PAGES) {
-                renderer.close()
-                throw IOException("PDF deve conter de 1 a ${MAX_PAGES} páginas")
-            }
-            return AndroidPdfTextSource(renderer, privateCopy)
+            openPrivateCopy(privateCopy).close()
+            return privateCopy
         } catch (error: Throwable) {
             privateCopy.delete()
             if (error is IOException) throw error
             throw IOException("Falha ao abrir o PDF: ${error.message ?: error.javaClass.simpleName}", error)
         }
     }
+
+    fun open(resolver: ContentResolver, uri: Uri, cacheDir: File): PdfTextSource =
+        openPrivateCopy(stage(resolver, uri, cacheDir), deleteWhenClosed = true)
+
+    fun openPrivateCopy(privateCopy: File, deleteWhenClosed: Boolean = false): PdfTextSource {
+        if (!privateCopy.isFile || privateCopy.length() !in 5..MAX_FILE_BYTES) throw IOException("Cópia privada do PDF ausente ou inválida")
+        val descriptor = ParcelFileDescriptor.open(privateCopy, ParcelFileDescriptor.MODE_READ_ONLY)
+        val renderer = try {
+            PdfRenderer(descriptor)
+        } catch (error: Exception) {
+            descriptor.close()
+            throw IOException("PDF protegido por senha, corrompido ou ilegível", error)
+        }
+        if (renderer.pageCount !in 1..MAX_PAGES) {
+            renderer.close()
+            throw IOException("PDF deve conter de 1 a ${MAX_PAGES} páginas")
+        }
+        return AndroidPdfTextSource(renderer, privateCopy, deleteWhenClosed)
+    }
 }
 
 private class AndroidPdfTextSource(
     private val renderer: PdfRenderer,
     private val privateCopy: File,
+    private val deleteWhenClosed: Boolean,
 ) : PdfTextSource {
     override val pageCount: Int get() = renderer.pageCount
 
@@ -104,9 +114,9 @@ private class AndroidPdfTextSource(
             val content: List<PdfPageTextContent> = page.textContents
             content.withIndex()
                 .sortedWith(compareBy({ it.value.bounds.minOfOrNull { bound -> bound.top } ?: Float.MAX_VALUE }, { it.value.bounds.minOfOrNull { bound -> bound.left } ?: Float.MAX_VALUE }, { it.index }))
-                .map { it.value.text.replace('\u0000', ' ').trim() }
+                .map { content -> sanitizeXml10(content.value.text).trim() }
                 .filter { it.isNotEmpty() }
-                .joinToString("\n")
+                .joinToString("\n\n")
         } finally {
             page.close()
         }
@@ -116,7 +126,15 @@ private class AndroidPdfTextSource(
         try {
             renderer.close()
         } finally {
-            privateCopy.delete()
+            if (deleteWhenClosed) privateCopy.delete()
         }
+    }
+}
+
+private fun sanitizeXml10(value: String): String = buildString {
+    value.codePoints().forEach { codePoint ->
+        if (codePoint == 0x9 || codePoint == 0xA || codePoint == 0xD ||
+            codePoint in 0x20..0xD7FF || codePoint in 0xE000..0xFFFD || codePoint in 0x10000..0x10FFFF
+        ) appendCodePoint(codePoint)
     }
 }
