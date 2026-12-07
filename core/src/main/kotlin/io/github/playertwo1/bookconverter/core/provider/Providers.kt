@@ -4,6 +4,7 @@ import com.anthropic.client.okhttp.AnthropicOkHttpClient
 import com.anthropic.models.messages.MessageCreateParams
 import com.anthropic.models.messages.OutputConfig
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArrayBuilder
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonArray
@@ -102,8 +103,10 @@ internal val http = OkHttpClient.Builder().readTimeout(10, TimeUnit.MINUTES).cal
 internal val json = Json { ignoreUnknownKeys = true }
 private val JSON_TYPE = "application/json".toMediaType()
 
-internal fun call(request: Request, expectJson: Boolean = true): JsonObject {
-  val response = try { http.newCall(request).execute() } catch (e: java.io.IOException) { throw ProviderError(null, "Falha de rede: ${e.message}") }
+internal fun call(request: Request, expectJson: Boolean = true): JsonObject = callWithClient(http, request, expectJson)
+
+internal fun callWithClient(client: OkHttpClient, request: Request, expectJson: Boolean = true): JsonObject {
+  val response = try { client.newCall(request).execute() } catch (e: java.io.IOException) { throw ProviderError(null, "Falha de rede: ${e.message}") }
   response.use {
     val body = it.body?.string().orEmpty()
     if (!it.isSuccessful) throw ProviderError(it.code, body.take(500))
@@ -116,7 +119,7 @@ internal fun call(request: Request, expectJson: Boolean = true): JsonObject {
  * no system items (instructions is fine), no max_output_tokens/temperature. [token] is called per request so a
  * refreshing supplier keeps long runs alive.
  */
-class ChatGptClient(private val token: () -> String, private val base: String = ChatGptAuth.RESOURCE) : ProviderClient {
+class ChatGptClient(private val token: () -> String, private val base: String = ChatGptAuth.RESOURCE, private val clientHttp: OkHttpClient = http) : ProviderClient {
   private fun req(path: String) = Request.Builder().url("$base$path").header("Authorization", "Bearer ${token()}")
 
   /** No API key on this route: a rejected credential means the ChatGPT session is gone. */
@@ -128,8 +131,21 @@ class ChatGptClient(private val token: () -> String, private val base: String = 
 
   override fun translate(model: String, system: String, text: String, effort: String?): Translation = signedIn { stream(model, system, text, effort) }
 
+  fun transcribeImage(model: String, system: String, prompt: String, imageBase64Jpeg: String, effort: String? = null): Translation = signedIn {
+    val body = responsesBody(model, system, effort) {
+      addJsonObject {
+        put("role", "user")
+        putJsonArray("content") {
+          addJsonObject { put("type", "input_text"); put("text", prompt) }
+          addJsonObject { put("type", "input_image"); put("image_url", "data:image/jpeg;base64,$imageBase64Jpeg") }
+        }
+      }
+    }
+    streamResponses(body, model)
+  }
+
   private fun models(): List<String> {
-    val r = call(req("/models").get().build())
+    val r = callWithClient(clientHttp, req("/models").get().build())
     // The plan route answers {"models":[{slug, visibility}]}; fall back to the public {"data":[{id}]} shape.
     r["models"]?.jsonArray?.let { models ->
       return models.map { it.jsonObject }.filter { it["visibility"]?.jsonPrimitive?.content == "list" }.map { it["slug"]!!.jsonPrimitive.content }
@@ -137,17 +153,25 @@ class ChatGptClient(private val token: () -> String, private val base: String = 
     return r["data"]!!.jsonArray.map { it.jsonObject["id"]!!.jsonPrimitive.content }.sorted()
   }
 
+  private fun responsesBody(model: String, system: String, effort: String?, inputContent: JsonArrayBuilder.() -> Unit): JsonObject = buildJsonObject {
+    put("model", model)
+    put("instructions", system)
+    putJsonArray("input", inputContent)
+    put("store", false)
+    put("stream", true)
+    if (effort != null) putJsonObject("reasoning") { put("effort", effort) }
+  }
+
   private fun stream(model: String, system: String, text: String, effort: String?): Translation {
-    val body = buildJsonObject {
-      put("model", model)
-      put("instructions", system)
-      putJsonArray("input") { addJsonObject { put("role", "user"); put("content", text) } }
-      put("store", false)
-      put("stream", true)
-      if (effort != null) putJsonObject("reasoning") { put("effort", effort) }
+    val body = responsesBody(model, system, effort) {
+      addJsonObject { put("role", "user"); put("content", text) }
     }
+    return streamResponses(body, model)
+  }
+
+  private fun streamResponses(body: JsonObject, model: String): Translation {
     val request = req("/responses").header("Accept", "text/event-stream").post(body.toString().toRequestBody(JSON_TYPE)).build()
-    val response = try { http.newCall(request).execute() } catch (e: java.io.IOException) { throw ProviderError(null, "Falha de rede: ${e.message}") }
+    val response = try { clientHttp.newCall(request).execute() } catch (e: java.io.IOException) { throw ProviderError(null, "Falha de rede: ${e.message}") }
     response.use {
       if (!it.isSuccessful) throw ProviderError(it.code, it.body?.string().orEmpty().take(500))
       val out = StringBuilder()

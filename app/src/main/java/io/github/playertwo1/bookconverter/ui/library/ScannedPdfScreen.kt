@@ -1,0 +1,817 @@
+package io.github.playertwo1.bookconverter.ui.library
+
+import android.graphics.Bitmap
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CheckboxDefaults
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.Surface as M3Surface
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import io.github.playertwo1.bookconverter.data.ScannedPageStatus
+import io.github.playertwo1.bookconverter.ui.theme.Accent
+import io.github.playertwo1.bookconverter.ui.theme.AccentSoft
+import io.github.playertwo1.bookconverter.ui.theme.Background
+import io.github.playertwo1.bookconverter.ui.theme.Danger
+import io.github.playertwo1.bookconverter.ui.theme.Field
+import io.github.playertwo1.bookconverter.ui.theme.Positive
+import io.github.playertwo1.bookconverter.ui.theme.Stroke
+import io.github.playertwo1.bookconverter.ui.theme.Surface
+import io.github.playertwo1.bookconverter.ui.theme.TextPrimary
+import io.github.playertwo1.bookconverter.ui.theme.TextSecondary
+import io.github.playertwo1.bookconverter.ui.theme.TextTertiary
+
+/**
+ * Tela stateless do fluxo "PDF escaneado → PDF editável".
+ * Não toca em ViewModel, Context ou persistência: todo estado entra por [uiState]/[previewBitmap]
+ * e toda intenção sai por [onEvent] ou pelos callbacks de SAF/compartilhamento.
+ */
+@Composable
+fun ScannedPdfScreen(
+    uiState: ScannedPdfUiState,
+    previewBitmap: Bitmap?,
+    onBack: () -> Unit,
+    onPickPdf: () -> Unit,
+    onExportToSaf: () -> Unit,
+    onSharePdf: () -> Unit,
+    onEvent: (ScannedPdfEvent) -> Unit,
+) {
+    Column(
+        Modifier
+            .fillMaxSize()
+            .background(Background)
+            .statusBarsPadding()
+            .navigationBarsPadding()
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 24.dp),
+    ) {
+        TopBar(title = "PDF escaneado → PDF editável", onBack = onBack)
+        Spacer(Modifier.height(8.dp))
+
+        uiState.errorMessage?.let { message ->
+            ScannedBanner(
+                text = message,
+                color = Danger,
+                onDismiss = { onEvent(ScannedPdfEvent.ClearError) },
+            )
+        }
+        uiState.statusText?.let { status ->
+            ScannedBanner(text = status, color = TextSecondary)
+        }
+
+        when (uiState.step) {
+            ScannedPdfStep.SELECT_PDF -> SelectPdfStep(uiState = uiState, onPickPdf = onPickPdf)
+            ScannedPdfStep.CONFIGURE -> ConfigureStep(uiState = uiState, onEvent = onEvent)
+            ScannedPdfStep.TRANSCRIBING -> TranscribingStep(uiState = uiState, onEvent = onEvent)
+            ScannedPdfStep.REVIEW -> ReviewStep(
+                uiState = uiState,
+                previewBitmap = previewBitmap,
+                onExportToSaf = onExportToSaf,
+                onSharePdf = onSharePdf,
+                onEvent = onEvent,
+            )
+            ScannedPdfStep.EXPORTED -> ExportedStep(
+                uiState = uiState,
+                onBack = onBack,
+                onExportToSaf = onExportToSaf,
+                onSharePdf = onSharePdf,
+                onEvent = onEvent,
+            )
+        }
+        Spacer(Modifier.height(24.dp))
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Passos
+// ---------------------------------------------------------------------------
+
+@Composable
+private fun SelectPdfStep(uiState: ScannedPdfUiState, onPickPdf: () -> Unit) {
+    ScannedCard {
+        SectionTitle("Como funciona")
+        BodyText(
+            "O app lê o PDF escolhido pelo seletor do sistema (SAF) sem alterar o arquivo original. " +
+                "As páginas selecionadas são transcritas pelo ChatGPT/Codex com o login OAuth da sua conta, " +
+                "e o app gera um novo PDF com texto editável.",
+        )
+        Spacer(Modifier.height(12.dp))
+        WarningText(
+            "Páginas complexas (tabelas, figuras, colunas, notas) são reconstrução textual, " +
+                "não cópia visual perfeita. Revise cada página antes de salvar.",
+        )
+        Spacer(Modifier.height(8.dp))
+        WarningText(
+            "Não envie documentos restritos ou de clientes: as imagens das páginas selecionadas " +
+                "são enviadas para a OpenAI.",
+        )
+    }
+    Spacer(Modifier.height(16.dp))
+    ScannedButton(
+        label = "Escolher PDF escaneado",
+        modifier = Modifier.fillMaxWidth(),
+        enabled = !uiState.isBusy,
+        onClick = onPickPdf,
+    )
+}
+
+@Composable
+private fun ConfigureStep(uiState: ScannedPdfUiState, onEvent: (ScannedPdfEvent) -> Unit) {
+    val selectedCount = uiState.pages.count { it.selected }
+    val canSend = uiState.codexConnected &&
+        uiState.externalConsentChecked &&
+        uiState.quotaConsentChecked &&
+        !uiState.isBusy
+
+    ScannedCard {
+        SectionTitle(uiState.displayName.ifBlank { "PDF selecionado" })
+        BodyText("${uiState.pageCount} páginas · SHA-256: ${uiState.docHashShort.ifBlank { "—" }}")
+    }
+    Spacer(Modifier.height(16.dp))
+
+    ScannedCard {
+        SectionTitle("Documento")
+        Spacer(Modifier.height(8.dp))
+        OutlinedTextField(
+            value = uiState.title,
+            onValueChange = { onEvent(ScannedPdfEvent.SetTitle(it)) },
+            label = { Text("Título do PDF") },
+            singleLine = true,
+            enabled = !uiState.isBusy,
+            colors = scannedFieldColors(),
+            modifier = Modifier.fillMaxWidth(),
+        )
+    }
+    Spacer(Modifier.height(16.dp))
+
+    ScannedCard {
+        SectionTitle("Agente de transcrição")
+        BodyText("Codex (ChatGPT OAuth)")
+        Text(
+            if (uiState.codexConnected) {
+                "Conectado como ${uiState.codexAccount ?: "conta ChatGPT"}"
+            } else {
+                "Não conectado"
+            },
+            color = if (uiState.codexConnected) Positive else TextSecondary,
+            fontSize = 14.sp,
+            modifier = Modifier.padding(top = 4.dp),
+        )
+        if (!uiState.codexConnected) {
+            Spacer(Modifier.height(12.dp))
+            ScannedButton(
+                label = "Conectar ChatGPT/Codex em Ajustes",
+                modifier = Modifier.fillMaxWidth(),
+                secondary = true,
+                onClick = { onEvent(ScannedPdfEvent.OpenProviders) },
+            )
+        }
+    }
+    Spacer(Modifier.height(16.dp))
+
+    ScannedCard {
+        SectionTitle("Modelo")
+        if (uiState.availableModels.isEmpty()) {
+            BodyText("Nenhum modelo disponível até conectar o Codex.")
+        } else {
+            ChipRows(
+                items = uiState.availableModels,
+                perRow = 2,
+                label = { it },
+                selected = { it == uiState.selectedModel },
+                onClick = { onEvent(ScannedPdfEvent.SelectModel(it)) },
+            )
+        }
+    }
+    Spacer(Modifier.height(16.dp))
+
+    ScannedCard {
+        SectionTitle("Páginas a transcrever")
+        Spacer(Modifier.height(8.dp))
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            ScannedButton(
+                label = "Prévia (até 2)",
+                modifier = Modifier.weight(1f),
+                enabled = !uiState.isBusy && uiState.pageCount > 0,
+                secondary = true,
+                onClick = { onEvent(ScannedPdfEvent.SelectPreviewPages) },
+            )
+            ScannedButton(
+                label = "Todas",
+                modifier = Modifier.weight(1f),
+                enabled = !uiState.isBusy && uiState.pageCount > 0,
+                secondary = true,
+                onClick = { onEvent(ScannedPdfEvent.SelectAllPages) },
+            )
+        }
+        Spacer(Modifier.height(8.dp))
+        BodyText("Selecionadas: $selectedCount de ${uiState.pageCount}")
+        ChipRows(
+            items = (1..uiState.pageCount).toList(),
+            perRow = 5,
+            label = { "$it" },
+            selected = { n -> uiState.pages.firstOrNull { it.pageNumber == n }?.selected == true },
+            onClick = { onEvent(ScannedPdfEvent.TogglePage(it)) },
+        )
+    }
+    Spacer(Modifier.height(16.dp))
+
+    ScannedCard {
+        SectionTitle("Consentimento")
+        Spacer(Modifier.height(8.dp))
+        ConsentRow(
+            checked = uiState.externalConsentChecked,
+            text = "Entendo que as imagens das páginas selecionadas serão enviadas para a OpenAI (ChatGPT/Codex) para transcrição.",
+            onChange = { onEvent(ScannedPdfEvent.SetExternalConsent(it)) },
+        )
+        ConsentRow(
+            checked = uiState.quotaConsentChecked,
+            text = "Confirmo que a transcrição usa a cota do meu plano ChatGPT/Codex.",
+            onChange = { onEvent(ScannedPdfEvent.SetQuotaConsent(it)) },
+        )
+    }
+    Spacer(Modifier.height(16.dp))
+
+    ScannedButton(
+        label = "Enviar prévia (até 2 pág.)",
+        modifier = Modifier.fillMaxWidth(),
+        enabled = canSend && uiState.pageCount > 0,
+        onClick = { onEvent(ScannedPdfEvent.RunPreview) },
+    )
+    Spacer(Modifier.height(8.dp))
+    ScannedButton(
+        label = "Enviar páginas selecionadas",
+        modifier = Modifier.fillMaxWidth(),
+        enabled = canSend && selectedCount > 0,
+        secondary = true,
+        onClick = { onEvent(ScannedPdfEvent.RunRemaining) },
+    )
+}
+
+@Composable
+private fun TranscribingStep(uiState: ScannedPdfUiState, onEvent: (ScannedPdfEvent) -> Unit) {
+    val total = uiState.progressTotal
+    val fraction = if (total > 0) {
+        (uiState.progressCurrent.toFloat() / total).coerceIn(0f, 1f)
+    } else {
+        0f
+    }
+
+    ScannedCard {
+        SectionTitle("Transcrevendo")
+        BodyText(
+            if (total > 0) {
+                "Página ${uiState.progressCurrent} de $total"
+            } else {
+                "Preparando as páginas…"
+            },
+        )
+        Spacer(Modifier.height(12.dp))
+        LinearProgressIndicator(
+            progress = { fraction },
+            modifier = Modifier.fillMaxWidth(),
+            color = Accent,
+            trackColor = Field,
+        )
+        Spacer(Modifier.height(8.dp))
+        BodyText("Não feche o app. Cancelar descarta o progresso desta sessão.")
+    }
+    Spacer(Modifier.height(16.dp))
+    ScannedButton(
+        label = "Cancelar sem salvar",
+        modifier = Modifier.fillMaxWidth(),
+        secondary = true,
+        onClick = { onEvent(ScannedPdfEvent.CancelProcessing) },
+    )
+}
+
+@Composable
+private fun ReviewStep(
+    uiState: ScannedPdfUiState,
+    previewBitmap: Bitmap?,
+    onExportToSaf: () -> Unit,
+    onSharePdf: () -> Unit,
+    onEvent: (ScannedPdfEvent) -> Unit,
+) {
+    val active = uiState.activeReviewPage
+    val page = uiState.pages.firstOrNull { it.pageNumber == active }
+    val approved = uiState.pages.count { it.status == ScannedPageStatus.APPROVED }
+    val hasPending = uiState.pages.any {
+        it.status == ScannedPageStatus.PENDING || it.status == ScannedPageStatus.FAILED
+    }
+    val hasAnyContent = uiState.pages.any {
+        it.text.isNotBlank() || it.unreadableMarker.isNotBlank()
+    }
+    val exportEnabled = hasAnyContent &&
+        !uiState.isBusy &&
+        (!hasPending || uiState.partialExportConfirmed)
+
+    ScannedCard {
+        SectionTitle("Revisão · $approved de ${uiState.pageCount} aprovadas")
+        BodyText("Confira cada página contra a imagem original antes de aprovar.")
+        Spacer(Modifier.height(8.dp))
+        WarningText(
+            "Reconstrução textual: pode haver diferenças de layout e de caracteres em relação ao original.",
+        )
+        ChipRows(
+            items = (1..uiState.pageCount).toList(),
+            perRow = 5,
+            label = { "$it" },
+            selected = { it == active },
+            dot = { n -> statusColor(uiState.pages.firstOrNull { it.pageNumber == n }?.status) },
+            onClick = { onEvent(ScannedPdfEvent.SelectReviewPage(it)) },
+        )
+        Text(
+            "Página $active · ${statusLabel(page?.status)}",
+            color = statusColor(page?.status),
+            fontSize = 14.sp,
+            modifier = Modifier.padding(top = 8.dp),
+        )
+    }
+    Spacer(Modifier.height(16.dp))
+
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        if (maxWidth >= 600.dp) {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                ReviewImage(
+                    bitmap = previewBitmap,
+                    pageNumber = active,
+                    modifier = Modifier.weight(1f),
+                )
+                ReviewTextFields(
+                    page = page,
+                    pageNumber = active,
+                    onEvent = onEvent,
+                    modifier = Modifier.weight(1f),
+                )
+            }
+        } else {
+            Column(Modifier.fillMaxWidth()) {
+                ReviewImage(
+                    bitmap = previewBitmap,
+                    pageNumber = active,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Spacer(Modifier.height(16.dp))
+                ReviewTextFields(
+                    page = page,
+                    pageNumber = active,
+                    onEvent = onEvent,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+        }
+    }
+    Spacer(Modifier.height(16.dp))
+
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        ScannedButton(
+            label = "Aprovar página",
+            modifier = Modifier.weight(1f),
+            enabled = page != null && page.status != ScannedPageStatus.PENDING && !uiState.isBusy,
+            onClick = { onEvent(ScannedPdfEvent.ApprovePage(active)) },
+        )
+        ScannedButton(
+            label = "Refazer esta página",
+            modifier = Modifier.weight(1f),
+            enabled = page != null && !uiState.isBusy,
+            secondary = true,
+            onClick = { onEvent(ScannedPdfEvent.RedoPage(active)) },
+        )
+    }
+    Spacer(Modifier.height(16.dp))
+
+    if (hasPending) {
+        ScannedCard {
+            ConsentRow(
+                checked = uiState.partialExportConfirmed,
+                text = "Entendo que há páginas sem transcrição aprovada e que elas terão apenas marcador explícito no PDF final.",
+                onChange = { onEvent(ScannedPdfEvent.SetPartialExportConfirmed(it)) },
+            )
+            Spacer(Modifier.height(8.dp))
+            if (uiState.codexConnected && uiState.externalConsentChecked && uiState.quotaConsentChecked) {
+                ScannedButton(
+                    label = "Enviar páginas restantes",
+                    modifier = Modifier.fillMaxWidth(),
+                    enabled = !uiState.isBusy,
+                    secondary = true,
+                    onClick = { onEvent(ScannedPdfEvent.RunRemaining) },
+                )
+                Spacer(Modifier.height(8.dp))
+            }
+            ScannedButton(
+                label = "Ajustar seleção / envio",
+                modifier = Modifier.fillMaxWidth(),
+                enabled = !uiState.isBusy,
+                secondary = true,
+                onClick = { onEvent(ScannedPdfEvent.BackToConfigure) },
+            )
+        }
+        Spacer(Modifier.height(16.dp))
+    }
+
+    ScannedButton(
+        label = "Salvar PDF editável (SAF)",
+        modifier = Modifier.fillMaxWidth(),
+        enabled = exportEnabled,
+        onClick = onExportToSaf,
+    )
+    Spacer(Modifier.height(8.dp))
+    ScannedButton(
+        label = "Compartilhar PDF",
+        modifier = Modifier.fillMaxWidth(),
+        enabled = exportEnabled,
+        secondary = true,
+        onClick = onSharePdf,
+    )
+    Spacer(Modifier.height(8.dp))
+    ScannedTextButton(
+        label = "Descartar sessão",
+        danger = true,
+        onClick = { onEvent(ScannedPdfEvent.DiscardSession) },
+    )
+}
+
+@Composable
+private fun ExportedStep(
+    uiState: ScannedPdfUiState,
+    onBack: () -> Unit,
+    onExportToSaf: () -> Unit,
+    onSharePdf: () -> Unit,
+    onEvent: (ScannedPdfEvent) -> Unit,
+) {
+    ScannedCard {
+        SectionTitle("PDF editável gerado")
+        BodyText(
+            uiState.exportedReportSummary
+                ?: "Exportação concluída. O arquivo original não foi alterado.",
+        )
+    }
+    Spacer(Modifier.height(16.dp))
+    ScannedButton(
+        label = "Salvar cópia (SAF)",
+        modifier = Modifier.fillMaxWidth(),
+        enabled = uiState.canShareOrSave && !uiState.isBusy,
+        onClick = onExportToSaf,
+    )
+    Spacer(Modifier.height(8.dp))
+    ScannedButton(
+        label = "Compartilhar PDF",
+        modifier = Modifier.fillMaxWidth(),
+        enabled = uiState.canShareOrSave && !uiState.isBusy,
+        secondary = true,
+        onClick = onSharePdf,
+    )
+    Spacer(Modifier.height(8.dp))
+    ScannedButton(
+        label = "Voltar",
+        modifier = Modifier.fillMaxWidth(),
+        secondary = true,
+        onClick = onBack,
+    )
+    Spacer(Modifier.height(8.dp))
+    ScannedTextButton(
+        label = "Converter outro PDF",
+        onClick = { onEvent(ScannedPdfEvent.DiscardSession) },
+    )
+}
+
+// ---------------------------------------------------------------------------
+// Revisão: imagem original e campos editáveis
+// ---------------------------------------------------------------------------
+
+@Composable
+private fun ReviewImage(bitmap: Bitmap?, pageNumber: Int, modifier: Modifier = Modifier) {
+    Column(modifier) {
+        BodyText("Imagem original · página $pageNumber")
+        Spacer(Modifier.height(8.dp))
+        Box(
+            Modifier
+                .fillMaxWidth()
+                .heightIn(min = 200.dp, max = 420.dp)
+                .clip(RoundedCornerShape(12.dp))
+                .background(Field),
+            contentAlignment = Alignment.Center,
+        ) {
+            if (bitmap != null) {
+                Image(
+                    bitmap = bitmap.asImageBitmap(),
+                    contentDescription = "Imagem original da página $pageNumber",
+                    contentScale = ContentScale.Fit,
+                    modifier = Modifier.fillMaxSize(),
+                )
+            } else {
+                BodyText("Prévia indisponível")
+            }
+        }
+    }
+}
+
+@Composable
+private fun ReviewTextFields(
+    page: ScannedPageUi?,
+    pageNumber: Int,
+    onEvent: (ScannedPdfEvent) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Column(modifier, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        OutlinedTextField(
+            value = page?.text.orEmpty(),
+            onValueChange = { onEvent(ScannedPdfEvent.UpdatePageText(pageNumber, it)) },
+            label = { Text("Texto reconstruído") },
+            enabled = page != null,
+            minLines = 10,
+            colors = scannedFieldColors(),
+            modifier = Modifier.fillMaxWidth(),
+        )
+        OutlinedTextField(
+            value = page?.unreadableMarker.orEmpty(),
+            onValueChange = { onEvent(ScannedPdfEvent.UpdateUnreadableMarker(pageNumber, it)) },
+            label = { Text("Marcador de trecho ilegível") },
+            placeholder = { Text("ex.: [ilegível]") },
+            singleLine = true,
+            enabled = page != null,
+            colors = scannedFieldColors(),
+            modifier = Modifier.fillMaxWidth(),
+        )
+        page?.error?.let { error ->
+            Text(error, color = Danger, fontSize = 13.sp)
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Peças visuais (mesmo estilo de ProvidersScreen: AMOLED Indigo, Surface + Stroke, botões de 56dp)
+// ---------------------------------------------------------------------------
+
+@Composable
+private fun TopBar(title: String, onBack: () -> Unit) {
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Box(
+            Modifier
+                .size(48.dp)
+                .clickable(role = Role.Button, onClickLabel = "Voltar", onClick = onBack)
+                .semantics { contentDescription = "Voltar" },
+            contentAlignment = Alignment.Center,
+        ) {
+            Text("‹", fontSize = 28.sp, color = TextPrimary)
+        }
+        Text(
+            title,
+            fontSize = 17.sp,
+            color = TextPrimary,
+            fontWeight = FontWeight.SemiBold,
+            modifier = Modifier.weight(1f),
+        )
+    }
+}
+
+@Composable
+private fun ScannedCard(modifier: Modifier = Modifier, content: @Composable () -> Unit) {
+    M3Surface(
+        modifier = modifier.fillMaxWidth(),
+        color = Surface,
+        shape = RoundedCornerShape(16.dp),
+        border = BorderStroke(1.dp, Stroke),
+    ) {
+        Column(Modifier.defaultMinSize(minHeight = 64.dp).padding(16.dp)) { content() }
+    }
+}
+
+@Composable
+private fun ScannedBanner(text: String, color: Color, onDismiss: (() -> Unit)? = null) {
+    M3Surface(
+        modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
+        color = Field,
+        shape = RoundedCornerShape(16.dp),
+        border = BorderStroke(1.dp, color.copy(alpha = 0.4f)),
+    ) {
+        Row(
+            Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(text, color = color, fontSize = 14.sp, modifier = Modifier.weight(1f))
+            if (onDismiss != null) {
+                TextButton(onClick = onDismiss, modifier = Modifier.heightIn(min = 48.dp)) {
+                    Text("Fechar", color = TextSecondary, fontSize = 14.sp)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SectionTitle(text: String) {
+    Text(text, color = TextPrimary, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
+}
+
+@Composable
+private fun BodyText(text: String, color: Color = TextSecondary) {
+    Text(text, color = color, fontSize = 13.sp, modifier = Modifier.padding(top = 4.dp))
+}
+
+@Composable
+private fun WarningText(text: String) {
+    Text(
+        "Atenção · $text",
+        color = TextPrimary,
+        fontSize = 13.sp,
+        modifier = Modifier.padding(top = 4.dp),
+    )
+}
+
+@Composable
+private fun ScannedButton(
+    label: String,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    secondary: Boolean = false,
+    onClick: () -> Unit,
+) {
+    Button(
+        onClick = onClick,
+        enabled = enabled,
+        modifier = modifier.height(56.dp),
+        shape = RoundedCornerShape(16.dp),
+        colors = ButtonDefaults.buttonColors(
+            containerColor = if (secondary) Field else Accent,
+            contentColor = TextPrimary,
+            disabledContainerColor = Field,
+            disabledContentColor = TextTertiary,
+        ),
+    ) {
+        // 15sp para que dois botões caibam na mesma linha em telas estreitas.
+        Text(label, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+    }
+}
+
+@Composable
+private fun ScannedTextButton(label: String, danger: Boolean = false, onClick: () -> Unit) {
+    TextButton(
+        onClick = onClick,
+        modifier = Modifier.defaultMinSize(minHeight = 48.dp),
+        colors = ButtonDefaults.textButtonColors(contentColor = if (danger) Danger else TextSecondary),
+    ) {
+        Text(label, fontSize = 15.sp)
+    }
+}
+
+@Composable
+private fun ScannedChip(
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    dot: Color? = null,
+) {
+    Box(
+        modifier = modifier
+            .heightIn(min = 48.dp)
+            .clip(RoundedCornerShape(12.dp))
+            .background(if (selected) AccentSoft else Field)
+            .border(1.dp, if (selected) Accent else Stroke, RoundedCornerShape(12.dp))
+            .clickable(role = Role.Button, onClickLabel = label, onClick = onClick)
+            .padding(horizontal = 12.dp, vertical = 8.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            if (dot != null) {
+                Box(Modifier.size(8.dp).clip(CircleShape).background(dot))
+                Spacer(Modifier.width(6.dp))
+            }
+            Text(
+                label,
+                color = if (selected) TextPrimary else TextSecondary,
+                fontSize = 15.sp,
+                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
+}
+
+/** Linhas de chips em grade simples (sem FlowRow), [perRow] itens por linha com peso igual. */
+@Composable
+private fun <T> ChipRows(
+    items: List<T>,
+    perRow: Int,
+    label: (T) -> String,
+    selected: (T) -> Boolean,
+    onClick: (T) -> Unit,
+    dot: ((T) -> Color?)? = null,
+) {
+    items.chunked(perRow).forEach { rowItems ->
+        Row(
+            Modifier.fillMaxWidth().padding(top = 8.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            rowItems.forEach { item ->
+                ScannedChip(
+                    label = label(item),
+                    selected = selected(item),
+                    onClick = { onClick(item) },
+                    modifier = Modifier.weight(1f),
+                    dot = dot?.invoke(item),
+                )
+            }
+            repeat(perRow - rowItems.size) {
+                Spacer(Modifier.weight(1f))
+            }
+        }
+    }
+}
+
+@Composable
+private fun ConsentRow(checked: Boolean, text: String, onChange: (Boolean) -> Unit) {
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .defaultMinSize(minHeight = 48.dp)
+            .clickable(role = Role.Checkbox, onClick = { onChange(!checked) }),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Checkbox(
+            checked = checked,
+            onCheckedChange = null,
+            colors = CheckboxDefaults.colors(
+                checkedColor = Accent,
+                uncheckedColor = TextSecondary,
+                checkmarkColor = TextPrimary,
+            ),
+        )
+        Spacer(Modifier.width(8.dp))
+        Text(text, color = TextPrimary, fontSize = 14.sp, modifier = Modifier.weight(1f))
+    }
+}
+
+@Composable
+private fun scannedFieldColors() = OutlinedTextFieldDefaults.colors(
+    focusedBorderColor = Accent,
+    unfocusedBorderColor = Stroke,
+    focusedTextColor = TextPrimary,
+    unfocusedTextColor = TextPrimary,
+    focusedLabelColor = TextSecondary,
+    unfocusedLabelColor = TextSecondary,
+    focusedPlaceholderColor = TextSecondary,
+    unfocusedPlaceholderColor = TextSecondary,
+    focusedContainerColor = Color.Transparent,
+    unfocusedContainerColor = Color.Transparent,
+)
+
+private fun statusLabel(status: ScannedPageStatus?): String = when (status) {
+    null, ScannedPageStatus.PENDING -> "Pendente"
+    ScannedPageStatus.TRANSCRIBED -> "Transcrita"
+    ScannedPageStatus.APPROVED -> "Aprovada"
+    ScannedPageStatus.FAILED -> "Falhou"
+}
+
+// Tokens de tema são getters comuns (não @Composable), então pode ser usado dentro de lambdas simples.
+private fun statusColor(status: ScannedPageStatus?): Color = when (status) {
+    null, ScannedPageStatus.PENDING -> TextTertiary
+    ScannedPageStatus.TRANSCRIBED -> Accent
+    ScannedPageStatus.APPROVED -> Positive
+    ScannedPageStatus.FAILED -> Danger
+}
