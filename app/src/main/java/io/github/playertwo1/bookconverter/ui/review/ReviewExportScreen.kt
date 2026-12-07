@@ -410,8 +410,14 @@ fun ReviewExportScreen(
                                         .border(1.dp, Positive, RoundedCornerShape(8.dp))
                                         .padding(12.dp),
                                 ) {
+                                    val summary = "EPUB válido · ${report.spineCountExported}/${report.spineCountOriginal} capítulos · ${report.translatedBlocks} blocos traduzidos · original intacto"
+                                    val bannerText = if (report.warnings.isNotEmpty()) {
+                                        "$summary\nAvisos: ${report.warnings.joinToString("; ")}"
+                                    } else {
+                                        summary
+                                    }
                                     Text(
-                                        text = "EPUB válido · ${report.spineCountExported}/${report.spineCountOriginal} capítulos · ${report.translatedBlocks} blocos traduzidos · original intacto",
+                                        text = bannerText,
                                         color = Positive,
                                         fontSize = 12.sp,
                                         fontWeight = FontWeight.Medium,

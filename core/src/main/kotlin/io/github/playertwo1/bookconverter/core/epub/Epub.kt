@@ -70,6 +70,7 @@ data class Verification(
 class Epub private constructor(
   /** Every ZIP entry, in original order, as raw bytes. */
   val entries: LinkedHashMap<String, ByteArray>,
+  private val opfPath: String,
   val title: String?,
   val author: String?,
   val language: String?,
@@ -173,11 +174,12 @@ class Epub private constructor(
       val tocResult = readToc(entries, opf, opfDir, manifest, spine)
       return Epub(
         entries,
+        opfPath = opfPath,
         title = byLocal(opf, "title").firstOrNull()?.text(),
         author = byLocal(opf, "creator").firstOrNull()?.text(),
         language = byLocal(opf, "language").firstOrNull()?.text(),
         series = extractSeries(opf),
-        version = byLocal(opf, "package").firstOrNull()?.attr("version")?.takeIf { it.isNotBlank() },
+        version = packageElement.attr("version").takeIf { it.isNotBlank() },
         spine = spine,
         declaredSpine = declaredSpine,
         toc = tocResult.first,
@@ -218,11 +220,11 @@ class Epub private constructor(
 
     /** EPUB 3: the manifest item with properties="nav", then its <nav epub:type="toc">. */
     private fun navToc(entries: Map<String, ByteArray>, opfDir: String, items: Collection<Element>): List<TocEntry> {
-      val item = items.firstOrNull { "nav" in it.attr("properties").split(' ') } ?: return emptyList()
+      val item = items.firstOrNull { "nav" in it.attr("properties").trim().split(Regex("\\s+")) } ?: return emptyList()
       val navPath = resolve(opfDir, item.attr("href"))
       val doc = xml(entries[navPath] ?: return emptyList())
       val navs = byLocal(doc, "nav")
-      val toc = navs.firstOrNull { "toc" in it.attr("epub:type").split(' ') } ?: navs.firstOrNull() ?: return emptyList()
+      val toc = navs.firstOrNull { "toc" in it.attr("epub:type").trim().split(Regex("\\s+")) } ?: navs.firstOrNull() ?: return emptyList()
       val list = toc.getElementsByTag("ol").firstOrNull() ?: return emptyList()
       return parseNavList(list, navPath)
     }
@@ -232,9 +234,12 @@ class Epub private constructor(
         val a = li.children().firstOrNull { it.normalName() == "a" && it.hasAttr("href") }
         val nestedList = li.children().firstOrNull { it.normalName() == "ol" }
         if (a == null && nestedList == null) return@mapNotNull null
-        val (path, fragment) = a?.let { target(fromPath, it.attr("href")) } ?: (fromPath to null)
         val nested = nestedList?.let { parseNavList(it, fromPath) }.orEmpty()
-        TocEntry(a?.text()?.trim().orEmpty().ifBlank { nested.firstOrNull()?.title.orEmpty() }, path, fragment, nested)
+        val (path, fragment) = a?.let { target(fromPath, it.attr("href")) }
+          ?: ((nested.firstOrNull()?.path ?: fromPath) to null)
+        val spanTitle = li.children().firstOrNull { it.normalName() == "span" }?.text()?.trim().orEmpty()
+        val title = a?.text()?.trim().orEmpty().ifBlank { spanTitle }.ifBlank { nested.firstOrNull()?.title.orEmpty() }
+        TocEntry(title, path, fragment, nested)
       }
 
     /** EPUB 2 (or EPUB 3 without nav): the NCX named by <spine toc="…">, else any NCX in the manifest. */
@@ -309,7 +314,7 @@ class Epub private constructor(
     }
 
     private fun writeGeneratedToc(book: Epub, entries: LinkedHashMap<String, ByteArray>): List<String> {
-      val opfPath = entries.keys.firstOrNull { it.endsWith(".opf", ignoreCase = true) } ?: return emptyList()
+      val opfPath = book.opfPath.takeIf { it in entries } ?: return emptyList()
       val opf = xml(entries.getValue(opfPath))
       val pkg = byLocal(opf, "package").firstOrNull() ?: return emptyList()
       val manifest = byLocal(pkg, "manifest").firstOrNull() ?: return emptyList()
@@ -317,7 +322,7 @@ class Epub private constructor(
       val opfDir = opfPath.substringBeforeLast('/', "")
       val existing = byLocal(manifest, "item")
       val isEpub3 = pkg.attr("version").startsWith("3")
-      val existingNav = existing.firstOrNull { "nav" in it.attr("properties").split(Regex("\\s+")) }
+      val existingNav = existing.firstOrNull { "nav" in it.attr("properties").trim().split(Regex("\\s+")) }
       val existingNcx = existing.firstOrNull { it.attr("media-type") == "application/x-dtbncx+xml" }
       val navUsable = existingNav?.let { item ->
         val path = resolve(opfDir, item.attr("href"))
@@ -328,11 +333,13 @@ class Epub private constructor(
         ncxToc(entries, opf, opfDir, mapOf(item.attr("id") to item)).let { it.isNotEmpty() && it.all { entry -> validToc(entry, entries) } && path in entries }
       } == true
       if (isEpub3 && navUsable || !isEpub3 && ncxUsable) return emptyList()
+      val bookTocValid = book.toc.isNotEmpty() && book.toc.all { validToc(it, entries) }
       val toc = when {
         isEpub3 && ncxUsable -> ncxToc(entries, opf, opfDir, existing.associateBy { it.attr("id") })
-        book.toc.isNotEmpty() && book.toc.all { it.path in entries } -> book.toc
+        bookTocValid -> book.toc
         else -> generatedToc(entries, book.spine)
       }
+      val reuseExisting = (isEpub3 && existingNav != null) || (!isEpub3 && existingNcx != null)
       var itemId = when {
         isEpub3 && existingNav != null -> existingNav.attr("id")
         !isEpub3 && existingNcx != null -> existingNcx.attr("id")
@@ -344,10 +351,7 @@ class Epub private constructor(
         isEpub3 -> "nav.xhtml"
         else -> "toc.ncx"
       }
-      if (existing.any { it.attr("id") == itemId } && itemId != "generated-toc" &&
-        (existingNav?.attr("id") == itemId || existingNcx?.attr("id") == itemId)) {
-        // Reuse the declared target so broken/missing navigation files are repaired in place.
-      } else {
+      if (!reuseExisting) {
         var suffix = 2
         while (existing.any { it.attr("id") == itemId || resolve(opfDir, it.attr("href")) == resolve(opfDir, fileName) } ||
           resolve(opfDir, fileName) in entries) {
@@ -384,7 +388,12 @@ class Epub private constructor(
         }.toByteArray(Charsets.UTF_8)
       }
       entries[opfPath] = serialize(opf)
-      return listOf(if (isEpub3 && ncxUsable) "NAV gerado a partir do NCX existente" else "Índice gerado a partir da ordem da spine")
+      val warning = when {
+        isEpub3 && ncxUsable -> "NAV gerado a partir do NCX existente"
+        bookTocValid && book.tocWarnings.none { it.contains("gerado a partir da spine") } -> "Índice reparado e regravado"
+        else -> "Índice gerado a partir da ordem da spine"
+      }
+      return listOf(warning)
     }
 
     private fun relativePath(fromDir: String, target: String): String {

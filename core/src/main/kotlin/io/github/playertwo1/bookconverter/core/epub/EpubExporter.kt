@@ -2,6 +2,7 @@ package io.github.playertwo1.bookconverter.core.epub
 
 import io.github.playertwo1.bookconverter.core.translate.Prompt
 import java.io.File
+import java.nio.file.AtomicMoveNotSupportedException
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
 
@@ -157,7 +158,11 @@ object EpubExporter {
                 untranslatedBlocks = untranslatedBlocks,
             ).copy(warnings = (originalBook.tocWarnings + rewrite.warnings + exportedBook.tocWarnings).distinct())
             if (report.valid) {
-                Files.move(staged.toPath(), outputFile.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+                try {
+                    Files.move(staged.toPath(), outputFile.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+                } catch (_: AtomicMoveNotSupportedException) {
+                    Files.move(staged.toPath(), outputFile.toPath(), StandardCopyOption.REPLACE_EXISTING)
+                }
             }
             return report
         } finally {
