@@ -1,0 +1,72 @@
+package io.github.playertwo1.bookconverter.ui.library
+
+import androidx.compose.runtime.Immutable
+import io.github.playertwo1.bookconverter.data.ScannedPageStatus
+
+enum class ScannedPdfStep {
+    SELECT_PDF,
+    CONFIGURE,
+    TRANSCRIBING,
+    REVIEW,
+    EXPORTED,
+}
+
+@Immutable
+data class ScannedPageUi(
+    val pageNumber: Int,
+    val stableId: String,
+    val selected: Boolean = true,
+    val status: ScannedPageStatus = ScannedPageStatus.PENDING,
+    val text: String = "",
+    val unreadableMarker: String = "",
+    val error: String? = null,
+)
+
+@Immutable
+data class ScannedPdfUiState(
+    val step: ScannedPdfStep = ScannedPdfStep.SELECT_PDF,
+    val isBusy: Boolean = false,
+    val statusText: String? = null,
+    val errorMessage: String? = null,
+    val displayName: String = "",
+    val docHashShort: String = "",
+    val title: String = "",
+    val pageCount: Int = 0,
+    val codexConnected: Boolean = false,
+    val codexAccount: String? = null,
+    val availableModels: List<String> = emptyList(),
+    val selectedModel: String? = null,
+    val externalConsentChecked: Boolean = false,
+    val quotaConsentChecked: Boolean = false,
+    val previewCompleted: Boolean = false,
+    val progressCurrent: Int = 0,
+    val progressTotal: Int = 0,
+    val pages: List<ScannedPageUi> = emptyList(),
+    val activeReviewPage: Int = 1,
+    val partialExportConfirmed: Boolean = false,
+    val exportedReportSummary: String? = null,
+    val canShareOrSave: Boolean = false,
+)
+
+sealed interface ScannedPdfEvent {
+    data object OpenProviders : ScannedPdfEvent
+    data class SelectModel(val model: String) : ScannedPdfEvent
+    data class TogglePage(val pageNumber: Int) : ScannedPdfEvent
+    data object SelectAllPages : ScannedPdfEvent
+    data object SelectPreviewPages : ScannedPdfEvent
+    data class SetTitle(val title: String) : ScannedPdfEvent
+    data class SetExternalConsent(val checked: Boolean) : ScannedPdfEvent
+    data class SetQuotaConsent(val checked: Boolean) : ScannedPdfEvent
+    data object RunPreview : ScannedPdfEvent
+    data object RunRemaining : ScannedPdfEvent
+    data object CancelProcessing : ScannedPdfEvent
+    data class SelectReviewPage(val pageNumber: Int) : ScannedPdfEvent
+    data class UpdatePageText(val pageNumber: Int, val text: String) : ScannedPdfEvent
+    data class UpdateUnreadableMarker(val pageNumber: Int, val marker: String) : ScannedPdfEvent
+    data class ApprovePage(val pageNumber: Int) : ScannedPdfEvent
+    data class RedoPage(val pageNumber: Int) : ScannedPdfEvent
+    data class SetPartialExportConfirmed(val checked: Boolean) : ScannedPdfEvent
+    data object BackToConfigure : ScannedPdfEvent
+    data object DiscardSession : ScannedPdfEvent
+    data object ClearError : ScannedPdfEvent
+}

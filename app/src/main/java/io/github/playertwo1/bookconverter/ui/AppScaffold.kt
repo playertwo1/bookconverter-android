@@ -32,6 +32,7 @@ import androidx.compose.material3.Surface as M3Surface
 import io.github.playertwo1.bookconverter.ui.activity.ActivityScreen
 import io.github.playertwo1.bookconverter.ui.library.LibraryScreen
 import io.github.playertwo1.bookconverter.ui.library.PdfConversionScreen
+import io.github.playertwo1.bookconverter.ui.library.ScannedPdfRoute
 import io.github.playertwo1.bookconverter.ui.quicktranslate.QuickTranslateScreen
 import io.github.playertwo1.bookconverter.ui.review.ReviewExportScreen
 import io.github.playertwo1.bookconverter.ui.series.SeriesScreen
@@ -61,6 +62,7 @@ fun AppScaffold() {
     var showProviders by rememberSaveable { mutableStateOf(false) }
     var showQuickTranslate by rememberSaveable { mutableStateOf(false) }
     var showPdfConversion by rememberSaveable { mutableStateOf(false) }
+    var showScannedPdf by rememberSaveable { mutableStateOf(false) }
     Box(Modifier.fillMaxSize().background(Background)) {
         val verifying = openBookId
         val translating = translateBookId
@@ -82,6 +84,13 @@ fun AppScaffold() {
             showProviders -> {
                 BackHandler { showProviders = false }
                 ProvidersScreen(onBack = { showProviders = false })
+            }
+            showScannedPdf -> {
+                BackHandler { showScannedPdf = false }
+                ScannedPdfRoute(
+                    onBack = { showScannedPdf = false },
+                    onOpenProviders = { showProviders = true },
+                )
             }
             reviewing != null -> {
                 BackHandler { reviewJobId = null }
@@ -118,6 +127,7 @@ fun AppScaffold() {
                         onOpenBook = { openBookId = it },
                         onOpenQuickTranslate = { showQuickTranslate = true },
                         onConvertPdf = { showPdfConversion = true },
+                        onOpenScannedPdf = { showScannedPdf = true },
                     )
                     Tab.Series -> SeriesScreen()
                     Tab.Atividade -> ActivityScreen(onReviewExport = { reviewJobId = it })

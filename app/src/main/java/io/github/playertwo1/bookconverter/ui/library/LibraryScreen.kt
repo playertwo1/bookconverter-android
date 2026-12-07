@@ -57,6 +57,7 @@ fun LibraryScreen(
     onOpenBook: (Long) -> Unit,
     onOpenQuickTranslate: () -> Unit = {},
     onConvertPdf: () -> Unit = {},
+    onOpenScannedPdf: () -> Unit = {},
     vm: LibraryViewModel = viewModel(),
 ) {
     val books by vm.books.collectAsStateWithLifecycle()
@@ -106,6 +107,19 @@ fun LibraryScreen(
                 ) {
                     Text("Traduzir texto")
                 }
+            }
+            Spacer(Modifier.height(10.dp))
+            OutlinedButton(
+                onClick = onOpenScannedPdf,
+                modifier = Modifier.fillMaxWidth().defaultMinSize(minHeight = 52.dp),
+                shape = RoundedCornerShape(16.dp),
+                border = BorderStroke(1.dp, Stroke),
+                colors = ButtonDefaults.outlinedButtonColors(
+                    containerColor = Surface,
+                    contentColor = TextPrimary,
+                ),
+            ) {
+                Text("PDF escaneado → PDF editável")
             }
         }
         item {

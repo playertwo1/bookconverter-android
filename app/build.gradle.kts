@@ -75,6 +75,7 @@ dependencies {
   implementation(libs.androidx.room.ktx)
   implementation(libs.androidx.work.runtime.ktx)
   implementation(libs.kotlinx.coroutines.core)
+  implementation(libs.kotlinx.serialization.json)
   ksp(libs.androidx.room.compiler)
 
   testImplementation(libs.junit)
