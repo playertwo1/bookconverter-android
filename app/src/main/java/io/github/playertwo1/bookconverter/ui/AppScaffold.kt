@@ -31,6 +31,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.material3.Surface as M3Surface
 import io.github.playertwo1.bookconverter.ui.activity.ActivityScreen
 import io.github.playertwo1.bookconverter.ui.library.LibraryScreen
+import io.github.playertwo1.bookconverter.ui.library.PdfConversionScreen
 import io.github.playertwo1.bookconverter.ui.quicktranslate.QuickTranslateScreen
 import io.github.playertwo1.bookconverter.ui.review.ReviewExportScreen
 import io.github.playertwo1.bookconverter.ui.series.SeriesScreen
@@ -59,11 +60,21 @@ fun AppScaffold() {
     var reviewJobId by rememberSaveable { mutableStateOf<Long?>(null) }
     var showProviders by rememberSaveable { mutableStateOf(false) }
     var showQuickTranslate by rememberSaveable { mutableStateOf(false) }
+    var showPdfConversion by rememberSaveable { mutableStateOf(false) }
     Box(Modifier.fillMaxSize().background(Background)) {
         val verifying = openBookId
         val translating = translateBookId
         val reviewing = reviewJobId
         when {
+            showPdfConversion -> {
+                PdfConversionScreen(
+                    onBack = { showPdfConversion = false },
+                    onOpenBook = { id ->
+                        showPdfConversion = false
+                        openBookId = id
+                    },
+                )
+            }
             showQuickTranslate -> {
                 BackHandler { showQuickTranslate = false }
                 QuickTranslateScreen(onBack = { showQuickTranslate = false })
@@ -106,6 +117,7 @@ fun AppScaffold() {
                     Tab.Biblioteca -> LibraryScreen(
                         onOpenBook = { openBookId = it },
                         onOpenQuickTranslate = { showQuickTranslate = true },
+                        onConvertPdf = { showPdfConversion = true },
                     )
                     Tab.Series -> SeriesScreen()
                     Tab.Atividade -> ActivityScreen(onReviewExport = { reviewJobId = it })
