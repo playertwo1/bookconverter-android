@@ -17,4 +17,7 @@ Selecionar um PDF escaneado no Android, mandar a leitura visual a **Codex, Claud
 - Simular agente fora do ar, recusa de envio, expiração, resposta inválida, página repetida, cancelamento e pouco armazenamento. Sem consentimento, zero envios. Retomar sem repetir páginas aprovadas. SHA-256 do original não muda. Testar seleção, prévia, correção, compartilhamento e abertura no S25. Usar PDFs sintéticos; testes reais de CLI/editor marcados como não executados até existir evidência.
 
 ## Fora do escopo
-Editor completo de PDF no BookConvert, OCR convencional, conversão para EPUB (PR #9), DOCX, PDF com só camada pesquisável e fidelidade de página garantida para todo documento. Esta PR é somente especificação: nenhum código, provedor, instalação, merge ou release.
+Editor completo de PDF no BookConvert, OCR convencional, conversão para EPUB (PR #9), DOCX, PDF com só camada pesquisável e fidelidade de página garantida para todo documento.
+
+## Estado da implementação
+Esta PR permanece WIP. O repositório contém o contrato tipado de transcrição, validação do consentimento e do retorno do agente, além de um exportador experimental de texto revisado. Ainda não existe adaptador/bridge multimodal registrado, fluxo de consentimento e revisão no aplicativo, persistência/retomada, nem validação de edição de texto em um editor PDF compatível. Portanto, os critérios de aceite acima permanecem pendentes; nenhum agente recebeu páginas por esta implementação.
