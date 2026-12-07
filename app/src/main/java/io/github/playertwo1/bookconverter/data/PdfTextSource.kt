@@ -21,8 +21,35 @@ interface PdfTextSource : Closeable {
 }
 
 object PdfTextSourceFactory {
+    const val MIN_SUPPORTED_SDK = 35
     const val MAX_FILE_BYTES = 100L * 1024 * 1024
     const val MAX_PAGES = 500
+
+    fun isSupportedApi(sdkInt: Int = Build.VERSION.SDK_INT): Boolean = sdkInt >= MIN_SUPPORTED_SDK
+
+    fun validateApi(sdkInt: Int = Build.VERSION.SDK_INT) {
+        if (!isSupportedApi(sdkInt)) {
+            throw IOException("Extração de texto PDF requer Android 15 (API 35) nesta versão")
+        }
+    }
+
+    fun validateSizeLimit(sizeBytes: Long?) {
+        if (sizeBytes != null && sizeBytes > MAX_FILE_BYTES) {
+            throw IOException("PDF excede o limite de 100 MiB")
+        }
+    }
+
+    fun validatePdfHeader(head: ByteArray, length: Int = head.size) {
+        if (length < 5 || String(head, 0, 5, Charsets.US_ASCII) != "%PDF-") {
+            throw IOException("O arquivo selecionado não é um PDF válido")
+        }
+    }
+
+    fun validatePageCount(pageCount: Int) {
+        if (pageCount !in 1..MAX_PAGES) {
+            throw IOException("PDF deve conter de 1 a $MAX_PAGES páginas")
+        }
+    }
 
     fun info(resolver: ContentResolver, uri: Uri): PdfSourceInfo {
         var name = "documento.pdf"
@@ -35,12 +62,12 @@ object PdfTextSourceFactory {
                 if (sizeColumn >= 0 && !cursor.isNull(sizeColumn)) size = cursor.getLong(sizeColumn)
             }
         }
-        if (size != null && size!! > MAX_FILE_BYTES) throw IOException("PDF excede o limite de 100 MiB")
+        validateSizeLimit(size)
         return PdfSourceInfo(name, size)
     }
 
     fun stage(resolver: ContentResolver, uri: Uri, cacheDir: File): File {
-        if (Build.VERSION.SDK_INT < 35) throw IOException("Extração de texto PDF requer Android 15 (API 35) nesta versão")
+        validateApi()
         val sourceSize = info(resolver, uri).sizeBytes ?: 0L
         val minimumFree = sourceSize + 8L * 1024 * 1024
         if (StatFs(cacheDir.absolutePath).availableBytes < minimumFree) throw IOException("Espaço livre insuficiente para processar o PDF com segurança")
@@ -55,9 +82,7 @@ object PdfTextSourceFactory {
                     if (count < 0) break
                     headSize += count
                 }
-                if (headSize < 5 || String(head, Charsets.US_ASCII) != "%PDF-") {
-                    throw IOException("O arquivo selecionado não é um PDF válido")
-                }
+                validatePdfHeader(head, headSize)
                 var total = headSize.toLong()
                 privateCopy.outputStream().use { output ->
                     output.write(head, 0, headSize)
@@ -66,7 +91,7 @@ object PdfTextSourceFactory {
                         val count = source.read(buffer)
                         if (count < 0) break
                         total += count
-                        if (total > MAX_FILE_BYTES) throw IOException("PDF excede o limite de 100 MiB")
+                        validateSizeLimit(total)
                         output.write(buffer, 0, count)
                     }
                 }
@@ -92,9 +117,11 @@ object PdfTextSourceFactory {
             descriptor.close()
             throw IOException("PDF protegido por senha, corrompido ou ilegível", error)
         }
-        if (renderer.pageCount !in 1..MAX_PAGES) {
+        try {
+            validatePageCount(renderer.pageCount)
+        } catch (error: IOException) {
             renderer.close()
-            throw IOException("PDF deve conter de 1 a ${MAX_PAGES} páginas")
+            throw error
         }
         return AndroidPdfTextSource(renderer, privateCopy, deleteWhenClosed)
     }

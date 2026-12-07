@@ -34,6 +34,7 @@ import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import io.github.playertwo1.bookconverter.data.PdfTextSourceFactory
 import kotlinx.coroutines.launch
 
 @Composable
@@ -43,6 +44,7 @@ fun PdfConversionScreen(
     vm: PdfConversionViewModel = viewModel(),
 ) {
     val state by vm.state.collectAsStateWithLifecycle()
+    val apiSupported = PdfTextSourceFactory.isSupportedApi()
     val leave = {
         vm.reset()
         onBack()
@@ -68,8 +70,17 @@ fun PdfConversionScreen(
             Text("PDF em EPUB", style = MaterialTheme.typography.headlineMedium)
             Text("Extração local do texto em Android 15 ou mais recente. Nada é enviado a provedores.", style = MaterialTheme.typography.bodyMedium)
         }
+        if (!apiSupported) {
+            item {
+                Text(
+                    "Indisponível neste aparelho (Android 14 / API 34). A extração local de texto de PDF requer Android 15 (API 35) ou superior; o restante do app continua funcionando normalmente.",
+                    color = MaterialTheme.colorScheme.error,
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+            }
+        }
         item {
-            Button(onClick = { pdfPicker.launch(arrayOf("application/pdf")) }, enabled = !state.busy, modifier = Modifier.fillMaxWidth().height(52.dp), shape = RoundedCornerShape(14.dp)) {
+            Button(onClick = { pdfPicker.launch(arrayOf("application/pdf")) }, enabled = apiSupported && !state.busy, modifier = Modifier.fillMaxWidth().height(52.dp), shape = RoundedCornerShape(14.dp)) {
                 Text(if (state.fileName == null) "Selecionar PDF" else "Escolher outro PDF")
             }
         }

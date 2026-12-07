@@ -20,16 +20,23 @@ object PdfEpubPackager {
         title: String,
         language: String?,
         incompletePages: Set<Int> = emptySet(),
+        chapterTitles: Map<Int, String> = emptyMap(),
         readPage: (Int) -> String,
     ) {
         require(pageCount in 1..MAX_PAGES) { "PDF deve conter de 1 a $MAX_PAGES páginas" }
         require(title.isNotBlank()) { "Informe um título para o EPUB" }
         require(incompletePages.all { it in 0 until pageCount }) { "Página incompleta fora do documento" }
+        require(chapterTitles.keys.all { it in 0 until pageCount }) { "Capítulo fora do documento" }
         require(output.name.endsWith(".epub", ignoreCase = true)) { "O destino precisa terminar em .epub" }
 
+        val cleanChapterTitles = chapterTitles
+            .mapValues { (_, label) -> sanitizeXml10(label).trim() }
+            .filterValues { it.isNotEmpty() }
+            .toSortedMap()
         val chapterCount = (pageCount + CHAPTER_PAGES - 1) / CHAPTER_PAGES
         val id = "urn:uuid:${UUID.randomUUID()}"
         val now = Instant.now().toString().substringBefore('.') + "Z"
+        val resolvedLanguage = language?.let { sanitizeXml10(it).trim() }?.takeIf { it.isNotEmpty() } ?: "und"
         val manifest = buildString {
             append("<item id=\"nav\" href=\"nav.xhtml\" media-type=\"application/xhtml+xml\" properties=\"nav\"/>")
             append("<item id=\"css\" href=\"styles/book.css\" media-type=\"text/css\"/>")
@@ -40,18 +47,31 @@ object PdfEpubPackager {
         }
         val nav = buildString {
             append("<?xml version=\"1.0\" encoding=\"utf-8\"?><html xmlns=\"http://www.w3.org/1999/xhtml\" xmlns:epub=\"http://www.idpf.org/2007/ops\"><head><title>Sumário</title><link rel=\"stylesheet\" href=\"styles/book.css\"/></head><body><nav epub:type=\"toc\" id=\"toc\"><h1>Sumário</h1><ol>")
-            repeat(chapterCount) { chapter ->
-                val first = chapter * CHAPTER_PAGES + 1
-                val last = minOf(pageCount, first + CHAPTER_PAGES - 1)
-                append("<li><a href=\"text/page-").append(first).append(".xhtml\">Páginas ")
-                    .append(first).append("–").append(last).append("</a></li>")
+            if (cleanChapterTitles.isNotEmpty()) {
+                val firstTitled = cleanChapterTitles.firstKey()
+                if (firstTitled > 0) {
+                    val rangeLabel = if (firstTitled == 1) "Página 1" else "Páginas 1–$firstTitled"
+                    append("<li><a href=\"text/page-1.xhtml\">").append(rangeLabel).append("</a></li>")
+                }
+                cleanChapterTitles.forEach { (pageIndex, chapterTitle) ->
+                    append("<li><a href=\"text/page-").append(pageIndex + 1).append(".xhtml\">")
+                        .append(escape(chapterTitle)).append("</a></li>")
+                }
+            } else {
+                repeat(chapterCount) { chapter ->
+                    val first = chapter * CHAPTER_PAGES + 1
+                    val last = minOf(pageCount, first + CHAPTER_PAGES - 1)
+                    val label = if (first == last) "Página $first" else "Páginas $first–$last"
+                    append("<li><a href=\"text/page-").append(first).append(".xhtml\">")
+                        .append(label).append("</a></li>")
+                }
             }
             append("</ol></nav></body></html>")
         }
         val opf = buildString {
             append("<?xml version=\"1.0\" encoding=\"utf-8\"?><package xmlns=\"http://www.idpf.org/2007/opf\" xmlns:dc=\"http://purl.org/dc/elements/1.1/\" version=\"3.0\" unique-identifier=\"book-id\"><metadata><dc:identifier id=\"book-id\">")
             append(escape(id)).append("</dc:identifier><dc:title>").append(escape(title.trim())).append("</dc:title>")
-            if (!language.isNullOrBlank()) append("<dc:language>").append(escape(language.trim())).append("</dc:language>")
+            append("<dc:language>").append(escape(resolvedLanguage)).append("</dc:language>")
             append("<meta property=\"dcterms:modified\">").append(now).append("</meta></metadata><manifest>")
                 .append(manifest).append("</manifest><spine>")
             repeat(pageCount) { append("<itemref idref=\"page-").append(it + 1).append("\"/>") }
@@ -111,5 +131,18 @@ object PdfEpubPackager {
         zip.closeEntry()
     }
 
-    private fun escape(value: String): String = value.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+    private fun escape(value: String): String = sanitizeXml10(value)
+        .replace("&", "&amp;")
+        .replace("<", "&lt;")
+        .replace(">", "&gt;")
+        .replace("\"", "&quot;")
+        .replace("'", "&apos;")
+
+    private fun sanitizeXml10(value: String): String = buildString {
+        value.codePoints().forEach { codePoint ->
+            if (codePoint == 0x9 || codePoint == 0xA || codePoint == 0xD ||
+                codePoint in 0x20..0xD7FF || codePoint in 0xE000..0xFFFD || codePoint in 0x10000..0x10FFFF
+            ) appendCodePoint(codePoint)
+        }
+    }
 }
