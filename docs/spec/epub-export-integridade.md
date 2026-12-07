@@ -26,4 +26,6 @@ Referências: [Bilingual Book Maker v1.3.3](https://github.com/yihong0618/biling
 - Conferir OPF, spine e cada link em leitura independente do Kotlin; rodar EPUBCheck no checkout/CI para as saídas esperadas válidas, sem adicionar Java/EPUBCheck como dependência no APK. Confirmar que o SHA-256 do original não muda e que a saída conserva a tradução e imagens.
 - No S25, exportar dois EPUBs sintéticos e abrir em dois leitores (por exemplo, ReadEra e Moon+); navegar pelo sumário e conferir primeiro, intermediário e último capítulo. Registrar modelo/build, leitores, resultado e `NOT_RUN` se não validado no aparelho.
 
-**Fora desta PR de implementação:** novo modo de exportação bilíngue, PDF → EPUB, recuperação de lotes de tradução e mudanças de provedores. Esta PR entrega só a especificação; não altera o APK.
+**Fora desta PR de implementação:** novo modo de exportação bilíngue, PDF → EPUB, recuperação de lotes de tradução e mudanças de provedores.
+
+**Estado:** a implementação e a suíte JVM da `core` estão concluídas nesta branch. EPUBCheck e validação física no S25 com dois leitores permanecem `NOT_RUN`.
