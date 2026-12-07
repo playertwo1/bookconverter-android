@@ -38,8 +38,15 @@ class EpubSpikeTest {
       val again = Epub.read(bytes)
       assertEquals(f.name, original.spine, again.spine)
       assertEquals(f.name, original.blocks().map { it.text }, again.blocks().map { it.text })
-      for ((name, data) in original.entries) if (name !in original.spine) assertArrayEquals("${f.name}:$name", data, again.entries.getValue(name))
-      assertEquals(original.entries.keys.toList(), again.entries.keys.toList())
+      for ((name, data) in original.entries) {
+        val navigationMetadata = name.endsWith(".opf", ignoreCase = true) ||
+          name.endsWith(".ncx", ignoreCase = true) || name.substringAfterLast('/').equals("nav.xhtml", ignoreCase = true)
+        if (name !in original.spine && !navigationMetadata) {
+          assertArrayEquals("${f.name}:$name", data, again.entries.getValue(name))
+        }
+      }
+      assertTrue("${f.name}: entries originais ausentes", original.entries.keys.all { it in again.entries })
+      assertEquals("${f.name}: ordem ZIP original alterada", original.entries.keys.toList(), again.entries.keys.take(original.entries.size))
       ZipInputStream(ByteArrayInputStream(bytes)).use { zip ->
         val first = zip.nextEntry!!
         assertEquals("mimetype", first.name)
@@ -105,7 +112,10 @@ class EpubSpikeTest {
         </navMap></ncx>""",
     ))
     assertEquals("2.0", epub.version)
-    assertEquals(listOf(TocEntry("Parte", "OEBPS/text/c1.xhtml"), TocEntry("Cap. 1", "OEBPS/text/c1.xhtml")), epub.toc)
+    assertEquals(
+      listOf(TocEntry("Parte", "OEBPS/text/c1.xhtml", children = listOf(TocEntry("Cap. 1", "OEBPS/text/c1.xhtml", "c1")))),
+      epub.toc,
+    )
     val v = epub.verify()
     assertEquals(0, v.tocBroken)
     assertEquals(1, v.blocks)

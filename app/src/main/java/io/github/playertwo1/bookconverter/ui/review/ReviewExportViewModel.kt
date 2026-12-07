@@ -328,6 +328,10 @@ class ReviewExportViewModel(private val app: Application) : AndroidViewModel(app
 
                     try {
                         val rep = EpubExporter.exportPtBr(originalFile, tempOut, blockMap)
+                        if (!rep.valid) {
+                            _uiState.update { it.copy(exportReport = rep) }
+                            error("EPUB não aprovado na validação: ${rep.issues.joinToString("; ")}")
+                        }
 
                         app.contentResolver.openOutputStream(uri)?.use { outStream ->
                             tempOut.inputStream().use { inStream ->
@@ -340,11 +344,16 @@ class ReviewExportViewModel(private val app: Application) : AndroidViewModel(app
                     }
                 }
 
+                val statusMsg = if (report.warnings.isNotEmpty()) {
+                    "EPUB pt-BR exportado com avisos: ${report.warnings.joinToString("; ")}"
+                } else {
+                    "EPUB pt-BR exportado com sucesso!"
+                }
                 _uiState.update {
                     it.copy(
                         isExporting = false,
                         exportReport = report,
-                        statusMessage = "EPUB pt-BR exportado com sucesso!",
+                        statusMessage = statusMsg,
                     )
                 }
             } catch (e: Exception) {
@@ -391,6 +400,10 @@ class ReviewExportViewModel(private val app: Application) : AndroidViewModel(app
                 val outFile = File(exportsDir, "$safeTitle-pt-BR.epub")
 
                 val report = EpubExporter.exportPtBr(originalFile, outFile, blockMap)
+                if (!report.valid) {
+                    outFile.delete()
+                    return@withContext Pair<Uri?, ExportValidationReport>(null, report)
+                }
                 val uri = FileProvider.getUriForFile(
                     app,
                     "${app.packageName}.fileprovider",
@@ -399,14 +412,32 @@ class ReviewExportViewModel(private val app: Application) : AndroidViewModel(app
                 Pair(uri, report)
             }
 
+            val shareUri = result.first
+            val report = result.second
+            if (shareUri == null || !report.valid) {
+                _uiState.update {
+                    it.copy(
+                        isExporting = false,
+                        exportReport = report,
+                        errorMessage = "EPUB não aprovado na validação: ${report.issues.joinToString("; ")}",
+                    )
+                }
+                return null
+            }
+
+            val statusMsg = if (report.warnings.isNotEmpty()) {
+                "EPUB pronto para compartilhar (avisos: ${report.warnings.joinToString("; ")})"
+            } else {
+                "EPUB gerado e pronto para compartilhamento!"
+            }
             _uiState.update {
                 it.copy(
                     isExporting = false,
-                    exportReport = result.second,
-                    statusMessage = "EPUB gerado e pronto para compartilhamento!",
+                    exportReport = report,
+                    statusMessage = statusMsg,
                 )
             }
-            result
+            Pair(shareUri, report)
         } catch (e: Exception) {
             _uiState.update {
                 it.copy(
@@ -515,7 +546,10 @@ class ReviewExportViewModel(private val app: Application) : AndroidViewModel(app
                             val exportsDir = File(app.cacheDir, "exports").apply { mkdirs() }
                             val tempOut = File(exportsDir, "tmp_drive_${System.currentTimeMillis()}.epub")
                             try {
-                                EpubExporter.exportPtBr(originalFile, tempOut, blockMap)
+                                val rep = EpubExporter.exportPtBr(originalFile, tempOut, blockMap)
+                                if (!rep.valid) {
+                                    error("EPUB não aprovado na validação: ${rep.issues.joinToString("; ")}")
+                                }
                                 val bytes = tempOut.readBytes()
                                 val fileName = "$safeTitle-pt-BR.epub"
                                 driveSettings.uploadToConfiguredFolder(fileName, "application/epub+zip", bytes)

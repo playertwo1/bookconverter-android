@@ -2,6 +2,7 @@ package io.github.playertwo1.bookconverter.core
 
 import io.github.playertwo1.bookconverter.core.epub.ChunkTranslationInput
 import io.github.playertwo1.bookconverter.core.epub.Epub
+import io.github.playertwo1.bookconverter.core.epub.EpubException
 import io.github.playertwo1.bookconverter.core.epub.EpubExporter
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
@@ -105,6 +106,31 @@ class EpubExporterTest {
             put("OEBPS/text/c3.xhtml", c3.toByteArray())
         }
         file.writeBytes(bos.toByteArray())
+    }
+
+    private fun repackEpub(source: File, target: File, transform: (LinkedHashMap<String, ByteArray>) -> Unit) {
+        val entries = LinkedHashMap<String, ByteArray>()
+        ZipInputStream(source.inputStream()).use { zip ->
+            while (true) {
+                val entry = zip.nextEntry ?: break
+                if (!entry.isDirectory) entries[entry.name] = zip.readBytes()
+            }
+        }
+        transform(entries)
+        ZipOutputStream(target.outputStream()).use { zip ->
+            entries.forEach { (name, bytes) ->
+                val entry = ZipEntry(name)
+                if (name == "mimetype") {
+                    entry.method = ZipEntry.STORED
+                    entry.size = bytes.size.toLong()
+                    entry.compressedSize = bytes.size.toLong()
+                    entry.crc = CRC32().apply { update(bytes) }.value
+                }
+                zip.putNextEntry(entry)
+                zip.write(bytes)
+                zip.closeEntry()
+            }
+        }
     }
 
     @Test
@@ -328,6 +354,376 @@ class EpubExporterTest {
         assertFalse(invalidReport.valid)
         assertTrue(invalidReport.issues.isNotEmpty())
         assertTrue(invalidReport.issues.any { it.contains("Capítulo 1") || it.contains("contagem") })
+    }
+
+    @Test
+    fun epub3WithoutUsableNavigationGeneratesNavFromCompleteSpine() {
+        val source = tmp.newFile("epub2.epub")
+        val original = tmp.newFile("epub3-no-nav.epub")
+        val output = tmp.newFile("epub3-export.epub")
+        createSyntheticEpub(source, byteArrayOf(1), "body{}")
+        repackEpub(source, original) { entries ->
+            val opfPath = "OEBPS/content.opf"
+            entries[opfPath] = String(entries.getValue(opfPath), Charsets.UTF_8)
+                .replace("version=\"2.0\"", "version=\"3.0\"")
+                .replace("<item id=\"ncx\" href=\"toc.ncx\" media-type=\"application/x-dtbncx+xml\"/>", "")
+                .replace("<spine toc=\"ncx\">", "<spine>")
+                .toByteArray()
+            entries.remove("OEBPS/toc.ncx")
+        }
+
+        val originalBook = Epub.read(original.readBytes())
+        assertEquals(3, originalBook.declaredSpine.size)
+        assertEquals(listOf("Chapter One", "Chapter Two", "Chapter Three"), originalBook.toc.map { it.title })
+
+        val report = EpubExporter.exportPtBr(original, output, emptyMap())
+        assertTrue("Exportação deve corrigir o índice: ${report.issues}", report.valid)
+        assertTrue(report.warnings.any { it.contains("gerado a partir da ordem") })
+        val exported = Epub.read(output.readBytes())
+        assertEquals(3, exported.spine.size)
+        assertEquals(3, exported.toc.size)
+        assertTrue(String(exported.entries.getValue("OEBPS/content.opf"), Charsets.UTF_8).contains("properties=\"nav\""))
+        assertTrue("OEBPS/nav.xhtml" in exported.entries)
+    }
+
+    @Test
+    fun missingDeclaredSpineFileIsRejectedInsteadOfSilentlyDropped() {
+        val source = tmp.newFile("complete.epub")
+        val invalid = tmp.newFile("missing-spine-file.epub")
+        createSyntheticEpub(source, byteArrayOf(1), "body{}")
+        repackEpub(source, invalid) { it.remove("OEBPS/text/c2.xhtml") }
+
+        try {
+            Epub.read(invalid.readBytes())
+            org.junit.Assert.fail("A spine entry whose file is missing must be rejected")
+        } catch (error: EpubException) {
+            assertTrue(error.message.orEmpty().contains("Arquivo obrigatório da spine ausente"))
+        }
+    }
+
+    @Test
+    fun epub2WithNcxPreservesFormatHierarchyAndDoesNotMigrateToEpub3() {
+        val source = tmp.newFile("epub2-src.epub")
+        val original = tmp.newFile("epub2-hier.epub")
+        val output = tmp.newFile("epub2-hier-out.epub")
+        createSyntheticEpub(source, byteArrayOf(1), "body{}")
+        val hierarchicalNcx = """
+            <ncx xmlns="http://www.daisy.org/z3986/2005/ncx/">
+                <navMap>
+                    <navPoint id="part1" playOrder="1">
+                        <navLabel><text>Parte I</text></navLabel>
+                        <content src="text/c1.xhtml"/>
+                        <navPoint id="ch1" playOrder="2">
+                            <navLabel><text>Capítulo 1</text></navLabel>
+                            <content src="text/c1.xhtml"/>
+                        </navPoint>
+                        <navPoint id="ch2" playOrder="3">
+                            <navLabel><text>Capítulo 2</text></navLabel>
+                            <content src="text/c2.xhtml"/>
+                        </navPoint>
+                    </navPoint>
+                    <navPoint id="ch3" playOrder="4">
+                        <navLabel><text>Capítulo 3</text></navLabel>
+                        <content src="text/c3.xhtml"/>
+                    </navPoint>
+                </navMap>
+            </ncx>
+        """.trimIndent().toByteArray(Charsets.UTF_8)
+        repackEpub(source, original) { it["OEBPS/toc.ncx"] = hierarchicalNcx }
+
+        val report = EpubExporter.exportPtBr(original, output, mapOf("0:0" to "Capítulo Um"))
+        assertTrue("EPUB 2 com NCX válido deve exportar sem falhas: ${report.issues}", report.valid)
+        assertTrue("EPUB 2 válido não deve gerar avisos: ${report.warnings}", report.warnings.isEmpty())
+
+        val exported = Epub.read(output.readBytes())
+        assertEquals("2.0", exported.version)
+        assertArrayEquals(hierarchicalNcx, exported.entries["OEBPS/toc.ncx"])
+        assertFalse("EPUB 2 não deve migrar para nav.xhtml", "OEBPS/nav.xhtml" in exported.entries)
+        assertEquals(2, exported.toc.size)
+        assertEquals("Parte I", exported.toc[0].title)
+        assertEquals(listOf("Capítulo 1", "Capítulo 2"), exported.toc[0].children.map { it.title })
+    }
+
+    @Test
+    fun epub3WithEmptyNavFallsBackToUsableNcxPreservingHierarchy() {
+        val source = tmp.newFile("epub3-ncx-src.epub")
+        val original = tmp.newFile("epub3-empty-nav.epub")
+        val output = tmp.newFile("epub3-empty-nav-out.epub")
+        createSyntheticEpub(source, byteArrayOf(1), "body{}")
+        repackEpub(source, original) { entries ->
+            entries["OEBPS/content.opf"] = String(entries.getValue("OEBPS/content.opf"), Charsets.UTF_8)
+                .replace("version=\"2.0\"", "version=\"3.0\"")
+                .replace(
+                    "<item id=\"ncx\" href=\"toc.ncx\" media-type=\"application/x-dtbncx+xml\"/>",
+                    "<item id=\"ncx\" href=\"toc.ncx\" media-type=\"application/x-dtbncx+xml\"/><item id=\"nav\" href=\"nav.xhtml\" media-type=\"application/xhtml+xml\" properties=\"nav\"/>",
+                )
+                .toByteArray(Charsets.UTF_8)
+            entries["OEBPS/nav.xhtml"] = """<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops"><body><nav epub:type="toc"><ol></ol></nav></body></html>"""
+                .toByteArray(Charsets.UTF_8)
+            entries["OEBPS/toc.ncx"] = """
+                <ncx xmlns="http://www.daisy.org/z3986/2005/ncx/">
+                    <navMap>
+                        <navPoint id="p1" playOrder="1">
+                            <navLabel><text>Parte Única</text></navLabel>
+                            <content src="text/c1.xhtml"/>
+                            <navPoint id="p2" playOrder="2">
+                                <navLabel><text>Seção 2</text></navLabel>
+                                <content src="text/c2.xhtml"/>
+                            </navPoint>
+                        </navPoint>
+                        <navPoint id="p3" playOrder="3">
+                            <navLabel><text>Epílogo</text></navLabel>
+                            <content src="text/c3.xhtml"/>
+                        </navPoint>
+                    </navMap>
+                </ncx>
+            """.trimIndent().toByteArray(Charsets.UTF_8)
+        }
+
+        val report = EpubExporter.exportPtBr(original, output, mapOf("0:0" to "Capítulo Um"))
+        assertTrue("EPUB 3 com NAV vazio e NCX válido deve exportar: ${report.issues}", report.valid)
+        assertTrue(report.warnings.any { it.contains("NAV gerado a partir do NCX") })
+
+        val exported = Epub.read(output.readBytes())
+        assertEquals(0, exported.verify().tocBroken)
+        assertEquals(listOf("Parte Única", "Epílogo"), exported.toc.map { it.title })
+        assertEquals(listOf("Seção 2"), exported.toc[0].children.map { it.title })
+    }
+
+    @Test
+    fun threeChapterOrderWithImageOnlyAndNonLinearSpineItemPreserved() {
+        val original = tmp.newFile("img-only-spine.epub")
+        val output = tmp.newFile("img-only-spine-out.epub")
+        val imgBytes = byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47, 0x01, 0x02)
+        val opf = """
+            <package xmlns="http://www.idpf.org/2007/opf" version="3.0">
+                <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+                    <dc:title>Image Chapter Book</dc:title>
+                    <dc:language>en</dc:language>
+                </metadata>
+                <manifest>
+                    <item id="img" href="images/plate.png" media-type="image/png"/>
+                    <item id="c1" href="text/c1.xhtml" media-type="application/xhtml+xml"/>
+                    <item id="c2" href="text/c2.xhtml" media-type="application/xhtml+xml"/>
+                    <item id="c3" href="text/c3.xhtml" media-type="application/xhtml+xml"/>
+                    <item id="colophon" href="text/colophon.xhtml" media-type="application/xhtml+xml"/>
+                </manifest>
+                <spine>
+                    <itemref idref="c1"/>
+                    <itemref idref="c2"/>
+                    <itemref idref="c3"/>
+                    <itemref idref="colophon" linear="no"/>
+                </spine>
+            </package>
+        """.trimIndent()
+        val c1 = """<html xmlns="http://www.w3.org/1999/xhtml"><body><h1>Opening</h1><p>First chapter text.</p></body></html>"""
+        val c2 = """<html xmlns="http://www.w3.org/1999/xhtml"><body><div><img src="../images/plate.png" alt="Plate"/></div></body></html>"""
+        val c3 = """<html xmlns="http://www.w3.org/1999/xhtml"><body><h1>Finale</h1><p>Third chapter text.</p></body></html>"""
+        val colophon = """<html xmlns="http://www.w3.org/1999/xhtml"><body><p>Colophon note.</p></body></html>"""
+
+        ZipOutputStream(original.outputStream()).use { z ->
+            fun put(name: String, bytes: ByteArray, stored: Boolean = false) {
+                val entry = ZipEntry(name)
+                if (stored) {
+                    entry.method = ZipEntry.STORED
+                    entry.size = bytes.size.toLong()
+                    entry.compressedSize = bytes.size.toLong()
+                    entry.crc = CRC32().apply { update(bytes) }.value
+                }
+                z.putNextEntry(entry); z.write(bytes); z.closeEntry()
+            }
+            put("mimetype", "application/epub+zip".toByteArray(), stored = true)
+            put("META-INF/container.xml", """<container xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="OEBPS/content.opf"/></rootfiles></container>""".toByteArray())
+            put("OEBPS/content.opf", opf.toByteArray())
+            put("OEBPS/images/plate.png", imgBytes)
+            put("OEBPS/text/c1.xhtml", c1.toByteArray())
+            put("OEBPS/text/c2.xhtml", c2.toByteArray())
+            put("OEBPS/text/c3.xhtml", c3.toByteArray())
+            put("OEBPS/text/colophon.xhtml", colophon.toByteArray())
+        }
+
+        val shaBefore = fileSha256(original)
+        val report = EpubExporter.exportPtBr(original, output, mapOf("0:1" to "Texto do primeiro capítulo.", "2:1" to "Texto do terceiro capítulo."))
+        assertEquals(shaBefore, fileSha256(original))
+        assertTrue("Exportação com capítulo só de imagem deve ser válida: ${report.issues}", report.valid)
+
+        val exported = Epub.read(output.readBytes())
+        assertEquals(listOf("c1", "c2", "c3", "colophon"), exported.declaredSpine.map { it.idref })
+        assertEquals(listOf(true, true, true, false), exported.declaredSpine.map { it.linear })
+        assertEquals(listOf("Opening", "Capítulo 2", "Finale", "Capítulo 4"), exported.toc.map { it.title })
+        assertArrayEquals(imgBytes, exported.entries["OEBPS/images/plate.png"])
+    }
+
+    @Test
+    fun missingAnchorIsConservativelyRepairedAndReported() {
+        val source = tmp.newFile("anchor-src.epub")
+        val original = tmp.newFile("anchor-broken.epub")
+        val output = tmp.newFile("anchor-repaired.epub")
+        createSyntheticEpub(source, byteArrayOf(1), "body{}")
+        repackEpub(source, original) { entries ->
+            entries["OEBPS/content.opf"] = String(entries.getValue("OEBPS/content.opf"), Charsets.UTF_8)
+                .replace("version=\"2.0\"", "version=\"3.0\"")
+                .replace(
+                    "<item id=\"ncx\" href=\"toc.ncx\" media-type=\"application/x-dtbncx+xml\"/>",
+                    "<item id=\"nav\" href=\"nav.xhtml\" media-type=\"application/xhtml+xml\" properties=\"nav\"/>",
+                )
+                .replace("<spine toc=\"ncx\">", "<spine>")
+                .toByteArray(Charsets.UTF_8)
+            entries.remove("OEBPS/toc.ncx")
+            entries["OEBPS/text/c2.xhtml"] = """<html xmlns="http://www.w3.org/1999/xhtml"><body><h1 id="real-anchor">Chapter Two</h1><p>Morning came.</p></body></html>"""
+                .toByteArray(Charsets.UTF_8)
+            entries["OEBPS/nav.xhtml"] = """
+                <html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops">
+                <body><nav epub:type="toc"><ol>
+                    <li><a href="text/c1.xhtml#missing-anchor">Capítulo 1</a></li>
+                    <li><a href="text/c2.xhtml#real-anchor">Capítulo 2</a></li>
+                    <li><a href="text/c3.xhtml">Capítulo 3</a></li>
+                </ol></nav></body></html>
+            """.trimIndent().toByteArray(Charsets.UTF_8)
+        }
+
+        val report = EpubExporter.exportPtBr(original, output, emptyMap())
+        assertTrue("Reparo conservador de âncora deve manter exportação válida: ${report.issues}", report.valid)
+        assertTrue(report.warnings.any { it.contains("sem âncora") })
+
+        val exported = Epub.read(output.readBytes())
+        assertTrue("EPUB exportado não deve mais ter avisos de âncora quebrada: ${exported.tocWarnings}", exported.tocWarnings.isEmpty())
+        assertNull(exported.toc[0].fragment)
+        assertEquals("real-anchor", exported.toc[1].fragment)
+    }
+
+    @Test
+    fun subfolderChaptersAndHomonymousAnchorsAreResolvedIndependently() {
+        val original = tmp.newFile("subfolders.epub")
+        val output = tmp.newFile("subfolders-out.epub")
+        val opf = """
+            <package xmlns="http://www.idpf.org/2007/opf" version="3.0">
+                <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+                    <dc:title>Subfolders</dc:title>
+                    <dc:language>en</dc:language>
+                </metadata>
+                <manifest>
+                    <item id="nav" href="nav/toc.xhtml" media-type="application/xhtml+xml" properties="nav"/>
+                    <item id="p1c1" href="part1/ch1.xhtml" media-type="application/xhtml+xml"/>
+                    <item id="p2c1" href="part2/ch1.xhtml" media-type="application/xhtml+xml"/>
+                </manifest>
+                <spine>
+                    <itemref idref="p1c1"/>
+                    <itemref idref="p2c1"/>
+                </spine>
+            </package>
+        """.trimIndent()
+        val nav = """
+            <html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops">
+            <body><nav epub:type="toc"><ol>
+                <li><a href="../part1/ch1.xhtml#sec1">Parte 1</a></li>
+                <li><a href="../part2/ch1.xhtml#sec1">Parte 2 (âncora ausente aqui)</a></li>
+            </ol></nav></body></html>
+        """.trimIndent()
+        val p1 = """<html xmlns="http://www.w3.org/1999/xhtml"><body><h1 id="sec1">Part 1</h1><p>Alpha.</p></body></html>"""
+        val p2 = """<html xmlns="http://www.w3.org/1999/xhtml"><body><h1 id="sec2">Part 2</h1><p>Beta.</p></body></html>"""
+
+        ZipOutputStream(original.outputStream()).use { z ->
+            fun put(name: String, bytes: ByteArray, stored: Boolean = false) {
+                val entry = ZipEntry(name)
+                if (stored) {
+                    entry.method = ZipEntry.STORED
+                    entry.size = bytes.size.toLong()
+                    entry.compressedSize = bytes.size.toLong()
+                    entry.crc = CRC32().apply { update(bytes) }.value
+                }
+                z.putNextEntry(entry); z.write(bytes); z.closeEntry()
+            }
+            put("mimetype", "application/epub+zip".toByteArray(), stored = true)
+            put("META-INF/container.xml", """<container xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="OEBPS/content.opf"/></rootfiles></container>""".toByteArray())
+            put("OEBPS/content.opf", opf.toByteArray())
+            put("OEBPS/nav/toc.xhtml", nav.toByteArray())
+            put("OEBPS/part1/ch1.xhtml", p1.toByteArray())
+            put("OEBPS/part2/ch1.xhtml", p2.toByteArray())
+        }
+
+        val report = EpubExporter.exportPtBr(original, output, emptyMap())
+        assertTrue("Exportação em subpastas deve ser válida: ${report.issues}", report.valid)
+        assertTrue(report.warnings.any { it.contains("1 link(s) do índice sem âncora") })
+
+        val exported = Epub.read(output.readBytes())
+        assertEquals("OEBPS/part1/ch1.xhtml", exported.toc[0].path)
+        assertEquals("sec1", exported.toc[0].fragment)
+        assertEquals("OEBPS/part2/ch1.xhtml", exported.toc[1].path)
+        assertNull("Não deve confundir âncora #sec1 de part1/ch1.xhtml com part2/ch1.xhtml", exported.toc[1].fragment)
+    }
+
+    @Test
+    fun legitimateDuplicateTargetsPreservedAndGeneratedTocIdsStayUnique() {
+        // 1. Legitimate distinct TOC entries pointing to the same target are preserved
+        val source = tmp.newFile("dup-src.epub")
+        val dupTargetBook = tmp.newFile("dup-targets.epub")
+        val dupTargetOut = tmp.newFile("dup-targets-out.epub")
+        createSyntheticEpub(source, byteArrayOf(1), "body{}")
+        repackEpub(source, dupTargetBook) { entries ->
+            entries["OEBPS/content.opf"] = String(entries.getValue("OEBPS/content.opf"), Charsets.UTF_8)
+                .replace("version=\"2.0\"", "version=\"3.0\"")
+                .replace(
+                    "<item id=\"ncx\" href=\"toc.ncx\" media-type=\"application/x-dtbncx+xml\"/>",
+                    "<item id=\"nav\" href=\"nav.xhtml\" media-type=\"application/xhtml+xml\" properties=\"nav\"/>",
+                )
+                .replace("<spine toc=\"ncx\">", "<spine>")
+                .toByteArray(Charsets.UTF_8)
+            entries.remove("OEBPS/toc.ncx")
+            entries["OEBPS/nav.xhtml"] = """
+                <html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops">
+                <body><nav epub:type="toc"><ol>
+                    <li><a href="text/c1.xhtml">Prefácio</a>
+                        <ol><li><a href="text/c1.xhtml">Nota do Autor</a></li></ol>
+                    </li>
+                    <li><a href="text/c2.xhtml">Capítulo 2</a></li>
+                </ol></nav></body></html>
+            """.trimIndent().toByteArray(Charsets.UTF_8)
+        }
+        val dupReport = EpubExporter.exportPtBr(dupTargetBook, dupTargetOut, emptyMap())
+        assertTrue(dupReport.valid)
+        val dupExported = Epub.read(dupTargetOut.readBytes())
+        assertEquals("Prefácio", dupExported.toc[0].title)
+        assertEquals("OEBPS/text/c1.xhtml", dupExported.toc[0].path)
+        assertEquals(listOf("Nota do Autor"), dupExported.toc[0].children.map { it.title })
+        assertEquals(listOf("OEBPS/text/c1.xhtml"), dupExported.toc[0].children.map { it.path })
+
+        // 2. Generated TOC avoids colliding with existing manifest id="generated-toc" and href="nav.xhtml"
+        val collidingBook = tmp.newFile("colliding-toc.epub")
+        val collidingOut = tmp.newFile("colliding-toc-out.epub")
+        repackEpub(source, collidingBook) { entries ->
+            entries["OEBPS/content.opf"] = String(entries.getValue("OEBPS/content.opf"), Charsets.UTF_8)
+                .replace("version=\"2.0\"", "version=\"3.0\"")
+                .replace(
+                    "<item id=\"ncx\" href=\"toc.ncx\" media-type=\"application/x-dtbncx+xml\"/>",
+                    "<item id=\"generated-toc\" href=\"nav.xhtml\" media-type=\"application/xhtml+xml\"/>",
+                )
+                .replace("<spine toc=\"ncx\">", "<spine>")
+                .toByteArray(Charsets.UTF_8)
+            entries.remove("OEBPS/toc.ncx")
+            entries["OEBPS/nav.xhtml"] = """<html xmlns="http://www.w3.org/1999/xhtml"><body><p>Existing non-nav file</p></body></html>"""
+                .toByteArray(Charsets.UTF_8)
+        }
+        val colReport = EpubExporter.exportPtBr(collidingBook, collidingOut, emptyMap())
+        assertTrue("Geração de NAV sem colisão de ID deve ser válida: ${colReport.issues}", colReport.valid)
+        val colExported = Epub.read(collidingOut.readBytes())
+        assertTrue("OEBPS/generated-toc-2.xhtml" in colExported.entries)
+        val opfText = String(colExported.entries.getValue("OEBPS/content.opf"), Charsets.UTF_8)
+        assertTrue(opfText.contains("id=\"generated-toc-2\""))
+        assertEquals(3, colExported.toc.size)
+    }
+
+    @Test
+    fun invalidExportDoesNotPublishOutputFile() {
+        val original = tmp.newFile("fail-orig.epub")
+        val output = File(tmp.root, "must-not-exist.epub")
+        createSyntheticEpub(original, byteArrayOf(1), "body{}")
+
+        // Inject nested block elements to break chapter 1 block count invariant
+        val report = EpubExporter.exportPtBr(original, output, mapOf("1:1" to "<p>Parte A</p><p>Parte B</p>"))
+        assertFalse("Exportação com contagem de blocos divergente deve falhar", report.valid)
+        assertTrue(report.issues.any { it.contains("Capítulo 1") })
+        assertFalse("Arquivo de saída não pode ser publicado quando a validação falha", output.exists())
     }
 
     @Test

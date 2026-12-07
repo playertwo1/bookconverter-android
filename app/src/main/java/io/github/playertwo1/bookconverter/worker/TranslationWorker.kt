@@ -674,7 +674,10 @@ class TranslationWorker(
             val exportsDir = File(applicationContext.cacheDir, "exports").apply { mkdirs() }
             val tempOut = File(exportsDir, "tmp_drive_${job.id}_${System.currentTimeMillis()}.epub")
             try {
-                EpubExporter.exportPtBr(originalFile, tempOut, blockMap)
+                val rep = EpubExporter.exportPtBr(originalFile, tempOut, blockMap)
+                if (!rep.valid) {
+                    error("EPUB não aprovado na validação: ${rep.issues.joinToString("; ")}")
+                }
                 val bytes = tempOut.readBytes()
                 val safeTitle = book.title
                     .replace(Regex("[^a-zA-Z0-9._-]"), "_")
