@@ -27,4 +27,8 @@ Inspiração: [Bilingual Book Maker v1.3.0](https://github.com/yihong0618/biling
 - Fase 2 com agente falso: prévia não envia páginas além das escolhidas; consentimento negado ou agente indisponível gera zero envios; saída malformada ou incompleta bloqueia a exportação; cancelar e retomar não repete páginas já aceitas. Smoke real somente com PDF sintético, por agente que de fato suporte o modo de entrada escolhido. Não declarar compatibilidade que não foi verificada.
 - Rodar Gradle (`:core:test`, `:app:testDebugUnitTest` e `:app:connectedDebugAndroidTest`, conforme módulos disponíveis), EPUBCheck em ambiente de testes e validação física no S25 em modo avião: escolher PDF, prévia, converter, compartilhar e abrir no ReadEra/Moon+; medir pico de memória e tempo em um PDF sintético longo, anotar build/API e limites observados. Separar aprovados, falhas e `NOT_RUN`.
 
-Esta PR é somente especificação: não altera código, APK, configuração nem publica release.
+## Estado da implementação
+
+A Fase 1 está implementada nesta branch: PDFs com camada de texto são lidos localmente em API 35+, podem ser pré-visualizados, convertidos para EPUB 3 e salvos/adicionados/compartilhados. PDFs sem texto não passam por OCR nem são enviados a um provedor. A Fase 2 continua indisponível até existir uma bridge multimodal real.
+
+`:app:compileDebugKotlin`, `:app:compileDebugAndroidTestKotlin`, `:app:testDebugUnitTest` e `:core:test` passaram após os ajustes. Instrumentação API 35+, EPUBCheck, modo avião, leitores Android e medidas de RAM/tempo permanecem `NOT_RUN` nesta sessão.
