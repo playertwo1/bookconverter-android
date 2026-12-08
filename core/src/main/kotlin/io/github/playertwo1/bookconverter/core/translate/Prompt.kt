@@ -6,6 +6,29 @@ import io.github.playertwo1.bookconverter.core.provider.ProviderError
 /** Bump when [SYSTEM] or the marker format changes: P2 records it per block for reproducibility. */
 const val PROMPT_VERSION = 1
 
+data class BookContextItem(
+  val name: String,
+  val note: String? = null,
+)
+
+data class BookContext(
+  val title: String? = null,
+  val author: String? = null,
+  val seriesName: String? = null,
+  val seriesPosition: String? = null,
+  val summary: String? = null,
+  val characters: List<BookContextItem> = emptyList(),
+  val locations: List<BookContextItem> = emptyList(),
+) {
+  val isEmpty: Boolean
+    get() = title.isNullOrBlank() &&
+      author.isNullOrBlank() &&
+      seriesName.isNullOrBlank() &&
+      summary.isNullOrBlank() &&
+      characters.isEmpty() &&
+      locations.isEmpty()
+}
+
 object Prompt {
   val SYSTEM = """
     You are a literary translator. Translate the English passages the user sends into Brazilian Portuguese (pt-BR) for publication: natural, fluent prose that keeps the author's tone, register, rhythm and meaning, with no omissions, additions or explanations.
@@ -17,6 +40,8 @@ object Prompt {
   """.trimIndent()
 
   private val MARKER = Regex("⟦(\\d+)⟧")
+  private const val MAX_BOOK_SUMMARY_CHARS = 800
+  private const val MAX_BOOK_CONTEXT_ITEMS = 20
 
   fun systemPrompt(
     glossary: List<GlossaryTerm> = emptyList(),
@@ -24,11 +49,53 @@ object Prompt {
     basePrompt: String = SYSTEM,
     characters: List<GlossaryTerm> = emptyList(),
     examplePairs: List<GlossaryTerm> = emptyList(),
+    bookContext: BookContext? = null,
   ): String {
-    if (glossary.isEmpty() && characters.isEmpty() && examplePairs.isEmpty() && styleNotes.isNullOrBlank()) {
+    val hasBookContext = bookContext != null && !bookContext.isEmpty
+    if (glossary.isEmpty() && characters.isEmpty() && examplePairs.isEmpty() && styleNotes.isNullOrBlank() && !hasBookContext) {
       return basePrompt
     }
     val sb = StringBuilder(basePrompt)
+    if (bookContext != null && !bookContext.isEmpty) {
+      sb.append("\n\nContexto do livro:\n")
+      bookContext.title?.trim()?.takeIf { it.isNotEmpty() }?.let {
+        sb.append("- Título: $it\n")
+      }
+      bookContext.author?.trim()?.takeIf { it.isNotEmpty() }?.let {
+        sb.append("- Autor: $it\n")
+      }
+      bookContext.seriesName?.trim()?.takeIf { it.isNotEmpty() }?.let { series ->
+        val pos = bookContext.seriesPosition?.trim()?.takeIf { it.isNotEmpty() }
+        val seriesLine = if (pos != null) "$series (Volume $pos)" else series
+        sb.append("- Série: $seriesLine\n")
+      }
+      bookContext.summary?.trim()?.takeIf { it.isNotEmpty() }?.let { rawSummary ->
+        val trimmedSummary = if (rawSummary.length > MAX_BOOK_SUMMARY_CHARS) {
+          rawSummary.take(MAX_BOOK_SUMMARY_CHARS - 3).trimEnd() + "..."
+        } else {
+          rawSummary
+        }
+        sb.append("- Sinopse: $trimmedSummary\n")
+      }
+      val validChars = bookContext.characters.filter { it.name.isNotBlank() }.take(MAX_BOOK_CONTEXT_ITEMS)
+      if (validChars.isNotEmpty()) {
+        sb.append("- Personagens conhecidos:\n")
+        validChars.forEach { item ->
+          val note = item.note?.trim()?.takeIf { it.isNotEmpty() }
+          val suffix = if (note != null) " ($note)" else ""
+          sb.append("  • ${item.name.trim()}$suffix\n")
+        }
+      }
+      val validLocations = bookContext.locations.filter { it.name.isNotBlank() }.take(MAX_BOOK_CONTEXT_ITEMS)
+      if (validLocations.isNotEmpty()) {
+        sb.append("- Locais conhecidos:\n")
+        validLocations.forEach { item ->
+          val note = item.note?.trim()?.takeIf { it.isNotEmpty() }
+          val suffix = if (note != null) " ($note)" else ""
+          sb.append("  • ${item.name.trim()}$suffix\n")
+        }
+      }
+    }
     if (glossary.isNotEmpty()) {
       sb.append("\n\nGlossário obrigatório (use exatamente estas traduções):\n")
       glossary.forEach { term ->

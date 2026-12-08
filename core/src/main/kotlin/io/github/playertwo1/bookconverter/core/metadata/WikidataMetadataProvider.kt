@@ -57,42 +57,64 @@ class WikidataMetadataProvider(
     val qids = linkedSetOf<String>()
     val isbn = query.normalizedIsbn
     if (isbn != null) {
-      val isbnQuery = query.rawIsbn ?: isbn
-      val url = "${apiBaseUrl.trimEnd('/')}/w/api.php".toHttpUrl().newBuilder()
-        .addQueryParameter("action", "query")
-        .addQueryParameter("list", "search")
-        .addQueryParameter("srsearch", isbnQuery)
-        .addQueryParameter("srnamespace", "0")
-        .addQueryParameter("srlimit", MAX_QIDS.toString())
-        .addQueryParameter("format", "json")
-        .build()
-        .toString()
-      val root = getJsonWithRetry(url)
-      root["query"]
-        ?.asJsonObjectOrNull()
-        ?.get("search")
-        ?.asJsonArrayOrNull()
-        ?.forEach { item ->
-          val title = item.asJsonObjectOrNull()?.stringField("title")
-          if (title != null && QID_REGEX.matches(title)) qids += title
-        }
+      qids += searchFullText(query.rawIsbn ?: isbn)
     }
 
-    if (qids.isEmpty() && (query.cleanTitle != null || query.cleanAuthor != null)) {
-      val combined = listOfNotNull(query.cleanTitle, query.cleanAuthor).joinToString(" ")
-      qids += searchEntities(combined)
-      if (qids.isEmpty() && query.cleanTitle != null && query.cleanAuthor != null) {
-        qids += searchEntities(query.cleanTitle)
+    val rawTitle = query.cleanTitle
+    val cleanTitle = rawTitle?.let(::cleanBookTitleForSearch)?.takeIf { it.isNotEmpty() } ?: rawTitle
+    val author = query.cleanAuthor
+
+    if (qids.isEmpty() && (cleanTitle != null || author != null)) {
+      if (cleanTitle != null && author != null) {
+        qids += searchFullText("$cleanTitle $author")
+        qids += searchEntities(cleanTitle, language = "en")
+        if (qids.isEmpty()) {
+          qids += searchEntities(cleanTitle, language = "pt")
+        }
+        if (qids.isEmpty()) {
+          qids += searchFullText(cleanTitle)
+        }
+      } else if (cleanTitle != null) {
+        qids += searchEntities(cleanTitle, language = "en")
+        if (qids.isEmpty()) {
+          qids += searchEntities(cleanTitle, language = "pt")
+        }
+        if (qids.isEmpty()) {
+          qids += searchFullText(cleanTitle)
+        }
+      } else if (author != null) {
+        qids += searchFullText(author)
       }
     }
-    return qids.take(MAX_QIDS)
+    return qids.distinct().take(MAX_QIDS)
   }
 
-  private suspend fun searchEntities(term: String): List<String> {
+  private suspend fun searchFullText(term: String): List<String> {
+    val url = "${apiBaseUrl.trimEnd('/')}/w/api.php".toHttpUrl().newBuilder()
+      .addQueryParameter("action", "query")
+      .addQueryParameter("list", "search")
+      .addQueryParameter("srsearch", term)
+      .addQueryParameter("srnamespace", "0")
+      .addQueryParameter("srlimit", MAX_QIDS.toString())
+      .addQueryParameter("format", "json")
+      .build()
+      .toString()
+    val root = getJsonWithRetry(url)
+    return root["query"]
+      ?.asJsonObjectOrNull()
+      ?.get("search")
+      ?.asJsonArrayOrNull()
+      ?.mapNotNull { item ->
+        item.asJsonObjectOrNull()?.stringField("title")?.takeIf(QID_REGEX::matches)
+      }
+      ?: emptyList()
+  }
+
+  private suspend fun searchEntities(term: String, language: String = "en"): List<String> {
     val url = "${apiBaseUrl.trimEnd('/')}/w/api.php".toHttpUrl().newBuilder()
       .addQueryParameter("action", "wbsearchentities")
       .addQueryParameter("search", term)
-      .addQueryParameter("language", "en")
+      .addQueryParameter("language", language)
       .addQueryParameter("uselang", "pt")
       .addQueryParameter("type", "item")
       .addQueryParameter("limit", MAX_QIDS.toString())

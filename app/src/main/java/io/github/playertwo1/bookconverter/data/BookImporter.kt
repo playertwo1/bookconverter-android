@@ -192,6 +192,7 @@ suspend fun importEpub(
                     sizeBytes = size,
                     importedAt = now,
                     seriesId = linkedSeries?.id,
+                    isbn = epub.isbn,
                 )
                 ImportResult(
                     book.copy(id = dao.insert(book)),
@@ -237,6 +238,7 @@ suspend fun importEpub(
                         sizeBytes = size,
                         importedAt = now,
                         seriesId = linkedSeries?.id,
+                        isbn = epub.isbn,
                     )
                     ImportResult(
                         book.copy(id = dao.insert(book)),

@@ -19,15 +19,32 @@ class PreviewResult(
 )
 
 /** Translates the sample once. An effort the model refuses is dropped, never forced (AC06); other errors propagate. */
-fun preview(client: ProviderClient, model: String, effort: String?, sample: Chunk): PreviewResult {
+fun preview(
+  client: ProviderClient,
+  model: String,
+  effort: String?,
+  sample: Chunk,
+  glossary: List<GlossaryTerm> = emptyList(),
+  styleNotes: String? = null,
+  characters: List<GlossaryTerm> = emptyList(),
+  examplePairs: List<GlossaryTerm> = emptyList(),
+  bookContext: BookContext? = null,
+): PreviewResult {
   val request = Prompt.encode(sample)
+  val system = Prompt.systemPrompt(
+    glossary = glossary,
+    styleNotes = styleNotes,
+    characters = characters,
+    examplePairs = examplePairs,
+    bookContext = bookContext,
+  )
   var rejected = false
   val t = try {
-    client.translate(model, Prompt.SYSTEM, request, effort)
+    client.translate(model, system, request, effort)
   } catch (e: ProviderError) {
     if (effort == null || e.kind != ErrorKind.EFFORT_REJECTED) throw e
     rejected = true
-    client.translate(model, Prompt.SYSTEM, request, null)
+    client.translate(model, system, request, null)
   }
   return PreviewResult(sample, Prompt.decode(t.text, sample.blocks.size), t.model, effort.takeUnless { rejected }, rejected, t.inputTokens, t.outputTokens)
 }

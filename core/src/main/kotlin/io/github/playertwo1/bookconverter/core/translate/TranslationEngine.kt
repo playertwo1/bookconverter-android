@@ -82,6 +82,7 @@ class TranslationEngine(
     characters: List<GlossaryTerm> = emptyList(),
     examplePairs: List<GlossaryTerm> = emptyList(),
     onProgress: suspend (JobProgress) -> Unit = {},
+    bookContext: BookContext? = null,
   ): JobOutcome {
     // AC08: Reconcile chunks stranded IN_PROGRESS from previous crashed/killed runs
     store.reconcileInProgress(jobId)
@@ -141,6 +142,7 @@ class TranslationEngine(
           basePrompt = systemPrompt,
           characters = matchedCharacters,
           examplePairs = rankedPairs,
+          bookContext = bookContext,
         )
 
         val translation = try {

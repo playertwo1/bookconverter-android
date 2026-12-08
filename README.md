@@ -1,99 +1,244 @@
-# Bookconverter Android
+<div align="center">
+
+# 📚 Bookconverter Android
+
+**Traduza livros inteiros do inglês para o português brasileiro diretamente no Android — com contexto literário automático, memória de série, revisão bilíngue e exportação em EPUB, DOCX ou PDF.**
+
+[![Release](https://img.shields.io/badge/release-v1.2.1-6366F1?style=for-the-badge&logo=android&logoColor=white)](https://github.com/playertwo1/bookconverter-android/releases/latest)
+[![Android](https://img.shields.io/badge/Android-14%2B%20(API%2034)-35B77B?style=for-the-badge&logo=android&logoColor=white)](#instalacao)
+[![Kotlin](https://img.shields.io/badge/Kotlin-Jetpack%20Compose-7F52FF?style=for-the-badge&logo=kotlin&logoColor=white)](#arquitetura)
+[![Arquitetura](https://img.shields.io/badge/ABIs-arm64--v8a%20%7C%20x86__64-1E293B?style=for-the-badge)](#desenvolvimento)
+
+[⬇️ Baixar APK v1.2.1](https://github.com/playertwo1/bookconverter-android/releases/latest) · [✨ Novidades](#-novidades-da-v121) · [📸 Telas](#-tour-visual) · [📊 Fluxos e Arquitetura](#-como-funciona) · [💡 Exemplos](#-exemplos-práticos) · [🛠️ Desenvolvimento](#-desenvolvimento)
+
+<br/>
 
 ![Prancha de design do Bookconverter Android com biblioteca e leitura bilíngue](docs/spec/04_DESIGN/referencias_aprovadas/Conceito_Biblioteca_Leitura_Bilingue.png)
 
-*Conceito visual da biblioteca e da revisão bilíngue.*
+*Conceito visual da biblioteca AMOLED e da leitura/revisão bilíngue lado a lado.*
 
-Traduza livros do inglês para o português brasileiro no Android. Importe um ebook sem DRM, faça uma prévia com seu provedor de IA e revise a tradução lado a lado antes de exportar. O app é voltado ao uso pessoal e acompanha o [Bookconverter para desktop](https://github.com/playertwo1/bookconverter).
+</div>
 
-[Baixar APK](https://github.com/playertwo1/bookconverter-android/releases/latest) · [Primeiro livro](#primeiro-livro) · [Exemplos](#exemplos-de-uso) · [Desenvolvimento](#desenvolvimento)
+---
 
-## Veja o fluxo
+## ✨ Novidades da v1.2.1
 
-| Biblioteca | Verificação do EPUB | Configuração da tradução |
+- **Indicador de livros traduzidos na Biblioteca**: cada card na tela inicial agora exibe claramente o status da tradução (**`✓ Traduzido`**, **`Traduzindo X%`**, **`Na fila`** ou **`Pausado X%`**), ponto lateral colorido e filtros rápidos (**Todos**, **Traduzidos**, **Pendentes**) com contagem.
+- **Busca automática de informações antes da tradução**: ao abrir a configuração de uma nova tradução, o app extrai o ISBN do EPUB e consulta automaticamente **Open Library**, **Wikidata** (com suporte a busca full-text e fallback em português) e **Hardcover** (opcional), preenchendo sinopse, personagens, locais e posição na série com revisão em 1 toque.
+- **Contexto literário real no prompt (`BookContext`)**: título, autor, série/volume, sinopse, personagens e locais conhecidos são enviados automaticamente ao provedor de IA na **prévia**, na **tradução síncrona** e na **Batch API**, garantindo coerência de tom e nomes desde o primeiro parágrafo.
+
+---
+
+## 📸 Tour Visual
+
+### Fluxo principal no aparelho
+
+| 1. Minha Biblioteca | 2. Verificação do EPUB | 3. Nova Tradução + Metadados |
 | :---: | :---: | :---: |
-| <img src="docs/readme/biblioteca.png" width="220" alt="Biblioteca do app com Animal Farm importado"> | <img src="docs/readme/verificacao.png" width="220" alt="Verificação do EPUB com índice, texto extraído e status do DRM"> | <img src="docs/readme/nova-traducao.png" width="220" alt="Nova tradução com opções de série, provedor e prévia"> |
-| Importe seus ebooks. | Confira o conteúdo extraído. | Escolha o provedor e configure a prévia. |
+| <img src="docs/readme/biblioteca.png" width="230" alt="Biblioteca do app com livros importados"> | <img src="docs/readme/verificacao.png" width="230" alt="Verificação do EPUB com índice, texto extraído e status do DRM"> | <img src="docs/readme/nova-traducao.png" width="230" alt="Nova tradução com informações do livro, série, provedor e prévia"> |
+| Importe EPUB, MOBI, AZW3 ou converta PDFs, com status visual de traduzidos e filtros. | Confira capítulos, idioma, cobertura de texto e integridade antes de traduzir. | Busque metadados do livro, vincule à série, escolha o modelo e rode uma prévia. |
 
-*Capturas do app no emulador Android com um EPUB de exemplo.*
+### Memória de série, acompanhamento e revisão bilíngue
 
-Na etapa seguinte, compare original e tradução antes de exportar. [Veja o mockup da revisão bilíngue](docs/spec/04_DESIGN/screens/16_Revisao_bilingue.png).
+| 4. Memória de Série | 5. Progresso em 2º Plano | 6. Revisão Bilíngue | 7. Exportação |
+| :---: | :---: | :---: | :---: |
+| <img src="docs/spec/04_DESIGN/screens/08_Memoria_serie.png" width="185" alt="Tela de memória de série e glossário"> | <img src="docs/spec/04_DESIGN/screens/13_Progresso.png" width="185" alt="Acompanhamento de progresso da tradução"> | <img src="docs/spec/04_DESIGN/screens/16_Revisao_bilingue.png" width="185" alt="Revisão bilíngue lado a lado"> | <img src="docs/spec/04_DESIGN/screens/18_Exportar.png" width="185" alt="Opções de exportação EPUB, DOCX e PDF"> |
+| Glossário, personagens e notas de estilo compartilhados. | Checkpoint por bloco com pausa, retomada e teto de tokens. | Compare original e tradução, edite ou retraduza trechos. | Gere EPUB, DOCX ou PDF em pt-BR preservando o original. |
 
+---
 
-## Instalação
+## 📊 Como Funciona
 
-1. Em um dispositivo com **Android 14 ou superior** (`arm64-v8a` ou `x86_64`), baixe o APK assinado na [página de releases](https://github.com/playertwo1/bookconverter-android/releases/latest).
-2. Abra o APK. Se o Android solicitar, autorize a instalação de apps pela origem usada para abrir o arquivo.
-3. No app, abra **Ajustes → Provedores**, configure o acesso a um serviço e selecione o modelo. A tradução usa conexão com a internet para provedores remotos e pode gerar cobranças conforme o serviço escolhido.
+### Pipeline ponta a ponta
 
-## Primeiro livro
+```mermaid
+flowchart LR
+    A["📂 Entrada<br/>EPUB · MOBI · AZW3<br/>PDF / PDF Escaneado"] --> B["🔎 Importação Local<br/>Extração de texto, TOC<br/>e ISBN do OPF"]
+    B --> C["🌐 Metadados Pré-Tradução<br/>Open Library · Wikidata<br/>Hardcover (opcional)"]
+    C --> D["🧠 Contexto Literário<br/>BookContext + Glossário<br/>+ Memória de Série"]
+    D --> E["🤖 Motor de Tradução<br/>Síncrono ou Batch API<br/>Checkpoint por bloco"]
+    E --> F["📖 Revisão Bilíngue<br/>Edição e retradução<br/>bloco a bloco"]
+    F --> G["📤 Exportação pt-BR<br/>EPUB · DOCX · PDF"]
+```
 
-1. Na biblioteca, importe um arquivo **EPUB 2/3**, **MOBI** ou **AZW3** sem DRM. Confira os capítulos e a cobertura de texto na tela de verificação.
-2. Inicie uma nova tradução, gere a prévia e confira a estimativa de tokens. Se quiser limitar o consumo, defina um teto de tokens antes de iniciar.
-3. Acompanhe o progresso pela notificação. Você pode pausar ou retomar a tradução e adicionar outros livros à fila.
-4. Na revisão bilíngue, edite ou retraduza os trechos necessários. Exporte a versão em pt-BR como **EPUB, DOCX ou PDF** e compartilhe o arquivo pelo Android. O livro original é preservado.
+### Enriquecimento automático antes da tradução
 
-## Exemplos de uso
+```mermaid
+sequenceDiagram
+    autonumber
+    actor User as Leitor
+    participant UI as Nova Tradução
+    participant Meta as BookMetadataAggregator
+    participant DB as Room (Book / Series)
+    participant Worker as TranslationWorker
+    participant AI as Provedor de IA
 
-**Traduzir um livro para ler em outro aparelho.** Importe um EPUB em inglês, gere a prévia e inicie a tradução. Depois de revisar, exporte em EPUB para abrir em um leitor compatível. Escolha DOCX se quiser continuar editando em um editor de texto.
+    User->>UI: Abre livro para traduzir
+    UI->>Meta: Busca automática (ISBN / título limpo / autor)
+    par Fontes Públicas
+        Meta->>Meta: Open Library (ISBN → catálogo)
+        Meta->>Meta: Wikidata (título + full-text EN/PT)
+        Meta->>Meta: Hardcover (se token configurado)
+    end
+    Meta-->>UI: Candidato mesclado (sinopse, personagens, locais, série)
+    UI->>DB: Salva metadados no livro (revisável pelo usuário)
+    User->>UI: Inicia prévia ou tradução
+    UI->>Worker: Enfileira job com snapshot de glossário e estilo
+    Worker->>DB: Lê Book + Series + Memória aprovada
+    Worker->>AI: Envia System Prompt + BookContext + Glossário + Bloco HTML
+    AI-->>Worker: Segmentos traduzidos preservando tags HTML
+    Worker->>DB: Salva progresso por bloco (retomável)
+```
 
-**Manter nomes consistentes entre volumes.** Crie uma série, vincule os livros e importe um glossário TXT com uma entrada por linha. Os termos entram no contexto quando aparecem no trecho em tradução.
+---
+
+## 🤖 Provedores de IA e Formatos Suportados
+
+| Provedor | Autenticação | Modo Síncrono | Batch API (Assíncrono) | Observações |
+| :--- | :--- | :---: | :---: | :--- |
+| **OpenAI** | API Key | ✅ | ✅ | Suporte a modelos de raciocínio e controle de `effort` |
+| **ChatGPT** | Login OAuth | ✅ | — | Uso direto da conta ChatGPT |
+| **Anthropic (Claude)** | API Key | ✅ | ✅ | Excelente fluência literária e Batch API nativa |
+| **Google Gemini** | API Key | ✅ | ✅ | Alta janela de contexto e Batch API nativa |
+| **OpenRouter** | API Key | ✅ | — | Acesso a múltiplos modelos via catálogo unificado |
+| **Compatível OpenAI** | API Key + URL Base | ✅ | — | Qualquer endpoint `/v1/chat/completions` |
+
+| Etapa | Formatos Suportados |
+| :--- | :--- |
+| **Importação de livros** | `EPUB 2/3`, `MOBI`, `AZW3` (sem DRM, conversão nativa via `libmobi`) |
+| **Ferramentas de PDF** | `PDF com texto → EPUB 3` e `PDF escaneado → PDF editável (OCR)` |
+| **Glossários** | Importação de `.txt` compatível com o [Bookconverter Desktop](https://github.com/playertwo1/bookconverter) |
+| **Exportação de livros** | `EPUB`, `DOCX`, `PDF` (compartilhamento nativo Android) |
+| **Texto avulso** | `TXT`, `Markdown`, `DOCX`, `PDF` |
+
+---
+
+## 💡 Exemplos Práticos
+
+### 1. Contexto enviado automaticamente ao tradutor (`BookContext`)
+
+Quando o livro tem informações carregadas antes da tradução, o motor injeta automaticamente um bloco estruturado no prompt de sistema:
+
+```text
+Contexto do livro:
+- Título: A Little Hatred
+- Autor: Joe Abercrombie
+- Série: The Age of Madness (Livro 1)
+- Sinopse: The chimneys of industry rise over Adua and the world seethes with new opportunities...
+- Personagens conhecidos: Savine dan Glokta, Orso dan Luthar, Leo dan Brock, Rikke
+- Locais conhecidos: Adua, Midderland, The North
+
+Glossário obrigatório (use exatamente estas traduções):
+- The Union → A União
+- The North → O Norte
+```
+
+### 2. Glossário consistente entre volumes de uma série
+
+Crie uma série na aba **Séries**, vincule os livros e importe um arquivo `.txt` (uma entrada por linha, aceitando `→` ou `->`):
 
 ```text
 Moon Harbor → Porto da Lua
 Council of Tides → Conselho das Marés
+First of the Magi -> Primeiro dos Magos
 ```
 
-**Traduzir só um parágrafo.** Na biblioteca, abra **Traduzir texto** e cole, por exemplo, “The lighthouse went dark before dawn.” Uma tradução possível seria “O farol se apagou antes do amanhecer.” Exporte em TXT ou Markdown se quiser guardar o trecho.
+O app aplica apenas os termos relevantes encontrados em cada bloco, economizando tokens e mantendo consistência em toda a trilogia.
 
-## Como funciona
+### 3. Fluxo rápido de PDF escaneado até o EPUB traduzido
+
+1. Na tela inicial, toque em **PDF escaneado → PDF editável** para aplicar OCR local.
+2. Toque em **Converter PDF em EPUB** para gerar um EPUB 3 limpo e importá-lo na biblioteca.
+3. Abra o livro → confira os metadados carregados automaticamente → rode a prévia e inicie a tradução.
+
+### 4. Tradução de trecho avulso
+
+Na biblioteca, abra **Traduzir texto** e cole um parágrafo:
+
+> **Original (EN):** *"The lighthouse went dark before dawn."*
+> **Tradução (pt-BR):** *"O farol se apagou antes do amanhecer."*
+
+Opcionalmente aplique o glossário de uma série e exporte em **TXT, Markdown, DOCX ou PDF**.
+
+---
+
+## ⬇️ Instalação
+
+1. Em um dispositivo com **Android 14 ou superior** (`arm64-v8a` ou `x86_64`), baixe o APK assinado na [página de Releases](https://github.com/playertwo1/bookconverter-android/releases/latest).
+2. Abra o arquivo `.apk` e autorize a instalação pela origem escolhida, se solicitado pelo Android.
+3. No app, acesse **Ajustes → Provedores**, configure sua chave (ou login) e escolha o modelo padrão.
+
+> **Privacidade nas buscas de metadados:** nas consultas à Open Library, Wikidata e Hardcover são enviados apenas ISBN, título e/ou autor, além do `User-Agent` do app — **nunca** o conteúdo do livro nem dados pessoais. O token da Hardcover é opcional e enviado apenas à API da Hardcover.
+
+---
+
+## 🏗️ Arquitetura
 
 ```mermaid
-flowchart LR
-    A["EPUB, MOBI ou AZW3"] --> B["Importação e divisão em blocos"]
-    B --> C["Prévia e fila de tradução"]
-    C --> D["Provedor de IA"]
-    D --> E["Progresso salvo por bloco"]
-    E --> F["Revisão bilíngue"]
-    F --> G["EPUB, DOCX ou PDF"]
+flowchart TD
+    subgraph APP[":app (Android · Jetpack Compose)"]
+        UI["Telas Compose<br/>Biblioteca · Séries · Nova Tradução<br/>Atividade · Revisão · Ajustes"]
+        VM["ViewModels + StateFlow"]
+        ROOM["Room Database<br/>Book · Series · TranslationJob<br/>TranslationChunk · Glossary"]
+        WM["WorkManager<br/>TranslationWorker (Sync / Batch)"]
+        NDK["NDK / CMake<br/>libmobi nativo (MOBI/AZW3)"]
+    end
+
+    subgraph CORE[":core (Kotlin / JVM puro)"]
+        EPUB["Parser & Exporter EPUB<br/>Extração de ISBN, TOC e blocos"]
+        META["BookMetadataAggregator<br/>Open Library · Wikidata · Hardcover"]
+        ENGINE["TranslationEngine & Prompt<br/>BookContext · Glossary · SeriesRag"]
+        PROV["Adaptadores de Provedores<br/>OpenAI · Claude · Gemini · OpenRouter"]
+    end
+
+    UI --> VM
+    VM --> ROOM
+    VM --> WM
+    VM --> META
+    VM --> NDK
+    WM --> ENGINE
+    ENGINE --> PROV
+    WM --> EPUB
+    EPUB --> ROOM
 ```
 
-O app guarda uma cópia privada do livro e envia os trechos ao provedor configurado para traduzi-los. A tradução pode ser retomada a partir dos blocos já salvos. A exportação gera um arquivo separado em português.
+- **[`app/`](app/)**: interface Material 3 em Jetpack Compose (temas AMOLED, claro e sistema; suporte a fonte ampliada e TalkBack), persistência Room com migrações versionadas, fila em segundo plano via WorkManager, backup ZIP criptografável (credenciais isoladas no Android Keystore) e `libmobi` via CMake/NDK.
+- **[`core/`](core/)**: módulo Kotlin/JVM independente do Android com parser/exportador EPUB, agregador de metadados bibliográficos, motor de tradução com retry/backoff/checkpoint e adaptadores dos provedores de IA.
 
-## Recursos
+---
 
-- **Provedores** — OpenAI, ChatGPT via login, Anthropic, Google Gemini e OpenRouter. O adaptador genérico aceita URL base de serviços compatíveis com `/v1/chat/completions`. OpenAI, Anthropic e Gemini oferecem processamento assíncrono pela Batch API.
-- **Fila e retomada** — processa um livro por vez e salva o progresso por bloco. O trabalho pode aguardar quando falta rede, quando o provedor limita requisições ou quando o teto de tokens é atingido.
-- **Séries e consistência** — reúna livros de uma série, defina notas de estilo e importe glossários do desktop em TXT (`termo → tradução` ou `termo -> tradução`). O app pode sugerir termos, personagens e pares EN↔PT a partir de volumes anteriores, com trechos de origem e conflitos para revisão. A seleção de pares relevantes ocorre localmente.
-- **Informações do livro (fontes públicas)** — ao criar ou editar uma série, você pode buscar dados bibliográficos (ISBN, editora, data, idioma, resumo breve, posição do livro na série, personagens e locais) na **Open Library**, na **Wikidata** e, opcionalmente, na **Hardcover** se configurar seu token pessoal em **Ajustes**. Na revisão você escolhe o que salvar (incluindo envio opcional de personagens e locais ao glossário da série). Nessas buscas são enviados apenas o ISBN, o título e/ou o autor informados, além do endereço IP da conexão e do cabeçalho `User-Agent` do app (sem e-mail, dados pessoais ou texto do livro). Nenhum dado é salvo sem revisão e confirmação. Quando configurado, o token é enviado somente à Hardcover no cabeçalho de autorização. A [documentação da Hardcover](https://github.com/hardcoverapp/hardcover-docs/blob/main/src/content/docs/api/Getting-Started.mdx) recomenda OAuth para apps. O Bookconverter aceita um token opcional para uso pessoal.
-- **Texto avulso** — use **Traduzir texto** para colar um trecho, aplicar opcionalmente o contexto de uma série e exportar em TXT, DOCX, PDF ou Markdown.
-- **Backup e preferências** — exporte ou restaure um ZIP com banco, livros e glossários. As credenciais são protegidas pelo Android Keystore e ficam fora do backup. A interface oferece temas claro, AMOLED e do sistema, além de suporte a fonte ampliada e TalkBack.
+## 🛠️ Desenvolvimento
 
-## Desenvolvimento
+### Pré-requisitos
+- **JDK 17**
+- **Android SDK 36**, **NDK (Side by side)** e **CMake 3.22.1**
 
-Use um **JDK 17** para a toolchain Kotlin/JVM e instale pelo Android Studio o **Android SDK 36**, o **NDK (Side by side)** e o **CMake 3.22.1**. Configure o caminho do SDK local pelo Android Studio e execute os comandos na raiz do repositório.
+### Comandos locais (build e testes)
 
 ```powershell
+# Compilar APK debug
 .\gradlew.bat :app:assembleDebug
+
+# Rodar toda a suíte de testes unitários (core + app)
 .\gradlew.bat :core:test :app:testDebugUnitTest
-.\gradlew.bat :app:connectedDebugAndroidTest
-```
 
-No Linux ou macOS, use `./gradlew` no lugar de `.\gradlew.bat`. Os testes instrumentados precisam de um aparelho ou emulador compatível conectado. Para instalar o APK de depuração:
+# Script de CI 100% local (lint + testes)
+.\scripts\ci.ps1
 
-```powershell
+# Instalar APK debug via ADB
 adb install -r app/build/outputs/apk/debug/app-debug.apk
 ```
 
-Os testes de integração com OpenAI, Anthropic e Gemini usam, respectivamente, `OPENAI_API_KEY`, `ANTHROPIC_API_KEY` e `GEMINI_API_KEY`. Cada provedor precisa da sua própria chave. Para executar a etapa de tradução desses testes, defina também a variável correspondente `OPENAI_MODEL`, `ANTHROPIC_MODEL` ou `GEMINI_MODEL`.
+*(No Linux/macOS, use `./gradlew` e `./scripts/ci.sh`.)*
 
-- [`app/`](app/) reúne as telas Jetpack Compose, a persistência Room, a execução em segundo plano via WorkManager e a conversão nativa de MOBI/AZW3 via `libmobi`.
-- [`core/`](core/) reúne o processamento de EPUB, os adaptadores de provedores, o motor de tradução e a lógica de memória de série em Kotlin/JVM.
+Para testes de integração reais com provedores, defina `OPENAI_API_KEY` + `OPENAI_MODEL`, `ANTHROPIC_API_KEY` + `ANTHROPIC_MODEL` ou `GEMINI_API_KEY` + `GEMINI_MODEL`.
 
-## Documentação
+---
+
+## 📚 Documentação
 
 - [Especificação do produto e critérios de aceite](docs/spec/README_COMECE_AQUI.md)
 - [Índice e precedência dos documentos](docs/README.md)
-- [Decisões técnicas](docs/DECISOES.md)
-- [Roadmap](ROADMAP.md)
+- [Decisões técnicas (ADRs)](docs/DECISOES.md)
+- [Roadmap do projeto](ROADMAP.md)
 - [Notas da versão 1.0.0](docs/releases/v1.0.0.md)

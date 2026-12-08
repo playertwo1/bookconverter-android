@@ -43,7 +43,13 @@ class OpenLibraryMetadataProvider(
           return SourceSearchResult.Success(source, emptyList())
         }
       }
-      val candidates = searchCatalog(query)
+      var candidates = searchCatalog(query, includeIsbn = false)
+      if (candidates.isEmpty() && query.cleanTitle != null) {
+        val cleanedTitle = cleanBookTitleForSearch(query.cleanTitle)
+        if (cleanedTitle.isNotEmpty() && !cleanedTitle.equals(query.cleanTitle, ignoreCase = true)) {
+          candidates = searchCatalog(query, includeIsbn = false, titleOverride = cleanedTitle)
+        }
+      }
       SourceSearchResult.Success(source, candidates)
     } catch (e: CancellationException) {
       throw e
@@ -138,10 +144,17 @@ class OpenLibraryMetadataProvider(
     )
   }
 
-  private suspend fun searchCatalog(query: BookMetadataQuery): List<SourceBookCandidate> {
+  private suspend fun searchCatalog(
+    query: BookMetadataQuery,
+    includeIsbn: Boolean = false,
+    titleOverride: String? = null,
+  ): List<SourceBookCandidate> {
     val urlBuilder = "${baseUrl.trimEnd('/')}/search.json".toHttpUrl().newBuilder()
-    query.normalizedIsbn?.let { urlBuilder.addQueryParameter("isbn", it) }
-    query.cleanTitle?.let { urlBuilder.addQueryParameter("title", it) }
+    if (includeIsbn) {
+      query.normalizedIsbn?.let { urlBuilder.addQueryParameter("isbn", it) }
+    }
+    val effectiveTitle = titleOverride?.trim()?.takeIf { it.isNotEmpty() } ?: query.cleanTitle
+    effectiveTitle?.let { urlBuilder.addQueryParameter("title", it) }
     query.cleanAuthor?.let { urlBuilder.addQueryParameter("author", it) }
     urlBuilder.addQueryParameter("limit", MAX_RESULTS.toString())
     urlBuilder.addQueryParameter(
@@ -158,7 +171,7 @@ class OpenLibraryMetadataProvider(
       val isbns = doc.stringList("isbn").mapNotNull(::normalizeIsbn)
       val bestIsbn = isbns.firstOrNull { it.length == 13 } ?: isbns.firstOrNull()
       val publisher = doc.firstArrayString("publisher")
-      val year = doc["first_publish_year"]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
+      val year = doc.stringField("first_publish_year")
       val language = doc.firstArrayString("language")?.let(::normalizeOpenLibraryLanguage)
       val summary = doc.firstArrayString("first_sentence")
       SourceBookCandidate(
@@ -195,8 +208,9 @@ class OpenLibraryMetadataProvider(
       if (!resp.isSuccessful) {
         throw HttpStatusException("Open Library respondeu com erro HTTP ${resp.code}.")
       }
-      val body = resp.body?.string().orEmpty()
-      return Json.parseToJsonElement(body).jsonObject
+      val body = resp.body?.string().orEmpty().trim()
+      if (body.isEmpty()) return null
+      return Json.parseToJsonElement(body).asJsonObjectOrNull()
     }
   }
 
@@ -250,3 +264,31 @@ internal fun JsonObject.stringList(key: String): List<String> =
     ?: emptyList()
 
 internal fun JsonObject.firstArrayString(key: String): String? = stringList(key).firstOrNull()
+
+private val TITLE_PARENS_REGEX = Regex("""\s*[\(\[][^\)\]]*[\)\]]""")
+private val TITLE_EDITION_NOISE_REGEX = Regex(
+  """(?i)\b(?:boxed\s+set|box\s+set|complete\s+series|deluxe\s+edition|anniversary\s+edition|special\s+edition|illustrated\s+edition|unabridged)\b.*$""",
+)
+private val TITLE_WHITESPACE_REGEX = Regex("""\s+""")
+
+/**
+ * Strips noisy EPUB title suffixes such as parenthetical series/volume tags, edition labels,
+ * and subtitles after ":" so catalog/entity search APIs can match the core book title.
+ */
+internal fun cleanBookTitleForSearch(rawTitle: String): String {
+  var value = rawTitle.trim()
+  if (value.isEmpty()) return ""
+  value = TITLE_PARENS_REGEX.replace(value, " ")
+  if (value.contains(':')) {
+    val beforeColon = value.substringBefore(':').trim()
+    if (beforeColon.length >= 2) {
+      value = beforeColon
+    }
+  }
+  value = TITLE_EDITION_NOISE_REGEX.replace(value, "")
+  value = value
+    .replace(TITLE_WHITESPACE_REGEX, " ")
+    .trim(' ', ':', '-', '–', '—', ',', ';')
+    .trim()
+  return value.ifEmpty { rawTitle.trim() }
+}

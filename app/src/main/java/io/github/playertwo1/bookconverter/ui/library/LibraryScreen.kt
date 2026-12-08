@@ -5,6 +5,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -22,6 +23,7 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
@@ -34,6 +36,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -42,15 +45,21 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.material3.Surface as M3Surface
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
-import io.github.playertwo1.bookconverter.data.Book
 import io.github.playertwo1.bookconverter.ui.languageLabel
 import io.github.playertwo1.bookconverter.ui.sizeLabel
 import io.github.playertwo1.bookconverter.ui.theme.Accent
+import io.github.playertwo1.bookconverter.ui.theme.AccentSoft
+import io.github.playertwo1.bookconverter.ui.theme.Positive
 import io.github.playertwo1.bookconverter.ui.theme.Serif
 import io.github.playertwo1.bookconverter.ui.theme.Stroke
 import io.github.playertwo1.bookconverter.ui.theme.Surface
 import io.github.playertwo1.bookconverter.ui.theme.TextPrimary
 import io.github.playertwo1.bookconverter.ui.theme.TextSecondary
+import io.github.playertwo1.bookconverter.ui.theme.TextTertiary
+
+private val PositiveSoft = Color(0x2E35B77B)
+private val WarningSoft = Color(0x2EF59E0B)
+private val WarningText = Color(0xFFFBBF24)
 
 @Composable
 fun LibraryScreen(
@@ -60,11 +69,20 @@ fun LibraryScreen(
     onOpenScannedPdf: () -> Unit = {},
     vm: LibraryViewModel = viewModel(),
 ) {
-    val books by vm.books.collectAsStateWithLifecycle()
+    val bookItems by vm.bookItems.collectAsStateWithLifecycle()
+    val filter by vm.filter.collectAsStateWithLifecycle()
     val message by vm.message.collectAsStateWithLifecycle()
     val importing by vm.importing.collectAsStateWithLifecycle()
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) vm.import(uri, onOpenBook)
+    }
+
+    val translatedCount = bookItems.count { it.hasCompletedTranslation }
+    val pendingCount = bookItems.size - translatedCount
+    val visibleItems = when (filter) {
+        LibraryFilter.ALL -> bookItems
+        LibraryFilter.TRANSLATED -> bookItems.filter { it.hasCompletedTranslation }
+        LibraryFilter.PENDING -> bookItems.filter { !it.hasCompletedTranslation }
     }
 
     LazyColumn(
@@ -138,7 +156,7 @@ fun LibraryScreen(
                 Text(msg, color = TextSecondary, modifier = Modifier.padding(top = 12.dp))
             }
         }
-        if (books.isNotEmpty()) {
+        if (bookItems.isNotEmpty()) {
             item {
                 Spacer(Modifier.height(24.dp))
                 Text(
@@ -149,8 +167,47 @@ fun LibraryScreen(
                     fontSize = 24.sp,
                 )
                 Spacer(Modifier.height(12.dp))
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    FilterPill(
+                        label = "Todos (${bookItems.size})",
+                        selected = filter == LibraryFilter.ALL,
+                        onClick = { vm.setFilter(LibraryFilter.ALL) },
+                    )
+                    FilterPill(
+                        label = "Traduzidos ($translatedCount)",
+                        selected = filter == LibraryFilter.TRANSLATED,
+                        onClick = { vm.setFilter(LibraryFilter.TRANSLATED) },
+                    )
+                    FilterPill(
+                        label = "Pendentes ($pendingCount)",
+                        selected = filter == LibraryFilter.PENDING,
+                        onClick = { vm.setFilter(LibraryFilter.PENDING) },
+                    )
+                }
+                Spacer(Modifier.height(12.dp))
             }
-            items(books, key = { it.id }) { book -> BookRow(book, onOpenBook) }
+            if (visibleItems.isEmpty()) {
+                item {
+                    val emptyText = when (filter) {
+                        LibraryFilter.TRANSLATED -> "Nenhum livro traduzido ainda."
+                        LibraryFilter.PENDING -> "Todos os livros já foram traduzidos."
+                        LibraryFilter.ALL -> "Nenhum livro encontrado."
+                    }
+                    Text(
+                        text = emptyText,
+                        color = TextSecondary,
+                        fontSize = 14.sp,
+                        modifier = Modifier.padding(vertical = 12.dp),
+                    )
+                }
+            } else {
+                items(visibleItems, key = { it.book.id }) { item -> BookRow(item, onOpenBook) }
+            }
         } else {
             item {
                 Spacer(Modifier.height(24.dp))
@@ -161,9 +218,52 @@ fun LibraryScreen(
 }
 
 @Composable
-private fun BookRow(book: Book, onOpen: (Long) -> Unit) {
+private fun FilterPill(
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+) {
+    val bgColor = if (selected) AccentSoft else Surface
+    val borderColor = if (selected) Accent else Stroke
+    val textColor = if (selected) Accent else TextSecondary
+    M3Surface(
+        modifier = Modifier
+            .clip(RoundedCornerShape(50))
+            .clickable(role = Role.Tab, onClick = onClick),
+        color = bgColor,
+        shape = RoundedCornerShape(50),
+        border = BorderStroke(1.dp, borderColor),
+    ) {
+        Box(
+            modifier = Modifier
+                .defaultMinSize(minHeight = 36.dp)
+                .padding(horizontal = 12.dp, vertical = 6.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(
+                text = label,
+                color = textColor,
+                fontSize = 13.sp,
+                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+            )
+        }
+    }
+}
+
+@Composable
+private fun BookRow(item: LibraryBookItem, onOpen: (Long) -> Unit) {
+    val book = item.book
     val details = listOfNotNull(book.author, book.format, sizeLabel(book.sizeBytes), languageLabel(book.language))
         .joinToString(" · ")
+    val indicatorColor = when (item.translationStatus) {
+        is BookTranslationStatus.Translated -> Positive
+        is BookTranslationStatus.InProgress,
+        is BookTranslationStatus.Queued -> Accent
+        is BookTranslationStatus.Paused -> WarningText
+        BookTranslationStatus.NotTranslated -> TextTertiary
+    }
+    val borderColor = if (item.hasCompletedTranslation) Positive.copy(alpha = 0.35f) else Stroke
+
     M3Surface(
         modifier = Modifier
             .fillMaxWidth()
@@ -172,13 +272,13 @@ private fun BookRow(book: Book, onOpen: (Long) -> Unit) {
             .clickable(onClickLabel = "Ver verificação", role = Role.Button) { onOpen(book.id) },
         color = Surface,
         shape = RoundedCornerShape(16.dp),
-        border = BorderStroke(1.dp, Stroke),
+        border = BorderStroke(1.dp, borderColor),
     ) {
         Row(
             Modifier.defaultMinSize(minHeight = 64.dp).padding(16.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Box(Modifier.size(8.dp).clip(CircleShape).background(Accent))
+            Box(Modifier.size(8.dp).clip(CircleShape).background(indicatorColor))
             Spacer(Modifier.width(16.dp))
             Column(Modifier.weight(1f)) {
                 Text(
@@ -189,8 +289,54 @@ private fun BookRow(book: Book, onOpen: (Long) -> Unit) {
                     overflow = TextOverflow.Ellipsis,
                 )
                 Text(details, color = TextSecondary, fontSize = 13.sp)
+                TranslationStatusBadge(
+                    status = item.translationStatus,
+                    hasCompletedTranslation = item.hasCompletedTranslation,
+                )
             }
             Text("›", color = TextSecondary, fontSize = 20.sp, modifier = Modifier.padding(start = 8.dp))
         }
+    }
+}
+
+@Composable
+private fun TranslationStatusBadge(
+    status: BookTranslationStatus,
+    hasCompletedTranslation: Boolean,
+) {
+    val badge: Triple<String, Color, Color> = when (status) {
+        is BookTranslationStatus.Translated ->
+            Triple("✓ Traduzido", PositiveSoft, Positive)
+        is BookTranslationStatus.InProgress -> {
+            val label = if (hasCompletedTranslation) {
+                "Traduzindo ${status.percent}% · Já traduzido"
+            } else {
+                "Traduzindo ${status.percent}%"
+            }
+            Triple(label, AccentSoft, Accent)
+        }
+        is BookTranslationStatus.Queued ->
+            Triple("Na fila", AccentSoft, Accent)
+        is BookTranslationStatus.Paused ->
+            Triple("Pausado ${status.percent}%", WarningSoft, WarningText)
+        BookTranslationStatus.NotTranslated -> return
+    }
+
+    Spacer(Modifier.height(6.dp))
+    Box(
+        modifier = Modifier
+            .clip(RoundedCornerShape(50))
+            .background(badge.second)
+            .padding(horizontal = 8.dp, vertical = 2.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text = badge.first,
+            color = badge.third,
+            fontSize = 11.sp,
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
     }
 }

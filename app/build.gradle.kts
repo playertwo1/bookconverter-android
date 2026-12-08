@@ -13,8 +13,8 @@ android {
     applicationId = "io.github.playertwo1.bookconverter"
     minSdk = 34
     targetSdk = 36
-    versionCode = 12
-    versionName = "1.2.0"
+    versionCode = 13
+    versionName = "1.2.1"
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     ndk {
       abiFilters += listOf("arm64-v8a", "x86_64")

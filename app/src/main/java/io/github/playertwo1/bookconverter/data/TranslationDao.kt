@@ -30,6 +30,15 @@ data class JobWithBook(
     val remoteBatchId: String? get() = job.remoteBatchId
 }
 
+data class BookTranslationSummary(
+    val jobId: Long,
+    val bookId: Long,
+    val status: String,
+    val blockDone: Int,
+    val blockTotal: Int,
+    val updatedAt: Long,
+)
+
 @Dao
 interface TranslationDao {
 
@@ -216,4 +225,10 @@ interface TranslationDao {
 
     @Query("SELECT * FROM TranslationChunk WHERE id = :chunkId")
     suspend fun chunkById(chunkId: Long): TranslationChunk?
+
+    @Query(
+        "SELECT id AS jobId, bookId, status, blockDone, blockTotal, updatedAt " +
+            "FROM TranslationJob ORDER BY updatedAt DESC"
+    )
+    fun observeBookTranslationSummaries(): Flow<List<BookTranslationSummary>>
 }

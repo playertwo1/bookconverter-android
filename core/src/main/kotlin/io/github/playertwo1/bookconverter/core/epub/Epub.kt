@@ -1,5 +1,6 @@
 package io.github.playertwo1.bookconverter.core.epub
 
+import io.github.playertwo1.bookconverter.core.metadata.normalizeIsbn
 import org.jsoup.Jsoup
 import org.jsoup.nodes.Document
 import org.jsoup.nodes.Element
@@ -75,6 +76,7 @@ class Epub private constructor(
   val author: String?,
   val language: String?,
   val series: String? = null,
+  val isbn: String? = null,
   val version: String?,
   /** Entry paths of the spine XHTML documents, in reading order. */
   val spine: List<String>,
@@ -179,6 +181,7 @@ class Epub private constructor(
         author = byLocal(opf, "creator").firstOrNull()?.text(),
         language = byLocal(opf, "language").firstOrNull()?.text(),
         series = extractSeries(opf),
+        isbn = extractIsbn(opf),
         version = packageElement.attr("version").takeIf { it.isNotBlank() },
         spine = spine,
         declaredSpine = declaredSpine,
@@ -206,6 +209,56 @@ class Epub private constructor(
         .firstOrNull { it.attr("name").trim().equals("calibre:series", ignoreCase = true) && it.attr("content").isNotBlank() }
         ?.attr("content")?.trim()
     }
+
+    private fun extractIsbn(opf: Document): String? {
+      val explicitIsbn13 = mutableListOf<String>()
+      val implicitIsbn13 = mutableListOf<String>()
+      val explicitIsbn10 = mutableListOf<String>()
+      val implicitIsbn10 = mutableListOf<String>()
+
+      for (el in byLocal(opf, "identifier")) {
+        val raw = el.text().trim()
+        if (raw.isEmpty()) continue
+
+        val hasIsbnScheme = el.attributes().any { attr ->
+          attr.key.substringAfter(':').equals("scheme", ignoreCase = true) &&
+            attr.value.trim().equals("ISBN", ignoreCase = true)
+        }
+        val lowerRaw = raw.lowercase()
+        val hasIsbnPrefix = lowerRaw.startsWith("urn:isbn:") || lowerRaw.startsWith("isbn:")
+        val hasIsbnId = el.attr("id").lowercase().contains("isbn")
+        val isExplicit = hasIsbnScheme || hasIsbnPrefix || hasIsbnId
+
+        val candidateRaw = when {
+          lowerRaw.startsWith("urn:isbn:") -> raw.substring("urn:isbn:".length).trim()
+          lowerRaw.startsWith("isbn:") -> raw.substring("isbn:".length).trim()
+          else -> raw
+        }
+
+        if (!isExplicit && !IMPLICIT_ISBN_CANDIDATE_REGEX.matches(candidateRaw)) {
+          continue
+        }
+
+        val normalized = normalizeIsbn(candidateRaw) ?: continue
+        if (!isExplicit && normalized.length == 13 && !normalized.startsWith("978") && !normalized.startsWith("979")) {
+          continue
+        }
+
+        when {
+          normalized.length == 13 && isExplicit -> explicitIsbn13 += normalized
+          normalized.length == 13 -> implicitIsbn13 += normalized
+          isExplicit -> explicitIsbn10 += normalized
+          else -> implicitIsbn10 += normalized
+        }
+      }
+
+      return explicitIsbn13.firstOrNull()
+        ?: implicitIsbn13.firstOrNull()
+        ?: explicitIsbn10.firstOrNull()
+        ?: implicitIsbn10.firstOrNull()
+    }
+
+    private val IMPLICIT_ISBN_CANDIDATE_REGEX = Regex("^[0-9][0-9\\s-]{8,}[0-9Xx]$")
 
     private fun readToc(
       entries: Map<String, ByteArray>, opf: Document, opfDir: String,

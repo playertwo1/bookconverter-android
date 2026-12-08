@@ -187,6 +187,44 @@ class EpubSpikeTest {
         <spine><itemref idref="c1"/></spine></package>"""
     ))
     assertNull(epub.series)
+    assertNull(epub.isbn)
+  }
+
+  @Test fun readsIsbnFromOpfSchemeAndPrefersIsbn13OverIsbn10() {
+    val epub = Epub.read(book(
+      opf = """<package xmlns="http://www.idpf.org/2007/opf" version="2.0"><metadata xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:opf="http://www.idpf.org/2007/opf">
+        <dc:title>Dune</dc:title><dc:creator>Frank Herbert</dc:creator>
+        <dc:identifier opf:scheme="UUID">urn:uuid:12345678-1234-1234-1234-123456789012</dc:identifier>
+        <dc:identifier opf:scheme="ISBN">0-441-17271-7</dc:identifier>
+        <dc:identifier opf:scheme="ISBN">978-0-441-17271-9</dc:identifier>
+        </metadata><manifest>
+        <item id="c1" href="text/c1.xhtml" media-type="application/xhtml+xml"/></manifest>
+        <spine><itemref idref="c1"/></spine></package>"""
+    ))
+    assertEquals("9780441172719", epub.isbn)
+  }
+
+  @Test fun readsIsbnFromUrnPrefixAndPlainIdentifier() {
+    val epubUrn = Epub.read(book(
+      opf = """<package xmlns="http://www.idpf.org/2007/opf" version="3.0"><metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+        <dc:title>Dune</dc:title>
+        <dc:identifier>urn:isbn:978-0-441-17271-9</dc:identifier>
+        </metadata><manifest>
+        <item id="c1" href="text/c1.xhtml" media-type="application/xhtml+xml"/></manifest>
+        <spine><itemref idref="c1"/></spine></package>"""
+    ))
+    assertEquals("9780441172719", epubUrn.isbn)
+
+    val epubPlain = Epub.read(book(
+      opf = """<package xmlns="http://www.idpf.org/2007/opf" version="3.0"><metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+        <dc:title>Dune</dc:title>
+        <dc:identifier>calibre:9999999999</dc:identifier>
+        <dc:identifier>978-0-441-17271-9</dc:identifier>
+        </metadata><manifest>
+        <item id="c1" href="text/c1.xhtml" media-type="application/xhtml+xml"/></manifest>
+        <spine><itemref idref="c1"/></spine></package>"""
+    ))
+    assertEquals("9780441172719", epubPlain.isbn)
   }
 
   /** Minimal EPUB: container, OPF at OEBPS/content.opf, one chapter, plus [extra] files. */

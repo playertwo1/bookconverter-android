@@ -35,6 +35,7 @@ import io.github.playertwo1.bookconverter.core.translate.StoredChunk
 import io.github.playertwo1.bookconverter.core.translate.TranslationEngine
 import io.github.playertwo1.bookconverter.core.translate.TranslationStore
 import io.github.playertwo1.bookconverter.data.AppDatabase
+import io.github.playertwo1.bookconverter.data.BookContextBuilder
 import io.github.playertwo1.bookconverter.data.GoogleDriveSettings
 import io.github.playertwo1.bookconverter.data.JobStatus
 import io.github.playertwo1.bookconverter.data.MemoryCategory
@@ -241,6 +242,8 @@ class TranslationWorker(
                 }
 
                 val glossary = Glossary.parseSnapshot(job.glossarySnapshot)
+                val series = job.seriesId?.let { db.series().byId(it) }
+                val bookContext = BookContextBuilder.build(book, series)
                 val approvedMemory = if (job.seriesId != null) {
                     db.series().approvedMemoryForSeries(job.seriesId)
                 } else {
@@ -269,7 +272,8 @@ class TranslationWorker(
                         onProgress = { progress ->
                             val notif = buildNotification(bookTitle, progress.done, progress.total, job.id)
                             notificationManager.notify(NOTIFICATION_ID, notif)
-                        }
+                        },
+                        bookContext = bookContext,
                     )
                 } catch (ce: CancellationException) {
                     throw ce
@@ -384,6 +388,9 @@ class TranslationWorker(
         }
 
         val glossary = Glossary.parseSnapshot(job.glossarySnapshot)
+        val book = db.books().byId(job.bookId)
+        val series = job.seriesId?.let { db.series().byId(it) }
+        val bookContext = BookContextBuilder.build(book, series)
         val approvedMemory = if (job.seriesId != null) {
             db.series().approvedMemoryForSeries(job.seriesId)
         } else {
@@ -414,6 +421,7 @@ class TranslationWorker(
                     styleNotes = styleNotes,
                     characters = matchedChars,
                     examplePairs = examplePairs,
+                    bookContext = bookContext,
                 )
                 BatchRequestItem(
                     customId = chunk.id.toString(),

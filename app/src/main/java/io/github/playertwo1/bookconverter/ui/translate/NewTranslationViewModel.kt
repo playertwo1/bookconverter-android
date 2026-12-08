@@ -4,6 +4,12 @@ import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import io.github.playertwo1.bookconverter.core.epub.Epub
+import io.github.playertwo1.bookconverter.core.metadata.BookMetadataAggregator
+import io.github.playertwo1.bookconverter.core.metadata.BookMetadataQuery
+import io.github.playertwo1.bookconverter.core.metadata.HardcoverMetadataProvider
+import io.github.playertwo1.bookconverter.core.metadata.MetadataField
+import io.github.playertwo1.bookconverter.core.metadata.OpenLibraryMetadataProvider
+import io.github.playertwo1.bookconverter.core.metadata.WikidataMetadataProvider
 import io.github.playertwo1.bookconverter.core.provider.Provider
 import io.github.playertwo1.bookconverter.core.provider.ProviderError
 import io.github.playertwo1.bookconverter.core.provider.providerClient
@@ -20,13 +26,22 @@ import io.github.playertwo1.bookconverter.core.translate.preview
 import io.github.playertwo1.bookconverter.core.translate.sampleChunk
 import io.github.playertwo1.bookconverter.data.AppDatabase
 import io.github.playertwo1.bookconverter.data.Book
+import io.github.playertwo1.bookconverter.data.BookContextBuilder
+import io.github.playertwo1.bookconverter.data.BookMetadataReviewSelection
 import io.github.playertwo1.bookconverter.data.ChunkStatus
 import io.github.playertwo1.bookconverter.data.JobStatus
+import io.github.playertwo1.bookconverter.data.MemoryCategory
 import io.github.playertwo1.bookconverter.data.ProviderSettings
 import io.github.playertwo1.bookconverter.data.SeriesSummary
 import io.github.playertwo1.bookconverter.data.TranslationChunk
 import io.github.playertwo1.bookconverter.data.TranslationJob
+import io.github.playertwo1.bookconverter.data.applyMetadataToBook
+import io.github.playertwo1.bookconverter.data.buildNewGlossaryEntries
+import io.github.playertwo1.bookconverter.data.defaultAppliedFields
+import io.github.playertwo1.bookconverter.ui.series.BookMetadataLookupUiState
+import io.github.playertwo1.bookconverter.ui.series.buildMetadataLookupUiState
 import io.github.playertwo1.bookconverter.worker.QueueManager
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -51,6 +66,20 @@ sealed interface PreviewState {
     data class Done(val result: PreviewResult, val estimate: Estimate?) : PreviewState
     data class Failed(val message: String) : PreviewState
 }
+
+sealed interface BookMetadataFetchState {
+    data object Idle : BookMetadataFetchState
+    data object Loading : BookMetadataFetchState
+    data class Ready(val autoApplied: Boolean = false, val note: String? = null) : BookMetadataFetchState
+    data class NotFound(val message: String) : BookMetadataFetchState
+    data class Failed(val message: String) : BookMetadataFetchState
+}
+
+fun Book.hasEnrichedMetadata(): Boolean =
+    !metadataSourcesJson.isNullOrBlank() ||
+        !summary.isNullOrBlank() ||
+        !charactersJson.isNullOrBlank() ||
+        !locationsJson.isNullOrBlank()
 
 data class NewTranslationState(
     val book: Book? = null,
@@ -79,6 +108,9 @@ data class NewTranslationState(
     val useBatchMode: Boolean = false,
     /** Ceiling the user expressly chose to send in Batch without; null = not confirmed. */
     val batchWithoutCeilingFor: String? = null,
+    val metadataFetch: BookMetadataFetchState = BookMetadataFetchState.Idle,
+    val showMetadataLookup: Boolean = false,
+    val metadataLookup: BookMetadataLookupUiState = BookMetadataLookupUiState(),
 ) {
     val supportsBatch: Boolean
         get() = when (provider) {
@@ -105,9 +137,26 @@ data class NewTranslationState(
 
 class NewTranslationViewModel(app: Application, private val bookId: Long) : AndroidViewModel(app) {
     private val settings = ProviderSettings(app)
+    private val appVersion: String = runCatching {
+        app.packageManager.getPackageInfo(app.packageName, 0).versionName.orEmpty()
+    }.getOrDefault("1.0")
+    private val metadataAggregator: BookMetadataAggregator by lazy {
+        BookMetadataAggregator(
+            listOf(
+                OpenLibraryMetadataProvider(appVersion = appVersion),
+                WikidataMetadataProvider(appVersion = appVersion),
+                HardcoverMetadataProvider(
+                    tokenProvider = { settings.hardcoverToken() },
+                    appVersion = appVersion,
+                ),
+            )
+        )
+    }
     private val _state = MutableStateFlow(NewTranslationState())
     val state: StateFlow<NewTranslationState> = _state.asStateFlow()
     private var modelsJob: Job? = null
+    private var autoMetadataJob: Job? = null
+    private var manualMetadataJob: Job? = null
 
     init {
         val db = AppDatabase.get(app)
@@ -122,6 +171,7 @@ class NewTranslationViewModel(app: Application, private val bookId: Long) : Andr
                 }
             }
             loaded.onSuccess { (book, chunks) ->
+                val alreadyEnriched = book.hasEnrichedMetadata()
                 _state.update { st ->
                     val selectedId = if (!st.seriesSelectionInitialized) book.seriesId else st.selectedSeriesId
                     st.copy(
@@ -129,7 +179,15 @@ class NewTranslationViewModel(app: Application, private val bookId: Long) : Andr
                         chunks = chunks,
                         selectedSeriesId = selectedId,
                         seriesSelectionInitialized = true,
+                        metadataFetch = if (alreadyEnriched) {
+                            BookMetadataFetchState.Ready(autoApplied = false)
+                        } else {
+                            st.metadataFetch
+                        },
                     )
+                }
+                if (!alreadyEnriched) {
+                    autoFetchBookMetadata(book)
                 }
             }.onFailure { e ->
                 _state.update { it.copy(loadError = "Falha ao ler o livro: " + (e.message ?: e.javaClass.simpleName)) }
@@ -230,6 +288,215 @@ class NewTranslationViewModel(app: Application, private val bookId: Long) : Andr
 
     fun setBudget(text: String) = _state.update { it.copy(budget = text.filter(Char::isDigit).take(12)) }
 
+    private fun autoFetchBookMetadata(book: Book) {
+        autoMetadataJob?.cancel()
+        val query = BookMetadataQuery(
+            isbn = book.isbn,
+            title = book.title,
+            author = book.author,
+        )
+        if (query.isBlank) {
+            _state.update {
+                it.copy(
+                    metadataFetch = BookMetadataFetchState.NotFound(
+                        "Nenhuma informação encontrada online. Você pode buscar manualmente ou continuar mesmo assim."
+                    )
+                )
+            }
+            return
+        }
+        _state.update { it.copy(metadataFetch = BookMetadataFetchState.Loading) }
+        autoMetadataJob = viewModelScope.launch {
+            try {
+                val response = withContext(Dispatchers.IO) {
+                    metadataAggregator.search(query)
+                }
+                val lookupUiState = buildMetadataLookupUiState(response)
+                val candidate = response.candidates.firstOrNull()
+                if (candidate != null) {
+                    val updatedBook = withContext(Dispatchers.IO) {
+                        val db = AppDatabase.get(getApplication())
+                        val freshBook = db.books().byId(book.id) ?: book
+                        val values = candidate.fields.mapValues { (_, proposal) -> proposal.selectedValue }
+                        val sources = candidate.fields.mapValues { (_, proposal) -> proposal.selectedSource }
+                        val appliedFields = defaultAppliedFields(
+                            candidate = candidate,
+                            existingBook = freshBook,
+                            existingSeries = null,
+                        )
+                        val selection = BookMetadataReviewSelection(
+                            values = values,
+                            sources = sources,
+                            appliedFields = appliedFields,
+                            openLibraryKey = candidate.openLibraryKey,
+                            wikidataQid = candidate.wikidataQid,
+                            hardcoverId = candidate.hardcoverId,
+                            seriesOpenLibraryKey = candidate.seriesOpenLibraryKey,
+                            seriesWikidataQid = candidate.seriesWikidataQid,
+                            seriesHardcoverId = candidate.seriesHardcoverId,
+                            characters = candidate.characters,
+                            locations = candidate.places,
+                            bookAuthorApplied = freshBook.author.isNullOrBlank() && MetadataField.AUTHOR in values,
+                        )
+                        val applied = applyMetadataToBook(freshBook, selection, targetSeriesId = freshBook.seriesId)
+                        db.books().updateBook(applied)
+                        applied
+                    }
+                    _state.update {
+                        it.copy(
+                            book = updatedBook,
+                            metadataLookup = lookupUiState,
+                            metadataFetch = BookMetadataFetchState.Ready(
+                                autoApplied = true,
+                                note = "Dados encontrados automaticamente",
+                            ),
+                        )
+                    }
+                } else {
+                    val allFailed = response.activeSources.isEmpty() && response.failedSources.isNotEmpty()
+                    val nextFetch = if (allFailed) {
+                        val details = response.failedSources.joinToString("; ") { "${it.source.displayName}: ${it.message}" }
+                        BookMetadataFetchState.Failed(
+                            "Não foi possível consultar as fontes online ($details). Você pode tentar novamente ou continuar mesmo assim."
+                        )
+                    } else {
+                        BookMetadataFetchState.NotFound(
+                            "Nenhuma informação encontrada online. Você pode buscar manualmente ou continuar mesmo assim."
+                        )
+                    }
+                    _state.update {
+                        it.copy(
+                            metadataLookup = lookupUiState,
+                            metadataFetch = nextFetch,
+                        )
+                    }
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (e: Exception) {
+                _state.update {
+                    it.copy(
+                        metadataFetch = BookMetadataFetchState.Failed(
+                            "Falha ao buscar informações do livro: ${e.message ?: e.javaClass.simpleName}"
+                        )
+                    )
+                }
+            }
+        }
+    }
+
+    fun retryAutoMetadataFetch() {
+        _state.value.book?.let(::autoFetchBookMetadata)
+    }
+
+    fun openMetadataLookup() {
+        _state.update { it.copy(showMetadataLookup = true) }
+    }
+
+    fun dismissMetadataLookup() {
+        manualMetadataJob?.cancel()
+        _state.update {
+            it.copy(
+                showMetadataLookup = false,
+                metadataLookup = it.metadataLookup.copy(isLoading = false),
+            )
+        }
+    }
+
+    fun searchBookMetadata(isbn: String, title: String, author: String) {
+        val query = BookMetadataQuery(isbn = isbn, title = title, author = author)
+        if (query.isBlank) {
+            _state.update {
+                it.copy(
+                    metadataLookup = BookMetadataLookupUiState(
+                        error = "Informe ISBN, título ou autor para buscar.",
+                    )
+                )
+            }
+            return
+        }
+        manualMetadataJob?.cancel()
+        _state.update { it.copy(metadataLookup = BookMetadataLookupUiState(isLoading = true)) }
+        manualMetadataJob = viewModelScope.launch {
+            try {
+                val response = withContext(Dispatchers.IO) {
+                    metadataAggregator.search(query)
+                }
+                _state.update { it.copy(metadataLookup = buildMetadataLookupUiState(response)) }
+            } catch (_: CancellationException) {
+                _state.update { it.copy(metadataLookup = it.metadataLookup.copy(isLoading = false)) }
+            } catch (e: Exception) {
+                _state.update {
+                    it.copy(
+                        metadataLookup = BookMetadataLookupUiState(
+                            isLoading = false,
+                            hasSearched = true,
+                            error = "Falha na busca: ${e.message ?: e.javaClass.simpleName}",
+                        )
+                    )
+                }
+            }
+        }
+    }
+
+    fun cancelBookMetadataSearch() {
+        manualMetadataJob?.cancel()
+        _state.update { it.copy(metadataLookup = it.metadataLookup.copy(isLoading = false)) }
+    }
+
+    fun applyBookMetadata(selection: BookMetadataReviewSelection) {
+        val currentState = _state.value
+        val currentBook = currentState.book ?: return
+        val selectedSeriesId = currentState.selectedSeriesId
+        viewModelScope.launch {
+            try {
+                val updatedBook = withContext(Dispatchers.IO) {
+                    val db = AppDatabase.get(getApplication())
+                    val freshBook = db.books().byId(currentBook.id) ?: currentBook
+                    val applied = applyMetadataToBook(freshBook, selection, targetSeriesId = freshBook.seriesId)
+                    db.books().updateBook(applied)
+
+                    if (selectedSeriesId != null &&
+                        (selection.charactersForGlossary.isNotEmpty() || selection.locationsForGlossary.isNotEmpty())
+                    ) {
+                        val now = System.currentTimeMillis()
+                        val existingGlossary = db.series().glossaryForSeries(selectedSeriesId)
+                        val newGlossary = buildNewGlossaryEntries(
+                            seriesId = selectedSeriesId,
+                            existingGlossary = existingGlossary,
+                            charactersForGlossary = selection.charactersForGlossary,
+                            locationsForGlossary = selection.locationsForGlossary,
+                            now = now,
+                        )
+                        if (newGlossary.isNotEmpty()) {
+                            db.series().importGlossaryEntriesAndBump(selectedSeriesId, newGlossary, now)
+                        }
+                    }
+                    applied
+                }
+                _state.update {
+                    it.copy(
+                        book = updatedBook,
+                        showMetadataLookup = false,
+                        metadataFetch = BookMetadataFetchState.Ready(
+                            autoApplied = false,
+                            note = "Dados atualizados",
+                        ),
+                    )
+                }
+            } catch (e: Exception) {
+                _state.update {
+                    it.copy(
+                        showMetadataLookup = false,
+                        metadataFetch = BookMetadataFetchState.Failed(
+                            "Falha ao salvar informações: ${e.message ?: e.javaClass.simpleName}"
+                        ),
+                    )
+                }
+            }
+        }
+    }
+
     /** Asks for consent the first time a provider would receive book text; otherwise sends the sample. */
     fun requestPreview() {
         val p = _state.value.provider ?: return
@@ -266,7 +533,42 @@ class NewTranslationViewModel(app: Application, private val bookId: Long) : Andr
                             if (apiKey != null) providerClient(Provider.OPENROUTER, apiKey, baseUrl) else null
                         }
                     } ?: return@withContext PreviewState.Failed("Chave não encontrada. Salve a chave de novo em Ajustes.")
-                    val r = preview(client, model, s.effort, sample)
+                    val db = AppDatabase.get(getApplication())
+                    val selectedSeriesId = s.selectedSeriesId
+                    val series = selectedSeriesId?.let { db.series().byId(it) } ?: s.selectedSeries?.series
+                    val glossaryTerms = if (selectedSeriesId != null) {
+                        db.series().glossaryForSeries(selectedSeriesId).map { entry ->
+                            GlossaryTerm(entry.sourceTerm, entry.targetTerm, entry.notes)
+                        }
+                    } else {
+                        emptyList()
+                    }
+                    val approvedMemory = if (selectedSeriesId != null) {
+                        db.series().approvedMemoryForSeries(selectedSeriesId)
+                    } else {
+                        emptyList()
+                    }
+                    val characters = approvedMemory
+                        .filter { it.category == MemoryCategory.CHARACTER }
+                        .map { GlossaryTerm(it.sourceTerm, it.targetTerm, it.notes) }
+                    val examplePairs = approvedMemory
+                        .filter { it.category == MemoryCategory.PAIR }
+                        .map { GlossaryTerm(it.sourceTerm, it.targetTerm, it.notes) }
+                        .take(5)
+                    val styleNotes = series?.styleNotes?.takeIf { it.isNotBlank() }
+                    val bookContext = BookContextBuilder.build(s.book, series)
+
+                    val r = preview(
+                        client = client,
+                        model = model,
+                        effort = s.effort,
+                        sample = sample,
+                        glossary = glossaryTerms,
+                        styleNotes = styleNotes,
+                        characters = characters,
+                        examplePairs = examplePairs,
+                        bookContext = bookContext,
+                    )
                     if (r.effortRejected && s.effort != null) settings.rejectEffort(p, model, s.effort)
                     PreviewState.Done(r, estimate(r, chunks))
                 } catch (e: ProviderError) {

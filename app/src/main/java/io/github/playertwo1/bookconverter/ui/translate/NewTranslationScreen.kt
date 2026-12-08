@@ -72,19 +72,24 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import io.github.playertwo1.bookconverter.core.metadata.parseNamedItems
 import io.github.playertwo1.bookconverter.core.provider.EFFORT_LEVELS
 import io.github.playertwo1.bookconverter.core.provider.Provider
 import io.github.playertwo1.bookconverter.core.translate.Estimate
 import io.github.playertwo1.bookconverter.core.translate.PreviewResult
+import io.github.playertwo1.bookconverter.data.Book
+import io.github.playertwo1.bookconverter.data.formatSourceAttribution
 import io.github.playertwo1.bookconverter.data.label
 import io.github.playertwo1.bookconverter.data.privacyUrl
 import io.github.playertwo1.bookconverter.data.shortLabel
 import io.github.playertwo1.bookconverter.ui.count
+import io.github.playertwo1.bookconverter.ui.series.BookMetadataLookupDialog
 import io.github.playertwo1.bookconverter.ui.theme.Accent
 import io.github.playertwo1.bookconverter.ui.theme.AccentSoft
 import io.github.playertwo1.bookconverter.ui.theme.Background
 import io.github.playertwo1.bookconverter.ui.theme.Danger
 import io.github.playertwo1.bookconverter.ui.theme.Field
+import io.github.playertwo1.bookconverter.ui.theme.Positive
 import io.github.playertwo1.bookconverter.ui.theme.Serif
 import io.github.playertwo1.bookconverter.ui.theme.Stroke
 import io.github.playertwo1.bookconverter.ui.theme.Surface
@@ -192,6 +197,14 @@ fun NewTranslationScreen(
                     )
                 }
             }
+
+            BookMetadataCard(
+                book = book,
+                fetchState = state.metadataFetch,
+                onRetry = vm::retryAutoMetadataFetch,
+                onOpenManualLookup = vm::openMetadataLookup,
+                modifier = Modifier.padding(top = 12.dp),
+            )
 
             SectionTitle("Série e Glossário")
             val selectedSeriesSummary = state.selectedSeries
@@ -586,6 +599,208 @@ fun NewTranslationScreen(
                             )
                         }
                         if (selected) Text("✓", color = Accent, fontSize = 17.sp)
+                    }
+                }
+            }
+        }
+    }
+
+    if (state.showMetadataLookup && book != null) {
+        BookMetadataLookupDialog(
+            books = emptyList(),
+            initialBook = book,
+            existingSeries = state.selectedSeries?.series,
+            lookupState = state.metadataLookup,
+            onSearch = vm::searchBookMetadata,
+            onCancelSearch = vm::cancelBookMetadataSearch,
+            onConfirm = { _, selection -> vm.applyBookMetadata(selection) },
+            onDismiss = vm::dismissMetadataLookup,
+        )
+    }
+}
+
+@Composable
+private fun BookMetadataCard(
+    book: Book,
+    fetchState: BookMetadataFetchState,
+    onRetry: () -> Unit,
+    onOpenManualLookup: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val charactersCount = remember(book.charactersJson) { parseNamedItems(book.charactersJson).size }
+    val locationsCount = remember(book.locationsJson) { parseNamedItems(book.locationsJson).size }
+    val sourceAttribution = remember(book.metadataSourcesJson, book.charactersJson, book.locationsJson) {
+        formatSourceAttribution(book.metadataSourcesJson, book.charactersJson, book.locationsJson)
+    }
+
+    M3Surface(
+        modifier = modifier.fillMaxWidth(),
+        color = Surface,
+        shape = RoundedCornerShape(16.dp),
+        border = BorderStroke(1.dp, Stroke),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Text(
+                text = "Informações do livro",
+                color = TextPrimary,
+                fontSize = 15.sp,
+                fontWeight = FontWeight.SemiBold,
+            )
+
+            when {
+                fetchState is BookMetadataFetchState.Loading -> {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(18.dp),
+                            color = Accent,
+                            strokeWidth = 2.dp,
+                        )
+                        Spacer(Modifier.width(12.dp))
+                        Text(
+                            text = "Buscando informações do livro (sinopse, personagens, locais)…",
+                            color = TextSecondary,
+                            fontSize = 13.sp,
+                        )
+                    }
+                }
+
+                fetchState is BookMetadataFetchState.Ready || book.hasEnrichedMetadata() -> {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(50))
+                                .background(Color(0x2E35B77B))
+                                .padding(horizontal = 10.dp, vertical = 4.dp),
+                        ) {
+                            Text(
+                                text = "✓ Dados do livro prontos",
+                                color = Positive,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                        }
+                        val note = (fetchState as? BookMetadataFetchState.Ready)?.note
+                        if (!note.isNullOrBlank()) {
+                            Text(
+                                text = note,
+                                color = TextTertiary,
+                                fontSize = 12.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+
+                    if (sourceAttribution != null) {
+                        Text(
+                            text = sourceAttribution,
+                            color = TextTertiary,
+                            fontSize = 12.sp,
+                        )
+                    }
+
+                    val summaryText = book.summary?.trim()?.takeIf { it.isNotEmpty() }
+                    if (summaryText != null) {
+                        Text(
+                            text = summaryText,
+                            color = TextSecondary,
+                            fontSize = 13.sp,
+                            maxLines = 3,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+
+                    val statsLine = listOfNotNull(
+                        charactersCount.takeIf { it > 0 }?.let { n ->
+                            if (n == 1) "1 personagem" else "$n personagens"
+                        },
+                        locationsCount.takeIf { it > 0 }?.let { n ->
+                            if (n == 1) "1 local" else "$n locais"
+                        },
+                        book.seriesPosition?.trim()?.takeIf { it.isNotEmpty() }?.let { "Livro $it" },
+                    ).joinToString(" · ")
+                    if (statsLine.isNotEmpty()) {
+                        Text(
+                            text = statsLine,
+                            color = Accent,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Medium,
+                        )
+                    }
+
+                    OutlinedButton(
+                        onClick = onOpenManualLookup,
+                        border = BorderStroke(1.dp, Stroke),
+                        shape = RoundedCornerShape(12.dp),
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = TextPrimary),
+                        modifier = Modifier.defaultMinSize(minHeight = 48.dp),
+                    ) {
+                        Text("Revisar / Alterar", fontSize = 13.sp)
+                    }
+                }
+
+                fetchState is BookMetadataFetchState.NotFound || fetchState is BookMetadataFetchState.Failed -> {
+                    val message = when (fetchState) {
+                        is BookMetadataFetchState.NotFound -> fetchState.message
+                        is BookMetadataFetchState.Failed -> fetchState.message
+                        else -> ""
+                    }
+                    Text(
+                        text = message,
+                        color = TextSecondary,
+                        fontSize = 13.sp,
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        OutlinedButton(
+                            onClick = onRetry,
+                            border = BorderStroke(1.dp, Stroke),
+                            shape = RoundedCornerShape(12.dp),
+                            colors = ButtonDefaults.outlinedButtonColors(contentColor = TextPrimary),
+                            modifier = Modifier
+                                .weight(1f)
+                                .defaultMinSize(minHeight = 48.dp),
+                        ) {
+                            Text("Tentar novamente", fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                        OutlinedButton(
+                            onClick = onOpenManualLookup,
+                            border = BorderStroke(1.dp, Accent),
+                            shape = RoundedCornerShape(12.dp),
+                            colors = ButtonDefaults.outlinedButtonColors(contentColor = Accent),
+                            modifier = Modifier
+                                .weight(1f)
+                                .defaultMinSize(minHeight = 48.dp),
+                        ) {
+                            Text("Buscar manualmente", fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                    }
+                }
+
+                else -> {
+                    Text(
+                        text = "Sinopse, personagens e locais ajudam a manter consistência na tradução.",
+                        color = TextSecondary,
+                        fontSize = 13.sp,
+                    )
+                    OutlinedButton(
+                        onClick = onOpenManualLookup,
+                        border = BorderStroke(1.dp, Stroke),
+                        shape = RoundedCornerShape(12.dp),
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = TextPrimary),
+                        modifier = Modifier.defaultMinSize(minHeight = 48.dp),
+                    ) {
+                        Text("Buscar manualmente", fontSize = 13.sp)
                     }
                 }
             }

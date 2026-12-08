@@ -309,6 +309,135 @@ class BookMetadataProvidersTest {
   }
 
   @Test
+  fun openLibraryIsbnFallbackOmitsIsbnParamAndRetriesWithCleanedTitle() = runBlocking {
+    MockWebServer().use { server ->
+      // 1. Direct ISBN lookup misses (404)
+      server.enqueue(MockResponse().setResponseCode(404))
+      // 2. Catalog search with noisy raw title returns empty
+      server.enqueue(MockResponse().setResponseCode(200).setBody("""{"docs":[]}"""))
+      // 3. Catalog search with cleaned title succeeds
+      server.enqueue(
+        MockResponse().setResponseCode(200).setBody(
+          """{"docs":[{"key":"/works/OL200W","title":"A Little Hatred","author_name":["Joe Abercrombie"],"first_publish_year":2019}]}"""
+        )
+      )
+
+      val provider = OpenLibraryMetadataProvider(
+        appVersion = "1.0.3",
+        baseUrl = server.url("/").toString(),
+        client = fastClient(),
+        rateLimiter = MetadataRateLimiter(0L),
+      )
+      val res = provider.search(
+        BookMetadataQuery(
+          isbn = "9780316187169",
+          title = "A Little Hatred (The Age of Madness, Book 1)",
+          author = "Joe Abercrombie",
+        )
+      ) as SourceSearchResult.Success
+
+      assertEquals(1, res.candidates.size)
+      assertEquals("A Little Hatred", res.candidates.single().title)
+      assertEquals("Joe Abercrombie", res.candidates.single().author)
+
+      val req1 = server.takeRequest()
+      assertEquals("/isbn/9780316187169.json", req1.path)
+
+      val req2 = server.takeRequest()
+      assertTrue(req2.path!!.startsWith("/search.json?"))
+      assertFalse("ISBN fallback must omit isbn= query parameter", req2.path!!.contains("isbn="))
+      assertEquals("A Little Hatred (The Age of Madness, Book 1)", req2.requestUrl?.queryParameter("title"))
+      assertEquals("Joe Abercrombie", req2.requestUrl?.queryParameter("author"))
+
+      val req3 = server.takeRequest()
+      assertTrue(req3.path!!.startsWith("/search.json?"))
+      assertFalse(req3.path!!.contains("isbn="))
+      assertEquals("A Little Hatred", req3.requestUrl?.queryParameter("title"))
+      assertEquals("Joe Abercrombie", req3.requestUrl?.queryParameter("author"))
+    }
+  }
+
+  @Test
+  fun wikidataSearchUsesFullTextWithAuthorCleanTitlePrefixAndDeduplicatesQids() = runBlocking {
+    MockWebServer().use { server ->
+      // 1. Full-text search with cleaned title + author returns Q190192
+      server.enqueue(
+        MockResponse().setResponseCode(200).setBody(
+          """{"query":{"search":[{"title":"Q190192"}]}}"""
+        )
+      )
+      // 2. wbsearchentities with cleaned title only (no author) returns duplicate Q190192 + Q999
+      server.enqueue(
+        MockResponse().setResponseCode(200).setBody(
+          """{"search":[{"id":"Q190192"},{"id":"Q999"}]}"""
+        )
+      )
+      // 3. wbgetentities returns Q190192
+      server.enqueue(MockResponse().setResponseCode(200).setBody(fixture("wikidata_entities_work.json")))
+      // 4. wbgetentities for refs
+      server.enqueue(MockResponse().setResponseCode(200).setBody(fixture("wikidata_entities_refs.json")))
+
+      val provider = WikidataMetadataProvider(
+        appVersion = "1.0.3",
+        apiBaseUrl = server.url("/").toString(),
+        client = fastClient(),
+        rateLimiter = MetadataRateLimiter(0L),
+      )
+      val res = provider.search(
+        BookMetadataQuery(
+          title = "Dune: Special Edition (Dune Chronicles, Book 1)",
+          author = "Frank Herbert",
+        )
+      ) as SourceSearchResult.Success
+
+      assertEquals(1, res.candidates.size)
+      assertEquals("Q190192", res.candidates.single().wikidataQid)
+
+      val req1 = server.takeRequest()
+      assertEquals("query", req1.requestUrl?.queryParameter("action"))
+      assertEquals("search", req1.requestUrl?.queryParameter("list"))
+      assertEquals("Dune Frank Herbert", req1.requestUrl?.queryParameter("srsearch"))
+
+      val req2 = server.takeRequest()
+      assertEquals("wbsearchentities", req2.requestUrl?.queryParameter("action"))
+      assertEquals("Dune", req2.requestUrl?.queryParameter("search"))
+      assertEquals("en", req2.requestUrl?.queryParameter("language"))
+
+      val req3 = server.takeRequest()
+      assertEquals("wbgetentities", req3.requestUrl?.queryParameter("action"))
+      assertEquals("Q190192|Q999", req3.requestUrl?.queryParameter("ids"))
+    }
+  }
+
+  @Test
+  fun wikidataFallsBackToPortugueseLabelSearchWhenEnglishReturnsEmpty() = runBlocking {
+    MockWebServer().use { server ->
+      // 1. wbsearchentities language=en returns empty
+      server.enqueue(MockResponse().setResponseCode(200).setBody("""{"search":[]}"""))
+      // 2. wbsearchentities language=pt returns Q190192
+      server.enqueue(MockResponse().setResponseCode(200).setBody("""{"search":[{"id":"Q190192"}]}"""))
+      // 3. wbgetentities work + refs
+      server.enqueue(MockResponse().setResponseCode(200).setBody(fixture("wikidata_entities_work.json")))
+      server.enqueue(MockResponse().setResponseCode(200).setBody(fixture("wikidata_entities_refs.json")))
+
+      val provider = WikidataMetadataProvider(
+        appVersion = "1.0.3",
+        apiBaseUrl = server.url("/").toString(),
+        client = fastClient(),
+        rateLimiter = MetadataRateLimiter(0L),
+      )
+      val res = provider.search(BookMetadataQuery(title = "Duna")) as SourceSearchResult.Success
+      assertEquals(1, res.candidates.size)
+
+      val req1 = server.takeRequest()
+      assertEquals("en", req1.requestUrl?.queryParameter("language"))
+      val req2 = server.takeRequest()
+      assertEquals("pt", req2.requestUrl?.queryParameter("language"))
+      assertEquals("Duna", req2.requestUrl?.queryParameter("search"))
+    }
+  }
+
+  @Test
   fun offlineNetworkFailureReturnsFailedResultInsteadOfThrowing() = runBlocking {
     val provider = OpenLibraryMetadataProvider(
       baseUrl = "http://127.0.0.1:1/",

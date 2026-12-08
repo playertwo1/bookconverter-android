@@ -6,7 +6,10 @@ import io.github.playertwo1.bookconverter.core.provider.ErrorKind
 import io.github.playertwo1.bookconverter.core.provider.ProviderClient
 import io.github.playertwo1.bookconverter.core.provider.ProviderError
 import io.github.playertwo1.bookconverter.core.provider.Translation
+import io.github.playertwo1.bookconverter.core.translate.BookContext
+import io.github.playertwo1.bookconverter.core.translate.BookContextItem
 import io.github.playertwo1.bookconverter.core.translate.Chunk
+import io.github.playertwo1.bookconverter.core.translate.GlossaryTerm
 import io.github.playertwo1.bookconverter.core.translate.MAX_CHUNK_CHARS
 import io.github.playertwo1.bookconverter.core.translate.Prompt
 import io.github.playertwo1.bookconverter.core.translate.chunk
@@ -64,9 +67,11 @@ class TranslateTest {
   /** Echoes the request, uppercased, so decode() has real markers to find. */
   private class FakeClient(private val rejectEffort: Boolean) : ProviderClient {
     val efforts = mutableListOf<String?>()
+    val systems = mutableListOf<String>()
     override fun listModels() = listOf("m")
     override fun translate(model: String, system: String, text: String, effort: String?): Translation {
       efforts += effort
+      systems += system
       if (effort != null && rejectEffort) throw ProviderError(400, "Unsupported parameter: 'reasoning.effort' is not supported with this model.")
       return Translation(text.uppercase(), "$model-2026", 1000, 800)
     }
@@ -108,5 +113,58 @@ class TranslateTest {
     assertTrue("entrada ${e.inputTokens} deveria passar de ${(ratio * 1000).toLong()} pelo prompt fixo por chamada", e.inputTokens > (ratio * 1000).toLong())
     assertTrue(e.low.total < e.total && e.total < e.high.total)
     println("ESTIMATE animal_farm: $e ratio=$ratio")
+  }
+
+  @Test fun promptSystemPromptIncludesBookContextAndPreservesBaseWhenEmpty() {
+    assertEquals(Prompt.SYSTEM, Prompt.systemPrompt(bookContext = null))
+    assertEquals(Prompt.SYSTEM, Prompt.systemPrompt(bookContext = BookContext()))
+    assertEquals(Prompt.SYSTEM, Prompt.systemPrompt(bookContext = BookContext(title = "   ", author = "")))
+
+    val longSummary = "A".repeat(900)
+    val manyCharacters = (1..25).map { BookContextItem("Char $it", if (it == 1) "Protagonista" else null) }
+    val manyLocations = (1..25).map { BookContextItem("Place $it", if (it == 1) "Planeta desértico" else null) }
+    val ctx = BookContext(
+      title = "Dune",
+      author = "Frank Herbert",
+      seriesName = "Dune Chronicles",
+      seriesPosition = "1",
+      summary = longSummary,
+      characters = manyCharacters,
+      locations = manyLocations,
+    )
+    val prompt = Prompt.systemPrompt(bookContext = ctx)
+    assertTrue(prompt.contains("Contexto do livro:"))
+    assertTrue(prompt.contains("- Título: Dune"))
+    assertTrue(prompt.contains("- Autor: Frank Herbert"))
+    assertTrue(prompt.contains("- Série: Dune Chronicles (Volume 1)"))
+    assertTrue(prompt.contains("- Sinopse: " + "A".repeat(797) + "..."))
+    assertTrue(prompt.contains("- Personagens conhecidos:"))
+    assertTrue(prompt.contains("• Char 1 (Protagonista)"))
+    assertTrue(prompt.contains("• Char 20"))
+    assertFalse(prompt.contains("• Char 21"))
+    assertTrue(prompt.contains("- Locais conhecidos:"))
+    assertTrue(prompt.contains("• Place 1 (Planeta desértico)"))
+    assertTrue(prompt.contains("• Place 20"))
+    assertFalse(prompt.contains("• Place 21"))
+  }
+
+  @Test fun previewForwardsGlossaryStyleNotesAndBookContextToSystemPrompt() {
+    val sample = Chunk(listOf(block(0, 0, "Paul arrived on Arrakis.")))
+    val client = FakeClient(rejectEffort = false)
+    val ctx = BookContext(title = "Dune", author = "Frank Herbert")
+    preview(
+      client = client,
+      model = "m",
+      effort = null,
+      sample = sample,
+      glossary = listOf(GlossaryTerm("Spice", "Especiaria")),
+      styleNotes = "Tom épico.",
+      bookContext = ctx,
+    )
+    val sentSystem = client.systems.single()
+    assertTrue(sentSystem.contains("Contexto do livro:"))
+    assertTrue(sentSystem.contains("- Título: Dune"))
+    assertTrue(sentSystem.contains("- Spice → Especiaria"))
+    assertTrue(sentSystem.contains("Tom épico."))
   }
 }
