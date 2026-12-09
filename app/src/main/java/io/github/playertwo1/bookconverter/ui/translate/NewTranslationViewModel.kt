@@ -70,6 +70,7 @@ sealed interface PreviewState {
 sealed interface BookMetadataFetchState {
     data object Idle : BookMetadataFetchState
     data object Loading : BookMetadataFetchState
+    data object ReviewRequired : BookMetadataFetchState
     data class Ready(val autoApplied: Boolean = false, val note: String? = null) : BookMetadataFetchState
     data class NotFound(val message: String) : BookMetadataFetchState
     data class Failed(val message: String) : BookMetadataFetchState
@@ -312,11 +313,14 @@ class NewTranslationViewModel(app: Application, private val bookId: Long) : Andr
                     metadataAggregator.search(query)
                 }
                 val lookupUiState = buildMetadataLookupUiState(response)
-                val candidate = response.candidates.firstOrNull()
-                if (candidate != null) {
-                    val updatedBook = withContext(Dispatchers.IO) {
+                val candidate = response.confirmedEditionForAutoApply(book.isbn)
+                val updatedBook = if (candidate != null) {
+                    withContext(Dispatchers.IO) {
                         val db = AppDatabase.get(getApplication())
-                        val freshBook = db.books().byId(book.id) ?: book
+                        val freshBook = db.books().byId(book.id) ?: return@withContext null
+                        if (response.confirmedEditionForAutoApply(freshBook.isbn) != candidate) {
+                            return@withContext null
+                        }
                         val values = candidate.fields.mapValues { (_, proposal) -> proposal.selectedValue }
                         val sources = candidate.fields.mapValues { (_, proposal) -> proposal.selectedSource }
                         val appliedFields = defaultAppliedFields(
@@ -342,6 +346,10 @@ class NewTranslationViewModel(app: Application, private val bookId: Long) : Andr
                         db.books().updateBook(applied)
                         applied
                     }
+                } else {
+                    null
+                }
+                if (updatedBook != null) {
                     _state.update {
                         it.copy(
                             book = updatedBook,
@@ -354,7 +362,9 @@ class NewTranslationViewModel(app: Application, private val bookId: Long) : Andr
                     }
                 } else {
                     val allFailed = response.activeSources.isEmpty() && response.failedSources.isNotEmpty()
-                    val nextFetch = if (allFailed) {
+                    val nextFetch = if (response.candidates.isNotEmpty()) {
+                        BookMetadataFetchState.ReviewRequired
+                    } else if (allFailed) {
                         val details = response.failedSources.joinToString("; ") { "${it.source.displayName}: ${it.message}" }
                         BookMetadataFetchState.Failed(
                             "Não foi possível consultar as fontes online ($details). Você pode tentar novamente ou continuar mesmo assim."

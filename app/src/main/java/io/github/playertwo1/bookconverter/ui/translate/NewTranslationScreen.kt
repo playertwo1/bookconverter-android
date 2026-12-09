@@ -669,6 +669,23 @@ private fun BookMetadataCard(
                     }
                 }
 
+                fetchState is BookMetadataFetchState.ReviewRequired -> {
+                    Text(
+                        text = "Encontramos sugestões, mas não confirmamos o ISBN. Revise antes de salvar ou continue sem esses dados.",
+                        color = TextSecondary,
+                        fontSize = 13.sp,
+                    )
+                    OutlinedButton(
+                        onClick = onOpenManualLookup,
+                        border = BorderStroke(1.dp, Accent),
+                        shape = RoundedCornerShape(12.dp),
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = Accent),
+                        modifier = Modifier.defaultMinSize(minHeight = 48.dp),
+                    ) {
+                        Text("Revisar sugestões", fontSize = 13.sp)
+                    }
+                }
+
                 fetchState is BookMetadataFetchState.Ready || book.hasEnrichedMetadata() -> {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,

@@ -17,6 +17,28 @@ class BookMetadataAggregatorTest {
   }
 
   @Test
+  fun autoApplyRequiresOneCandidateWithAValidMatchingEditionIsbn() = runBlocking {
+    val source = MetadataSource.OPEN_LIBRARY
+    val other = SourceBookCandidate(source = source, title = "Mesmo título", isbn = "9780000000026")
+    val matching = SourceBookCandidate(source = source, title = other.title, isbn = "9780000000019")
+    val aggregator = BookMetadataAggregator(listOf(
+      StubProvider(source, SourceSearchResult.Success(source, listOf(other, matching))),
+    ))
+    val result = aggregator.search(BookMetadataQuery(title = other.title))
+
+    assertEquals(other.isbn, result.candidates.first().value(MetadataField.ISBN))
+    assertEquals(matching.isbn, result.confirmedEditionForAutoApply("0-00000001-9")?.value(MetadataField.ISBN))
+    assertEquals(matching.isbn, result.confirmedEditionForAutoApply("978-0-00000001-9")?.value(MetadataField.ISBN))
+    assertNull(result.confirmedEditionForAutoApply(null))
+    assertNull(result.confirmedEditionForAutoApply("9780000000018")) // dígito inválido
+    assertNull(result.confirmedEditionForAutoApply("9780441172719")) // ISBN válido de outra edição
+    assertEquals(2, result.candidates.size) // os dois continuam disponíveis para revisão
+    val candidate = checkNotNull(result.confirmedEditionForAutoApply(matching.isbn))
+    assertNull(result.copy(candidates = listOf(candidate, candidate.copy(id = "duplicate")))
+      .confirmedEditionForAutoApply(matching.isbn))
+  }
+
+  @Test
   fun keepsPublisherAndDateWithTheirOwnIsbn() = runBlocking {
     val firstEdition = SourceBookCandidate(
       source = MetadataSource.OPEN_LIBRARY,

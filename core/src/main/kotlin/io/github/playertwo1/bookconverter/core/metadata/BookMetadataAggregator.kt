@@ -47,6 +47,12 @@ data class AggregatedSearchResponse(
   val candidates: List<AggregatedBookCandidate>,
   val sourceResults: List<SourceSearchResult>,
 ) {
+  /** Title and author matches are useful for review, but cannot confirm an edition. */
+  fun confirmedEditionForAutoApply(rawIsbn: String?): AggregatedBookCandidate? {
+    val requested = editionIsbn(rawIsbn) ?: return null
+    return candidates.singleOrNull { editionIsbn(it.value(MetadataField.ISBN)) == requested }
+  }
+
   val activeSources: List<MetadataSource>
     get() = sourceResults.filterIsInstance<SourceSearchResult.Success>().map { it.source }
 
