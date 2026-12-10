@@ -31,6 +31,7 @@ data class AggregatedBookCandidate(
   val seriesHardcoverId: String? = null,
   val characters: List<MetadataNamedItem> = emptyList(),
   val places: List<MetadataNamedItem> = emptyList(),
+  val editionFieldsUnverified: Boolean = false,
 ) {
   fun value(field: MetadataField): String? = fields[field]?.selectedValue
   fun sourceOf(field: MetadataField): MetadataSource? = fields[field]?.selectedSource
@@ -47,6 +48,14 @@ data class AggregatedSearchResponse(
   val candidates: List<AggregatedBookCandidate>,
   val sourceResults: List<SourceSearchResult>,
 ) {
+  /** Title and author matches are useful for review, but cannot confirm an edition. */
+  fun confirmedEditionForAutoApply(rawIsbn: String?): AggregatedBookCandidate? {
+    val requested = editionIsbn(rawIsbn) ?: return null
+    return candidates.singleOrNull {
+      !it.editionFieldsUnverified && editionIsbn(it.value(MetadataField.ISBN)) == requested
+    }
+  }
+
   val activeSources: List<MetadataSource>
     get() = sourceResults.filterIsInstance<SourceSearchResult.Success>().map { it.source }
 
@@ -79,7 +88,8 @@ class BookMetadataAggregator(
 
     val requestedEdition = editionIsbn(query.normalizedIsbn)
     val merged = mergeCandidates(allCandidates).sortedByDescending {
-      requestedEdition != null && editionIsbn(it.value(MetadataField.ISBN)) == requestedEdition
+      requestedEdition != null && !it.editionFieldsUnverified &&
+        editionIsbn(it.value(MetadataField.ISBN)) == requestedEdition
     }
     AggregatedSearchResponse(
       candidates = merged,
@@ -110,7 +120,8 @@ class BookMetadataAggregator(
     )
 
     fun mergeCandidates(raw: List<SourceBookCandidate>): List<AggregatedBookCandidate> {
-      val byIsbn = raw.groupBy { editionIsbn(it.isbn) }
+      val (unverified, verified) = raw.partition { it.editionFieldsUnverified }
+      val byIsbn = verified.groupBy { editionIsbn(it.isbn) }
       val editions = byIsbn.filterKeys { it != null }.values.toList()
       val workMatches = editions.map { mutableListOf<SourceBookCandidate>() }
       for (idx in editions.indices) {
@@ -121,6 +132,9 @@ class BookMetadataAggregator(
               workMatches[idx] += other
             }
           }
+        }
+        workMatches[idx] += unverified.filter { other ->
+          other.hasWorkMetadata() && editions[idx].any { isSameWork(it, other) }
         }
       }
       val groups = mutableListOf<MutableList<SourceBookCandidate>>()
@@ -139,7 +153,8 @@ class BookMetadataAggregator(
         }
       }
 
-      return (editions + groups).mapIndexed { idx, group ->
+      // Catalog records keep their edition proposals available for manual review.
+      return (editions + groups + unverified.map { listOf(it) }).mapIndexed { idx, group ->
         buildAggregated("cand-$idx", group, workMatches.getOrNull(idx).orEmpty())
       }
         .sortedWith(
@@ -247,6 +262,7 @@ class BookMetadataAggregator(
         seriesHardcoverId = workRecords.firstNotNullOfOrNull { it.seriesHardcoverId },
         characters = mergeNamedItems(emptyList(), workRecords.flatMap { it.characters }),
         places = mergeNamedItems(emptyList(), workRecords.flatMap { it.places }),
+        editionFieldsUnverified = group.all { it.editionFieldsUnverified },
       )
     }
   }
@@ -263,7 +279,7 @@ private fun SourceBookCandidate.hasWorkMetadata(): Boolean =
     characters.isNotEmpty() ||
     places.isNotEmpty()
 
-private fun editionIsbn(raw: String?): String? {
+internal fun editionIsbn(raw: String?): String? {
   val isbn = normalizeIsbn(raw) ?: return null
   if (isbn.length == 13) {
     if (!isbn.startsWith("978") && !isbn.startsWith("979")) return null
