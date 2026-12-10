@@ -33,6 +33,7 @@ class SeriesViewModelUnlinkTest {
         private var nextId = 1L
 
         override fun all(): Flow<List<Book>> = flowOf(rows)
+        override fun observeById(id: Long): Flow<Book?> = flowOf(rows.firstOrNull { it.id == id })
         override suspend fun byId(id: Long): Book? = rows.firstOrNull { it.id == id }
         override suspend fun bySha(sha256: String): Book? = rows.firstOrNull { it.sha256 == sha256 }
         override suspend fun insert(book: Book): Long {
@@ -41,8 +42,11 @@ class SeriesViewModelUnlinkTest {
             return id
         }
 
-        override suspend fun updateBook(book: Book) {
-            rows.indexOfFirst { it.id == book.id }.takeIf { it >= 0 }?.let { rows[it] = book }
+        override suspend fun updateBook(book: Book): Int {
+            val index = rows.indexOfFirst { it.id == book.id }
+            if (index < 0) return 0
+            rows[index] = book
+            return 1
         }
 
         override suspend fun setSeries(bookId: Long, seriesId: Long?) {

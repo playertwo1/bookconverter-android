@@ -32,11 +32,15 @@ class BookImporterTest {
     private class FakeDao : BookDao {
         val rows = mutableListOf<Book>()
         override fun all(): Flow<List<Book>> = flowOf(rows)
+        override fun observeById(id: Long): Flow<Book?> = flowOf(rows.firstOrNull { it.id == id })
         override suspend fun byId(id: Long) = rows.firstOrNull { it.id == id }
         override suspend fun bySha(sha256: String) = rows.firstOrNull { it.sha256 == sha256 }
         override suspend fun insert(book: Book): Long { rows += book.copy(id = rows.size + 1L); return rows.size.toLong() }
-        override suspend fun updateBook(book: Book) {
-            rows.indexOfFirst { it.id == book.id }.takeIf { it >= 0 }?.let { rows[it] = book }
+        override suspend fun updateBook(book: Book): Int {
+            val index = rows.indexOfFirst { it.id == book.id }
+            if (index < 0) return 0
+            rows[index] = book
+            return 1
         }
         override suspend fun setSeries(bookId: Long, seriesId: Long?) {
             rows.indexOfFirst { it.id == bookId }.takeIf { it >= 0 }?.let {
