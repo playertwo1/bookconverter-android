@@ -505,9 +505,12 @@ class SeriesMemoryTest {
       job.cancel()
       Translation(validJson, "fake-model", 1L, 1L)
     }
-    job = launch(kotlinx.coroutines.Dispatchers.Default) {
+    // LAZY: o corpo só começa depois de `job` estar atribuído; sem isso o cliente
+    // falso podia chamar job.cancel() antes da atribuição (corrida no Dispatchers.Default).
+    job = launch(kotlinx.coroutines.Dispatchers.Default, start = kotlinx.coroutines.CoroutineStart.LAZY) {
       SeriesMemoryExtractor.extractFromEpub(epub, "Livro", client, "fake-model")
     }
+    job.start()
     job.join()
     assertTrue(job.isCancelled)
     assertEquals(1, client.calls.size)
