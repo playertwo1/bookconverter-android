@@ -19,7 +19,6 @@ import io.github.playertwo1.bookconverter.core.metadata.SourceSearchResult
 import io.github.playertwo1.bookconverter.core.metadata.WikidataMetadataProvider
 import io.github.playertwo1.bookconverter.core.provider.Provider
 import io.github.playertwo1.bookconverter.core.provider.ProviderClient
-import io.github.playertwo1.bookconverter.core.provider.providerClient
 import io.github.playertwo1.bookconverter.core.provider.translationModels
 import io.github.playertwo1.bookconverter.core.translate.Glossary
 import io.github.playertwo1.bookconverter.core.translate.GlossaryTerm
@@ -554,17 +553,7 @@ class SeriesViewModel(app: Application) : AndroidViewModel(app) {
         }
 
         val client: ProviderClient = try {
-            when (provider) {
-                Provider.CHATGPT,
-                Provider.OPENAI,
-                Provider.ANTHROPIC,
-                Provider.GEMINI -> settings.client(provider)
-                Provider.OPENROUTER -> {
-                    val apiKey = settings.key(provider)
-                    val baseUrl = settings.baseUrl(provider)
-                    if (apiKey != null) providerClient(Provider.OPENROUTER, apiKey, baseUrl) else null
-                }
-            }
+            settings.client(provider)
         } catch (_: Exception) {
             null
         } ?: run {
