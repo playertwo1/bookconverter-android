@@ -10,3 +10,15 @@ captures/
 .env
 
 .cxx/
+
+# Local artifacts, release archives, and design scratch folders
+.impeccable/
+*.apk
+*.aab
+*.zip
+*.exe
+*.dll
+*.docx
+.DS_Store
+Thumbs.db
+

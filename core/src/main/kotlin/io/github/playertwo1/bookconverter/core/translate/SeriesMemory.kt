@@ -90,15 +90,14 @@ object SeriesMemoryExtractor {
     maxSamples: Int = 4,
     onProgress: (Int, Int) -> Unit = { _, _ -> },
   ): ExtractionResult = withContext(Dispatchers.IO) {
-    val epub = try {
-      epubFile.inputStream().use { Epub.read(it) }
+    val blocks = try {
+      Epub.open(epubFile).use { it.blocks() }
     } catch (e: CancellationException) {
       throw e
     } catch (_: Exception) {
       return@withContext ExtractionResult(emptyList(), 0L, 0L, 0, status = ExtractionStatus.UNREADABLE)
     }
 
-    val blocks = epub.blocks()
     val samples = if (blocks.isEmpty() || maxSamples <= 0) {
       emptyList()
     } else {

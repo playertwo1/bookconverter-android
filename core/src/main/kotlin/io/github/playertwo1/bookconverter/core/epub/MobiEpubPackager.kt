@@ -84,6 +84,16 @@ object MobiSniffer {
 object MobiEpubPackager {
   private data class ChapterInfo(val path: String, val title: String, val id: String)
 
+  private data class ResourceIndex(
+    val files: List<File>,
+    val byExactName: Map<String, File>,
+    val byIdAndExt: Map<Pair<Int, String>, File>,
+    val byId: Map<Int, File>,
+  )
+
+  private const val STREAM_BUFFER_BYTES = 64 * 1024
+  private val CANONICAL_RES_REGEX = Regex("^(res_|resource_?)(\\d+)(?:\\.([^.]+))?$", RegexOption.IGNORE_CASE)
+
   private val BLOCK_TAGS = setOf(
     "p", "div", "h1", "h2", "h3", "h4", "h5", "h6",
     "li", "blockquote", "dt", "dd", "figcaption", "td", "th",
@@ -128,8 +138,10 @@ object MobiEpubPackager {
     val existingNcxFile = rawResourceFiles.firstOrNull { it.extension.lowercase() == "ncx" }
       ?: extractedDir.listFiles { f -> f.isFile && f.extension.lowercase() == "ncx" }?.firstOrNull()
 
-    val resourceFiles = rawResourceFiles.filter { it.extension.lowercase() != "ncx" }
-    val entries = LinkedHashMap<String, ByteArray>()
+    val resourceIndex = buildResourceIndex(rawResourceFiles.filter { it.extension.lowercase() != "ncx" })
+    val resourceFiles = resourceIndex.files
+    val cssFiles = resourceFiles.filter { it.extension.lowercase() == "css" }
+    val memoryEntries = LinkedHashMap<String, ByteArray>()
     val chapters = mutableListOf<ChapterInfo>()
 
     markupFiles.forEachIndexed { index, file ->
@@ -156,24 +168,14 @@ object MobiEpubPackager {
         head.selectFirst("title")?.text(chapterTitle)
       }
 
-      val cssFiles = resourceFiles.filter { it.extension.lowercase() == "css" }
-      for (css in cssFiles) {
-        val cssHref = "../resources/${css.name}"
-        if (head.select("link[href*='${css.name}']").isEmpty()) {
-          head.appendElement("link")
-            .attr("rel", "stylesheet")
-            .attr("type", "text/css")
-            .attr("href", cssHref)
-        }
-      }
-
-      rewriteResources(doc, resourceFiles)
+      normalizeAndLinkStylesheets(head, cssFiles, resourceIndex)
+      rewriteResources(doc, resourceIndex)
       wrapLooseContentInBody(body)
 
       val chapterId = "chapter_${String.format("%04d", index)}"
       val chapterZipPath = "OEBPS/chapters/part_${String.format("%04d", index)}.xhtml"
       val serialized = serializeDoc(doc)
-      entries[chapterZipPath] = serialized
+      memoryEntries[chapterZipPath] = serialized
       chapters.add(ChapterInfo(path = chapterZipPath, title = chapterTitle, id = chapterId))
     }
 
@@ -187,12 +189,13 @@ object MobiEpubPackager {
       existingNcxFile = existingNcxFile,
       markupFiles = markupFiles,
     )
-    entries["OEBPS/toc.ncx"] = tocXml.toByteArray(Charsets.UTF_8)
+    memoryEntries["OEBPS/toc.ncx"] = tocXml.toByteArray(Charsets.UTF_8)
 
     val manifestResourceItems = mutableListOf<Pair<String, String>>()
+    val fileEntries = mutableListOf<Pair<String, File>>()
     resourceFiles.forEachIndexed { index, file ->
       val resZipPath = "OEBPS/resources/${file.name}"
-      entries[resZipPath] = file.readBytes()
+      fileEntries.add(resZipPath to file)
       manifestResourceItems.add("res_${String.format("%04d", index)}" to resZipPath)
     }
 
@@ -203,7 +206,7 @@ object MobiEpubPackager {
       chapters = chapters,
       resources = manifestResourceItems,
     )
-    entries["OEBPS/content.opf"] = opfXml.toByteArray(Charsets.UTF_8)
+    memoryEntries["OEBPS/content.opf"] = opfXml.toByteArray(Charsets.UTF_8)
 
     val containerXml = """<?xml version="1.0" encoding="UTF-8"?>
 <container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">
@@ -211,9 +214,97 @@ object MobiEpubPackager {
     <rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/>
   </rootfiles>
 </container>""".trimIndent()
-    entries["META-INF/container.xml"] = containerXml.toByteArray(Charsets.UTF_8)
+    memoryEntries["META-INF/container.xml"] = containerXml.toByteArray(Charsets.UTF_8)
 
-    writeEpubZip(entries, outputEpub)
+    writeEpubZip(memoryEntries, fileEntries, outputEpub)
+  }
+
+  private fun parseCanonicalResourceKey(fileName: String): Triple<String, Int, String>? {
+    val match = CANONICAL_RES_REGEX.matchEntire(fileName) ?: return null
+    val prefix = match.groupValues[1].lowercase()
+    val id = match.groupValues[2].toIntOrNull() ?: return null
+    val ext = match.groupValues[3].lowercase()
+    return Triple(prefix, id, ext)
+  }
+
+  private fun buildResourceIndex(rawFiles: List<File>): ResourceIndex {
+    // Deduplicate alias pairs like res_00001.jpg + resource00001.jpg, preferring canonical res_* naming.
+    val canonicalByIdExt = LinkedHashMap<Pair<Int, String>, File>()
+    val nonCanonicalFiles = mutableListOf<File>()
+    for (file in rawFiles) {
+      val parsed = parseCanonicalResourceKey(file.name)
+      if (parsed == null) {
+        nonCanonicalFiles.add(file)
+      } else {
+        val (prefix, id, ext) = parsed
+        val key = id to ext
+        val existing = canonicalByIdExt[key]
+        if (existing == null) {
+          canonicalByIdExt[key] = file
+        } else {
+          val existingPrefix = parseCanonicalResourceKey(existing.name)?.first.orEmpty()
+          if (prefix == "res_" && existingPrefix != "res_") {
+            canonicalByIdExt[key] = file
+          }
+        }
+      }
+    }
+
+    val deduplicated = (nonCanonicalFiles + canonicalByIdExt.values).sortedBy { it.name }
+    val byExactName = LinkedHashMap<String, File>(deduplicated.size)
+    val byIdAndExt = LinkedHashMap<Pair<Int, String>, File>()
+    val byId = LinkedHashMap<Int, File>()
+
+    for (file in deduplicated) {
+      byExactName[file.name.lowercase()] = file
+      val parsed = parseCanonicalResourceKey(file.name)
+      if (parsed != null) {
+        val (_, id, ext) = parsed
+        byIdAndExt.putIfAbsent(id to ext, file)
+        byId.putIfAbsent(id, file)
+      }
+    }
+
+    return ResourceIndex(
+      files = deduplicated,
+      byExactName = byExactName,
+      byIdAndExt = byIdAndExt,
+      byId = byId,
+    )
+  }
+
+  private fun normalizeAndLinkStylesheets(head: Element, cssFiles: List<File>, resourceIndex: ResourceIndex) {
+    val linkedHrefs = LinkedHashSet<String>()
+    val existingLinks = head.select("link[href]").toList()
+    for (link in existingLinks) {
+      val rel = link.attr("rel").lowercase()
+      val type = link.attr("type").lowercase()
+      if (rel != "stylesheet" && type != "text/css") continue
+      val href = link.attr("href")
+      val matched = resolveResourceByRef(href, resourceIndex)
+      if (matched != null && matched.extension.lowercase() == "css") {
+        val canonicalHref = "../resources/${matched.name}"
+        if (linkedHrefs.add(canonicalHref)) {
+          link.attr("href", canonicalHref)
+        } else {
+          link.remove()
+        }
+      } else if (href.isNotBlank()) {
+        if (!linkedHrefs.add(href)) {
+          link.remove()
+        }
+      }
+    }
+
+    for (css in cssFiles) {
+      val cssHref = "../resources/${css.name}"
+      if (linkedHrefs.add(cssHref)) {
+        head.appendElement("link")
+          .attr("rel", "stylesheet")
+          .attr("type", "text/css")
+          .attr("href", cssHref)
+      }
+    }
   }
 
   private fun serializeDoc(doc: Document): ByteArray {
@@ -223,21 +314,20 @@ object MobiEpubPackager {
     return fullXml.toByteArray(Charsets.UTF_8)
   }
 
-  private fun rewriteResources(doc: Document, resourceFiles: List<File>) {
-    if (resourceFiles.isEmpty()) return
+  private fun rewriteResources(doc: Document, resourceIndex: ResourceIndex) {
+    if (resourceIndex.files.isEmpty()) return
 
     for (img in doc.select("img")) {
       val recindexStr = img.attr("recindex").takeIf { it.isNotBlank() }
       val src = img.attr("src").takeIf { it.isNotBlank() }
 
-      val matchedFile = findMatchingResource(recindexStr, src, resourceFiles)
+      val matchedFile = findMatchingResource(recindexStr, src, resourceIndex)
       if (matchedFile != null) {
         img.attr("src", "../resources/${matchedFile.name}")
       } else if (src != null && !src.startsWith("http://") && !src.startsWith("https://") && !src.startsWith("../resources/")) {
-        val baseName = src.substringBefore('?').substringBefore('#').substringAfterLast('/')
-        val fileByName = resourceFiles.firstOrNull { it.name.equals(baseName, ignoreCase = true) }
-        if (fileByName != null) {
-          img.attr("src", "../resources/${fileByName.name}")
+        val resolved = resolveResourceByRef(src, resourceIndex)
+        if (resolved != null) {
+          img.attr("src", "../resources/${resolved.name}")
         }
       }
     }
@@ -245,23 +335,41 @@ object MobiEpubPackager {
     for (img in doc.select("image")) {
       val href = img.attr("xlink:href").takeIf { it.isNotBlank() } ?: img.attr("href").takeIf { it.isNotBlank() }
       if (href != null && !href.startsWith("http://") && !href.startsWith("https://") && !href.startsWith("../resources/")) {
-        val baseName = href.substringBefore('?').substringBefore('#').substringAfterLast('/')
-        val fileByName = resourceFiles.firstOrNull { it.name.equals(baseName, ignoreCase = true) }
-        if (fileByName != null) {
-          if (img.hasAttr("xlink:href")) img.attr("xlink:href", "../resources/${fileByName.name}")
-          if (img.hasAttr("href")) img.attr("href", "../resources/${fileByName.name}")
+        val resolved = resolveResourceByRef(href, resourceIndex)
+        if (resolved != null) {
+          if (img.hasAttr("xlink:href")) img.attr("xlink:href", "../resources/${resolved.name}")
+          if (img.hasAttr("href")) img.attr("href", "../resources/${resolved.name}")
         }
       }
     }
   }
 
-  private fun findMatchingResource(recindexStr: String?, src: String?, resourceFiles: List<File>): File? {
+  private fun resolveResourceByRef(ref: String, resourceIndex: ResourceIndex): File? {
+    val baseName = ref.substringBefore('?').substringBefore('#').substringAfterLast('/')
+    if (baseName.isEmpty()) return null
+    resourceIndex.byExactName[baseName.lowercase()]?.let { return it }
+
+    val parsed = parseCanonicalResourceKey(baseName)
+    if (parsed != null) {
+      val (_, id, ext) = parsed
+      if (ext.isNotEmpty()) {
+        resourceIndex.byIdAndExt[id to ext]?.let { return it }
+      }
+      resourceIndex.byId[id]?.let { return it }
+    }
+    return null
+  }
+
+  private fun findMatchingResource(recindexStr: String?, src: String?, resourceIndex: ResourceIndex): File? {
+    val resourceFiles = resourceIndex.files
     val recindex = recindexStr?.toIntOrNull()
       ?: if (src != null && src.startsWith("kindle:embed:")) {
         src.substringAfter("kindle:embed:").substringBefore('?').toIntOrNull()
       } else null
 
     if (recindex != null) {
+      resourceIndex.byId[recindex]?.let { return it }
+
       val candidate = resourceFiles.firstOrNull { f ->
         val base = f.nameWithoutExtension
         base.toIntOrNull() == recindex ||
@@ -281,8 +389,7 @@ object MobiEpubPackager {
     }
 
     if (src != null) {
-      val baseName = src.substringBefore('?').substringBefore('#').substringAfterLast('/')
-      return resourceFiles.firstOrNull { it.name.equals(baseName, ignoreCase = true) }
+      return resolveResourceByRef(src, resourceIndex)
     }
 
     return null
@@ -458,11 +565,16 @@ ${spineItems.joinToString("\n")}
 </package>"""
   }
 
-  private fun writeEpubZip(entries: Map<String, ByteArray>, outputEpub: File) {
+  private fun writeEpubZip(
+    memoryEntries: Map<String, ByteArray>,
+    fileEntries: List<Pair<String, File>>,
+    outputEpub: File,
+  ) {
     outputEpub.parentFile?.mkdirs()
     val mimetypeBytes = "application/epub+zip".toByteArray(Charsets.US_ASCII)
+    val buffer = ByteArray(STREAM_BUFFER_BYTES)
 
-    FileOutputStream(outputEpub).use { fos ->
+    FileOutputStream(outputEpub).buffered().use { fos ->
       ZipOutputStream(fos).use { zip ->
         val mimetypeEntry = ZipEntry("mimetype").apply {
           method = ZipEntry.STORED
@@ -474,13 +586,29 @@ ${spineItems.joinToString("\n")}
         zip.write(mimetypeBytes)
         zip.closeEntry()
 
-        for ((name, data) in entries) {
+        for ((name, data) in memoryEntries) {
           if (name == "mimetype") continue
           val entry = ZipEntry(name).apply {
             method = ZipEntry.DEFLATED
           }
           zip.putNextEntry(entry)
           zip.write(data)
+          zip.closeEntry()
+        }
+
+        for ((name, file) in fileEntries) {
+          if (name == "mimetype" || name in memoryEntries) continue
+          val entry = ZipEntry(name).apply {
+            method = ZipEntry.DEFLATED
+          }
+          zip.putNextEntry(entry)
+          file.inputStream().use { input ->
+            while (true) {
+              val n = input.read(buffer)
+              if (n < 0) break
+              zip.write(buffer, 0, n)
+            }
+          }
           zip.closeEntry()
         }
       }

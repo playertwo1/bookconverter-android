@@ -296,4 +296,119 @@ class MobiPackagerTest {
     assertEquals(0, v.tocBroken)
     assertTrue(v.coverage >= Verification.MIN_COVERAGE)
   }
+
+  @Test
+  fun packageExtractedDirMapsResAndResourceAliasesDeduplicatesCssAndPreservesSingleResourceCopy() {
+    val extractedDir = tempFolder.newFolder("extracted_canonical")
+    val markupDir = File(extractedDir, "markup").apply { mkdirs() }
+    val resourcesDir = File(extractedDir, "resources").apply { mkdirs() }
+
+    val img1Bytes = byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0xFF.toByte(), 0xE0.toByte(), 0x01, 0x02)
+    val img2Bytes = byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47, 0x03, 0x04)
+    val cssBytes = "body { color: #111; }".toByteArray(Charsets.UTF_8)
+
+    // Canonical files + legacy duplicate aliases to verify defensive deduplication as well
+    File(resourcesDir, "res_00001.jpg").writeBytes(img1Bytes)
+    File(resourcesDir, "resource00001.jpg").writeBytes(img1Bytes)
+    File(resourcesDir, "res_00002.png").writeBytes(img2Bytes)
+    File(resourcesDir, "res_00003.css").writeBytes(cssBytes)
+    File(resourcesDir, "resource00003.css").writeBytes(cssBytes)
+
+    File(markupDir, "part_0000.html").writeText(
+      """<!DOCTYPE html>
+<html>
+<head>
+  <title>Canonical Test</title>
+  <link rel="stylesheet" type="text/css" href="resource00003.css"/>
+</head>
+<body>
+  <h1>Capítulo 1</h1>
+  <p>Texto principal com ilustrações.</p>
+  <img src="resource00001.jpg" alt="Alias Image"/>
+  <img src="res_00002.png" alt="Canonical Image"/>
+  <img recindex="2" alt="Recindex Image"/>
+  <svg><image xlink:href="resource00001.jpg"/></svg>
+</body>
+</html>""",
+      Charsets.UTF_8,
+    )
+
+    val outputEpub = File(tempFolder.root, "canonical.epub")
+    MobiEpubPackager.packageExtractedDir(
+      extractedDir = extractedDir,
+      outputEpub = outputEpub,
+      title = "Canonical MOBI",
+      author = "Author",
+      language = "pt-BR",
+    )
+
+    Epub.open(outputEpub).use { epub ->
+      val resourceEntries = epub.entryNames.filter { it.startsWith("OEBPS/resources/") }
+      assertEquals(
+        listOf(
+          "OEBPS/resources/res_00001.jpg",
+          "OEBPS/resources/res_00002.png",
+          "OEBPS/resources/res_00003.css",
+        ),
+        resourceEntries,
+      )
+
+      val opf = String(epub.readEntry("OEBPS/content.opf")!!, Charsets.UTF_8)
+      assertTrue(opf.contains("resources/res_00001.jpg"))
+      assertTrue(opf.contains("resources/res_00002.png"))
+      assertTrue(opf.contains("resources/res_00003.css"))
+      assertFalse("Alias duplicado não deve entrar no manifesto OPF", opf.contains("resource00001"))
+      assertFalse("CSS duplicado não deve entrar no manifesto OPF", opf.contains("resource00003"))
+
+      val chXml = String(epub.readEntry("OEBPS/chapters/part_0000.xhtml")!!, Charsets.UTF_8)
+      val cssLinkCount = Regex("<link[^>]*res_00003\\.css[^>]*>").findAll(chXml).count()
+      assertEquals("Cada CSS único deve ser linkado exatamente uma vez", 1, cssLinkCount)
+      assertFalse("Referência alias de CSS não deve permanecer", chXml.contains("resource00003.css"))
+      assertFalse("Referência alias de imagem não deve permanecer", chXml.contains("resource00001.jpg"))
+      assertTrue(chXml.contains("src=\"../resources/res_00001.jpg\""))
+      assertTrue(chXml.contains("src=\"../resources/res_00002.png\""))
+      assertTrue(chXml.contains("xlink:href=\"../resources/res_00001.jpg\""))
+
+      assertTrue(epub.readEntry("OEBPS/resources/res_00001.jpg")!!.contentEquals(img1Bytes))
+      assertTrue(epub.readEntry("OEBPS/resources/res_00002.png")!!.contentEquals(img2Bytes))
+    }
+  }
+
+  @Test
+  fun packageExtractedDirResolvesPositionalRecindexAccuratelyWithoutDoubling() {
+    val extractedDir = tempFolder.newFolder("extracted_recindex")
+    val markupDir = File(extractedDir, "markup").apply { mkdirs() }
+    val resourcesDir = File(extractedDir, "resources").apply { mkdirs() }
+
+    File(resourcesDir, "img_a.jpg").writeBytes(byteArrayOf(1, 2, 3))
+    File(resourcesDir, "img_b.jpg").writeBytes(byteArrayOf(4, 5, 6))
+    File(resourcesDir, "img_c.jpg").writeBytes(byteArrayOf(7, 8, 9))
+
+    File(markupDir, "part_0000.html").writeText(
+      """<html><body>
+        <h1>Galeria</h1>
+        <p>Primeira imagem.</p>
+        <img recindex="1" alt="A"/>
+        <img recindex="2" alt="B"/>
+        <img recindex="3" alt="C"/>
+      </body></html>""",
+      Charsets.UTF_8,
+    )
+
+    val outputEpub = File(tempFolder.root, "recindex.epub")
+    MobiEpubPackager.packageExtractedDir(
+      extractedDir = extractedDir,
+      outputEpub = outputEpub,
+      title = "Recindex Test",
+      author = "Author",
+      language = "en",
+    )
+
+    Epub.open(outputEpub).use { epub ->
+      val chXml = String(epub.readEntry("OEBPS/chapters/part_0000.xhtml")!!, Charsets.UTF_8)
+      assertTrue(chXml.contains("alt=\"A\"") && chXml.contains("../resources/img_a.jpg"))
+      assertTrue(chXml.contains("alt=\"B\"") && chXml.contains("../resources/img_b.jpg"))
+      assertTrue(chXml.contains("alt=\"C\"") && chXml.contains("../resources/img_c.jpg"))
+    }
+  }
 }

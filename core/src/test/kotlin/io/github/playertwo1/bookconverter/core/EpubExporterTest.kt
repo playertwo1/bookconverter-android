@@ -769,4 +769,165 @@ class EpubExporterTest {
             assertTrue("Bloco ${block.id} deve conter prefixo traduzido: ${block.text}", block.text.startsWith("[PT-BR]"))
         }
     }
+
+    @Test
+    fun fileBackedOpenAndStreamingExportPreservesLargeMediaByteForByte() {
+        val originalFile = tmp.newFile("large_media_orig.epub")
+        val outputFile = tmp.newFile("large_media_out.epub")
+        val largeMedia = ByteArray(4 * 1024 * 1024) { i -> ((i * 31) and 0xFF).toByte() }
+        val cssContent = "body { font-family: serif; }"
+
+        createSyntheticEpub(originalFile, largeMedia, cssContent)
+        val shaBefore = fileSha256(originalFile)
+
+        Epub.open(originalFile).use { book ->
+            assertEquals(3, book.spine.size)
+            assertTrue(book.hasEntry("OEBPS/images/cover.png"))
+            assertTrue("OEBPS/images/cover.png" in book.entryNames)
+            assertEquals(7, book.verify().blocks)
+        }
+
+        val report = EpubExporter.exportPtBr(
+            originalFile = originalFile,
+            outputFile = outputFile,
+            translatedByBlockId = mapOf(
+                "0:0" to "Capítulo Um",
+                "0:1" to "Noite escura e tempestuosa.",
+            ),
+        )
+
+        assertTrue("Exportação streaming deve ser válida: ${report.issues}", report.valid)
+        assertEquals(shaBefore, fileSha256(originalFile))
+
+        Epub.open(outputFile).use { exported ->
+            assertArrayEquals(largeMedia, exported.readEntry("OEBPS/images/cover.png"))
+            assertEquals(cssContent, String(exported.readEntry("OEBPS/styles/style.css")!!, Charsets.UTF_8))
+            assertEquals("Capítulo Um", exported.blocks()[0].text)
+            assertEquals("Noite escura e tempestuosa.", exported.blocks()[1].text)
+        }
+
+        ZipInputStream(outputFile.inputStream()).use { zip ->
+            val first = zip.nextEntry
+            assertNotNull(first)
+            assertEquals("mimetype", first!!.name)
+            assertEquals(ZipEntry.STORED, first.method)
+        }
+    }
+
+    @Test
+    fun fileBackedOpenEnforcesZipSlipDrmAndInvalidZipAndClosesHandles() {
+        val zipSlipFile = tmp.newFile("zipslip.epub")
+        ZipOutputStream(zipSlipFile.outputStream()).use { z ->
+            z.putNextEntry(ZipEntry("../evil.xhtml"))
+            z.write("bad".toByteArray())
+            z.closeEntry()
+        }
+        try {
+            Epub.open(zipSlipFile).use { }
+            org.junit.Assert.fail("Zip slip must be rejected")
+        } catch (e: EpubException) {
+            assertTrue(e.message.orEmpty().contains("Caminho inseguro"))
+        }
+        assertTrue("Arquivo deve poder ser removido após falha (handle fechado)", zipSlipFile.delete())
+
+        val drmFile = tmp.newFile("drm.epub")
+        ZipOutputStream(drmFile.outputStream()).use { z ->
+            z.putNextEntry(ZipEntry("META-INF/rights.xml"))
+            z.write("<rights/>".toByteArray())
+            z.closeEntry()
+        }
+        try {
+            Epub.open(drmFile).use { }
+            org.junit.Assert.fail("DRM must be rejected")
+        } catch (_: io.github.playertwo1.bookconverter.core.epub.DrmProtected) {
+            // expected
+        }
+        assertTrue("Arquivo DRM deve poder ser removido após falha (handle fechado)", drmFile.delete())
+
+        val notAZip = tmp.newFile("not_a_zip.epub").apply { writeText("plain text, not a zip") }
+        try {
+            Epub.open(notAZip).use { }
+            org.junit.Assert.fail("Non-ZIP must be rejected")
+        } catch (_: EpubException) {
+            // expected
+        }
+        assertTrue(notAZip.delete())
+    }
+
+    @Test
+    fun tocAnchorValidationParsesEachTargetChapterAtMostOncePerPass() {
+        val original = tmp.newFile("dense_toc_orig.epub")
+        val output = tmp.newFile("dense_toc_out.epub")
+        val opf = """
+            <package xmlns="http://www.idpf.org/2007/opf" version="3.0">
+                <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+                    <dc:title>Dense TOC Book</dc:title>
+                    <dc:language>en</dc:language>
+                </metadata>
+                <manifest>
+                    <item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>
+                    <item id="c1" href="text/c1.xhtml" media-type="application/xhtml+xml"/>
+                </manifest>
+                <spine>
+                    <itemref idref="c1"/>
+                </spine>
+            </package>
+        """.trimIndent()
+        val sections = (1..10).joinToString("") { "<h2 id=\"s$it\">Section $it</h2><p>Paragraph $it.</p>" }
+        val c1 = """<html xmlns="http://www.w3.org/1999/xhtml"><body>$sections</body></html>"""
+        val navItems = (1..10).joinToString("") { "<li><a href=\"text/c1.xhtml#s$it\">Sec $it</a></li>" } +
+            "<li><a href=\"text/c1.xhtml#missing1\">Missing 1</a></li>" +
+            "<li><a href=\"text/c1.xhtml#missing2\">Missing 2</a></li>"
+        val nav = """<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops"><body><nav epub:type="toc"><ol>$navItems</ol></nav></body></html>"""
+
+        ZipOutputStream(original.outputStream()).use { z ->
+            fun put(name: String, bytes: ByteArray, stored: Boolean = false) {
+                val entry = ZipEntry(name)
+                if (stored) {
+                    entry.method = ZipEntry.STORED
+                    entry.size = bytes.size.toLong()
+                    entry.compressedSize = bytes.size.toLong()
+                    entry.crc = CRC32().apply { update(bytes) }.value
+                }
+                z.putNextEntry(entry); z.write(bytes); z.closeEntry()
+            }
+            put("mimetype", "application/epub+zip".toByteArray(), stored = true)
+            put("META-INF/container.xml", """<container xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="OEBPS/content.opf"/></rootfiles></container>""".toByteArray())
+            put("OEBPS/content.opf", opf.toByteArray())
+            put("OEBPS/nav.xhtml", nav.toByteArray())
+            put("OEBPS/text/c1.xhtml", c1.toByteArray())
+        }
+
+        val parseCounts = mutableMapOf<String, Int>()
+        Epub.anchorParseHook = { path -> parseCounts[path] = (parseCounts[path] ?: 0) + 1 }
+        try {
+            // 1. Open pass (repairTocAnchors) should parse c1.xhtml exactly once across all 12 TOC fragments
+            Epub.open(original).use { book ->
+                assertEquals(12, book.toc.size)
+                assertEquals(1, parseCounts["OEBPS/text/c1.xhtml"])
+            }
+
+            // 2. Export pass: open original (1) + writeGeneratedToc (1) + open staged (1) + validate (1) = at most 4 total (1 per pass)
+            parseCounts.clear()
+            val report = EpubExporter.exportPtBr(original, output, emptyMap())
+            assertTrue("Exportação deve ser válida: ${report.issues}", report.valid)
+            assertTrue(
+                "Cada passagem deve parsear OEBPS/text/c1.xhtml no máximo uma vez (atual=${parseCounts["OEBPS/text/c1.xhtml"]})",
+                (parseCounts["OEBPS/text/c1.xhtml"] ?: 0) <= 4,
+            )
+
+            // 3. Direct validate pass should parse c1.xhtml exactly once for all 10 remaining fragments
+            parseCounts.clear()
+            Epub.open(original).use { orig ->
+                Epub.open(output).use { exp ->
+                    parseCounts.clear()
+                    val valReport = EpubExporter.validate(orig, exp)
+                    assertTrue(valReport.valid)
+                    assertEquals(1, parseCounts["OEBPS/text/c1.xhtml"])
+                }
+            }
+        } finally {
+            Epub.anchorParseHook = null
+        }
+    }
 }
