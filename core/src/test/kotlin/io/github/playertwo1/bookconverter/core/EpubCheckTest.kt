@@ -1,0 +1,159 @@
+package io.github.playertwo1.bookconverter.core
+
+import com.adobe.epubcheck.api.EpubCheck
+import com.adobe.epubcheck.util.DefaultReportImpl
+import io.github.playertwo1.bookconverter.core.epub.Epub
+import io.github.playertwo1.bookconverter.core.epub.EpubExporter
+import io.github.playertwo1.bookconverter.core.epub.MobiEpubPackager
+import io.github.playertwo1.bookconverter.core.epub.PdfEpubPackager
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import java.io.File
+import java.util.zip.CRC32
+import java.util.zip.ZipEntry
+import java.util.zip.ZipOutputStream
+
+/** W3C EPUBCheck over the EPUBs the app writes. Test-only dependency: it never ships in the APK. */
+class EpubCheckTest {
+
+  @get:Rule val tmp = TemporaryFolder()
+
+  private fun errors(epub: File): Int {
+    val report = DefaultReportImpl(epub.name)
+    EpubCheck(epub, report).doValidate()
+    return report.errorCount + report.fatalErrorCount
+  }
+
+  private val chapters = listOf("c1", "c2", "c3")
+
+  private fun chapter(id: String, extra: String = "") =
+    """<?xml version="1.0" encoding="utf-8"?><html xmlns="http://www.w3.org/1999/xhtml"><head><title>$id</title></head><body><h1 id="$id">Chapter $id</h1><p>Text of $id. <a href="c1.xhtml#c1">start</a></p>$extra</body></html>"""
+
+  /** A small fictitious book: three chapters in a fixed order, with a table of contents pointing at anchors. */
+  private fun book(name: String, version: String, extra: String = ""): File {
+    val file = tmp.newFile(name)
+    val epub3 = version == "3.0"
+    ZipOutputStream(file.outputStream()).use { zip ->
+      fun put(path: String, text: String, stored: Boolean = false) {
+        val data = text.toByteArray()
+        val entry = ZipEntry(path)
+        if (stored) {
+          entry.method = ZipEntry.STORED
+          entry.size = data.size.toLong()
+          entry.crc = CRC32().apply { update(data) }.value
+        }
+        zip.putNextEntry(entry)
+        zip.write(data)
+        zip.closeEntry()
+      }
+      put("mimetype", "application/epub+zip", stored = true)
+      put(
+        "META-INF/container.xml",
+        """<?xml version="1.0"?><container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/></rootfiles></container>""",
+      )
+      val toc = if (epub3) {
+        """<item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>"""
+      } else {
+        """<item id="ncx" href="toc.ncx" media-type="application/x-dtbncx+xml"/>"""
+      }
+      val items = chapters.joinToString("") { """<item id="$it" href="$it.xhtml" media-type="application/xhtml+xml"/>""" }
+      val refs = chapters.joinToString("") { """<itemref idref="$it"/>""" }
+      val modified = if (epub3) """<meta property="dcterms:modified">2026-01-01T00:00:00Z</meta>""" else ""
+      put(
+        "OEBPS/content.opf",
+        """<?xml version="1.0"?><package xmlns="http://www.idpf.org/2007/opf" version="$version" unique-identifier="uid"><metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:identifier id="uid">urn:uuid:00000000-0000-4000-8000-000000000001</dc:identifier><dc:title>Fictitious Book</dc:title><dc:language>en</dc:language>$modified</metadata><manifest>$toc$items</manifest><spine${if (epub3) "" else " toc=\"ncx\""}>$refs</spine></package>""",
+      )
+      if (epub3) {
+        val links = chapters.joinToString("") { """<li><a href="$it.xhtml#$it">Chapter $it</a></li>""" }
+        put(
+          "OEBPS/nav.xhtml",
+          """<?xml version="1.0" encoding="utf-8"?><html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops"><head><title>Contents</title></head><body><nav epub:type="toc"><ol>$links</ol></nav></body></html>""",
+        )
+      } else {
+        val points = chapters.mapIndexed { i, id ->
+          """<navPoint id="p$id" playOrder="${i + 1}"><navLabel><text>Chapter $id</text></navLabel><content src="$id.xhtml#$id"/></navPoint>"""
+        }.joinToString("")
+        put(
+          "OEBPS/toc.ncx",
+          """<?xml version="1.0"?><ncx xmlns="http://www.daisy.org/z3986/2005/ncx/" version="2005-1"><head><meta name="dtb:uid" content="urn:uuid:00000000-0000-4000-8000-000000000001"/></head><docTitle><text>Fictitious Book</text></docTitle><navMap>$points</navMap></ncx>""",
+        )
+      }
+      chapters.forEach { put("OEBPS/$it.xhtml", chapter(it, if (it == "c2") extra else "")) }
+    }
+    return file
+  }
+
+  private fun exportAndAssertOrderAndNavigation(original: File) {
+    val output = File(tmp.root, "out-${original.name}")
+    val report = EpubExporter.exportPtBr(original, output, mapOf("0:0" to "Capítulo um", "2:0" to "Capítulo três"))
+    assertTrue(report.issues.toString(), report.valid)
+    assertEquals(0, errors(output))
+    Epub.open(output).use { exported ->
+      assertEquals(chapters.map { "OEBPS/$it.xhtml" }, exported.spine)
+      assertEquals(chapters.map { "OEBPS/$it.xhtml" }, exported.toc.map { it.path })
+      assertEquals(chapters, exported.toc.map { it.fragment })
+      assertEquals("Capítulo três", exported.blocks().first { it.spineIndex == 2 }.text)
+    }
+  }
+
+  @Test
+  fun exportedEpub3PassesAndKeepsChapterOrderAndNavigation() {
+    val original = book("epub3.epub", "3.0")
+    assertEquals(0, errors(original))
+    exportAndAssertOrderAndNavigation(original)
+  }
+
+  @Test
+  fun exportedEpub2PassesAndKeepsChapterOrderAndNavigation() {
+    val original = book("epub2.epub", "2.0")
+    assertEquals(0, errors(original))
+    exportAndAssertOrderAndNavigation(original)
+  }
+
+  @Test
+  fun brokenInternalLinkFailsValidation() {
+    val broken = book("broken.epub", "3.0", extra = """<p><a href="c3.xhtml#missing">broken</a></p>""")
+    assertNotEquals(0, errors(broken))
+  }
+
+  @Test
+  fun exportingRealFixturesAddsNoValidationErrors() {
+    val fixtures = File(System.getProperty("books.dir")).listFiles { f -> f.extension == "epub" }.orEmpty()
+    assertTrue("sem livros de teste", fixtures.isNotEmpty())
+    for (original in fixtures.sortedBy { it.name }) {
+      val output = File(tmp.root, "out-${original.name}")
+      val report = EpubExporter.exportPtBr(original, output, emptyMap())
+      assertTrue("${original.name}: ${report.issues}", report.valid)
+      val before = errors(original)
+      val after = errors(output)
+      println("EPUBCheck ${original.name}: original=$before exportado=$after")
+      assertTrue("${original.name}: original=$before exportado=$after", after <= before)
+    }
+  }
+
+  @Test
+  fun mobiAndPdfPackagersWriteValidEpub() {
+    val extracted = tmp.newFolder("mobi")
+    val markup = File(extracted, "markup").apply { mkdirs() }
+    val resources = File(extracted, "resources").apply { mkdirs() }
+    File(markup, "part_0000.html").writeText(
+      """<html><head><title>One</title></head><body><h1>One</h1><p>Text.</p><img recindex="1"/></body></html>""",
+    )
+    File(resources, "res_00000.png").writeBytes(
+      java.util.Base64.getDecoder().decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="),
+    )
+    File(resources, "flow_00001.css").writeText("body { margin: 1em; }")
+    val mobi = File(tmp.root, "mobi.epub")
+    MobiEpubPackager.packageExtractedDir(extracted, mobi, "Fictitious MOBI", "Author", "en")
+
+    val pdf = File(tmp.root, "pdf.epub")
+    PdfEpubPackager.write(pdf, 3, "Fictitious PDF", "en") { "Page ${it + 1} text." }
+
+    assertEquals("MOBI", 0, errors(mobi))
+    assertEquals("PDF", 0, errors(pdf))
+  }
+}

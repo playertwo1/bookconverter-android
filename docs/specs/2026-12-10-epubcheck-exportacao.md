@@ -21,3 +21,17 @@ Referência: [w3c/epubcheck](https://github.com/w3c/epubcheck). Começar pelo ex
 ## Entrega do agente
 
 Registrar SHA, comandos, resultados e o que ficou pendente. Distinguir revisão de código, teste isolado, CI e validação em aparelho. Sem merge, publicação, deploy ou uso de dados reais nesta etapa.
+
+## Resultado (13/12/2026): implementado
+
+Comando reproduzível (JDK 17; também roda no CI junto dos demais testes):
+
+```
+./gradlew :core:test --tests '*EpubCheckTest'
+```
+
+- Ferramenta: `org.w3c:epubcheck:5.4.0` (BSD-3), só como `testImplementation` do `core`; não entra no APK. Custo: download das dependências de teste e alguns segundos por execução.
+- Livros fictícios EPUB 2 e 3 exportados: 0 erros, com ordem dos capítulos e índice conferidos. O livro com âncora inexistente falha (RSC-012).
+- Livros reais de teste (erros original → exportado): Liber_Esther 0 → 0, animal_farm 159 → 159, animal_farm_bilingual 8 → 7, lemo 107 → 107. A exportação não acrescenta erros; os existentes vêm do arquivo de origem (ex.: `animal_farm.epub/content.opf`, linha 2, atributo `prefix`) e podem ser recusados por lojas ou leitores estritos.
+- Empacotador MOBI tinha três erros, corrigidos aqui: identificador diferente entre `toc.ncx` e `content.opf` (NCX-001), atributo `recindex` no `<img>` e `<img>` sem `alt` (RSC-005).
+- Não executado: abertura em dois leitores no S25.
