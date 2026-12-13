@@ -45,22 +45,13 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import io.github.playertwo1.bookconverter.ui.components.AdaptiveFilterPill
 import io.github.playertwo1.bookconverter.ui.components.AdaptiveInsetContainer
 import io.github.playertwo1.bookconverter.ui.components.AdaptiveOutlinedButton
-import io.github.playertwo1.bookconverter.ui.components.AdaptivePrimaryButton
 import io.github.playertwo1.bookconverter.ui.languageLabel
 import io.github.playertwo1.bookconverter.ui.sizeLabel
-import io.github.playertwo1.bookconverter.ui.theme.Accent
-import io.github.playertwo1.bookconverter.ui.theme.AccentSoft
-import io.github.playertwo1.bookconverter.ui.theme.Positive
+import io.github.playertwo1.bookconverter.ui.theme.BookconverterTheme
+import io.github.playertwo1.bookconverter.ui.theme.PrimaryButton
 import io.github.playertwo1.bookconverter.ui.theme.Serif
-import io.github.playertwo1.bookconverter.ui.theme.Stroke
-import io.github.playertwo1.bookconverter.ui.theme.Surface
-import io.github.playertwo1.bookconverter.ui.theme.TextPrimary
-import io.github.playertwo1.bookconverter.ui.theme.TextSecondary
-import io.github.playertwo1.bookconverter.ui.theme.TextTertiary
 
 private val PositiveSoft = Color(0x2E35B77B)
-private val WarningSoft = Color(0x2EF59E0B)
-private val WarningText = Color(0xFFFBBF24)
 
 @Composable
 fun LibraryScreen(
@@ -93,7 +84,7 @@ fun LibraryScreen(
             contentPadding = PaddingValues(start = 24.dp, end = 24.dp, top = 24.dp, bottom = 96.dp),
         ) {
             item {
-                Text("Minha Biblioteca", style = MaterialTheme.typography.displaySmall, color = TextPrimary)
+                Text("Minha Biblioteca", style = MaterialTheme.typography.displaySmall, color = BookconverterTheme.colors.textPrimary)
                 Spacer(Modifier.height(24.dp))
             }
             item {
@@ -101,7 +92,7 @@ fun LibraryScreen(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    AdaptivePrimaryButton(
+                    PrimaryButton(
                         onClick = {
                             vm.clearMessage()
                             picker.launch(arrayOf("*/*"))
@@ -110,7 +101,6 @@ fun LibraryScreen(
                         modifier = Modifier.weight(1f),
                         minHeight = 56.dp,
                         shape = RoundedCornerShape(16.dp),
-                        colors = ButtonDefaults.buttonColors(containerColor = Accent),
                         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 12.dp),
                     ) {
                         Text(
@@ -123,10 +113,10 @@ fun LibraryScreen(
                         modifier = Modifier.weight(1f),
                         minHeight = 56.dp,
                         shape = RoundedCornerShape(16.dp),
-                        border = BorderStroke(1.dp, Stroke),
+                        border = BorderStroke(1.dp, BookconverterTheme.colors.stroke),
                         colors = ButtonDefaults.outlinedButtonColors(
-                            containerColor = Surface,
-                            contentColor = TextPrimary,
+                            containerColor = BookconverterTheme.colors.surface,
+                            contentColor = BookconverterTheme.colors.textPrimary,
                         ),
                         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 12.dp),
                     ) {
@@ -139,10 +129,10 @@ fun LibraryScreen(
                     modifier = Modifier.fillMaxWidth(),
                     minHeight = 52.dp,
                     shape = RoundedCornerShape(16.dp),
-                    border = BorderStroke(1.dp, Stroke),
+                    border = BorderStroke(1.dp, BookconverterTheme.colors.stroke),
                     colors = ButtonDefaults.outlinedButtonColors(
-                        containerColor = Surface,
-                        contentColor = TextPrimary,
+                        containerColor = BookconverterTheme.colors.surface,
+                        contentColor = BookconverterTheme.colors.textPrimary,
                     ),
                 ) {
                     Text("PDF escaneado → PDF editável", textAlign = TextAlign.Center)
@@ -154,15 +144,18 @@ fun LibraryScreen(
                     modifier = Modifier.fillMaxWidth().padding(top = 10.dp),
                     minHeight = 52.dp,
                     shape = RoundedCornerShape(16.dp),
-                    border = BorderStroke(1.dp, Stroke),
-                    colors = ButtonDefaults.outlinedButtonColors(containerColor = Surface, contentColor = TextPrimary),
+                    border = BorderStroke(1.dp, BookconverterTheme.colors.stroke),
+                    colors = ButtonDefaults.outlinedButtonColors(
+                        containerColor = BookconverterTheme.colors.surface,
+                        contentColor = BookconverterTheme.colors.textPrimary,
+                    ),
                 ) {
                     Text("Converter PDF em EPUB", textAlign = TextAlign.Center)
                 }
             }
             message?.let { msg ->
                 item {
-                    Text(msg, color = TextSecondary, modifier = Modifier.padding(top = 12.dp))
+                    Text(msg, color = BookconverterTheme.colors.textSecondary, modifier = Modifier.padding(top = 12.dp))
                 }
             }
             if (bookItems.isNotEmpty()) {
@@ -170,7 +163,7 @@ fun LibraryScreen(
                     Spacer(Modifier.height(24.dp))
                     Text(
                         "Livros",
-                        color = TextPrimary,
+                        color = BookconverterTheme.colors.textPrimary,
                         fontFamily = Serif,
                         fontWeight = FontWeight.Bold,
                         fontSize = 24.sp,
@@ -209,7 +202,7 @@ fun LibraryScreen(
                         }
                         Text(
                             text = emptyText,
-                            color = TextSecondary,
+                            color = BookconverterTheme.colors.textSecondary,
                             fontSize = 14.sp,
                             modifier = Modifier.padding(vertical = 12.dp),
                         )
@@ -220,7 +213,7 @@ fun LibraryScreen(
             } else {
                 item {
                     Spacer(Modifier.height(24.dp))
-                    Text("Nenhum livro ainda. Importe um EPUB, MOBI ou AZW3 sem DRM.", color = TextSecondary)
+                    Text("Nenhum livro ainda. Importe um EPUB, MOBI ou AZW3 sem DRM.", color = BookconverterTheme.colors.textSecondary)
                 }
             }
         }
@@ -233,13 +226,13 @@ private fun BookRow(item: LibraryBookItem, onOpen: (Long) -> Unit) {
     val details = listOfNotNull(book.author, book.format, sizeLabel(book.sizeBytes), languageLabel(book.language))
         .joinToString(" · ")
     val indicatorColor = when (item.translationStatus) {
-        is BookTranslationStatus.Translated -> Positive
+        is BookTranslationStatus.Translated -> BookconverterTheme.colors.positive
         is BookTranslationStatus.InProgress,
-        is BookTranslationStatus.Queued -> Accent
-        is BookTranslationStatus.Paused -> WarningText
-        BookTranslationStatus.NotTranslated -> TextTertiary
+        is BookTranslationStatus.Queued -> BookconverterTheme.colors.accent
+        is BookTranslationStatus.Paused -> BookconverterTheme.colors.warning
+        BookTranslationStatus.NotTranslated -> BookconverterTheme.colors.textTertiary
     }
-    val borderColor = if (item.hasCompletedTranslation) Positive.copy(alpha = 0.35f) else Stroke
+    val borderColor = if (item.hasCompletedTranslation) BookconverterTheme.colors.positive.copy(alpha = 0.35f) else BookconverterTheme.colors.stroke
 
     M3Surface(
         modifier = Modifier
@@ -247,7 +240,7 @@ private fun BookRow(item: LibraryBookItem, onOpen: (Long) -> Unit) {
             .padding(bottom = 8.dp)
             .clip(RoundedCornerShape(16.dp))
             .clickable(onClickLabel = "Ver verificação", role = Role.Button) { onOpen(book.id) },
-        color = Surface,
+        color = BookconverterTheme.colors.surface,
         shape = RoundedCornerShape(16.dp),
         border = BorderStroke(1.dp, borderColor),
     ) {
@@ -260,18 +253,18 @@ private fun BookRow(item: LibraryBookItem, onOpen: (Long) -> Unit) {
             Column(Modifier.weight(1f)) {
                 Text(
                     book.title,
-                    color = TextPrimary,
+                    color = BookconverterTheme.colors.textPrimary,
                     fontSize = 17.sp,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                 )
-                Text(details, color = TextSecondary, fontSize = 13.sp)
+                Text(details, color = BookconverterTheme.colors.textSecondary, fontSize = 13.sp)
                 TranslationStatusBadge(
                     status = item.translationStatus,
                     hasCompletedTranslation = item.hasCompletedTranslation,
                 )
             }
-            Text("›", color = TextSecondary, fontSize = 20.sp, modifier = Modifier.padding(start = 8.dp))
+            Text("›", color = BookconverterTheme.colors.textSecondary, fontSize = 20.sp, modifier = Modifier.padding(start = 8.dp))
         }
     }
 }
@@ -283,19 +276,19 @@ private fun TranslationStatusBadge(
 ) {
     val badge: Triple<String, Color, Color> = when (status) {
         is BookTranslationStatus.Translated ->
-            Triple("✓ Traduzido", PositiveSoft, Positive)
+            Triple("✓ Traduzido", PositiveSoft, BookconverterTheme.colors.positive)
         is BookTranslationStatus.InProgress -> {
             val label = if (hasCompletedTranslation) {
                 "Traduzindo ${status.percent}% · Já traduzido"
             } else {
                 "Traduzindo ${status.percent}%"
             }
-            Triple(label, AccentSoft, Accent)
+            Triple(label, BookconverterTheme.colors.accentSoft, BookconverterTheme.colors.accent)
         }
         is BookTranslationStatus.Queued ->
-            Triple("Na fila", AccentSoft, Accent)
+            Triple("Na fila", BookconverterTheme.colors.accentSoft, BookconverterTheme.colors.accent)
         is BookTranslationStatus.Paused ->
-            Triple("Pausado ${status.percent}%", WarningSoft, WarningText)
+            Triple("Pausado ${status.percent}%", BookconverterTheme.colors.warningSoft, BookconverterTheme.colors.warning)
         BookTranslationStatus.NotTranslated -> return
     }
 

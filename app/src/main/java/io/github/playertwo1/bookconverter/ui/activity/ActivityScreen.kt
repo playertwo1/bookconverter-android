@@ -52,20 +52,12 @@ import io.github.playertwo1.bookconverter.data.JobStatus
 import io.github.playertwo1.bookconverter.data.JobWithBook
 import io.github.playertwo1.bookconverter.ui.components.AdaptiveInsetContainer
 import io.github.playertwo1.bookconverter.ui.count
-import io.github.playertwo1.bookconverter.ui.theme.Accent
-import io.github.playertwo1.bookconverter.ui.theme.AccentSoft
-import io.github.playertwo1.bookconverter.ui.theme.Danger
-import io.github.playertwo1.bookconverter.ui.theme.Field
-import io.github.playertwo1.bookconverter.ui.theme.Positive
+import io.github.playertwo1.bookconverter.ui.theme.BookconverterTheme
+import io.github.playertwo1.bookconverter.ui.theme.DangerButton
+import io.github.playertwo1.bookconverter.ui.theme.PrimaryButton
 import io.github.playertwo1.bookconverter.ui.theme.Serif
-import io.github.playertwo1.bookconverter.ui.theme.Stroke
-import io.github.playertwo1.bookconverter.ui.theme.Surface
-import io.github.playertwo1.bookconverter.ui.theme.TextPrimary
-import io.github.playertwo1.bookconverter.ui.theme.TextSecondary
-import io.github.playertwo1.bookconverter.ui.theme.TextTertiary
+import io.github.playertwo1.bookconverter.ui.theme.WarningBanner
 
-private val WarningSoft = Color(0x2EF59E0B)
-private val WarningText = Color(0xFFFBBF24)
 private val PositiveSoft = Color(0x2E35B77B)
 private val DangerSoft = Color(0x2EF36D7A)
 
@@ -86,7 +78,7 @@ fun ActivityScreen(
             contentPadding = PaddingValues(start = 24.dp, end = 24.dp, top = 24.dp, bottom = 96.dp),
         ) {
         item {
-            Text("Atividade", style = MaterialTheme.typography.displaySmall, color = TextPrimary)
+            Text("Atividade", style = MaterialTheme.typography.displaySmall, color = BookconverterTheme.colors.textPrimary)
             Spacer(Modifier.height(20.dp))
         }
 
@@ -188,7 +180,7 @@ fun ActivityScreen(
 private fun SectionHeader(title: String) {
     Text(
         text = title,
-        color = TextPrimary,
+        color = BookconverterTheme.colors.textPrimary,
         fontFamily = Serif,
         fontWeight = FontWeight.Bold,
         fontSize = 20.sp,
@@ -210,9 +202,9 @@ private fun ActiveJobCard(
 
     M3Surface(
         modifier = Modifier.fillMaxWidth(),
-        color = Surface,
+        color = BookconverterTheme.colors.surface,
         shape = RoundedCornerShape(16.dp),
-        border = BorderStroke(1.dp, Stroke),
+        border = BorderStroke(1.dp, BookconverterTheme.colors.stroke),
     ) {
         Column(Modifier.padding(16.dp)) {
             // Header: Title, author & Status Badge
@@ -224,18 +216,18 @@ private fun ActiveJobCard(
                 Column(Modifier.weight(1f).padding(end = 8.dp)) {
                     Text(
                         text = job.bookTitle,
-                        color = TextPrimary,
+                        color = BookconverterTheme.colors.textPrimary,
                         fontSize = 17.sp,
                         fontWeight = FontWeight.SemiBold,
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
                     )
                     job.bookAuthor?.takeIf { it.isNotBlank() }?.let { author ->
-                        Text(author, color = TextSecondary, fontSize = 13.sp)
+                        Text(author, color = BookconverterTheme.colors.textSecondary, fontSize = 13.sp)
                     }
                     Text(
                         "${job.provider} · ${job.modelId}",
-                        color = TextTertiary,
+                        color = BookconverterTheme.colors.textTertiary,
                         fontSize = 12.sp,
                         modifier = Modifier.padding(top = 2.dp),
                     )
@@ -260,8 +252,8 @@ private fun ActiveJobCard(
                     .fillMaxWidth()
                     .height(8.dp)
                     .clip(RoundedCornerShape(4.dp)),
-                color = Accent,
-                trackColor = Field,
+                color = BookconverterTheme.colors.accent,
+                trackColor = BookconverterTheme.colors.field,
             )
 
             Spacer(Modifier.height(8.dp))
@@ -274,7 +266,7 @@ private fun ActiveJobCard(
             ) {
                 Text(
                     "${count(job.blockDone)} / ${count(job.blockTotal)} blocos · $percent%",
-                    color = TextPrimary,
+                    color = BookconverterTheme.colors.textPrimary,
                     fontSize = 13.sp,
                     fontWeight = FontWeight.Medium,
                 )
@@ -284,7 +276,7 @@ private fun ActiveJobCard(
                 } else {
                     "${count(totalTokens)} tokens"
                 }
-                Text(tokenText, color = TextSecondary, fontSize = 12.sp)
+                Text(tokenText, color = BookconverterTheme.colors.textSecondary, fontSize = 12.sp)
             }
 
             // Alert banner if waiting or paused budget
@@ -293,23 +285,21 @@ private fun ActiveJobCard(
                     Spacer(Modifier.height(12.dp))
                     AlertBanner(
                         message = "Lote enviado para processamento econômico na nuvem. Você pode fechar o app; a fila verifica automaticamente.",
-                        containerColor = AccentSoft,
-                        contentColor = Accent,
+                        containerColor = BookconverterTheme.colors.accentSoft,
+                        contentColor = BookconverterTheme.colors.accent,
                     )
                 }
                 JobStatus.WAITING_NETWORK -> {
                     Spacer(Modifier.height(12.dp))
-                    AlertBanner(
+                    WarningBanner(
                         message = "Sem conexão com a internet. A tradução será retomada automaticamente assim que a conexão voltar.",
-                        isWarning = true,
                     )
                 }
                 JobStatus.WAITING_RATE_LIMIT -> {
                     Spacer(Modifier.height(12.dp))
                     val reason = job.failureReason?.takeIf { it.isNotBlank() }?.let { "\n$it" } ?: ""
-                    AlertBanner(
+                    WarningBanner(
                         message = "Limite de requisições do provedor atingido. Aguardando intervalo para retomar.$reason",
-                        isWarning = true,
                     )
                 }
                 JobStatus.PAUSED_BUDGET -> {
@@ -343,8 +333,8 @@ private fun ActiveJobCard(
                             modifier = Modifier.weight(1f).defaultMinSize(minHeight = 48.dp),
                             shape = RoundedCornerShape(12.dp),
                             colors = ButtonDefaults.buttonColors(
-                                containerColor = Field,
-                                contentColor = TextPrimary,
+                                containerColor = BookconverterTheme.colors.field,
+                                contentColor = BookconverterTheme.colors.textPrimary,
                             ),
                         ) {
                             Text("Pausar", fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
@@ -353,21 +343,16 @@ private fun ActiveJobCard(
                             onClick = onCancel,
                             modifier = Modifier.weight(1f).defaultMinSize(minHeight = 48.dp),
                             shape = RoundedCornerShape(12.dp),
-                            border = BorderStroke(1.dp, Danger),
-                            colors = ButtonDefaults.outlinedButtonColors(contentColor = Danger),
+                            border = BorderStroke(1.dp, BookconverterTheme.colors.danger),
+                            colors = ButtonDefaults.outlinedButtonColors(contentColor = BookconverterTheme.colors.danger),
                         ) {
                             Text("Cancelar", fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
                         }
                     }
                     JobStatus.PAUSED -> {
-                        Button(
+                        PrimaryButton(
                             onClick = { onResume(false) },
-                            modifier = Modifier.weight(1f).defaultMinSize(minHeight = 48.dp),
-                            shape = RoundedCornerShape(12.dp),
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = Accent,
-                                contentColor = TextPrimary,
-                            ),
+                            modifier = Modifier.weight(1f),
                         ) {
                             Text("Retomar", fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
                         }
@@ -375,21 +360,16 @@ private fun ActiveJobCard(
                             onClick = onCancel,
                             modifier = Modifier.weight(1f).defaultMinSize(minHeight = 48.dp),
                             shape = RoundedCornerShape(12.dp),
-                            border = BorderStroke(1.dp, Danger),
-                            colors = ButtonDefaults.outlinedButtonColors(contentColor = Danger),
+                            border = BorderStroke(1.dp, BookconverterTheme.colors.danger),
+                            colors = ButtonDefaults.outlinedButtonColors(contentColor = BookconverterTheme.colors.danger),
                         ) {
                             Text("Cancelar", fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
                         }
                     }
                     JobStatus.PAUSED_BUDGET -> {
-                        Button(
+                        PrimaryButton(
                             onClick = { onResume(true) },
-                            modifier = Modifier.weight(1.3f).defaultMinSize(minHeight = 48.dp),
-                            shape = RoundedCornerShape(12.dp),
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = Accent,
-                                contentColor = TextPrimary,
-                            ),
+                            modifier = Modifier.weight(1.3f),
                         ) {
                             Text("Continuar sem teto", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
                         }
@@ -397,8 +377,8 @@ private fun ActiveJobCard(
                             onClick = onCancel,
                             modifier = Modifier.weight(0.9f).defaultMinSize(minHeight = 48.dp),
                             shape = RoundedCornerShape(12.dp),
-                            border = BorderStroke(1.dp, Danger),
-                            colors = ButtonDefaults.outlinedButtonColors(contentColor = Danger),
+                            border = BorderStroke(1.dp, BookconverterTheme.colors.danger),
+                            colors = ButtonDefaults.outlinedButtonColors(contentColor = BookconverterTheme.colors.danger),
                         ) {
                             Text("Cancelar", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
                         }
@@ -414,8 +394,8 @@ private fun ActiveJobCard(
                         .fillMaxWidth()
                         .defaultMinSize(minHeight = 48.dp),
                     shape = RoundedCornerShape(12.dp),
-                    border = BorderStroke(1.dp, Stroke),
-                    colors = ButtonDefaults.outlinedButtonColors(contentColor = TextPrimary),
+                    border = BorderStroke(1.dp, BookconverterTheme.colors.stroke),
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = BookconverterTheme.colors.textPrimary),
                 ) {
                     Text("Revisar / Exportar", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
                 }
@@ -432,9 +412,9 @@ private fun QueuedJobCard(
 ) {
     M3Surface(
         modifier = Modifier.fillMaxWidth(),
-        color = Surface,
+        color = BookconverterTheme.colors.surface,
         shape = RoundedCornerShape(16.dp),
-        border = BorderStroke(1.dp, Stroke),
+        border = BorderStroke(1.dp, BookconverterTheme.colors.stroke),
     ) {
         Row(
             Modifier.padding(16.dp),
@@ -444,12 +424,12 @@ private fun QueuedJobCard(
                 Modifier
                     .size(36.dp)
                     .clip(CircleShape)
-                    .background(Field),
+                    .background(BookconverterTheme.colors.field),
                 contentAlignment = Alignment.Center,
             ) {
                 Text(
                     "#$position",
-                    color = Accent,
+                    color = BookconverterTheme.colors.accent,
                     fontSize = 13.sp,
                     fontWeight = FontWeight.Bold,
                 )
@@ -460,7 +440,7 @@ private fun QueuedJobCard(
             Column(Modifier.weight(1f)) {
                 Text(
                     job.bookTitle,
-                    color = TextPrimary,
+                    color = BookconverterTheme.colors.textPrimary,
                     fontSize = 15.sp,
                     fontWeight = FontWeight.SemiBold,
                     maxLines = 1,
@@ -472,7 +452,7 @@ private fun QueuedJobCard(
                 ) {
                     Text(
                         "${job.provider} · ${job.modelId} · ${count(job.blockTotal)} blocos",
-                        color = TextSecondary,
+                        color = BookconverterTheme.colors.textSecondary,
                         fontSize = 12.sp,
                     )
                     if (job.executionMode == "BATCH") {
@@ -489,7 +469,7 @@ private fun QueuedJobCard(
                     .defaultMinSize(minHeight = 48.dp)
                     .semantics { contentDescription = "Cancelar tradução de ${job.bookTitle}" },
             ) {
-                Text("Cancelar", color = Danger, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                Text("Cancelar", color = BookconverterTheme.colors.danger, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
             }
         }
     }
@@ -506,9 +486,9 @@ private fun HistoryJobCard(
 
     M3Surface(
         modifier = Modifier.fillMaxWidth(),
-        color = Surface,
+        color = BookconverterTheme.colors.surface,
         shape = RoundedCornerShape(16.dp),
-        border = BorderStroke(1.dp, Stroke),
+        border = BorderStroke(1.dp, BookconverterTheme.colors.stroke),
     ) {
         Column(Modifier.padding(16.dp)) {
             Row(
@@ -519,14 +499,14 @@ private fun HistoryJobCard(
                 Column(Modifier.weight(1f).padding(end = 8.dp)) {
                     Text(
                         job.bookTitle,
-                        color = TextPrimary,
+                        color = BookconverterTheme.colors.textPrimary,
                         fontSize = 15.sp,
                         fontWeight = FontWeight.SemiBold,
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
                     )
                     job.bookAuthor?.takeIf { it.isNotBlank() }?.let {
-                        Text(it, color = TextSecondary, fontSize = 12.sp)
+                        Text(it, color = BookconverterTheme.colors.textSecondary, fontSize = 12.sp)
                     }
                 }
                 Row(
@@ -546,27 +526,27 @@ private fun HistoryJobCard(
                 JobStatus.COMPLETED -> {
                     Text(
                         "${count(job.blockTotal)} blocos concluídos · ${count(totalTokens)} tokens",
-                        color = TextSecondary,
+                        color = BookconverterTheme.colors.textSecondary,
                         fontSize = 12.sp,
                     )
                 }
                 JobStatus.WAITING_BATCH -> {
                     Text(
                         "Lote enviado para processamento econômico na nuvem. Você pode fechar o app; a fila verifica automaticamente.",
-                        color = Accent,
+                        color = BookconverterTheme.colors.accent,
                         fontSize = 12.sp,
                     )
                 }
                 JobStatus.FAILED -> {
                     Text(
                         "${count(job.blockDone)} / ${count(job.blockTotal)} blocos processados",
-                        color = TextSecondary,
+                        color = BookconverterTheme.colors.textSecondary,
                         fontSize = 12.sp,
                     )
                     job.failureReason?.takeIf { it.isNotBlank() }?.let { reason ->
                         Text(
                             "Motivo: $reason",
-                            color = Danger,
+                            color = BookconverterTheme.colors.danger,
                             fontSize = 12.sp,
                             modifier = Modifier.padding(top = 2.dp),
                         )
@@ -575,7 +555,7 @@ private fun HistoryJobCard(
                 else -> {
                     Text(
                         "${count(job.blockDone)} / ${count(job.blockTotal)} blocos processados · ${count(totalTokens)} tokens",
-                        color = TextSecondary,
+                        color = BookconverterTheme.colors.textSecondary,
                         fontSize = 12.sp,
                     )
                 }
@@ -584,18 +564,27 @@ private fun HistoryJobCard(
             Spacer(Modifier.height(12.dp))
 
             if (job.blockDone > 0) {
-                Button(
-                    onClick = onReviewExport,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .defaultMinSize(minHeight = 48.dp),
-                    shape = RoundedCornerShape(12.dp),
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = if (job.status == JobStatus.COMPLETED) Accent else Field,
-                        contentColor = TextPrimary,
-                    ),
-                ) {
-                    Text("Revisar / Exportar", fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                if (job.status == JobStatus.COMPLETED) {
+                    PrimaryButton(
+                        onClick = onReviewExport,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text("Revisar / Exportar", fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                    }
+                } else {
+                    Button(
+                        onClick = onReviewExport,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .defaultMinSize(minHeight = 48.dp),
+                        shape = RoundedCornerShape(12.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = BookconverterTheme.colors.field,
+                            contentColor = BookconverterTheme.colors.textPrimary,
+                        ),
+                    ) {
+                        Text("Revisar / Exportar", fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                    }
                 }
                 Spacer(Modifier.height(8.dp))
             }
@@ -610,7 +599,7 @@ private fun HistoryJobCard(
                         onClick = onResume,
                         modifier = Modifier.defaultMinSize(minHeight = 48.dp),
                     ) {
-                        Text("Retomar", color = Accent, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                        Text("Retomar", color = BookconverterTheme.colors.accent, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
                     }
                     Spacer(Modifier.width(8.dp))
                 }
@@ -618,7 +607,7 @@ private fun HistoryJobCard(
                     onClick = onDelete,
                     modifier = Modifier.defaultMinSize(minHeight = 48.dp),
                 ) {
-                    Text("Excluir", color = TextSecondary, fontSize = 13.sp)
+                    Text("Excluir", color = BookconverterTheme.colors.textSecondary, fontSize = 13.sp)
                 }
             }
         }
@@ -628,17 +617,17 @@ private fun HistoryJobCard(
 @Composable
 private fun StatusBadge(status: String) {
     val (label, bg, fg) = when (status) {
-        JobStatus.RUNNING -> Triple("Traduzindo…", AccentSoft, Accent)
-        JobStatus.WAITING_BATCH -> Triple("Aguardando Batch", AccentSoft, Accent)
-        JobStatus.WAITING_NETWORK -> Triple("Sem conexão", WarningSoft, WarningText)
-        JobStatus.WAITING_RATE_LIMIT -> Triple("Aguardando API", WarningSoft, WarningText)
-        JobStatus.PAUSED -> Triple("Pausado", Field, TextSecondary)
-        JobStatus.PAUSED_BUDGET -> Triple("Teto atingido", DangerSoft, Danger)
-        JobStatus.QUEUED -> Triple("Na fila", Field, TextSecondary)
-        JobStatus.COMPLETED -> Triple("Concluído", PositiveSoft, Positive)
-        JobStatus.FAILED -> Triple("Falhou", DangerSoft, Danger)
-        JobStatus.CANCELLED -> Triple("Cancelado", Field, TextTertiary)
-        else -> Triple(status, Field, TextSecondary)
+        JobStatus.RUNNING -> Triple("Traduzindo…", BookconverterTheme.colors.accentSoft, BookconverterTheme.colors.accent)
+        JobStatus.WAITING_BATCH -> Triple("Aguardando Batch", BookconverterTheme.colors.accentSoft, BookconverterTheme.colors.accent)
+        JobStatus.WAITING_NETWORK -> Triple("Sem conexão", BookconverterTheme.colors.warningSoft, BookconverterTheme.colors.warning)
+        JobStatus.WAITING_RATE_LIMIT -> Triple("Aguardando API", BookconverterTheme.colors.warningSoft, BookconverterTheme.colors.warning)
+        JobStatus.PAUSED -> Triple("Pausado", BookconverterTheme.colors.field, BookconverterTheme.colors.textSecondary)
+        JobStatus.PAUSED_BUDGET -> Triple("Teto atingido", DangerSoft, BookconverterTheme.colors.danger)
+        JobStatus.QUEUED -> Triple("Na fila", BookconverterTheme.colors.field, BookconverterTheme.colors.textSecondary)
+        JobStatus.COMPLETED -> Triple("Concluído", PositiveSoft, BookconverterTheme.colors.positive)
+        JobStatus.FAILED -> Triple("Falhou", DangerSoft, BookconverterTheme.colors.danger)
+        JobStatus.CANCELLED -> Triple("Cancelado", BookconverterTheme.colors.field, BookconverterTheme.colors.textTertiary)
+        else -> Triple(status, BookconverterTheme.colors.field, BookconverterTheme.colors.textSecondary)
     }
 
     Box(
@@ -662,13 +651,13 @@ private fun BatchPill() {
     Box(
         Modifier
             .clip(RoundedCornerShape(50))
-            .background(AccentSoft)
+            .background(BookconverterTheme.colors.accentSoft)
             .padding(horizontal = 8.dp, vertical = 2.dp),
         contentAlignment = Alignment.Center,
     ) {
         Text(
             text = "Batch",
-            color = Accent,
+            color = BookconverterTheme.colors.accent,
             fontSize = 11.sp,
             fontWeight = FontWeight.SemiBold,
         )
@@ -679,8 +668,8 @@ private fun BatchPill() {
 private fun AlertBanner(
     message: String,
     isWarning: Boolean = false,
-    containerColor: Color = if (isWarning) WarningSoft else DangerSoft,
-    contentColor: Color = if (isWarning) WarningText else Danger,
+    containerColor: Color = if (isWarning) BookconverterTheme.colors.warningSoft else DangerSoft,
+    contentColor: Color = if (isWarning) BookconverterTheme.colors.warning else BookconverterTheme.colors.danger,
 ) {
     Box(
         Modifier
@@ -710,22 +699,22 @@ private fun EmptyActivityView() {
             Modifier
                 .size(64.dp)
                 .clip(CircleShape)
-                .background(Field),
+                .background(BookconverterTheme.colors.field),
             contentAlignment = Alignment.Center,
         ) {
-            Box(Modifier.size(16.dp).clip(CircleShape).background(Accent))
+            Box(Modifier.size(16.dp).clip(CircleShape).background(BookconverterTheme.colors.accent))
         }
         Spacer(Modifier.height(20.dp))
         Text(
             "Nenhuma tradução ativa",
-            color = TextPrimary,
+            color = BookconverterTheme.colors.textPrimary,
             fontSize = 17.sp,
             fontWeight = FontWeight.SemiBold,
         )
         Spacer(Modifier.height(8.dp))
         Text(
             "Inicie a tradução de um livro na Biblioteca para acompanhar a fila, progresso e histórico aqui.",
-            color = TextSecondary,
+            color = BookconverterTheme.colors.textSecondary,
             fontSize = 13.sp,
             textAlign = TextAlign.Center,
             modifier = Modifier.padding(horizontal = 32.dp),
@@ -742,9 +731,9 @@ private fun ConfirmActionDialog(
 ) {
     AlertDialog(
         onDismissRequest = onDismiss,
-        containerColor = Surface,
-        titleContentColor = TextPrimary,
-        textContentColor = TextSecondary,
+        containerColor = BookconverterTheme.colors.surface,
+        titleContentColor = BookconverterTheme.colors.textPrimary,
+        textContentColor = BookconverterTheme.colors.textSecondary,
         title = {
             Text(
                 if (isDelete) "Excluir registro de tradução?"
@@ -759,26 +748,19 @@ private fun ConfirmActionDialog(
                     else
                         "Deseja realmente cancelar a tradução de \"$bookTitle\"?",
                     fontSize = 14.sp,
-                    color = TextPrimary,
+                    color = BookconverterTheme.colors.textPrimary,
                 )
                 Spacer(Modifier.height(12.dp))
                 Text(
                     "O livro original na Biblioteca será mantido intacto.",
                     fontSize = 13.sp,
-                    color = TextSecondary,
+                    color = BookconverterTheme.colors.textSecondary,
                     fontWeight = FontWeight.Medium,
                 )
             }
         },
         confirmButton = {
-            Button(
-                onClick = onConfirm,
-                modifier = Modifier.defaultMinSize(minHeight = 48.dp),
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = Danger,
-                    contentColor = TextPrimary,
-                ),
-            ) {
+            DangerButton(onClick = onConfirm) {
                 Text(if (isDelete) "Excluir" else "Cancelar tradução")
             }
         },
@@ -787,7 +769,7 @@ private fun ConfirmActionDialog(
                 onClick = onDismiss,
                 modifier = Modifier.defaultMinSize(minHeight = 48.dp),
             ) {
-                Text("Voltar", color = TextSecondary)
+                Text("Voltar", color = BookconverterTheme.colors.textSecondary)
             }
         },
     )

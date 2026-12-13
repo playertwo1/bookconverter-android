@@ -35,7 +35,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import io.github.playertwo1.bookconverter.data.PdfTextSourceFactory
 import io.github.playertwo1.bookconverter.ui.components.AdaptiveInsetContainer
 import io.github.playertwo1.bookconverter.ui.components.AdaptiveOutlinedButton
-import io.github.playertwo1.bookconverter.ui.components.AdaptivePrimaryButton
+import io.github.playertwo1.bookconverter.ui.theme.PrimaryButton
 import kotlinx.coroutines.launch
 
 @Composable
@@ -87,7 +87,7 @@ fun PdfConversionScreen(
                 }
             }
             item {
-                AdaptivePrimaryButton(
+                PrimaryButton(
                     onClick = { pdfPicker.launch(arrayOf("application/pdf")) },
                     enabled = apiSupported && !state.busy,
                     modifier = Modifier.fillMaxWidth(),
@@ -143,7 +143,7 @@ fun PdfConversionScreen(
                         ) { Text("Ler") }
                     }
                     Spacer(Modifier.height(4.dp))
-                    AdaptivePrimaryButton(
+                    PrimaryButton(
                         onClick = vm::analyzeDocument,
                         enabled = !state.busy && state.pageCount > 0,
                         modifier = Modifier.fillMaxWidth(),
@@ -194,7 +194,7 @@ fun PdfConversionScreen(
             }
             if (state.analysisComplete && state.outputFile == null && (state.incompletePages.isEmpty() || state.allowIncomplete)) {
                 item {
-                    AdaptivePrimaryButton(
+                    PrimaryButton(
                         onClick = vm::convert,
                         enabled = !state.busy,
                         modifier = Modifier.fillMaxWidth(),
@@ -208,7 +208,7 @@ fun PdfConversionScreen(
             state.outputFile?.let { file ->
                 item {
                     Text("EPUB validado: ${file.name}", style = MaterialTheme.typography.titleSmall)
-                    AdaptivePrimaryButton(
+                    PrimaryButton(
                         onClick = { vm.addToLibrary { id -> vm.reset(); onOpenBook(id) } },
                         enabled = !state.busy,
                         modifier = Modifier.fillMaxWidth(),

@@ -17,7 +17,7 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
-import io.github.playertwo1.bookconverter.ui.theme.Background
+import io.github.playertwo1.bookconverter.ui.theme.BookconverterTheme
 
 /**
  * Shared edge-to-edge inset modifier applying status bar, display cutout,
@@ -62,7 +62,7 @@ fun Modifier.adaptiveScreenInsets(
 @Composable
 fun AdaptiveInsetContainer(
     modifier: Modifier = Modifier,
-    backgroundColor: Color = Background,
+    backgroundColor: Color = BookconverterTheme.colors.background,
     includeStatusBars: Boolean = true,
     includeDisplayCutout: Boolean = true,
     includeNavigationBars: Boolean = true,

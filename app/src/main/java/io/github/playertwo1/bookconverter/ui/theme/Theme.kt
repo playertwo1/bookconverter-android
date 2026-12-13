@@ -7,7 +7,11 @@ import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.ReadOnlyComposable
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.Font
@@ -25,16 +29,18 @@ enum class AppThemeMode(val label: String) {
     SYSTEM("Sistema")
 }
 
+fun resolveIsDark(themeMode: AppThemeMode, systemInDarkTheme: Boolean): Boolean = when (themeMode) {
+    AppThemeMode.AMOLED -> true
+    AppThemeMode.LIGHT -> false
+    AppThemeMode.SYSTEM -> systemInDarkTheme
+}
+
 object ThemePreferences {
     private const val PREFS_NAME = "ui_prefs"
     private const val KEY_THEME_MODE = "theme_mode"
 
     private val _themeMode = MutableStateFlow(AppThemeMode.AMOLED)
     val themeMode: StateFlow<AppThemeMode> = _themeMode.asStateFlow()
-
-    @Volatile
-    var isDark: Boolean = true
-        internal set
 
     fun init(context: Context) {
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -45,12 +51,10 @@ object ThemePreferences {
             AppThemeMode.AMOLED
         }
         _themeMode.value = mode
-        isDark = (mode != AppThemeMode.LIGHT)
     }
 
     fun setMode(context: Context, mode: AppThemeMode) {
         _themeMode.value = mode
-        isDark = (mode != AppThemeMode.LIGHT)
         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             .edit()
             .putString(KEY_THEME_MODE, mode.name)
@@ -58,91 +62,105 @@ object ThemePreferences {
     }
 }
 
+@Immutable
+data class BookconverterColors(
+    val background: Color,
+    val surface: Color,
+    val field: Color,
+    val stroke: Color,
+    val accent: Color,
+    val accentSoft: Color,
+    val onAccent: Color,
+    val textPrimary: Color,
+    val textSecondary: Color,
+    val textTertiary: Color,
+    val positive: Color,
+    val onPositive: Color,
+    val danger: Color,
+    val onDanger: Color,
+    val warning: Color,
+    val warningSoft: Color,
+    val isDark: Boolean,
+)
+
 // AMOLED Dark Tokens
-val DarkBackground = Color(0xFF000000)
-val DarkSurface = Color(0xFF161618)
-val DarkField = Color(0xFF202024)
-val DarkStroke = Color(0x1AFFFFFF)
-val DarkAccent = Color(0xFF6366F1)
-val DarkAccentSoft = Color(0x2E6366F1)
-val DarkTextPrimary = Color(0xFFF5F5F7)
-val DarkTextSecondary = Color(0xFF98989D)
-val DarkTextTertiary = Color(0xFF636366)
-val DarkPositive = Color(0xFF35B77B)
-val DarkDanger = Color(0xFFF36D7A)
+val DarkBookconverterColors = BookconverterColors(
+    background = Color(0xFF000000),
+    surface = Color(0xFF161618),
+    field = Color(0xFF202024),
+    stroke = Color(0x1AFFFFFF),
+    accent = Color(0xFF5B5EE8),
+    accentSoft = Color(0x2E6366F1),
+    onAccent = Color(0xFFFFFFFF),
+    textPrimary = Color(0xFFF5F5F7),
+    textSecondary = Color(0xFF98989D),
+    textTertiary = Color(0xFF8E8E93),
+    positive = Color(0xFF35B77B),
+    onPositive = Color(0xFF0A1F14),
+    danger = Color(0xFFF36D7A),
+    onDanger = Color(0xFF1A0508),
+    warning = Color(0xFFFBBF24),
+    warningSoft = Color(0x2EF59E0B),
+    isDark = true,
+)
 
 // Light Tokens
-val LightBackground = Color(0xFFF8FAFC)
-val LightSurface = Color(0xFFFFFFFF)
-val LightField = Color(0xFFF1F5F9)
-val LightStroke = Color(0x1E0F172A)
-val LightAccent = Color(0xFF4F46E5)
-val LightAccentSoft = Color(0x1F4F46E5)
-val LightTextPrimary = Color(0xFF0F172A)
-val LightTextSecondary = Color(0xFF64748B)
-val LightTextTertiary = Color(0xFF94A3B8)
-val LightPositive = Color(0xFF16A34A)
-val LightDanger = Color(0xFFDC2626)
+val LightBookconverterColors = BookconverterColors(
+    background = Color(0xFFF8FAFC),
+    surface = Color(0xFFFFFFFF),
+    field = Color(0xFFF1F5F9),
+    stroke = Color(0x1E0F172A),
+    accent = Color(0xFF4F46E5),
+    accentSoft = Color(0x1F4F46E5),
+    onAccent = Color(0xFFFFFFFF),
+    textPrimary = Color(0xFF0F172A),
+    textSecondary = Color(0xFF475569),
+    textTertiary = Color(0xFF606F82),
+    positive = Color(0xFF15803D),
+    onPositive = Color(0xFFFFFFFF),
+    danger = Color(0xFFDC2626),
+    onDanger = Color(0xFFFFFFFF),
+    warning = Color(0xFF92400E),
+    warningSoft = Color(0xFFFEF3C7),
+    isDark = false,
+)
+
+val LocalBookconverterColors = staticCompositionLocalOf { DarkBookconverterColors }
+
+object BookconverterTheme {
+    val colors: BookconverterColors
+        @Composable
+        @ReadOnlyComposable
+        get() = LocalBookconverterColors.current
+}
 
 val DarkColorScheme = darkColorScheme(
-    primary = DarkAccent,
-    onPrimary = DarkTextPrimary,
-    background = DarkBackground,
-    onBackground = DarkTextPrimary,
-    surface = DarkSurface,
-    onSurface = DarkTextPrimary,
-    surfaceVariant = DarkField,
-    onSurfaceVariant = DarkTextSecondary,
-    outline = DarkStroke,
-    error = DarkDanger,
+    primary = DarkBookconverterColors.accent,
+    onPrimary = DarkBookconverterColors.onAccent,
+    background = DarkBookconverterColors.background,
+    onBackground = DarkBookconverterColors.textPrimary,
+    surface = DarkBookconverterColors.surface,
+    onSurface = DarkBookconverterColors.textPrimary,
+    surfaceVariant = DarkBookconverterColors.field,
+    onSurfaceVariant = DarkBookconverterColors.textSecondary,
+    outline = DarkBookconverterColors.stroke,
+    error = DarkBookconverterColors.danger,
+    onError = DarkBookconverterColors.onDanger,
 )
 
 val LightColorScheme = lightColorScheme(
-    primary = LightAccent,
-    onPrimary = Color.White,
-    background = LightBackground,
-    onBackground = LightTextPrimary,
-    surface = LightSurface,
-    onSurface = LightTextPrimary,
-    surfaceVariant = LightField,
-    onSurfaceVariant = LightTextSecondary,
-    outline = LightStroke,
-    error = LightDanger,
+    primary = LightBookconverterColors.accent,
+    onPrimary = LightBookconverterColors.onAccent,
+    background = LightBookconverterColors.background,
+    onBackground = LightBookconverterColors.textPrimary,
+    surface = LightBookconverterColors.surface,
+    onSurface = LightBookconverterColors.textPrimary,
+    surfaceVariant = LightBookconverterColors.field,
+    onSurfaceVariant = LightBookconverterColors.textSecondary,
+    outline = LightBookconverterColors.stroke,
+    error = LightBookconverterColors.danger,
+    onError = LightBookconverterColors.onDanger,
 )
-
-// Dynamic token accessors preserving existing public API
-val Background: Color
-    get() = if (ThemePreferences.isDark) DarkBackground else LightBackground
-
-val Surface: Color
-    get() = if (ThemePreferences.isDark) DarkSurface else LightSurface
-
-val Field: Color
-    get() = if (ThemePreferences.isDark) DarkField else LightField
-
-val Stroke: Color
-    get() = if (ThemePreferences.isDark) DarkStroke else LightStroke
-
-val Accent: Color
-    get() = if (ThemePreferences.isDark) DarkAccent else LightAccent
-
-val AccentSoft: Color
-    get() = if (ThemePreferences.isDark) DarkAccentSoft else LightAccentSoft
-
-val TextPrimary: Color
-    get() = if (ThemePreferences.isDark) DarkTextPrimary else LightTextPrimary
-
-val TextSecondary: Color
-    get() = if (ThemePreferences.isDark) DarkTextSecondary else LightTextSecondary
-
-val TextTertiary: Color
-    get() = if (ThemePreferences.isDark) DarkTextTertiary else LightTextTertiary
-
-val Positive: Color
-    get() = if (ThemePreferences.isDark) DarkPositive else LightPositive
-
-val Danger: Color
-    get() = if (ThemePreferences.isDark) DarkDanger else LightDanger
 
 // Bundled (OFL, licence in the TTF metadata): Samsung's font setting replaces the system FontFamily.Serif with a sans.
 val Serif = FontFamily(Font(R.font.noto_serif_bold, FontWeight.Bold))
@@ -158,13 +176,11 @@ fun BookconverterTheme(
     themeMode: AppThemeMode = ThemePreferences.themeMode.collectAsState().value,
     content: @Composable () -> Unit
 ) {
-    val isDark = when (themeMode) {
-        AppThemeMode.AMOLED -> true
-        AppThemeMode.LIGHT -> false
-        AppThemeMode.SYSTEM -> isSystemInDarkTheme()
-    }
-    ThemePreferences.isDark = isDark
-    val colors = if (isDark) DarkColorScheme else LightColorScheme
+    val isDark = resolveIsDark(themeMode, isSystemInDarkTheme())
+    val appColors = if (isDark) DarkBookconverterColors else LightBookconverterColors
+    val materialColors = if (isDark) DarkColorScheme else LightColorScheme
 
-    MaterialTheme(colorScheme = colors, typography = AppTypography, content = content)
+    CompositionLocalProvider(LocalBookconverterColors provides appColors) {
+        MaterialTheme(colorScheme = materialColors, typography = AppTypography, content = content)
+    }
 }

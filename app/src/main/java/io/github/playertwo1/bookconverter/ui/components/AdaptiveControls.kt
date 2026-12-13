@@ -8,7 +8,6 @@ import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonColors
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.OutlinedButton
@@ -24,14 +23,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import io.github.playertwo1.bookconverter.ui.theme.Accent
-import io.github.playertwo1.bookconverter.ui.theme.AccentSoft
-import io.github.playertwo1.bookconverter.ui.theme.Field
-import io.github.playertwo1.bookconverter.ui.theme.Stroke
-import io.github.playertwo1.bookconverter.ui.theme.Surface
-import io.github.playertwo1.bookconverter.ui.theme.TextPrimary
-import io.github.playertwo1.bookconverter.ui.theme.TextSecondary
-import io.github.playertwo1.bookconverter.ui.theme.TextTertiary
+import io.github.playertwo1.bookconverter.ui.theme.BookconverterTheme
 
 object AdaptiveControlsDefaults {
     val MinTouchTargetHeight: Dp = 48.dp
@@ -39,39 +31,6 @@ object AdaptiveControlsDefaults {
     val ProminentButtonMinHeight: Dp = 56.dp
     val ButtonContentPadding: PaddingValues = PaddingValues(horizontal = 16.dp, vertical = 12.dp)
     val FilterPillContentPadding: PaddingValues = PaddingValues(horizontal = 16.dp, vertical = 10.dp)
-}
-
-/**
- * Primary action button that enforces at least a 48dp touch target and expands
- * vertically with generous padding so labels never clip at large font scales.
- */
-@Composable
-fun AdaptivePrimaryButton(
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier,
-    enabled: Boolean = true,
-    minHeight: Dp = AdaptiveControlsDefaults.DefaultButtonMinHeight,
-    shape: Shape = RoundedCornerShape(16.dp),
-    colors: ButtonColors = ButtonDefaults.buttonColors(
-        containerColor = Accent,
-        contentColor = TextPrimary,
-        disabledContainerColor = Field,
-        disabledContentColor = TextTertiary,
-    ),
-    contentPadding: PaddingValues = AdaptiveControlsDefaults.ButtonContentPadding,
-    content: @Composable RowScope.() -> Unit,
-) {
-    Button(
-        onClick = onClick,
-        modifier = modifier.defaultMinSize(
-            minHeight = minHeight.coerceAtLeast(AdaptiveControlsDefaults.MinTouchTargetHeight),
-        ),
-        enabled = enabled,
-        shape = shape,
-        colors = colors,
-        contentPadding = contentPadding,
-        content = content,
-    )
 }
 
 /**
@@ -85,10 +44,10 @@ fun AdaptiveOutlinedButton(
     enabled: Boolean = true,
     minHeight: Dp = AdaptiveControlsDefaults.DefaultButtonMinHeight,
     shape: Shape = RoundedCornerShape(16.dp),
-    border: BorderStroke? = BorderStroke(1.dp, Stroke),
+    border: BorderStroke? = BorderStroke(1.dp, BookconverterTheme.colors.stroke),
     colors: ButtonColors = ButtonDefaults.outlinedButtonColors(
-        containerColor = Surface,
-        contentColor = TextPrimary,
+        containerColor = BookconverterTheme.colors.surface,
+        contentColor = BookconverterTheme.colors.textPrimary,
     ),
     contentPadding: PaddingValues = AdaptiveControlsDefaults.ButtonContentPadding,
     content: @Composable RowScope.() -> Unit,
@@ -118,9 +77,10 @@ fun AdaptiveFilterPill(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val bgColor = if (selected) AccentSoft else Surface
-    val borderColor = if (selected) Accent else Stroke
-    val textColor = if (selected) Accent else TextSecondary
+    val themeColors = BookconverterTheme.colors
+    val bgColor = if (selected) themeColors.accentSoft else themeColors.surface
+    val borderColor = if (selected) themeColors.accent else themeColors.stroke
+    val textColor = if (selected) themeColors.accent else themeColors.textSecondary
     M3Surface(
         modifier = modifier
             .defaultMinSize(minHeight = AdaptiveControlsDefaults.MinTouchTargetHeight)

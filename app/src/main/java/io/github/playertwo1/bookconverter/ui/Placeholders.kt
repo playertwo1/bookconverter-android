@@ -70,17 +70,10 @@ import io.github.playertwo1.bookconverter.data.BackupManager
 import io.github.playertwo1.bookconverter.data.GoogleDriveSettings
 import io.github.playertwo1.bookconverter.data.ProviderSettings
 import io.github.playertwo1.bookconverter.ui.components.AdaptiveInsetContainer
-import io.github.playertwo1.bookconverter.ui.theme.Accent
-import io.github.playertwo1.bookconverter.ui.theme.AccentSoft
+import io.github.playertwo1.bookconverter.ui.theme.BookconverterTheme
+import io.github.playertwo1.bookconverter.ui.theme.DangerButton
+import io.github.playertwo1.bookconverter.ui.theme.PrimaryButton
 import io.github.playertwo1.bookconverter.ui.theme.AppThemeMode
-import io.github.playertwo1.bookconverter.ui.theme.Danger
-import io.github.playertwo1.bookconverter.ui.theme.Field
-import io.github.playertwo1.bookconverter.ui.theme.Positive
-import io.github.playertwo1.bookconverter.ui.theme.Stroke
-import io.github.playertwo1.bookconverter.ui.theme.Surface
-import io.github.playertwo1.bookconverter.ui.theme.TextPrimary
-import io.github.playertwo1.bookconverter.ui.theme.TextSecondary
-import io.github.playertwo1.bookconverter.ui.theme.TextTertiary
 import io.github.playertwo1.bookconverter.ui.theme.ThemePreferences
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -190,25 +183,25 @@ fun SettingsScreen(onOpenProviders: () -> Unit) {
                 .verticalScroll(rememberScrollState())
                 .padding(24.dp),
         ) {
-        Text("Ajustes", style = MaterialTheme.typography.displaySmall, color = TextPrimary)
+        Text("Ajustes", style = MaterialTheme.typography.displaySmall, color = BookconverterTheme.colors.textPrimary)
 
         Row(
             Modifier
                 .padding(top = 24.dp)
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(16.dp))
-                .background(Surface)
-                .border(1.dp, Stroke, RoundedCornerShape(16.dp))
+                .background(BookconverterTheme.colors.surface)
+                .border(1.dp, BookconverterTheme.colors.stroke, RoundedCornerShape(16.dp))
                 .clickable(role = Role.Button, onClick = onOpenProviders)
                 .defaultMinSize(minHeight = 64.dp)
                 .padding(16.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Column(Modifier.weight(1f)) {
-                Text("Provedores de IA", color = TextPrimary, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
-                Text("Chaves, URL base e conexão", color = TextSecondary, fontSize = 13.sp)
+                Text("Provedores de IA", color = BookconverterTheme.colors.textPrimary, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
+                Text("Chaves, URL base e conexão", color = BookconverterTheme.colors.textSecondary, fontSize = 13.sp)
             }
-            Text("›", color = TextSecondary, fontSize = 17.sp)
+            Text("›", color = BookconverterTheme.colors.textSecondary, fontSize = 17.sp)
         }
 
         // Card Fontes de livros (Hardcover)
@@ -217,25 +210,25 @@ fun SettingsScreen(onOpenProviders: () -> Unit) {
                 .padding(top = 16.dp)
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(16.dp))
-                .background(Surface)
-                .border(1.dp, Stroke, RoundedCornerShape(16.dp))
+                .background(BookconverterTheme.colors.surface)
+                .border(1.dp, BookconverterTheme.colors.stroke, RoundedCornerShape(16.dp))
                 .padding(16.dp),
         ) {
             Text(
                 "Fontes de livros (Hardcover)",
-                color = TextPrimary,
+                color = BookconverterTheme.colors.textPrimary,
                 fontSize = 17.sp,
                 fontWeight = FontWeight.SemiBold,
             )
             Text(
                 "Open Library e Wikidata funcionam sem chave. Para usar a Hardcover, crie um token só de leitura do catálogo e escolha uma expiração curta.",
-                color = TextSecondary,
+                color = BookconverterTheme.colors.textSecondary,
                 fontSize = 13.sp,
                 modifier = Modifier.padding(top = 4.dp, bottom = 12.dp),
             )
             Text(
                 text = if (hasHardcoverToken) "Status: token salvo com proteção no aparelho." else "Status: sem token configurado (Hardcover pulada na busca).",
-                color = if (hasHardcoverToken) Positive else TextTertiary,
+                color = if (hasHardcoverToken) BookconverterTheme.colors.positive else BookconverterTheme.colors.textTertiary,
                 fontSize = 12.sp,
                 modifier = Modifier.padding(bottom = 10.dp),
             )
@@ -260,7 +253,7 @@ fun SettingsScreen(onOpenProviders: () -> Unit) {
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Button(
+                PrimaryButton(
                     onClick = {
                         val trimmed = hardcoverTokenInput.trim()
                         if (trimmed.isNotEmpty()) {
@@ -271,16 +264,7 @@ fun SettingsScreen(onOpenProviders: () -> Unit) {
                         }
                     },
                     enabled = hardcoverTokenInput.isNotBlank(),
-                    modifier = Modifier
-                        .weight(1f)
-                        .defaultMinSize(minHeight = 48.dp),
-                    shape = RoundedCornerShape(12.dp),
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = Accent,
-                        contentColor = TextPrimary,
-                        disabledContainerColor = Field,
-                        disabledContentColor = TextTertiary,
-                    ),
+                    modifier = Modifier.weight(1f),
                 ) {
                     Text("Salvar token", fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
                 }
@@ -297,8 +281,8 @@ fun SettingsScreen(onOpenProviders: () -> Unit) {
                             .defaultMinSize(minHeight = 48.dp),
                         shape = RoundedCornerShape(12.dp),
                         colors = ButtonDefaults.buttonColors(
-                            containerColor = Field,
-                            contentColor = Danger,
+                            containerColor = BookconverterTheme.colors.field,
+                            contentColor = BookconverterTheme.colors.danger,
                         ),
                     ) {
                         Text("Remover", fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
@@ -307,7 +291,7 @@ fun SettingsScreen(onOpenProviders: () -> Unit) {
             }
             hardcoverStatusMessage?.let { msg ->
                 Spacer(Modifier.height(10.dp))
-                Text(msg, color = Positive, fontSize = 12.sp)
+                Text(msg, color = BookconverterTheme.colors.positive, fontSize = 12.sp)
             }
         }
 
@@ -318,19 +302,19 @@ fun SettingsScreen(onOpenProviders: () -> Unit) {
                 .padding(top = 16.dp)
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(16.dp))
-                .background(Surface)
-                .border(1.dp, Stroke, RoundedCornerShape(16.dp))
+                .background(BookconverterTheme.colors.surface)
+                .border(1.dp, BookconverterTheme.colors.stroke, RoundedCornerShape(16.dp))
                 .padding(16.dp),
         ) {
             Text(
                 "Aparência (D5)",
-                color = TextPrimary,
+                color = BookconverterTheme.colors.textPrimary,
                 fontSize = 17.sp,
                 fontWeight = FontWeight.SemiBold,
             )
             Text(
                 "Escolha o tema visual do aplicativo.",
-                color = TextSecondary,
+                color = BookconverterTheme.colors.textSecondary,
                 fontSize = 13.sp,
                 modifier = Modifier.padding(top = 4.dp, bottom = 16.dp),
             )
@@ -346,10 +330,10 @@ fun SettingsScreen(onOpenProviders: () -> Unit) {
                             .fillMaxWidth()
                             .defaultMinSize(minHeight = 48.dp)
                             .clip(RoundedCornerShape(12.dp))
-                            .background(if (isSelected) AccentSoft else Field)
+                            .background(if (isSelected) BookconverterTheme.colors.accentSoft else BookconverterTheme.colors.field)
                             .border(
                                 1.dp,
-                                if (isSelected) Accent else Stroke,
+                                if (isSelected) BookconverterTheme.colors.accent else BookconverterTheme.colors.stroke,
                                 RoundedCornerShape(12.dp),
                             )
                             .clickable(role = Role.RadioButton) {
@@ -361,14 +345,14 @@ fun SettingsScreen(onOpenProviders: () -> Unit) {
                     ) {
                         Text(
                             text = mode.label,
-                            color = if (isSelected) TextPrimary else TextSecondary,
+                            color = if (isSelected) BookconverterTheme.colors.textPrimary else BookconverterTheme.colors.textSecondary,
                             fontSize = 15.sp,
                             fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
                         )
                         if (isSelected) {
                             Text(
                                 text = "✓",
-                                color = Accent,
+                                color = BookconverterTheme.colors.accent,
                                 fontSize = 16.sp,
                                 fontWeight = FontWeight.Bold,
                             )
@@ -384,19 +368,19 @@ fun SettingsScreen(onOpenProviders: () -> Unit) {
                 .padding(top = 16.dp)
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(16.dp))
-                .background(Surface)
-                .border(1.dp, Stroke, RoundedCornerShape(16.dp))
+                .background(BookconverterTheme.colors.surface)
+                .border(1.dp, BookconverterTheme.colors.stroke, RoundedCornerShape(16.dp))
                 .padding(16.dp),
         ) {
             Text(
                 "Google Drive (Upload automático)",
-                color = TextPrimary,
+                color = BookconverterTheme.colors.textPrimary,
                 fontSize = 17.sp,
                 fontWeight = FontWeight.SemiBold,
             )
             Text(
                 "Envie livros traduzidos automaticamente para a nuvem.",
-                color = TextSecondary,
+                color = BookconverterTheme.colors.textSecondary,
                 fontSize = 13.sp,
                 modifier = Modifier.padding(top = 4.dp, bottom = 16.dp),
             )
@@ -441,7 +425,7 @@ fun SettingsScreen(onOpenProviders: () -> Unit) {
 
                     Text(
                         "Configure o URI de redirecionamento http://127.0.0.1:1455/auth/callback no Google Cloud Console.",
-                        color = TextTertiary,
+                        color = BookconverterTheme.colors.textTertiary,
                         fontSize = 12.sp,
                     )
 
@@ -451,7 +435,7 @@ fun SettingsScreen(onOpenProviders: () -> Unit) {
                                 .fillMaxWidth()
                                 .defaultMinSize(minHeight = 48.dp)
                                 .clip(RoundedCornerShape(12.dp))
-                                .background(Field)
+                                .background(BookconverterTheme.colors.field)
                                 .padding(horizontal = 16.dp, vertical = 8.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.SpaceBetween,
@@ -463,10 +447,10 @@ fun SettingsScreen(onOpenProviders: () -> Unit) {
                             ) {
                                 CircularProgressIndicator(
                                     modifier = Modifier.size(18.dp),
-                                    color = Accent,
+                                    color = BookconverterTheme.colors.accent,
                                     strokeWidth = 2.dp,
                                 )
-                                Text("Aguardando login no navegador...", color = TextSecondary, fontSize = 13.sp)
+                                Text("Aguardando login no navegador...", color = BookconverterTheme.colors.textSecondary, fontSize = 13.sp)
                             }
                             TextButton(
                                 onClick = {
@@ -476,16 +460,16 @@ fun SettingsScreen(onOpenProviders: () -> Unit) {
                                 },
                                 modifier = Modifier.defaultMinSize(minHeight = 48.dp),
                             ) {
-                                Text("Cancelar", color = Danger, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                                Text("Cancelar", color = BookconverterTheme.colors.danger, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
                             }
                         }
                     } else {
-                        Button(
+                        PrimaryButton(
                             onClick = {
                                 val trimmedId = driveClientId.trim()
                                 if (trimmedId.isEmpty()) {
                                     driveErrorMessage = "Informe o Client ID do Google Cloud Console."
-                                    return@Button
+                                    return@PrimaryButton
                                 }
                                 driveErrorMessage = null
                                 driveStatusMessage = null
@@ -535,16 +519,7 @@ fun SettingsScreen(onOpenProviders: () -> Unit) {
                                     }
                                 }
                             },
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .defaultMinSize(minHeight = 48.dp),
-                            shape = RoundedCornerShape(12.dp),
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = Accent,
-                                contentColor = TextPrimary,
-                                disabledContainerColor = Field,
-                                disabledContentColor = TextTertiary,
-                            ),
+                            modifier = Modifier.fillMaxWidth(),
                         ) {
                             Text("Conectar Google Drive", fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
                         }
@@ -560,20 +535,20 @@ fun SettingsScreen(onOpenProviders: () -> Unit) {
                             .fillMaxWidth()
                             .defaultMinSize(minHeight = 48.dp)
                             .clip(RoundedCornerShape(12.dp))
-                            .background(Field)
+                            .background(BookconverterTheme.colors.field)
                             .padding(horizontal = 16.dp, vertical = 12.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
-                            Text("Conta conectada", color = TextTertiary, fontSize = 12.sp)
+                            Text("Conta conectada", color = BookconverterTheme.colors.textTertiary, fontSize = 12.sp)
                             Text(
                                 driveEmail.ifBlank { "Conectado" },
-                                color = TextPrimary,
+                                color = BookconverterTheme.colors.textPrimary,
                                 fontSize = 15.sp,
                                 fontWeight = FontWeight.SemiBold,
                             )
                         }
-                        Text("✓", color = Positive, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                        Text("✓", color = BookconverterTheme.colors.positive, fontSize = 18.sp, fontWeight = FontWeight.Bold)
                     }
 
                     Row(
@@ -581,15 +556,15 @@ fun SettingsScreen(onOpenProviders: () -> Unit) {
                             .fillMaxWidth()
                             .defaultMinSize(minHeight = 48.dp)
                             .clip(RoundedCornerShape(12.dp))
-                            .background(Field)
+                            .background(BookconverterTheme.colors.field)
                             .padding(horizontal = 16.dp, vertical = 12.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
-                            Text("Pasta selecionada", color = TextTertiary, fontSize = 12.sp)
+                            Text("Pasta selecionada", color = BookconverterTheme.colors.textTertiary, fontSize = 12.sp)
                             Text(
                                 driveFolderName,
-                                color = TextPrimary,
+                                color = BookconverterTheme.colors.textPrimary,
                                 fontSize = 15.sp,
                                 fontWeight = FontWeight.SemiBold,
                             )
@@ -600,7 +575,7 @@ fun SettingsScreen(onOpenProviders: () -> Unit) {
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        Button(
+                        PrimaryButton(
                             onClick = {
                                 currentBrowseId = "root"
                                 currentBrowseName = "Meu Drive (raiz)"
@@ -608,14 +583,7 @@ fun SettingsScreen(onOpenProviders: () -> Unit) {
                                 newFolderNameInput = ""
                                 showFolderDialog = true
                             },
-                            modifier = Modifier
-                                .weight(1f)
-                                .defaultMinSize(minHeight = 48.dp),
-                            shape = RoundedCornerShape(12.dp),
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = Accent,
-                                contentColor = TextPrimary,
-                            ),
+                            modifier = Modifier.weight(1f),
                         ) {
                             Text("Escolher pasta", fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
                         }
@@ -633,8 +601,8 @@ fun SettingsScreen(onOpenProviders: () -> Unit) {
                                 .defaultMinSize(minHeight = 48.dp),
                             shape = RoundedCornerShape(12.dp),
                             colors = ButtonDefaults.buttonColors(
-                                containerColor = Field,
-                                contentColor = Danger,
+                                containerColor = BookconverterTheme.colors.field,
+                                contentColor = BookconverterTheme.colors.danger,
                             ),
                         ) {
                             Text("Desconectar", fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
@@ -646,7 +614,7 @@ fun SettingsScreen(onOpenProviders: () -> Unit) {
                             .fillMaxWidth()
                             .defaultMinSize(minHeight = 48.dp)
                             .clip(RoundedCornerShape(12.dp))
-                            .background(Field)
+                            .background(BookconverterTheme.colors.field)
                             .padding(horizontal = 16.dp, vertical = 12.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -654,13 +622,13 @@ fun SettingsScreen(onOpenProviders: () -> Unit) {
                         Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
                             Text(
                                 "Enviar automaticamente ao concluir tradução",
-                                color = TextPrimary,
+                                color = BookconverterTheme.colors.textPrimary,
                                 fontSize = 14.sp,
                                 fontWeight = FontWeight.Medium,
                             )
                             Text(
                                 "Upload direto para o Drive assim que o arquivo finalizar.",
-                                color = TextSecondary,
+                                color = BookconverterTheme.colors.textSecondary,
                                 fontSize = 12.sp,
                             )
                         }
@@ -671,10 +639,10 @@ fun SettingsScreen(onOpenProviders: () -> Unit) {
                                 driveAutoUpload = checked
                             },
                             colors = SwitchDefaults.colors(
-                                checkedThumbColor = TextPrimary,
-                                checkedTrackColor = Accent,
-                                uncheckedThumbColor = TextSecondary,
-                                uncheckedTrackColor = Stroke,
+                                checkedThumbColor = BookconverterTheme.colors.textPrimary,
+                                checkedTrackColor = BookconverterTheme.colors.accent,
+                                uncheckedThumbColor = BookconverterTheme.colors.textSecondary,
+                                uncheckedTrackColor = BookconverterTheme.colors.stroke,
                             ),
                             modifier = Modifier
                                 .defaultMinSize(minHeight = 48.dp)
@@ -692,12 +660,12 @@ fun SettingsScreen(onOpenProviders: () -> Unit) {
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(8.dp))
-                        .background(Positive.copy(alpha = 0.15f))
-                        .border(1.dp, Positive.copy(alpha = 0.3f), RoundedCornerShape(8.dp))
+                        .background(BookconverterTheme.colors.positive.copy(alpha = 0.15f))
+                        .border(1.dp, BookconverterTheme.colors.positive.copy(alpha = 0.3f), RoundedCornerShape(8.dp))
                         .padding(12.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text(msg, color = Positive, fontSize = 13.sp)
+                    Text(msg, color = BookconverterTheme.colors.positive, fontSize = 13.sp)
                 }
             }
 
@@ -707,12 +675,12 @@ fun SettingsScreen(onOpenProviders: () -> Unit) {
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(8.dp))
-                        .background(Danger.copy(alpha = 0.15f))
-                        .border(1.dp, Danger.copy(alpha = 0.3f), RoundedCornerShape(8.dp))
+                        .background(BookconverterTheme.colors.danger.copy(alpha = 0.15f))
+                        .border(1.dp, BookconverterTheme.colors.danger.copy(alpha = 0.3f), RoundedCornerShape(8.dp))
                         .padding(12.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text(err, color = Danger, fontSize = 13.sp)
+                    Text(err, color = BookconverterTheme.colors.danger, fontSize = 13.sp)
                 }
             }
         }
@@ -723,19 +691,19 @@ fun SettingsScreen(onOpenProviders: () -> Unit) {
                 .padding(top = 16.dp)
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(16.dp))
-                .background(Surface)
-                .border(1.dp, Stroke, RoundedCornerShape(16.dp))
+                .background(BookconverterTheme.colors.surface)
+                .border(1.dp, BookconverterTheme.colors.stroke, RoundedCornerShape(16.dp))
                 .padding(16.dp),
         ) {
             Text(
                 "Backup e restauração (AC16)",
-                color = TextPrimary,
+                color = BookconverterTheme.colors.textPrimary,
                 fontSize = 17.sp,
                 fontWeight = FontWeight.SemiBold,
             )
             Text(
                 "Exporta biblioteca, séries, glossários e checkpoints em .zip (chaves de API não são incluídas).",
-                color = TextSecondary,
+                color = BookconverterTheme.colors.textSecondary,
                 fontSize = 13.sp,
                 modifier = Modifier.padding(top = 4.dp, bottom = 16.dp),
             )
@@ -744,23 +712,14 @@ fun SettingsScreen(onOpenProviders: () -> Unit) {
                 modifier = Modifier.fillMaxWidth(),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                Button(
+                PrimaryButton(
                     onClick = {
                         statusMessage = null
                         errorMessage = null
                         exportLauncher.launch("bookconverter-backup.zip")
                     },
                     enabled = !isLoading,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .defaultMinSize(minHeight = 48.dp),
-                    shape = RoundedCornerShape(12.dp),
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = Accent,
-                        contentColor = TextPrimary,
-                        disabledContainerColor = Field,
-                        disabledContentColor = TextTertiary,
-                    ),
+                    modifier = Modifier.fillMaxWidth(),
                 ) {
                     Text("Exportar backup (.zip)", fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
                 }
@@ -777,10 +736,10 @@ fun SettingsScreen(onOpenProviders: () -> Unit) {
                         .defaultMinSize(minHeight = 48.dp),
                     shape = RoundedCornerShape(12.dp),
                     colors = ButtonDefaults.buttonColors(
-                        containerColor = Field,
-                        contentColor = TextPrimary,
-                        disabledContainerColor = Field,
-                        disabledContentColor = TextTertiary,
+                        containerColor = BookconverterTheme.colors.field,
+                        contentColor = BookconverterTheme.colors.textPrimary,
+                        disabledContainerColor = BookconverterTheme.colors.field,
+                        disabledContentColor = BookconverterTheme.colors.textTertiary,
                     ),
                 ) {
                     Text("Restaurar backup (.zip)", fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
@@ -795,10 +754,10 @@ fun SettingsScreen(onOpenProviders: () -> Unit) {
                 ) {
                     CircularProgressIndicator(
                         modifier = Modifier.size(18.dp),
-                        color = Accent,
+                        color = BookconverterTheme.colors.accent,
                         strokeWidth = 2.dp,
                     )
-                    Text(loadingMessage, color = TextSecondary, fontSize = 13.sp)
+                    Text(loadingMessage, color = BookconverterTheme.colors.textSecondary, fontSize = 13.sp)
                 }
             }
 
@@ -808,12 +767,12 @@ fun SettingsScreen(onOpenProviders: () -> Unit) {
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(8.dp))
-                        .background(Positive.copy(alpha = 0.15f))
-                        .border(1.dp, Positive.copy(alpha = 0.3f), RoundedCornerShape(8.dp))
+                        .background(BookconverterTheme.colors.positive.copy(alpha = 0.15f))
+                        .border(1.dp, BookconverterTheme.colors.positive.copy(alpha = 0.3f), RoundedCornerShape(8.dp))
                         .padding(12.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text(msg, color = Positive, fontSize = 13.sp)
+                    Text(msg, color = BookconverterTheme.colors.positive, fontSize = 13.sp)
                 }
             }
 
@@ -823,12 +782,12 @@ fun SettingsScreen(onOpenProviders: () -> Unit) {
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(8.dp))
-                        .background(Danger.copy(alpha = 0.15f))
-                        .border(1.dp, Danger.copy(alpha = 0.3f), RoundedCornerShape(8.dp))
+                        .background(BookconverterTheme.colors.danger.copy(alpha = 0.15f))
+                        .border(1.dp, BookconverterTheme.colors.danger.copy(alpha = 0.3f), RoundedCornerShape(8.dp))
                         .padding(12.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text(err, color = Danger, fontSize = 13.sp)
+                    Text(err, color = BookconverterTheme.colors.danger, fontSize = 13.sp)
                 }
             }
         }
@@ -839,24 +798,24 @@ fun SettingsScreen(onOpenProviders: () -> Unit) {
                 .padding(top = 16.dp)
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(16.dp))
-                .background(Surface)
-                .border(1.dp, Stroke, RoundedCornerShape(16.dp))
+                .background(BookconverterTheme.colors.surface)
+                .border(1.dp, BookconverterTheme.colors.stroke, RoundedCornerShape(16.dp))
                 .padding(16.dp),
         ) {
             Text(
                 "Atualizações",
-                color = TextPrimary,
+                color = BookconverterTheme.colors.textPrimary,
                 fontSize = 17.sp,
                 fontWeight = FontWeight.SemiBold,
             )
             Text(
                 "Versão instalada: ${version.ifBlank { "desconhecida" }} · GitHub",
-                color = TextSecondary,
+                color = BookconverterTheme.colors.textSecondary,
                 fontSize = 13.sp,
                 modifier = Modifier.padding(top = 4.dp, bottom = 16.dp),
             )
 
-            Button(
+            PrimaryButton(
                 onClick = {
                     scope.launch {
                         isCheckingUpdate = true
@@ -871,16 +830,7 @@ fun SettingsScreen(onOpenProviders: () -> Unit) {
                     }
                 },
                 enabled = !isCheckingUpdate,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .defaultMinSize(minHeight = 48.dp),
-                shape = RoundedCornerShape(12.dp),
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = Accent,
-                    contentColor = TextPrimary,
-                    disabledContainerColor = Field,
-                    disabledContentColor = TextTertiary,
-                ),
+                modifier = Modifier.fillMaxWidth(),
             ) {
                 if (isCheckingUpdate) {
                     Row(
@@ -889,7 +839,7 @@ fun SettingsScreen(onOpenProviders: () -> Unit) {
                     ) {
                         CircularProgressIndicator(
                             modifier = Modifier.size(16.dp),
-                            color = TextSecondary,
+                            color = BookconverterTheme.colors.textSecondary,
                             strokeWidth = 2.dp,
                         )
                         Text("Verificando no GitHub...", fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
@@ -916,14 +866,14 @@ fun SettingsScreen(onOpenProviders: () -> Unit) {
                         modifier = Modifier
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(8.dp))
-                            .background(Positive.copy(alpha = 0.15f))
-                            .border(1.dp, Positive.copy(alpha = 0.3f), RoundedCornerShape(8.dp))
+                            .background(BookconverterTheme.colors.positive.copy(alpha = 0.15f))
+                            .border(1.dp, BookconverterTheme.colors.positive.copy(alpha = 0.3f), RoundedCornerShape(8.dp))
                             .padding(12.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Text(
                             "Você já está na versão mais recente (${r.latestVersion}).",
-                            color = Positive,
+                            color = BookconverterTheme.colors.positive,
                             fontSize = 13.sp,
                         )
                     }
@@ -934,21 +884,21 @@ fun SettingsScreen(onOpenProviders: () -> Unit) {
                         modifier = Modifier
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(12.dp))
-                            .background(AccentSoft)
-                            .border(1.dp, Accent, RoundedCornerShape(12.dp))
+                            .background(BookconverterTheme.colors.accentSoft)
+                            .border(1.dp, BookconverterTheme.colors.accent, RoundedCornerShape(12.dp))
                             .padding(12.dp),
                         verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
                         Text(
                             "Nova versão disponível: ${r.release.tagName}",
-                            color = TextPrimary,
+                            color = BookconverterTheme.colors.textPrimary,
                             fontSize = 14.sp,
                             fontWeight = FontWeight.SemiBold,
                         )
                         if (r.release.releaseNotes.isNotBlank()) {
                             Text(
                                 r.release.releaseNotes,
-                                color = TextSecondary,
+                                color = BookconverterTheme.colors.textSecondary,
                                 fontSize = 12.sp,
                                 maxLines = 6,
                                 overflow = TextOverflow.Ellipsis,
@@ -956,16 +906,9 @@ fun SettingsScreen(onOpenProviders: () -> Unit) {
                         }
                         if (r.release.apkDownloadUrl != null) {
                             val apkUrl = r.release.apkDownloadUrl!!
-                            Button(
+                            PrimaryButton(
                                 onClick = { openExternalUrl(apkUrl) },
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .defaultMinSize(minHeight = 48.dp),
-                                shape = RoundedCornerShape(12.dp),
-                                colors = ButtonDefaults.buttonColors(
-                                    containerColor = Accent,
-                                    contentColor = TextPrimary,
-                                ),
+                                modifier = Modifier.fillMaxWidth(),
                             ) {
                                 Text("Baixar APK (${r.release.tagName})", fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
                             }
@@ -976,23 +919,16 @@ fun SettingsScreen(onOpenProviders: () -> Unit) {
                                     .defaultMinSize(minHeight = 48.dp),
                                 shape = RoundedCornerShape(12.dp),
                                 colors = ButtonDefaults.buttonColors(
-                                    containerColor = Field,
-                                    contentColor = TextPrimary,
+                                    containerColor = BookconverterTheme.colors.field,
+                                    contentColor = BookconverterTheme.colors.textPrimary,
                                 ),
                             ) {
                                 Text("Ver no GitHub", fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
                             }
                         } else {
-                            Button(
+                            PrimaryButton(
                                 onClick = { openExternalUrl(r.release.htmlUrl) },
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .defaultMinSize(minHeight = 48.dp),
-                                shape = RoundedCornerShape(12.dp),
-                                colors = ButtonDefaults.buttonColors(
-                                    containerColor = Accent,
-                                    contentColor = TextPrimary,
-                                ),
+                                modifier = Modifier.fillMaxWidth(),
                             ) {
                                 Text("Abrir release no GitHub", fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
                             }
@@ -1005,12 +941,12 @@ fun SettingsScreen(onOpenProviders: () -> Unit) {
                         modifier = Modifier
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(8.dp))
-                            .background(Danger.copy(alpha = 0.15f))
-                            .border(1.dp, Danger.copy(alpha = 0.3f), RoundedCornerShape(8.dp))
+                            .background(BookconverterTheme.colors.danger.copy(alpha = 0.15f))
+                            .border(1.dp, BookconverterTheme.colors.danger.copy(alpha = 0.3f), RoundedCornerShape(8.dp))
                             .padding(12.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Text(r.message, color = Danger, fontSize = 13.sp)
+                        Text(r.message, color = BookconverterTheme.colors.danger, fontSize = 13.sp)
                     }
                 }
                 null -> Unit
@@ -1019,7 +955,7 @@ fun SettingsScreen(onOpenProviders: () -> Unit) {
 
         Text(
             "Bookconverter $version",
-            color = TextTertiary,
+            color = BookconverterTheme.colors.textTertiary,
             fontSize = 13.sp,
             modifier = Modifier.padding(top = 24.dp),
         )
@@ -1033,9 +969,9 @@ fun SettingsScreen(onOpenProviders: () -> Unit) {
             onDismissRequest = {
                 if (!isLoading) pendingRestoreUriString = null
             },
-            containerColor = Surface,
-            titleContentColor = TextPrimary,
-            textContentColor = TextSecondary,
+            containerColor = BookconverterTheme.colors.surface,
+            titleContentColor = BookconverterTheme.colors.textPrimary,
+            textContentColor = BookconverterTheme.colors.textSecondary,
             shape = RoundedCornerShape(16.dp),
             title = {
                 Text(
@@ -1048,19 +984,19 @@ fun SettingsScreen(onOpenProviders: () -> Unit) {
                 Column {
                     Text(
                         "Esta ação substituirá a biblioteca, séries, glossários e checkpoints atuais pelos dados do arquivo de backup.",
-                        color = TextSecondary,
+                        color = BookconverterTheme.colors.textSecondary,
                         fontSize = 14.sp,
                     )
                     Spacer(Modifier.height(10.dp))
                     Text(
                         "As chaves de API e configurações de provedores serão mantidas intactas neste aparelho. Jobs de tradução interrompidos serão reconciliados automaticamente.",
-                        color = TextTertiary,
+                        color = BookconverterTheme.colors.textTertiary,
                         fontSize = 13.sp,
                     )
                 }
             },
             confirmButton = {
-                Button(
+                DangerButton(
                     onClick = {
                         pendingRestoreUriString = null
                         scope.launch {
@@ -1078,12 +1014,6 @@ fun SettingsScreen(onOpenProviders: () -> Unit) {
                             }
                         }
                     },
-                    modifier = Modifier.defaultMinSize(minHeight = 48.dp),
-                    shape = RoundedCornerShape(12.dp),
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = Danger,
-                        contentColor = TextPrimary,
-                    ),
                 ) {
                     Text("Substituir e restaurar", fontWeight = FontWeight.SemiBold)
                 }
@@ -1093,7 +1023,7 @@ fun SettingsScreen(onOpenProviders: () -> Unit) {
                     onClick = { pendingRestoreUriString = null },
                     modifier = Modifier.defaultMinSize(minHeight = 48.dp),
                 ) {
-                    Text("Cancelar", color = TextSecondary)
+                    Text("Cancelar", color = BookconverterTheme.colors.textSecondary)
                 }
             },
         )
@@ -1104,9 +1034,9 @@ fun SettingsScreen(onOpenProviders: () -> Unit) {
             onDismissRequest = {
                 if (!isCreatingFolder) showFolderDialog = false
             },
-            containerColor = Surface,
-            titleContentColor = TextPrimary,
-            textContentColor = TextSecondary,
+            containerColor = BookconverterTheme.colors.surface,
+            titleContentColor = BookconverterTheme.colors.textPrimary,
+            textContentColor = BookconverterTheme.colors.textSecondary,
             shape = RoundedCornerShape(16.dp),
             title = {
                 Column {
@@ -1114,12 +1044,12 @@ fun SettingsScreen(onOpenProviders: () -> Unit) {
                         "Escolher pasta no Drive",
                         fontWeight = FontWeight.SemiBold,
                         fontSize = 18.sp,
-                        color = TextPrimary,
+                        color = BookconverterTheme.colors.textPrimary,
                     )
                     Spacer(Modifier.height(4.dp))
                     Text(
                         "Pasta atual: $currentBrowseName",
-                        color = Accent,
+                        color = BookconverterTheme.colors.accent,
                         fontSize = 13.sp,
                     )
                 }
@@ -1137,7 +1067,7 @@ fun SettingsScreen(onOpenProviders: () -> Unit) {
                                 .fillMaxWidth()
                                 .defaultMinSize(minHeight = 48.dp)
                                 .clip(RoundedCornerShape(8.dp))
-                                .background(Field)
+                                .background(BookconverterTheme.colors.field)
                                 .clickable {
                                     if (navStack.isNotEmpty()) {
                                         val prev = navStack.last()
@@ -1153,7 +1083,7 @@ fun SettingsScreen(onOpenProviders: () -> Unit) {
                                 .padding(horizontal = 12.dp, vertical = 10.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Text("← Voltar", color = Accent, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                            Text("← Voltar", color = BookconverterTheme.colors.accent, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
                             Spacer(Modifier.weight(1f))
                             TextButton(
                                 onClick = {
@@ -1163,7 +1093,7 @@ fun SettingsScreen(onOpenProviders: () -> Unit) {
                                 },
                                 modifier = Modifier.defaultMinSize(minHeight = 48.dp),
                             ) {
-                                Text("Ir para raiz", color = TextTertiary, fontSize = 12.sp)
+                                Text("Ir para raiz", color = BookconverterTheme.colors.textTertiary, fontSize = 12.sp)
                             }
                         }
                         Spacer(Modifier.height(10.dp))
@@ -1179,21 +1109,21 @@ fun SettingsScreen(onOpenProviders: () -> Unit) {
                         ) {
                             CircularProgressIndicator(
                                 modifier = Modifier.size(20.dp),
-                                color = Accent,
+                                color = BookconverterTheme.colors.accent,
                                 strokeWidth = 2.dp,
                             )
                             Spacer(Modifier.width(10.dp))
-                            Text("Carregando pastas...", color = TextSecondary, fontSize = 13.sp)
+                            Text("Carregando pastas...", color = BookconverterTheme.colors.textSecondary, fontSize = 13.sp)
                         }
                     } else if (foldersError != null) {
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clip(RoundedCornerShape(8.dp))
-                                .background(Danger.copy(alpha = 0.15f))
+                                .background(BookconverterTheme.colors.danger.copy(alpha = 0.15f))
                                 .padding(12.dp),
                         ) {
-                            Text(foldersError ?: "", color = Danger, fontSize = 13.sp)
+                            Text(foldersError ?: "", color = BookconverterTheme.colors.danger, fontSize = 13.sp)
                             Spacer(Modifier.height(8.dp))
                             TextButton(
                                 onClick = {
@@ -1211,21 +1141,21 @@ fun SettingsScreen(onOpenProviders: () -> Unit) {
                                 },
                                 modifier = Modifier.defaultMinSize(minHeight = 48.dp),
                             ) {
-                                Text("Tentar novamente", color = Accent, fontSize = 13.sp)
+                                Text("Tentar novamente", color = BookconverterTheme.colors.accent, fontSize = 13.sp)
                             }
                         }
                     } else {
                         if (foldersList.isEmpty()) {
                             Text(
                                 "Nenhuma subpasta encontrada.",
-                                color = TextTertiary,
+                                color = BookconverterTheme.colors.textTertiary,
                                 fontSize = 13.sp,
                                 modifier = Modifier.padding(vertical = 12.dp),
                             )
                         } else {
                             Text(
                                 "Subpastas (toque para abrir):",
-                                color = TextSecondary,
+                                color = BookconverterTheme.colors.textSecondary,
                                 fontSize = 12.sp,
                                 modifier = Modifier.padding(bottom = 6.dp),
                             )
@@ -1239,7 +1169,7 @@ fun SettingsScreen(onOpenProviders: () -> Unit) {
                                             .fillMaxWidth()
                                             .defaultMinSize(minHeight = 48.dp)
                                             .clip(RoundedCornerShape(8.dp))
-                                            .background(Field)
+                                            .background(BookconverterTheme.colors.field)
                                             .clickable {
                                                 navStack = navStack + "$currentBrowseId:::$currentBrowseName"
                                                 currentBrowseId = folder.id
@@ -1252,11 +1182,11 @@ fun SettingsScreen(onOpenProviders: () -> Unit) {
                                         Spacer(Modifier.width(8.dp))
                                         Text(
                                             folder.name,
-                                            color = TextPrimary,
+                                            color = BookconverterTheme.colors.textPrimary,
                                             fontSize = 14.sp,
                                             modifier = Modifier.weight(1f),
                                         )
-                                        Text("›", color = TextSecondary, fontSize = 16.sp)
+                                        Text("›", color = BookconverterTheme.colors.textSecondary, fontSize = 16.sp)
                                     }
                                 }
                             }
@@ -1265,7 +1195,7 @@ fun SettingsScreen(onOpenProviders: () -> Unit) {
 
                     Spacer(Modifier.height(16.dp))
 
-                    Text("Criar nova subpasta:", color = TextSecondary, fontSize = 12.sp)
+                    Text("Criar nova subpasta:", color = BookconverterTheme.colors.textSecondary, fontSize = 12.sp)
                     Spacer(Modifier.height(6.dp))
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -1282,7 +1212,7 @@ fun SettingsScreen(onOpenProviders: () -> Unit) {
                                 .weight(1f)
                                 .defaultMinSize(minHeight = 48.dp),
                         )
-                        Button(
+                        PrimaryButton(
                             onClick = {
                                 val name = newFolderNameInput.trim()
                                 if (name.isNotEmpty()) {
@@ -1305,19 +1235,11 @@ fun SettingsScreen(onOpenProviders: () -> Unit) {
                                 }
                             },
                             enabled = newFolderNameInput.isNotBlank() && !isCreatingFolder,
-                            modifier = Modifier.defaultMinSize(minHeight = 48.dp),
-                            shape = RoundedCornerShape(12.dp),
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = Accent,
-                                contentColor = TextPrimary,
-                                disabledContainerColor = Field,
-                                disabledContentColor = TextTertiary,
-                            ),
                         ) {
                             if (isCreatingFolder) {
                                 CircularProgressIndicator(
                                     modifier = Modifier.size(16.dp),
-                                    color = TextPrimary,
+                                    color = BookconverterTheme.colors.textTertiary,
                                     strokeWidth = 2.dp,
                                 )
                             } else {
@@ -1328,19 +1250,13 @@ fun SettingsScreen(onOpenProviders: () -> Unit) {
                 }
             },
             confirmButton = {
-                Button(
+                PrimaryButton(
                     onClick = {
                         driveSettings.setFolder(currentBrowseId, currentBrowseName)
                         driveFolderName = currentBrowseName
                         driveFolderId = currentBrowseId
                         showFolderDialog = false
                     },
-                    modifier = Modifier.defaultMinSize(minHeight = 48.dp),
-                    shape = RoundedCornerShape(12.dp),
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = Accent,
-                        contentColor = TextPrimary,
-                    ),
                 ) {
                     Text("Selecionar esta pasta", fontWeight = FontWeight.SemiBold)
                 }
@@ -1350,7 +1266,7 @@ fun SettingsScreen(onOpenProviders: () -> Unit) {
                     onClick = { showFolderDialog = false },
                     modifier = Modifier.defaultMinSize(minHeight = 48.dp),
                 ) {
-                    Text("Cancelar", color = TextSecondary)
+                    Text("Cancelar", color = BookconverterTheme.colors.textSecondary)
                 }
             },
         )
@@ -1359,14 +1275,14 @@ fun SettingsScreen(onOpenProviders: () -> Unit) {
 
 @Composable
 private fun fieldColors() = OutlinedTextFieldDefaults.colors(
-    focusedBorderColor = Accent,
-    unfocusedBorderColor = Stroke,
-    focusedTextColor = TextPrimary,
-    unfocusedTextColor = TextPrimary,
-    focusedLabelColor = TextSecondary,
-    unfocusedLabelColor = TextSecondary,
-    focusedPlaceholderColor = TextSecondary,
-    unfocusedPlaceholderColor = TextSecondary,
+    focusedBorderColor = BookconverterTheme.colors.accent,
+    unfocusedBorderColor = BookconverterTheme.colors.stroke,
+    focusedTextColor = BookconverterTheme.colors.textPrimary,
+    unfocusedTextColor = BookconverterTheme.colors.textPrimary,
+    focusedLabelColor = BookconverterTheme.colors.textSecondary,
+    unfocusedLabelColor = BookconverterTheme.colors.textSecondary,
+    focusedPlaceholderColor = BookconverterTheme.colors.textSecondary,
+    unfocusedPlaceholderColor = BookconverterTheme.colors.textSecondary,
     focusedContainerColor = Color.Transparent,
     unfocusedContainerColor = Color.Transparent,
 )

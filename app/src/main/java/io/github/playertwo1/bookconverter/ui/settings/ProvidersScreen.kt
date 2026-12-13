@@ -53,17 +53,9 @@ import io.github.playertwo1.bookconverter.core.provider.Provider
 import io.github.playertwo1.bookconverter.data.defaultBase
 import io.github.playertwo1.bookconverter.data.label
 import io.github.playertwo1.bookconverter.ui.components.AdaptiveInsetContainer
-import io.github.playertwo1.bookconverter.ui.components.AdaptivePrimaryButton
 import io.github.playertwo1.bookconverter.ui.count
-import io.github.playertwo1.bookconverter.ui.theme.Accent
-import io.github.playertwo1.bookconverter.ui.theme.Danger
-import io.github.playertwo1.bookconverter.ui.theme.Field
-import io.github.playertwo1.bookconverter.ui.theme.Positive
-import io.github.playertwo1.bookconverter.ui.theme.Stroke
-import io.github.playertwo1.bookconverter.ui.theme.Surface
-import io.github.playertwo1.bookconverter.ui.theme.TextPrimary
-import io.github.playertwo1.bookconverter.ui.theme.TextSecondary
-import io.github.playertwo1.bookconverter.ui.theme.TextTertiary
+import io.github.playertwo1.bookconverter.ui.theme.BookconverterTheme
+import io.github.playertwo1.bookconverter.ui.theme.PrimaryButton
 
 @Composable
 fun ProvidersScreen(onBack: () -> Unit) {
@@ -88,9 +80,9 @@ fun ProvidersScreen(onBack: () -> Unit) {
                     .semantics { contentDescription = "Voltar" },
                 contentAlignment = Alignment.Center,
             ) {
-                Text("‹", fontSize = 28.sp, color = TextPrimary)
+                Text("‹", fontSize = 28.sp, color = BookconverterTheme.colors.textPrimary)
             }
-            Text("Provedores de IA", fontSize = 17.sp, color = TextPrimary, fontWeight = FontWeight.SemiBold)
+            Text("Provedores de IA", fontSize = 17.sp, color = BookconverterTheme.colors.textPrimary, fontWeight = FontWeight.SemiBold)
         }
         Spacer(Modifier.height(16.dp))
         rows.forEach { row ->
@@ -104,11 +96,11 @@ fun ProvidersScreen(onBack: () -> Unit) {
         }
         Card(Modifier.padding(bottom = 8.dp)) {
             Column {
-                Text("Seleção de esforço", color = TextPrimary, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
+                Text("Seleção de esforço", color = BookconverterTheme.colors.textPrimary, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
                 Text(
                     "Aparece na nova tradução e só fica disponível quando o modelo aceita o controle. " +
                         "Se o modelo recusar, o app traduz sem ele e marca o nível como indisponível.",
-                    color = TextSecondary,
+                    color = BookconverterTheme.colors.textSecondary,
                     fontSize = 13.sp,
                     modifier = Modifier.padding(top = 4.dp),
                 )
@@ -118,14 +110,14 @@ fun ProvidersScreen(onBack: () -> Unit) {
             Column {
                 Text(
                     "Credenciais no armazenamento seguro",
-                    color = TextPrimary,
+                    color = BookconverterTheme.colors.textPrimary,
                     fontSize = 17.sp,
                     fontWeight = FontWeight.SemiBold,
                 )
                 Text(
                     "As chaves ficam cifradas pelo Android Keystore neste aparelho. " +
                         "Não vão para o banco de dados, backups em texto nem logs.",
-                    color = TextSecondary,
+                    color = BookconverterTheme.colors.textSecondary,
                     fontSize = 13.sp,
                     modifier = Modifier.padding(top = 4.dp),
                 )
@@ -151,13 +143,13 @@ private fun ProviderCard(row: ProviderRow, open: Boolean, onToggle: () -> Unit, 
                 ),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Box(Modifier.size(8.dp).clip(CircleShape).background(if (row.check is Check.Ok) Positive else Accent))
+            Box(Modifier.size(8.dp).clip(CircleShape).background(if (row.check is Check.Ok) BookconverterTheme.colors.positive else BookconverterTheme.colors.accent))
             Spacer(Modifier.width(16.dp))
             Column(Modifier.weight(1f)) {
-                Text(p.label, color = TextPrimary, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
+                Text(p.label, color = BookconverterTheme.colors.textPrimary, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
                 val (line, color) = statusLine(row)
                 Text(line, color = color, fontSize = 13.sp)
-                row.baseUrl?.let { Text("Gateway: $it", color = TextTertiary, fontSize = 12.sp) }
+                row.baseUrl?.let { Text("Gateway: $it", color = BookconverterTheme.colors.textTertiary, fontSize = 12.sp) }
             }
         }
         if (open) {
@@ -172,14 +164,14 @@ private fun ChatGptFields(row: ProviderRow, vm: ProvidersViewModel) {
     Text(
         "Entre com a sua conta do ChatGPT (Go, Plus, Pro ou Business). As traduções usam a cota de Codex/trabalho " +
             "do seu plano, sem chave de API. O login abre no navegador; depois volte ao app.",
-        color = TextSecondary,
+        color = BookconverterTheme.colors.textSecondary,
         fontSize = 13.sp,
     )
     Spacer(Modifier.height(12.dp))
     when {
         row.signingIn -> {
-            Text("Aguardando o login no navegador…", color = TextPrimary, fontSize = 15.sp)
-            TextButton(onClick = vm::cancelSignIn) { Text("Cancelar", color = TextSecondary, fontSize = 15.sp) }
+            Text("Aguardando o login no navegador…", color = BookconverterTheme.colors.textPrimary, fontSize = 15.sp)
+            TextButton(onClick = vm::cancelSignIn) { Text("Cancelar", color = BookconverterTheme.colors.textSecondary, fontSize = 15.sp) }
         }
         !row.hasKey -> AppButton("Entrar com ChatGPT", modifier = Modifier.fillMaxWidth()) { vm.signInChatGpt() }
         else -> {
@@ -194,25 +186,26 @@ private fun ChatGptFields(row: ProviderRow, vm: ProvidersViewModel) {
             }
             TextButton(
                 onClick = vm::signOutChatGpt,
-                colors = ButtonDefaults.textButtonColors(contentColor = Danger),
+                colors = ButtonDefaults.textButtonColors(contentColor = BookconverterTheme.colors.danger),
             ) { Text("Sair da conta", fontSize = 15.sp) }
         }
     }
 }
 
+@Composable
 private fun statusLine(row: ProviderRow): Pair<String, Color> = when {
-    row.signingIn -> "Aguardando o login no navegador…" to TextSecondary
+    row.signingIn -> "Aguardando o login no navegador…" to BookconverterTheme.colors.textSecondary
     // A failed sign-in leaves no session; its message must win over the plain "não conectado".
-    row.provider == Provider.CHATGPT && row.check is Check.Failed -> (row.check as Check.Failed).message to Danger
-    row.provider == Provider.CHATGPT && !row.hasKey -> "Não conectado · entrar com a conta" to TextSecondary
+    row.provider == Provider.CHATGPT && row.check is Check.Failed -> (row.check as Check.Failed).message to BookconverterTheme.colors.danger
+    row.provider == Provider.CHATGPT && !row.hasKey -> "Não conectado · entrar com a conta" to BookconverterTheme.colors.textSecondary
     row.provider == Provider.CHATGPT -> "Conectado como ${row.account}" +
-        ((row.check as? Check.Ok)?.let { " · ${count(it.models)} modelos" } ?: "") to TextSecondary
-    !row.hasKey -> "Sem chave" to TextSecondary
+        ((row.check as? Check.Ok)?.let { " · ${count(it.models)} modelos" } ?: "") to BookconverterTheme.colors.textSecondary
+    !row.hasKey -> "Sem chave" to BookconverterTheme.colors.textSecondary
     else -> when (val c = row.check) {
-        Check.Idle -> "Chave salva · verificar conexão" to TextSecondary
-        Check.Running -> "Verificando…" to TextSecondary
-        is Check.Ok -> "Conectado · ${count(c.models)} modelos" to TextSecondary
-        is Check.Failed -> c.message to Danger
+        Check.Idle -> "Chave salva · verificar conexão" to BookconverterTheme.colors.textSecondary
+        Check.Running -> "Verificando…" to BookconverterTheme.colors.textSecondary
+        is Check.Ok -> "Conectado · ${count(c.models)} modelos" to BookconverterTheme.colors.textSecondary
+        is Check.Failed -> c.message to BookconverterTheme.colors.danger
     }
 }
 
@@ -249,7 +242,7 @@ private fun ProviderFields(row: ProviderRow, vm: ProvidersViewModel) {
     )
     Text(
         "Para Cloudflare AI Gateway ou endpoints compatíveis. OpenAI, OpenRouter e Gemini incluem a versão (/v1, /v1beta); Anthropic não.",
-        color = TextTertiary,
+        color = BookconverterTheme.colors.textTertiary,
         fontSize = 12.sp,
         modifier = Modifier.padding(top = 4.dp),
     )
@@ -269,11 +262,11 @@ private fun ProviderFields(row: ProviderRow, vm: ProvidersViewModel) {
             secondary = true,
         ) { vm.verify(p) }
     }
-    error?.let { Text(it, color = Danger, fontSize = 13.sp, modifier = Modifier.padding(top = 8.dp)) }
+    error?.let { Text(it, color = BookconverterTheme.colors.danger, fontSize = 13.sp, modifier = Modifier.padding(top = 8.dp)) }
     if (row.hasKey) {
         TextButton(
             onClick = { vm.removeKey(p) },
-            colors = ButtonDefaults.textButtonColors(contentColor = Danger),
+            colors = ButtonDefaults.textButtonColors(contentColor = BookconverterTheme.colors.danger),
         ) { Text("Remover chave", fontSize = 15.sp) }
     }
 }
@@ -286,17 +279,17 @@ private fun AppButton(
     secondary: Boolean = false,
     onClick: () -> Unit,
 ) {
-    AdaptivePrimaryButton(
+    PrimaryButton(
         onClick = onClick,
         enabled = enabled,
         modifier = modifier,
         minHeight = 56.dp,
         shape = RoundedCornerShape(16.dp),
         colors = ButtonDefaults.buttonColors(
-            containerColor = if (secondary) Field else Accent,
-            contentColor = TextPrimary,
-            disabledContainerColor = Field,
-            disabledContentColor = TextTertiary,
+            containerColor = if (secondary) BookconverterTheme.colors.field else BookconverterTheme.colors.accent,
+            contentColor = if (secondary) BookconverterTheme.colors.textPrimary else BookconverterTheme.colors.onAccent,
+            disabledContainerColor = BookconverterTheme.colors.field,
+            disabledContentColor = BookconverterTheme.colors.textTertiary,
         ),
     ) {
         Text(label, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center)
@@ -305,14 +298,14 @@ private fun AppButton(
 
 @Composable
 private fun fieldColors() = OutlinedTextFieldDefaults.colors(
-    focusedBorderColor = Accent,
-    unfocusedBorderColor = Stroke,
-    focusedTextColor = TextPrimary,
-    unfocusedTextColor = TextPrimary,
-    focusedLabelColor = TextSecondary,
-    unfocusedLabelColor = TextSecondary,
-    focusedPlaceholderColor = TextSecondary,
-    unfocusedPlaceholderColor = TextSecondary,
+    focusedBorderColor = BookconverterTheme.colors.accent,
+    unfocusedBorderColor = BookconverterTheme.colors.stroke,
+    focusedTextColor = BookconverterTheme.colors.textPrimary,
+    unfocusedTextColor = BookconverterTheme.colors.textPrimary,
+    focusedLabelColor = BookconverterTheme.colors.textSecondary,
+    unfocusedLabelColor = BookconverterTheme.colors.textSecondary,
+    focusedPlaceholderColor = BookconverterTheme.colors.textSecondary,
+    unfocusedPlaceholderColor = BookconverterTheme.colors.textSecondary,
     focusedContainerColor = Color.Transparent,
     unfocusedContainerColor = Color.Transparent,
 )
@@ -321,9 +314,9 @@ private fun fieldColors() = OutlinedTextFieldDefaults.colors(
 private fun Card(modifier: Modifier = Modifier, content: @Composable () -> Unit) {
     M3Surface(
         modifier = modifier.fillMaxWidth(),
-        color = Surface,
+        color = BookconverterTheme.colors.surface,
         shape = RoundedCornerShape(16.dp),
-        border = BorderStroke(1.dp, Stroke),
+        border = BorderStroke(1.dp, BookconverterTheme.colors.stroke),
     ) {
         Column(Modifier.defaultMinSize(minHeight = 64.dp).padding(16.dp)) { content() }
     }

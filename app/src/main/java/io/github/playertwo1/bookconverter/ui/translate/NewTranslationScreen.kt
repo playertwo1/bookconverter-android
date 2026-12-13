@@ -83,17 +83,9 @@ import io.github.playertwo1.bookconverter.data.shortLabel
 import io.github.playertwo1.bookconverter.ui.components.AdaptiveInsetContainer
 import io.github.playertwo1.bookconverter.ui.count
 import io.github.playertwo1.bookconverter.ui.series.BookMetadataLookupDialog
-import io.github.playertwo1.bookconverter.ui.theme.Accent
-import io.github.playertwo1.bookconverter.ui.theme.AccentSoft
-import io.github.playertwo1.bookconverter.ui.theme.Danger
-import io.github.playertwo1.bookconverter.ui.theme.Field
-import io.github.playertwo1.bookconverter.ui.theme.Positive
+import io.github.playertwo1.bookconverter.ui.theme.BookconverterTheme
+import io.github.playertwo1.bookconverter.ui.theme.PrimaryButton
 import io.github.playertwo1.bookconverter.ui.theme.Serif
-import io.github.playertwo1.bookconverter.ui.theme.Stroke
-import io.github.playertwo1.bookconverter.ui.theme.Surface
-import io.github.playertwo1.bookconverter.ui.theme.TextPrimary
-import io.github.playertwo1.bookconverter.ui.theme.TextSecondary
-import io.github.playertwo1.bookconverter.ui.theme.TextTertiary
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -157,38 +149,38 @@ fun NewTranslationScreen(
                     .semantics { contentDescription = "Voltar" },
                 contentAlignment = Alignment.Center,
             ) {
-                Text("‹", fontSize = 28.sp, color = TextPrimary)
+                Text("‹", fontSize = 28.sp, color = BookconverterTheme.colors.textPrimary)
             }
-            Text("Nova tradução", fontSize = 17.sp, color = TextPrimary, fontWeight = FontWeight.SemiBold)
+            Text("Nova tradução", fontSize = 17.sp, color = BookconverterTheme.colors.textPrimary, fontWeight = FontWeight.SemiBold)
         }
 
         if (err != null) {
-            Text(err, color = Danger, modifier = Modifier.padding(top = 24.dp))
+            Text(err, color = BookconverterTheme.colors.danger, modifier = Modifier.padding(top = 24.dp))
         } else if (book == null || chunks == null) {
             Column(
                 Modifier.fillMaxWidth().padding(top = 96.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
-                CircularProgressIndicator(color = Accent)
+                CircularProgressIndicator(color = BookconverterTheme.colors.accent)
                 Spacer(Modifier.height(12.dp))
-                Text("Lendo o livro…", color = TextSecondary)
+                Text("Lendo o livro…", color = BookconverterTheme.colors.textSecondary)
             }
         } else {
             Spacer(Modifier.height(16.dp))
             Card {
-                Box(Modifier.size(8.dp).clip(CircleShape).background(Accent))
+                Box(Modifier.size(8.dp).clip(CircleShape).background(BookconverterTheme.colors.accent))
                 Spacer(Modifier.width(16.dp))
                 Column(Modifier.weight(1f)) {
                     Text(
                         book.title,
-                        color = TextPrimary,
+                        color = BookconverterTheme.colors.textPrimary,
                         fontSize = 17.sp,
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
                     )
                     Text(
                         "Inglês → Português (Brasil) · ${count(chunks.size)} trechos",
-                        color = TextSecondary,
+                        color = BookconverterTheme.colors.textSecondary,
                         fontSize = 13.sp,
                     )
                 }
@@ -209,7 +201,7 @@ fun NewTranslationScreen(
                     if (selectedSeriesSummary != null) {
                         Text(
                             selectedSeriesSummary.series.name,
-                            color = TextPrimary,
+                            color = BookconverterTheme.colors.textPrimary,
                             fontSize = 17.sp,
                             fontWeight = FontWeight.SemiBold,
                         )
@@ -218,36 +210,36 @@ fun NewTranslationScreen(
                         val styleText = if (selectedSeriesSummary.series.styleNotes.isNotBlank()) " · com estilo" else ""
                         Text(
                             "$termText · Glossário $versionText$styleText",
-                            color = TextSecondary,
+                            color = BookconverterTheme.colors.textSecondary,
                             fontSize = 13.sp,
                             modifier = Modifier.padding(top = 2.dp),
                         )
                     } else {
                         Text(
                             "Sem série",
-                            color = TextPrimary,
+                            color = BookconverterTheme.colors.textPrimary,
                             fontSize = 17.sp,
                             fontWeight = FontWeight.SemiBold,
                         )
                         Text(
                             "Nenhum termo de glossário ou estilo aplicado",
-                            color = TextSecondary,
+                            color = BookconverterTheme.colors.textSecondary,
                             fontSize = 13.sp,
                             modifier = Modifier.padding(top = 2.dp),
                         )
                     }
                 }
-                Text("›", color = TextSecondary, fontSize = 17.sp)
+                Text("›", color = BookconverterTheme.colors.textSecondary, fontSize = 17.sp)
             }
 
             SectionTitle("Provedor de IA")
             if (state.available.isEmpty()) {
                 Card(onClick = onOpenProviders) {
                     Column(Modifier.weight(1f)) {
-                        Text("Nenhuma chave salva", color = TextPrimary, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
-                        Text("Adicione uma chave em Provedores de IA", color = TextSecondary, fontSize = 13.sp)
+                        Text("Nenhuma chave salva", color = BookconverterTheme.colors.textPrimary, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
+                        Text("Adicione uma chave em Provedores de IA", color = BookconverterTheme.colors.textSecondary, fontSize = 13.sp)
                     }
-                    Text("›", color = TextSecondary, fontSize = 17.sp)
+                    Text("›", color = BookconverterTheme.colors.textSecondary, fontSize = 17.sp)
                 }
             } else {
                 Row(
@@ -265,32 +257,32 @@ fun NewTranslationScreen(
                     }
                 }
                 TextButton(onClick = onOpenProviders) {
-                    Text("Configurar provedores", color = TextSecondary, fontSize = 13.sp)
+                    Text("Configurar provedores", color = BookconverterTheme.colors.textSecondary, fontSize = 13.sp)
                 }
             }
 
             val provider = state.provider
             if (provider != null) {
-                Text("Modelo", color = TextSecondary, fontSize = 15.sp, modifier = Modifier.padding(top = 16.dp))
+                Text("Modelo", color = BookconverterTheme.colors.textSecondary, fontSize = 15.sp, modifier = Modifier.padding(top = 16.dp))
                 when (val m = state.models) {
                     Models.Idle, Models.Loading -> Row(
                         Modifier.padding(top = 8.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        CircularProgressIndicator(Modifier.size(20.dp), color = Accent, strokeWidth = 2.dp)
+                        CircularProgressIndicator(Modifier.size(20.dp), color = BookconverterTheme.colors.accent, strokeWidth = 2.dp)
                         Spacer(Modifier.width(12.dp))
-                        Text("Carregando modelos…", color = TextSecondary, fontSize = 13.sp)
+                        Text("Carregando modelos…", color = BookconverterTheme.colors.textSecondary, fontSize = 13.sp)
                     }
                     is Models.Failed -> {
-                        Text(m.message, color = Danger, fontSize = 13.sp, modifier = Modifier.padding(top = 8.dp))
+                        Text(m.message, color = BookconverterTheme.colors.danger, fontSize = 13.sp, modifier = Modifier.padding(top = 8.dp))
                         TextButton(onClick = vm::retryModels) {
-                            Text("Tentar de novo", color = Accent, fontSize = 13.sp)
+                            Text("Tentar de novo", color = BookconverterTheme.colors.accent, fontSize = 13.sp)
                         }
                     }
                     is Models.Ready -> if (m.ids.isEmpty()) {
                         Text(
                             "Nenhum modelo de texto disponível para esta chave.",
-                            color = TextSecondary,
+                            color = BookconverterTheme.colors.textSecondary,
                             fontSize = 13.sp,
                             modifier = Modifier.padding(top = 8.dp),
                         )
@@ -298,18 +290,18 @@ fun NewTranslationScreen(
                         Card(onClick = { showSheet = true }) {
                             Text(
                                 state.model ?: "Selecionar modelo compatível",
-                                color = TextPrimary,
+                                color = BookconverterTheme.colors.textPrimary,
                                 fontSize = 17.sp,
                                 modifier = Modifier.weight(1f),
                             )
-                            Text("›", color = TextSecondary, fontSize = 17.sp)
+                            Text("›", color = BookconverterTheme.colors.textSecondary, fontSize = 17.sp)
                         }
                     }
                 }
             }
 
             if (state.model != null) {
-                Text("Esforço de tradução", color = TextSecondary, fontSize = 15.sp, modifier = Modifier.padding(top = 16.dp))
+                Text("Esforço de tradução", color = BookconverterTheme.colors.textSecondary, fontSize = 15.sp, modifier = Modifier.padding(top = 16.dp))
                 val efforts: List<String?> = listOf(null) + EFFORT_LEVELS
                 Row(
                     Modifier.fillMaxWidth().padding(top = 8.dp).selectableGroup(),
@@ -327,7 +319,7 @@ fun NewTranslationScreen(
                 }
                 Text(
                     "Padrão deixa o provedor decidir. Níveis que o modelo recusar ficam indisponíveis.",
-                    color = TextTertiary,
+                    color = BookconverterTheme.colors.textTertiary,
                     fontSize = 12.sp,
                     modifier = Modifier.padding(top = 8.dp),
                 )
@@ -339,13 +331,13 @@ fun NewTranslationScreen(
                     Column(Modifier.weight(1f).padding(end = 12.dp)) {
                         Text(
                             "Modo econômico (Batch API)",
-                            color = if (state.supportsBatch) TextPrimary else TextSecondary,
+                            color = if (state.supportsBatch) BookconverterTheme.colors.textPrimary else BookconverterTheme.colors.textSecondary,
                             fontSize = 15.sp,
                             fontWeight = FontWeight.SemiBold,
                         )
                         Text(
                             "Custo menor em lote assíncrono (até 24h). Disponível apenas com chave API (OpenAI, Anthropic, Gemini).",
-                            color = TextSecondary,
+                            color = BookconverterTheme.colors.textSecondary,
                             fontSize = 12.sp,
                             modifier = Modifier.padding(top = 4.dp),
                         )
@@ -355,13 +347,13 @@ fun NewTranslationScreen(
                         onCheckedChange = if (state.supportsBatch) { { vm.setUseBatchMode(it) } } else null,
                         enabled = state.supportsBatch,
                         colors = SwitchDefaults.colors(
-                            checkedThumbColor = TextPrimary,
-                            checkedTrackColor = Accent,
-                            uncheckedThumbColor = TextSecondary,
-                            uncheckedTrackColor = Field,
-                            disabledCheckedTrackColor = Accent.copy(alpha = 0.5f),
-                            disabledUncheckedTrackColor = Field.copy(alpha = 0.5f),
-                            disabledUncheckedThumbColor = TextTertiary,
+                            checkedThumbColor = BookconverterTheme.colors.textPrimary,
+                            checkedTrackColor = BookconverterTheme.colors.accent,
+                            uncheckedThumbColor = BookconverterTheme.colors.textSecondary,
+                            uncheckedTrackColor = BookconverterTheme.colors.field,
+                            disabledCheckedTrackColor = BookconverterTheme.colors.accent.copy(alpha = 0.5f),
+                            disabledUncheckedTrackColor = BookconverterTheme.colors.field.copy(alpha = 0.5f),
+                            disabledUncheckedThumbColor = BookconverterTheme.colors.textTertiary,
                         ),
                         modifier = Modifier.semantics {
                             contentDescription = "Modo econômico (Batch API)"
@@ -374,7 +366,7 @@ fun NewTranslationScreen(
             state.sample?.let { sample ->
                 Text(
                     "Traduz um trecho de ${count(sample.htmlChars)} caracteres para você conferir a qualidade e estimar os tokens do livro inteiro.",
-                    color = TextSecondary,
+                    color = BookconverterTheme.colors.textSecondary,
                     fontSize = 13.sp,
                 )
             }
@@ -385,18 +377,18 @@ fun NewTranslationScreen(
             ) { vm.requestPreview() }
             if (state.preview == PreviewState.Running) {
                 Row(Modifier.padding(top = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-                    CircularProgressIndicator(Modifier.size(20.dp), color = Accent, strokeWidth = 2.dp)
+                    CircularProgressIndicator(Modifier.size(20.dp), color = BookconverterTheme.colors.accent, strokeWidth = 2.dp)
                     Spacer(Modifier.width(12.dp))
-                    Text("Traduzindo a amostra…", color = TextSecondary, fontSize = 13.sp)
+                    Text("Traduzindo a amostra…", color = BookconverterTheme.colors.textSecondary, fontSize = 13.sp)
                 }
             }
 
             when (val pv = state.preview) {
                 PreviewState.Idle, PreviewState.Running -> Unit
                 is PreviewState.Failed -> Card {
-                    Text("!", color = Danger, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
+                    Text("!", color = BookconverterTheme.colors.danger, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
                     Spacer(Modifier.width(16.dp))
-                    Text(pv.message, color = TextPrimary, fontSize = 13.sp, modifier = Modifier.weight(1f))
+                    Text(pv.message, color = BookconverterTheme.colors.textPrimary, fontSize = 13.sp, modifier = Modifier.weight(1f))
                 }
                 is PreviewState.Done -> PreviewDone(
                     result = pv.result,
@@ -411,7 +403,7 @@ fun NewTranslationScreen(
             if (state.startError != null) {
                 Text(
                     state.startError ?: "",
-                    color = Danger,
+                    color = BookconverterTheme.colors.danger,
                     fontSize = 13.sp,
                     modifier = Modifier.padding(top = 12.dp)
                 )
@@ -422,7 +414,7 @@ fun NewTranslationScreen(
                     Column(Modifier.weight(1f)) {
                         Text(
                             "O modo econômico (Batch) envia todos os blocos de uma vez e não consegue parar no teto de ${count(state.budget.toLong())} tokens.",
-                            color = TextPrimary,
+                            color = BookconverterTheme.colors.textPrimary,
                             fontSize = 13.sp,
                         )
                         Row(
@@ -456,9 +448,9 @@ fun NewTranslationScreen(
                 if (sample != null) {
                     AlertDialog(
                         onDismissRequest = vm::dismissConsent,
-                        containerColor = Surface,
-                        titleContentColor = TextPrimary,
-                        textContentColor = TextSecondary,
+                        containerColor = BookconverterTheme.colors.surface,
+                        titleContentColor = BookconverterTheme.colors.textPrimary,
+                        textContentColor = BookconverterTheme.colors.textSecondary,
                         title = { Text("Enviar texto para ${provider.label}?") },
                         text = {
                             Column {
@@ -472,7 +464,7 @@ fun NewTranslationScreen(
                                 )
                                 Text(
                                     provider.privacyUrl,
-                                    color = Accent,
+                                    color = BookconverterTheme.colors.accent,
                                     fontSize = 13.sp,
                                     textDecoration = TextDecoration.Underline,
                                     modifier = Modifier.padding(top = 8.dp).clickable { uriHandler.openUri(provider.privacyUrl) },
@@ -487,10 +479,10 @@ fun NewTranslationScreen(
                             }
                         },
                         confirmButton = {
-                            TextButton(onClick = vm::acceptConsent) { Text("Enviar", color = Accent) }
+                            TextButton(onClick = vm::acceptConsent) { Text("Enviar", color = BookconverterTheme.colors.accent) }
                         },
                         dismissButton = {
-                            TextButton(onClick = vm::dismissConsent) { Text("Cancelar", color = TextSecondary) }
+                            TextButton(onClick = vm::dismissConsent) { Text("Cancelar", color = BookconverterTheme.colors.textSecondary) }
                         },
                     )
                 }
@@ -501,7 +493,7 @@ fun NewTranslationScreen(
 
     val ready = state.models as? Models.Ready
     if (showSheet && ready != null) {
-        ModalBottomSheet(onDismissRequest = { showSheet = false }, containerColor = Surface) {
+        ModalBottomSheet(onDismissRequest = { showSheet = false }, containerColor = BookconverterTheme.colors.surface) {
             LazyColumn {
                 items(ready.ids) { id ->
                     val selected = id == state.model
@@ -518,11 +510,11 @@ fun NewTranslationScreen(
                     ) {
                         Text(
                             id,
-                            color = if (selected) TextPrimary else TextSecondary,
+                            color = if (selected) BookconverterTheme.colors.textPrimary else BookconverterTheme.colors.textSecondary,
                             fontSize = 15.sp,
                             modifier = Modifier.weight(1f),
                         )
-                        if (selected) Text("✓", color = Accent, fontSize = 17.sp)
+                        if (selected) Text("✓", color = BookconverterTheme.colors.accent, fontSize = 17.sp)
                     }
                 }
             }
@@ -530,7 +522,7 @@ fun NewTranslationScreen(
     }
 
     if (showSeriesSheet) {
-        ModalBottomSheet(onDismissRequest = { showSeriesSheet = false }, containerColor = Surface) {
+        ModalBottomSheet(onDismissRequest = { showSeriesSheet = false }, containerColor = BookconverterTheme.colors.surface) {
             LazyColumn(Modifier.padding(bottom = 24.dp)) {
                 item {
                     val isNoneSelected = state.selectedSeriesId == null
@@ -548,17 +540,17 @@ fun NewTranslationScreen(
                         Column(Modifier.weight(1f)) {
                             Text(
                                 "Sem série",
-                                color = if (isNoneSelected) TextPrimary else TextSecondary,
+                                color = if (isNoneSelected) BookconverterTheme.colors.textPrimary else BookconverterTheme.colors.textSecondary,
                                 fontSize = 15.sp,
                                 fontWeight = if (isNoneSelected) FontWeight.SemiBold else FontWeight.Normal,
                             )
                             Text(
                                 "Tradução sem glossário ou estilo de série",
-                                color = TextTertiary,
+                                color = BookconverterTheme.colors.textTertiary,
                                 fontSize = 12.sp,
                             )
                         }
-                        if (isNoneSelected) Text("✓", color = Accent, fontSize = 17.sp)
+                        if (isNoneSelected) Text("✓", color = BookconverterTheme.colors.accent, fontSize = 17.sp)
                     }
                 }
 
@@ -578,7 +570,7 @@ fun NewTranslationScreen(
                         Column(Modifier.weight(1f)) {
                             Text(
                                 summary.series.name,
-                                color = if (selected) TextPrimary else TextSecondary,
+                                color = if (selected) BookconverterTheme.colors.textPrimary else BookconverterTheme.colors.textSecondary,
                                 fontSize = 15.sp,
                                 fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
                             )
@@ -591,11 +583,11 @@ fun NewTranslationScreen(
                             ).joinToString(" · ")
                             Text(
                                 subtitle,
-                                color = TextTertiary,
+                                color = BookconverterTheme.colors.textTertiary,
                                 fontSize = 12.sp,
                             )
                         }
-                        if (selected) Text("✓", color = Accent, fontSize = 17.sp)
+                        if (selected) Text("✓", color = BookconverterTheme.colors.accent, fontSize = 17.sp)
                     }
                 }
             }
@@ -632,9 +624,9 @@ private fun BookMetadataCard(
 
     M3Surface(
         modifier = modifier.fillMaxWidth(),
-        color = Surface,
+        color = BookconverterTheme.colors.surface,
         shape = RoundedCornerShape(16.dp),
-        border = BorderStroke(1.dp, Stroke),
+        border = BorderStroke(1.dp, BookconverterTheme.colors.stroke),
     ) {
         Column(
             modifier = Modifier
@@ -644,7 +636,7 @@ private fun BookMetadataCard(
         ) {
             Text(
                 text = "Informações do livro",
-                color = TextPrimary,
+                color = BookconverterTheme.colors.textPrimary,
                 fontSize = 15.sp,
                 fontWeight = FontWeight.SemiBold,
             )
@@ -654,13 +646,13 @@ private fun BookMetadataCard(
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         CircularProgressIndicator(
                             modifier = Modifier.size(18.dp),
-                            color = Accent,
+                            color = BookconverterTheme.colors.accent,
                             strokeWidth = 2.dp,
                         )
                         Spacer(Modifier.width(12.dp))
                         Text(
                             text = "Buscando informações do livro (sinopse, personagens, locais)…",
-                            color = TextSecondary,
+                            color = BookconverterTheme.colors.textSecondary,
                             fontSize = 13.sp,
                         )
                     }
@@ -669,14 +661,14 @@ private fun BookMetadataCard(
                 fetchState is BookMetadataFetchState.ReviewRequired -> {
                     Text(
                         text = "Encontramos sugestões, mas não confirmamos o ISBN. Revise antes de salvar ou continue sem esses dados.",
-                        color = TextSecondary,
+                        color = BookconverterTheme.colors.textSecondary,
                         fontSize = 13.sp,
                     )
                     OutlinedButton(
                         onClick = onOpenManualLookup,
-                        border = BorderStroke(1.dp, Accent),
+                        border = BorderStroke(1.dp, BookconverterTheme.colors.accent),
                         shape = RoundedCornerShape(12.dp),
-                        colors = ButtonDefaults.outlinedButtonColors(contentColor = Accent),
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = BookconverterTheme.colors.accent),
                         modifier = Modifier.defaultMinSize(minHeight = 48.dp),
                     ) {
                         Text("Revisar sugestões", fontSize = 13.sp)
@@ -696,7 +688,7 @@ private fun BookMetadataCard(
                         ) {
                             Text(
                                 text = "✓ Dados do livro prontos",
-                                color = Positive,
+                                color = BookconverterTheme.colors.positive,
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.SemiBold,
                             )
@@ -705,7 +697,7 @@ private fun BookMetadataCard(
                         if (!note.isNullOrBlank()) {
                             Text(
                                 text = note,
-                                color = TextTertiary,
+                                color = BookconverterTheme.colors.textTertiary,
                                 fontSize = 12.sp,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
@@ -716,7 +708,7 @@ private fun BookMetadataCard(
                     if (sourceAttribution != null) {
                         Text(
                             text = sourceAttribution,
-                            color = TextTertiary,
+                            color = BookconverterTheme.colors.textTertiary,
                             fontSize = 12.sp,
                         )
                     }
@@ -725,7 +717,7 @@ private fun BookMetadataCard(
                     if (summaryText != null) {
                         Text(
                             text = summaryText,
-                            color = TextSecondary,
+                            color = BookconverterTheme.colors.textSecondary,
                             fontSize = 13.sp,
                             maxLines = 3,
                             overflow = TextOverflow.Ellipsis,
@@ -744,7 +736,7 @@ private fun BookMetadataCard(
                     if (statsLine.isNotEmpty()) {
                         Text(
                             text = statsLine,
-                            color = Accent,
+                            color = BookconverterTheme.colors.accent,
                             fontSize = 12.sp,
                             fontWeight = FontWeight.Medium,
                         )
@@ -752,9 +744,9 @@ private fun BookMetadataCard(
 
                     OutlinedButton(
                         onClick = onOpenManualLookup,
-                        border = BorderStroke(1.dp, Stroke),
+                        border = BorderStroke(1.dp, BookconverterTheme.colors.stroke),
                         shape = RoundedCornerShape(12.dp),
-                        colors = ButtonDefaults.outlinedButtonColors(contentColor = TextPrimary),
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = BookconverterTheme.colors.textPrimary),
                         modifier = Modifier.defaultMinSize(minHeight = 48.dp),
                     ) {
                         Text("Revisar / Alterar", fontSize = 13.sp)
@@ -769,7 +761,7 @@ private fun BookMetadataCard(
                     }
                     Text(
                         text = message,
-                        color = TextSecondary,
+                        color = BookconverterTheme.colors.textSecondary,
                         fontSize = 13.sp,
                     )
                     Row(
@@ -778,9 +770,9 @@ private fun BookMetadataCard(
                     ) {
                         OutlinedButton(
                             onClick = onRetry,
-                            border = BorderStroke(1.dp, Stroke),
+                            border = BorderStroke(1.dp, BookconverterTheme.colors.stroke),
                             shape = RoundedCornerShape(12.dp),
-                            colors = ButtonDefaults.outlinedButtonColors(contentColor = TextPrimary),
+                            colors = ButtonDefaults.outlinedButtonColors(contentColor = BookconverterTheme.colors.textPrimary),
                             modifier = Modifier
                                 .weight(1f)
                                 .defaultMinSize(minHeight = 48.dp),
@@ -789,9 +781,9 @@ private fun BookMetadataCard(
                         }
                         OutlinedButton(
                             onClick = onOpenManualLookup,
-                            border = BorderStroke(1.dp, Accent),
+                            border = BorderStroke(1.dp, BookconverterTheme.colors.accent),
                             shape = RoundedCornerShape(12.dp),
-                            colors = ButtonDefaults.outlinedButtonColors(contentColor = Accent),
+                            colors = ButtonDefaults.outlinedButtonColors(contentColor = BookconverterTheme.colors.accent),
                             modifier = Modifier
                                 .weight(1f)
                                 .defaultMinSize(minHeight = 48.dp),
@@ -804,14 +796,14 @@ private fun BookMetadataCard(
                 else -> {
                     Text(
                         text = "Sinopse, personagens e locais ajudam a manter consistência na tradução.",
-                        color = TextSecondary,
+                        color = BookconverterTheme.colors.textSecondary,
                         fontSize = 13.sp,
                     )
                     OutlinedButton(
                         onClick = onOpenManualLookup,
-                        border = BorderStroke(1.dp, Stroke),
+                        border = BorderStroke(1.dp, BookconverterTheme.colors.stroke),
                         shape = RoundedCornerShape(12.dp),
-                        colors = ButtonDefaults.outlinedButtonColors(contentColor = TextPrimary),
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = BookconverterTheme.colors.textPrimary),
                         modifier = Modifier.defaultMinSize(minHeight = 48.dp),
                     ) {
                         Text("Buscar manualmente", fontSize = 13.sp)
@@ -833,11 +825,11 @@ private fun PreviewDone(
 ) {
     if (result.effortRejected) {
         Card(Modifier.padding(top = 12.dp)) {
-            Text("!", color = Danger, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
+            Text("!", color = BookconverterTheme.colors.danger, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
             Spacer(Modifier.width(16.dp))
             Text(
                 "O modelo recusou o esforço escolhido; a prévia rodou sem ele e o nível ficou indisponível.",
-                color = TextPrimary,
+                color = BookconverterTheme.colors.textPrimary,
                 fontSize = 13.sp,
                 modifier = Modifier.weight(1f),
             )
@@ -845,19 +837,19 @@ private fun PreviewDone(
     }
     Text(
         "Modelo usado: ${result.model}" + (result.effortApplied?.let { " · esforço $it" } ?: ""),
-        color = TextSecondary,
+        color = BookconverterTheme.colors.textSecondary,
         fontSize = 13.sp,
         modifier = Modifier.padding(top = 12.dp),
     )
-    Text("Amostra", color = TextSecondary, fontSize = 15.sp, modifier = Modifier.padding(top = 16.dp))
+    Text("Amostra", color = BookconverterTheme.colors.textSecondary, fontSize = 15.sp, modifier = Modifier.padding(top = 16.dp))
     val blocks = result.sample.blocks
     for (i in blocks.indices.take(6)) {
         Card(Modifier.padding(top = 8.dp)) {
             Column(Modifier.weight(1f)) {
-                Text(blocks[i].text, color = TextSecondary, fontSize = 13.sp)
+                Text(blocks[i].text, color = BookconverterTheme.colors.textSecondary, fontSize = 13.sp)
                 Text(
                     Html.fromHtml(result.translated.getOrElse(i) { "" }, Html.FROM_HTML_MODE_COMPACT).toString().trim(),
-                    color = TextPrimary,
+                    color = BookconverterTheme.colors.textPrimary,
                     fontSize = 15.sp,
                     modifier = Modifier.padding(top = 8.dp),
                 )
@@ -867,7 +859,7 @@ private fun PreviewDone(
     if (blocks.size > 6) {
         Text(
             "+ ${count(blocks.size - 6)} parágrafos na amostra",
-            color = TextTertiary,
+            color = BookconverterTheme.colors.textTertiary,
             fontSize = 12.sp,
             modifier = Modifier.padding(top = 8.dp),
         )
@@ -882,7 +874,7 @@ private fun PreviewDone(
             } else {
                 "O provedor não informou tokens"
             },
-            color = TextSecondary,
+            color = BookconverterTheme.colors.textSecondary,
             fontSize = 13.sp,
             modifier = Modifier.weight(1f),
         )
@@ -891,22 +883,22 @@ private fun PreviewDone(
     if (estimate != null) {
         Card(Modifier.padding(top = 8.dp)) {
             Column(Modifier.weight(1f)) {
-                Text("Livro inteiro (estimado)", color = TextPrimary, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
+                Text("Livro inteiro (estimado)", color = BookconverterTheme.colors.textPrimary, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
                 Text(
                     "≈ ${count(estimate.total)} tokens",
-                    color = TextPrimary,
+                    color = BookconverterTheme.colors.textPrimary,
                     fontSize = 22.sp,
                     fontWeight = FontWeight.SemiBold,
                     modifier = Modifier.padding(top = 4.dp),
                 )
                 Text(
                     "Entre ${count(estimate.low.total)} e ${count(estimate.high.total)} · ${count(estimate.calls)} chamadas",
-                    color = TextSecondary,
+                    color = BookconverterTheme.colors.textSecondary,
                     fontSize = 13.sp,
                 )
                 Text(
                     "${count(estimate.inputTokens)} de entrada · ${count(estimate.outputTokens)} de saída (inclui raciocínio)",
-                    color = TextSecondary,
+                    color = BookconverterTheme.colors.textSecondary,
                     fontSize = 13.sp,
                 )
             }
@@ -914,7 +906,7 @@ private fun PreviewDone(
     } else {
         Text(
             "Sem dados de uso para estimar o livro.",
-            color = TextSecondary,
+            color = BookconverterTheme.colors.textSecondary,
             fontSize = 13.sp,
             modifier = Modifier.padding(top = 8.dp),
         )
@@ -941,7 +933,7 @@ private fun PreviewDone(
     if (overBudget) {
         Text(
             "A estimativa alta passa do teto: a tradução pode parar antes do fim.",
-            color = Danger,
+            color = BookconverterTheme.colors.danger,
             fontSize = 13.sp,
             modifier = Modifier.padding(top = 8.dp),
         )
@@ -952,7 +944,7 @@ private fun PreviewDone(
 private fun SectionTitle(text: String) {
     Text(
         text,
-        color = TextPrimary,
+        color = BookconverterTheme.colors.textPrimary,
         fontFamily = Serif,
         fontWeight = FontWeight.Bold,
         fontSize = 24.sp,
@@ -979,7 +971,7 @@ private fun Chip(
         modifier
             .defaultMinSize(minHeight = 48.dp)
             .clip(RoundedCornerShape(50))
-            .background(if (selected) AccentSoft else Field)
+            .background(if (selected) BookconverterTheme.colors.accentSoft else BookconverterTheme.colors.field)
             .selectable(selected = selected, enabled = enabled, role = Role.RadioButton, onClick = onClick)
             .padding(vertical = 4.dp, horizontal = 8.dp),
         contentAlignment = Alignment.Center,
@@ -989,12 +981,12 @@ private fun Chip(
                 label,
                 fontSize = 15.sp,
                 color = when {
-                    !enabled -> TextTertiary
-                    selected -> TextPrimary
-                    else -> TextSecondary
+                    !enabled -> BookconverterTheme.colors.textTertiary
+                    selected -> BookconverterTheme.colors.textPrimary
+                    else -> BookconverterTheme.colors.textSecondary
                 },
             )
-            if (!enabled) Text("indisponível", fontSize = 11.sp, color = TextTertiary)
+            if (!enabled) Text("indisponível", fontSize = 11.sp, color = BookconverterTheme.colors.textTertiary)
         }
     }
 }
@@ -1006,17 +998,11 @@ private fun AppButton(
     enabled: Boolean = true,
     onClick: () -> Unit,
 ) {
-    Button(
+    PrimaryButton(
         onClick = onClick,
         enabled = enabled,
         modifier = modifier.defaultMinSize(minHeight = 56.dp),
         shape = RoundedCornerShape(16.dp),
-        colors = ButtonDefaults.buttonColors(
-            containerColor = Accent,
-            contentColor = TextPrimary,
-            disabledContainerColor = Field,
-            disabledContentColor = TextTertiary,
-        ),
     ) {
         Text(label, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
     }
@@ -1024,14 +1010,14 @@ private fun AppButton(
 
 @Composable
 private fun fieldColors() = OutlinedTextFieldDefaults.colors(
-    focusedBorderColor = Accent,
-    unfocusedBorderColor = Stroke,
-    focusedTextColor = TextPrimary,
-    unfocusedTextColor = TextPrimary,
-    focusedLabelColor = TextSecondary,
-    unfocusedLabelColor = TextSecondary,
-    focusedPlaceholderColor = TextSecondary,
-    unfocusedPlaceholderColor = TextSecondary,
+    focusedBorderColor = BookconverterTheme.colors.accent,
+    unfocusedBorderColor = BookconverterTheme.colors.stroke,
+    focusedTextColor = BookconverterTheme.colors.textPrimary,
+    unfocusedTextColor = BookconverterTheme.colors.textPrimary,
+    focusedLabelColor = BookconverterTheme.colors.textSecondary,
+    unfocusedLabelColor = BookconverterTheme.colors.textSecondary,
+    focusedPlaceholderColor = BookconverterTheme.colors.textSecondary,
+    unfocusedPlaceholderColor = BookconverterTheme.colors.textSecondary,
     focusedContainerColor = Color.Transparent,
     unfocusedContainerColor = Color.Transparent,
 )
@@ -1046,9 +1032,9 @@ private fun Card(
     val base = if (onClick != null) modifier.clip(shape).clickable(role = Role.Button, onClick = onClick) else modifier
     M3Surface(
         modifier = base.fillMaxWidth(),
-        color = Surface,
+        color = BookconverterTheme.colors.surface,
         shape = shape,
-        border = BorderStroke(1.dp, Stroke),
+        border = BorderStroke(1.dp, BookconverterTheme.colors.stroke),
     ) {
         Row(
             Modifier.defaultMinSize(minHeight = 64.dp).padding(16.dp),

@@ -67,17 +67,8 @@ import io.github.playertwo1.bookconverter.data.defaultAppliedFields
 import io.github.playertwo1.bookconverter.data.removedMetadataFields
 import io.github.playertwo1.bookconverter.data.formatNamedItemOrigin
 import io.github.playertwo1.bookconverter.ui.components.AdaptiveInsetContainer
-import io.github.playertwo1.bookconverter.ui.theme.Accent
-import io.github.playertwo1.bookconverter.ui.theme.AccentSoft
-import io.github.playertwo1.bookconverter.ui.theme.Danger
-import io.github.playertwo1.bookconverter.ui.theme.Field
-import io.github.playertwo1.bookconverter.ui.theme.Positive
+import io.github.playertwo1.bookconverter.ui.theme.BookconverterTheme
 import io.github.playertwo1.bookconverter.ui.theme.Serif
-import io.github.playertwo1.bookconverter.ui.theme.Stroke
-import io.github.playertwo1.bookconverter.ui.theme.Surface
-import io.github.playertwo1.bookconverter.ui.theme.TextPrimary
-import io.github.playertwo1.bookconverter.ui.theme.TextSecondary
-import io.github.playertwo1.bookconverter.ui.theme.TextTertiary
 
 /**
  * Full-screen dark-mode modal flow (412dp-friendly, 48dp touch targets, pt-BR without em-dashes):
@@ -206,7 +197,7 @@ private fun LookupSearchStep(
                         .semantics { contentDescription = "Fechar busca" },
                     contentAlignment = Alignment.Center,
                 ) {
-                    Text("‹", fontSize = 28.sp, color = TextPrimary)
+                    Text("‹", fontSize = 28.sp, color = BookconverterTheme.colors.textPrimary)
                 }
                 Spacer(Modifier.width(4.dp))
                 Column(Modifier.weight(1f)) {
@@ -215,11 +206,11 @@ private fun LookupSearchStep(
                         fontFamily = Serif,
                         fontWeight = FontWeight.Bold,
                         fontSize = 20.sp,
-                        color = TextPrimary,
+                        color = BookconverterTheme.colors.textPrimary,
                     )
                     Text(
                         text = "Consulta Open Library, Wikidata e Hardcover (se configurado).",
-                        color = TextSecondary,
+                        color = BookconverterTheme.colors.textSecondary,
                         fontSize = 12.sp,
                     )
                 }
@@ -229,15 +220,15 @@ private fun LookupSearchStep(
         if (books.isNotEmpty()) {
             item {
                 M3Surface(
-                    color = Surface,
+                    color = BookconverterTheme.colors.surface,
                     shape = RoundedCornerShape(14.dp),
-                    border = BorderStroke(1.dp, Stroke),
+                    border = BorderStroke(1.dp, BookconverterTheme.colors.stroke),
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     Column(Modifier.padding(12.dp)) {
                         Text(
                             text = "Salvar também no livro:",
-                            color = TextSecondary,
+                            color = BookconverterTheme.colors.textSecondary,
                             fontSize = 12.sp,
                             fontWeight = FontWeight.Medium,
                         )
@@ -266,9 +257,9 @@ private fun LookupSearchStep(
 
         item {
             M3Surface(
-                color = Surface,
+                color = BookconverterTheme.colors.surface,
                 shape = RoundedCornerShape(16.dp),
-                border = BorderStroke(1.dp, Stroke),
+                border = BorderStroke(1.dp, BookconverterTheme.colors.stroke),
                 modifier = Modifier.fillMaxWidth(),
             ) {
                 Column(
@@ -309,7 +300,10 @@ private fun LookupSearchStep(
                         Button(
                             onClick = onSearch,
                             enabled = !lookupState.isLoading,
-                            colors = ButtonDefaults.buttonColors(containerColor = Accent),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = BookconverterTheme.colors.accent,
+                                contentColor = BookconverterTheme.colors.onAccent,
+                            ),
                             shape = RoundedCornerShape(12.dp),
                             modifier = Modifier
                                 .weight(1f)
@@ -323,9 +317,9 @@ private fun LookupSearchStep(
                         if (lookupState.isLoading) {
                             OutlinedButton(
                                 onClick = onCancelSearch,
-                                border = BorderStroke(1.dp, Stroke),
+                                border = BorderStroke(1.dp, BookconverterTheme.colors.stroke),
                                 shape = RoundedCornerShape(12.dp),
-                                colors = ButtonDefaults.outlinedButtonColors(contentColor = Danger),
+                                colors = ButtonDefaults.outlinedButtonColors(contentColor = BookconverterTheme.colors.danger),
                                 modifier = Modifier.defaultMinSize(minHeight = 48.dp),
                             ) {
                                 Text("Cancelar")
@@ -347,11 +341,11 @@ private fun LookupSearchStep(
                 ) {
                     CircularProgressIndicator(
                         modifier = Modifier.size(20.dp),
-                        color = Accent,
+                        color = BookconverterTheme.colors.accent,
                         strokeWidth = 2.dp,
                     )
                     Spacer(Modifier.width(12.dp))
-                    Text("Consultando fontes públicas...", color = TextSecondary, fontSize = 13.sp)
+                    Text("Consultando fontes públicas...", color = BookconverterTheme.colors.textSecondary, fontSize = 13.sp)
                 }
             }
         }
@@ -359,14 +353,14 @@ private fun LookupSearchStep(
         lookupState.error?.let { err ->
             item {
                 M3Surface(
-                    color = Danger.copy(alpha = 0.14f),
+                    color = BookconverterTheme.colors.danger.copy(alpha = 0.14f),
                     shape = RoundedCornerShape(12.dp),
-                    border = BorderStroke(1.dp, Danger.copy(alpha = 0.4f)),
+                    border = BorderStroke(1.dp, BookconverterTheme.colors.danger.copy(alpha = 0.4f)),
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     Text(
                         text = err,
-                        color = Danger,
+                        color = BookconverterTheme.colors.danger,
                         fontSize = 13.sp,
                         modifier = Modifier.padding(12.dp),
                     )
@@ -377,14 +371,14 @@ private fun LookupSearchStep(
         if (lookupState.warnings.isNotEmpty() && lookupState.error == null) {
             item {
                 M3Surface(
-                    color = Field,
+                    color = BookconverterTheme.colors.field,
                     shape = RoundedCornerShape(12.dp),
-                    border = BorderStroke(1.dp, Stroke),
+                    border = BorderStroke(1.dp, BookconverterTheme.colors.stroke),
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     Text(
                         text = "Avisos: ${lookupState.warnings.joinToString(" | ")}",
-                        color = TextSecondary,
+                        color = BookconverterTheme.colors.textSecondary,
                         fontSize = 12.sp,
                         modifier = Modifier.padding(10.dp),
                     )
@@ -396,7 +390,7 @@ private fun LookupSearchStep(
             item {
                 Text(
                     text = "Nenhum livro encontrado. Tente ajustar o ISBN, título ou autor.",
-                    color = TextSecondary,
+                    color = BookconverterTheme.colors.textSecondary,
                     fontSize = 13.sp,
                     modifier = Modifier.padding(vertical = 8.dp),
                 )
@@ -410,11 +404,11 @@ private fun LookupSearchStep(
                     fontFamily = Serif,
                     fontWeight = FontWeight.Bold,
                     fontSize = 18.sp,
-                    color = TextPrimary,
+                    color = BookconverterTheme.colors.textPrimary,
                 )
                 Text(
                     text = "Toque em um resultado para revisar antes de salvar.",
-                    color = TextSecondary,
+                    color = BookconverterTheme.colors.textSecondary,
                     fontSize = 12.sp,
                 )
             }
@@ -438,9 +432,9 @@ private fun CandidateCard(
             .fillMaxWidth()
             .clip(RoundedCornerShape(14.dp))
             .clickable(role = Role.Button, onClickLabel = "Revisar ${candidate.displayTitle}", onClick = onClick),
-        color = Surface,
+        color = BookconverterTheme.colors.surface,
         shape = RoundedCornerShape(14.dp),
-        border = BorderStroke(1.dp, Stroke),
+        border = BorderStroke(1.dp, BookconverterTheme.colors.stroke),
     ) {
         Column(
             modifier = Modifier
@@ -451,7 +445,7 @@ private fun CandidateCard(
         ) {
             Text(
                 text = candidate.displayTitle,
-                color = TextPrimary,
+                color = BookconverterTheme.colors.textPrimary,
                 fontSize = 16.sp,
                 fontWeight = FontWeight.SemiBold,
                 maxLines = 2,
@@ -465,7 +459,7 @@ private fun CandidateCard(
             if (metaLine.isNotEmpty()) {
                 Text(
                     text = metaLine,
-                    color = TextSecondary,
+                    color = BookconverterTheme.colors.textSecondary,
                     fontSize = 13.sp,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
@@ -478,7 +472,7 @@ private fun CandidateCard(
             if (seriesLine.isNotEmpty()) {
                 Text(
                     text = seriesLine,
-                    color = Accent,
+                    color = BookconverterTheme.colors.accent,
                     fontSize = 12.sp,
                     fontWeight = FontWeight.Medium,
                 )
@@ -494,7 +488,7 @@ private fun CandidateCard(
             if (entityLine.isNotEmpty()) {
                 Text(
                     text = entityLine,
-                    color = TextSecondary,
+                    color = BookconverterTheme.colors.textSecondary,
                     fontSize = 12.sp,
                 )
             }
@@ -503,7 +497,7 @@ private fun CandidateCard(
                 .joinToString(", ") { it.displayName }
             Text(
                 text = "Fontes: $sourceLine" + if (candidate.hasAnyConflict) " · revisar diferenças" else "",
-                color = TextTertiary,
+                color = BookconverterTheme.colors.textTertiary,
                 fontSize = 11.sp,
             )
         }
@@ -657,7 +651,7 @@ private fun LookupReviewStep(
                             .semantics { contentDescription = "Voltar aos resultados" },
                         contentAlignment = Alignment.Center,
                     ) {
-                        Text("‹", fontSize = 28.sp, color = TextPrimary)
+                        Text("‹", fontSize = 28.sp, color = BookconverterTheme.colors.textPrimary)
                     }
                     Spacer(Modifier.width(4.dp))
                     Column(Modifier.weight(1f)) {
@@ -666,12 +660,12 @@ private fun LookupReviewStep(
                             fontFamily = Serif,
                             fontWeight = FontWeight.Bold,
                             fontSize = 20.sp,
-                            color = TextPrimary,
+                            color = BookconverterTheme.colors.textPrimary,
                         )
                         val attr = candidate.sources.sortedBy { it.ordinal }.joinToString(", ") { it.displayName }
                         Text(
                             text = "Fontes: $attr. Marque o que deseja aplicar.",
-                            color = TextSecondary,
+                            color = BookconverterTheme.colors.textSecondary,
                             fontSize = 12.sp,
                         )
                     }
@@ -684,7 +678,7 @@ private fun LookupReviewStep(
                     fontFamily = Serif,
                     fontWeight = FontWeight.Bold,
                     fontSize = 17.sp,
-                    color = TextPrimary,
+                    color = BookconverterTheme.colors.textPrimary,
                 )
             }
             if (hasRemovals) {
@@ -696,7 +690,7 @@ private fun LookupReviewStep(
                     )
                     Text(
                         text = (listOf("A confirmação remove dados da busca anterior que faltam neste resultado.") + changes).joinToString("\n"),
-                        color = TextSecondary,
+                        color = BookconverterTheme.colors.textSecondary,
                     )
                 }
             }
@@ -727,11 +721,11 @@ private fun LookupReviewStep(
                         fontFamily = Serif,
                         fontWeight = FontWeight.Bold,
                         fontSize = 17.sp,
-                        color = TextPrimary,
+                        color = BookconverterTheme.colors.textPrimary,
                     )
                     Text(
                         text = "Dados locais diferentes ficam desmarcados.",
-                        color = TextSecondary,
+                        color = BookconverterTheme.colors.textSecondary,
                         fontSize = 12.sp,
                     )
                 }
@@ -765,7 +759,7 @@ private fun LookupReviewStep(
                     fontFamily = Serif,
                     fontWeight = FontWeight.Bold,
                     fontSize = 17.sp,
-                    color = TextPrimary,
+                    color = BookconverterTheme.colors.textPrimary,
                 )
                 val hasFreeTextChars = characterRows.any { it.fromFreeText }
                 Text(
@@ -774,7 +768,7 @@ private fun LookupReviewStep(
                         hasFreeTextChars -> "Itens marcados como texto livre vêm da Open Library e podem conter ruído. Revise antes de salvar."
                         else -> "Marque os personagens que deseja salvar no livro e na série."
                     },
-                    color = TextSecondary,
+                    color = BookconverterTheme.colors.textSecondary,
                     fontSize = 12.sp,
                 )
             }
@@ -812,7 +806,7 @@ private fun LookupReviewStep(
                     fontFamily = Serif,
                     fontWeight = FontWeight.Bold,
                     fontSize = 17.sp,
-                    color = TextPrimary,
+                    color = BookconverterTheme.colors.textPrimary,
                 )
                 val hasFreeTextLocs = locationRows.any { it.fromFreeText }
                 Text(
@@ -821,7 +815,7 @@ private fun LookupReviewStep(
                         hasFreeTextLocs -> "Itens marcados como texto livre vêm da Open Library e podem conter ruído. Revise antes de salvar."
                         else -> "Marque os locais que deseja salvar no livro e na série."
                     },
-                    color = TextSecondary,
+                    color = BookconverterTheme.colors.textSecondary,
                     fontSize = 12.sp,
                 )
             }
@@ -854,8 +848,8 @@ private fun LookupReviewStep(
 
         // Fixed bottom confirmation bar
         M3Surface(
-            color = Surface,
-            border = BorderStroke(1.dp, Stroke),
+            color = BookconverterTheme.colors.surface,
+            border = BorderStroke(1.dp, BookconverterTheme.colors.stroke),
             modifier = Modifier.fillMaxWidth(),
         ) {
             Row(
@@ -867,9 +861,9 @@ private fun LookupReviewStep(
             ) {
                 OutlinedButton(
                     onClick = onBackToResults,
-                    border = BorderStroke(1.dp, Stroke),
+                    border = BorderStroke(1.dp, BookconverterTheme.colors.stroke),
                     shape = RoundedCornerShape(12.dp),
-                    colors = ButtonDefaults.outlinedButtonColors(contentColor = TextSecondary),
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = BookconverterTheme.colors.textSecondary),
                     modifier = Modifier.defaultMinSize(minHeight = 48.dp),
                 ) {
                     Text("Voltar")
@@ -917,7 +911,10 @@ private fun LookupReviewStep(
                         )
                     },
                     enabled = appliedCount > 0 || hasRemovals,
-                    colors = ButtonDefaults.buttonColors(containerColor = Positive, contentColor = TextPrimary),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = BookconverterTheme.colors.positive,
+                        contentColor = BookconverterTheme.colors.onPositive,
+                    ),
                     shape = RoundedCornerShape(12.dp),
                     modifier = Modifier
                         .weight(1f)
@@ -966,9 +963,9 @@ private fun ReviewNamedItemCard(
 ) {
     val originLabel = formatNamedItemOrigin(item.toNamedItem())
     M3Surface(
-        color = Surface,
+        color = BookconverterTheme.colors.surface,
         shape = RoundedCornerShape(14.dp),
-        border = BorderStroke(1.dp, if (item.selected) Accent.copy(alpha = 0.6f) else Stroke),
+        border = BorderStroke(1.dp, if (item.selected) BookconverterTheme.colors.accent.copy(alpha = 0.6f) else BookconverterTheme.colors.stroke),
         modifier = Modifier.fillMaxWidth(),
     ) {
         Column(
@@ -992,22 +989,22 @@ private fun ReviewNamedItemCard(
                         checked = item.selected,
                         onCheckedChange = onSelectedChange,
                         colors = CheckboxDefaults.colors(
-                            checkedColor = Accent,
-                            uncheckedColor = TextSecondary,
-                            checkmarkColor = TextPrimary,
+                            checkedColor = BookconverterTheme.colors.accent,
+                            uncheckedColor = BookconverterTheme.colors.textSecondary,
+                            checkmarkColor = BookconverterTheme.colors.textPrimary,
                         ),
                     )
                     Column(Modifier.weight(1f)) {
                         Text(
                             text = "Origem: $originLabel",
-                            color = if (item.fromFreeText) Accent else TextSecondary,
+                            color = if (item.fromFreeText) BookconverterTheme.colors.accent else BookconverterTheme.colors.textSecondary,
                             fontSize = 11.sp,
                             fontWeight = FontWeight.Medium,
                         )
                         if (item.aliases.isNotEmpty()) {
                             Text(
                                 text = "Também: ${item.aliases.joinToString(", ")}",
-                                color = TextTertiary,
+                                color = BookconverterTheme.colors.textTertiary,
                                 fontSize = 11.sp,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
@@ -1016,7 +1013,7 @@ private fun ReviewNamedItemCard(
                         if (!item.description.isNullOrBlank()) {
                             Text(
                                 text = item.description,
-                                color = TextSecondary,
+                                color = BookconverterTheme.colors.textSecondary,
                                 fontSize = 12.sp,
                                 maxLines = 2,
                                 overflow = TextOverflow.Ellipsis,
@@ -1026,7 +1023,7 @@ private fun ReviewNamedItemCard(
                 }
                 TextButton(
                     onClick = onRemove,
-                    colors = ButtonDefaults.textButtonColors(contentColor = Danger),
+                    colors = ButtonDefaults.textButtonColors(contentColor = BookconverterTheme.colors.danger),
                     modifier = Modifier.defaultMinSize(minHeight = 48.dp),
                 ) {
                     Text("Remover", fontSize = 12.sp)
@@ -1048,7 +1045,7 @@ private fun ReviewNamedItemCard(
                     .fillMaxWidth()
                     .defaultMinSize(minHeight = 48.dp)
                     .clip(RoundedCornerShape(10.dp))
-                    .background(Field)
+                    .background(BookconverterTheme.colors.field)
                     .clickable(enabled = canAddToGlossary, role = Role.Checkbox) {
                         onAddToGlossaryChange(!item.addToGlossary)
                     }
@@ -1060,21 +1057,21 @@ private fun ReviewNamedItemCard(
                     onCheckedChange = { if (canAddToGlossary) onAddToGlossaryChange(it) },
                     enabled = canAddToGlossary,
                     colors = CheckboxDefaults.colors(
-                        checkedColor = Positive,
-                        uncheckedColor = TextSecondary,
-                        checkmarkColor = TextPrimary,
+                        checkedColor = BookconverterTheme.colors.positive,
+                        uncheckedColor = BookconverterTheme.colors.textSecondary,
+                        checkmarkColor = BookconverterTheme.colors.textPrimary,
                     ),
                 )
                 Column(Modifier.weight(1f)) {
                     Text(
                         text = "Adicionar ao glossário da série",
-                        color = if (canAddToGlossary) TextPrimary else TextTertiary,
+                        color = if (canAddToGlossary) BookconverterTheme.colors.textPrimary else BookconverterTheme.colors.textTertiary,
                         fontSize = 12.sp,
                         fontWeight = FontWeight.Medium,
                     )
                     Text(
                         text = "Usa o nome original como termo; edite a tradução depois.",
-                        color = TextTertiary,
+                        color = BookconverterTheme.colors.textTertiary,
                         fontSize = 11.sp,
                     )
                 }
@@ -1102,9 +1099,9 @@ private fun ReviewFieldCard(
         !currentValue.trim().equals(editedValue.trim(), ignoreCase = true)
 
     M3Surface(
-        color = Surface,
+        color = BookconverterTheme.colors.surface,
         shape = RoundedCornerShape(14.dp),
-        border = BorderStroke(1.dp, if (checked) Accent.copy(alpha = 0.6f) else Stroke),
+        border = BorderStroke(1.dp, if (checked) BookconverterTheme.colors.accent.copy(alpha = 0.6f) else BookconverterTheme.colors.stroke),
         modifier = Modifier.fillMaxWidth(),
     ) {
         Column(
@@ -1124,22 +1121,22 @@ private fun ReviewFieldCard(
                     checked = checked,
                     onCheckedChange = onCheckedChange,
                     colors = CheckboxDefaults.colors(
-                        checkedColor = Accent,
-                        uncheckedColor = TextSecondary,
-                        checkmarkColor = TextPrimary,
+                        checkedColor = BookconverterTheme.colors.accent,
+                        uncheckedColor = BookconverterTheme.colors.textSecondary,
+                        checkmarkColor = BookconverterTheme.colors.textPrimary,
                     ),
                 )
                 Column(Modifier.weight(1f)) {
                     Text(
                         text = field.labelPtBr,
-                        color = TextPrimary,
+                        color = BookconverterTheme.colors.textPrimary,
                         fontSize = 14.sp,
                         fontWeight = FontWeight.SemiBold,
                     )
                     val originText = selectedSource?.let { "Origem: ${it.displayName}" } ?: "Sem dado encontrado (editável)"
                     Text(
                         text = originText,
-                        color = TextSecondary,
+                        color = BookconverterTheme.colors.textSecondary,
                         fontSize = 11.sp,
                     )
                 }
@@ -1147,21 +1144,21 @@ private fun ReviewFieldCard(
 
             if (!currentValue.isNullOrBlank()) {
                 M3Surface(
-                    color = Field,
+                    color = BookconverterTheme.colors.field,
                     shape = RoundedCornerShape(8.dp),
-                    border = BorderStroke(1.dp, if (hasDifferentExisting) Danger.copy(alpha = 0.45f) else Stroke),
+                    border = BorderStroke(1.dp, if (hasDifferentExisting) BookconverterTheme.colors.danger.copy(alpha = 0.45f) else BookconverterTheme.colors.stroke),
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     Column(Modifier.padding(8.dp)) {
                         Text(
                             text = if (hasDifferentExisting) "Valor atual (será substituído se marcado):" else "Valor atual:",
-                            color = if (hasDifferentExisting) Danger else TextTertiary,
+                            color = if (hasDifferentExisting) BookconverterTheme.colors.danger else BookconverterTheme.colors.textTertiary,
                             fontSize = 11.sp,
                             fontWeight = FontWeight.Medium,
                         )
                         Text(
                             text = currentValue,
-                            color = TextSecondary,
+                            color = BookconverterTheme.colors.textSecondary,
                             fontSize = 12.sp,
                             maxLines = 3,
                             overflow = TextOverflow.Ellipsis,
@@ -1173,7 +1170,7 @@ private fun ReviewFieldCard(
             if (proposal != null && proposal.hasConflict) {
                 Text(
                     text = "Conflito entre fontes. Escolha uma opção:",
-                    color = Accent,
+                    color = BookconverterTheme.colors.accent,
                     fontSize = 12.sp,
                     fontWeight = FontWeight.SemiBold,
                 )
@@ -1216,15 +1213,15 @@ private fun SelectablePill(
         modifier = Modifier
             .defaultMinSize(minHeight = 48.dp)
             .clip(RoundedCornerShape(12.dp))
-            .background(if (selected) AccentSoft else Field)
-            .border(1.dp, if (selected) Accent else Stroke, RoundedCornerShape(12.dp))
+            .background(if (selected) BookconverterTheme.colors.accentSoft else BookconverterTheme.colors.field)
+            .border(1.dp, if (selected) BookconverterTheme.colors.accent else BookconverterTheme.colors.stroke, RoundedCornerShape(12.dp))
             .clickable(role = Role.RadioButton, onClick = onClick)
             .padding(horizontal = 12.dp, vertical = 10.dp),
         contentAlignment = Alignment.Center,
     ) {
         Text(
             text = label,
-            color = if (selected) TextPrimary else TextSecondary,
+            color = if (selected) BookconverterTheme.colors.textPrimary else BookconverterTheme.colors.textSecondary,
             fontSize = 12.sp,
             fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
             maxLines = 2,
@@ -1235,15 +1232,15 @@ private fun SelectablePill(
 
 @Composable
 private fun lookupFieldColors() = OutlinedTextFieldDefaults.colors(
-    focusedBorderColor = Accent,
-    unfocusedBorderColor = Stroke,
-    focusedTextColor = TextPrimary,
-    unfocusedTextColor = TextPrimary,
-    focusedLabelColor = TextSecondary,
-    unfocusedLabelColor = TextSecondary,
-    focusedPlaceholderColor = TextSecondary,
-    unfocusedPlaceholderColor = TextSecondary,
-    focusedContainerColor = Field,
-    unfocusedContainerColor = Field,
-    cursorColor = Accent,
+    focusedBorderColor = BookconverterTheme.colors.accent,
+    unfocusedBorderColor = BookconverterTheme.colors.stroke,
+    focusedTextColor = BookconverterTheme.colors.textPrimary,
+    unfocusedTextColor = BookconverterTheme.colors.textPrimary,
+    focusedLabelColor = BookconverterTheme.colors.textSecondary,
+    unfocusedLabelColor = BookconverterTheme.colors.textSecondary,
+    focusedPlaceholderColor = BookconverterTheme.colors.textSecondary,
+    unfocusedPlaceholderColor = BookconverterTheme.colors.textSecondary,
+    focusedContainerColor = BookconverterTheme.colors.field,
+    unfocusedContainerColor = BookconverterTheme.colors.field,
+    cursorColor = BookconverterTheme.colors.accent,
 )

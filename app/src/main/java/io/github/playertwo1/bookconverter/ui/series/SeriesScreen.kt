@@ -76,19 +76,11 @@ import io.github.playertwo1.bookconverter.data.formatSourceAttribution
 import io.github.playertwo1.bookconverter.data.hasLinkedMetadata
 import io.github.playertwo1.bookconverter.data.suggestSeriesName
 import io.github.playertwo1.bookconverter.ui.components.AdaptiveInsetContainer
-import io.github.playertwo1.bookconverter.ui.components.AdaptivePrimaryButton
 import io.github.playertwo1.bookconverter.ui.sizeLabel
-import io.github.playertwo1.bookconverter.ui.theme.Accent
-import io.github.playertwo1.bookconverter.ui.theme.AccentSoft
-import io.github.playertwo1.bookconverter.ui.theme.Danger
-import io.github.playertwo1.bookconverter.ui.theme.Field
-import io.github.playertwo1.bookconverter.ui.theme.Positive
+import io.github.playertwo1.bookconverter.ui.theme.BookconverterTheme
+import io.github.playertwo1.bookconverter.ui.theme.DangerButton
+import io.github.playertwo1.bookconverter.ui.theme.PrimaryButton
 import io.github.playertwo1.bookconverter.ui.theme.Serif
-import io.github.playertwo1.bookconverter.ui.theme.Stroke
-import io.github.playertwo1.bookconverter.ui.theme.Surface
-import io.github.playertwo1.bookconverter.ui.theme.TextPrimary
-import io.github.playertwo1.bookconverter.ui.theme.TextSecondary
-import io.github.playertwo1.bookconverter.ui.theme.TextTertiary
 
 @Composable
 fun SeriesScreen(
@@ -221,23 +213,22 @@ private fun SeriesListScreen(
                 Text(
                     text = "Séries",
                     style = MaterialTheme.typography.displaySmall,
-                    color = TextPrimary,
+                    color = BookconverterTheme.colors.textPrimary,
                 )
                 Text(
                     text = "Organize sagas, notas de estilo e glossários compartilhados.",
-                    color = TextSecondary,
+                    color = BookconverterTheme.colors.textSecondary,
                     fontSize = 13.sp,
                     modifier = Modifier.padding(top = 4.dp, bottom = 20.dp),
                 )
             }
 
             item {
-                AdaptivePrimaryButton(
+                PrimaryButton(
                     onClick = onOpenCreate,
                     modifier = Modifier.fillMaxWidth(),
                     minHeight = 56.dp,
                     shape = RoundedCornerShape(16.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = Accent),
                 ) {
                     Text("+ Nova série", fontWeight = FontWeight.SemiBold, fontSize = 15.sp, textAlign = TextAlign.Center)
                 }
@@ -254,7 +245,7 @@ private fun SeriesListScreen(
             item {
                 Text(
                     text = "Suas Séries",
-                    color = TextPrimary,
+                    color = BookconverterTheme.colors.textPrimary,
                     fontFamily = Serif,
                     fontWeight = FontWeight.Bold,
                     fontSize = 20.sp,
@@ -268,9 +259,9 @@ private fun SeriesListScreen(
             item {
                 M3Surface(
                     modifier = Modifier.fillMaxWidth(),
-                    color = Surface,
+                    color = BookconverterTheme.colors.surface,
                     shape = RoundedCornerShape(16.dp),
-                    border = BorderStroke(1.dp, Stroke),
+                    border = BorderStroke(1.dp, BookconverterTheme.colors.stroke),
                 ) {
                     Column(
                         modifier = Modifier
@@ -280,14 +271,14 @@ private fun SeriesListScreen(
                     ) {
                         Text(
                             text = "Nenhuma série cadastrada",
-                            color = TextPrimary,
+                            color = BookconverterTheme.colors.textPrimary,
                             fontWeight = FontWeight.SemiBold,
                             fontSize = 16.sp,
                         )
                         Spacer(Modifier.height(8.dp))
                         Text(
                             text = "Crie uma série para manter a consistência de termos e estilo entre múltiplos livros da mesma saga.",
-                            color = TextSecondary,
+                            color = BookconverterTheme.colors.textSecondary,
                             fontSize = 13.sp,
                             lineHeight = 18.sp,
                         )
@@ -301,14 +292,14 @@ private fun SeriesListScreen(
                 Spacer(Modifier.height(20.dp))
                 Text(
                     text = "Livros sem série",
-                    color = TextPrimary,
+                    color = BookconverterTheme.colors.textPrimary,
                     fontFamily = Serif,
                     fontWeight = FontWeight.Bold,
                     fontSize = 20.sp,
                 )
                 Text(
                     text = "Crie uma série aproveitando título e autor do livro.",
-                    color = TextSecondary,
+                    color = BookconverterTheme.colors.textSecondary,
                     fontSize = 12.sp,
                     modifier = Modifier.padding(top = 2.dp, bottom = 12.dp),
                 )
@@ -318,9 +309,9 @@ private fun SeriesListScreen(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(bottom = 10.dp),
-                    color = Surface,
+                    color = BookconverterTheme.colors.surface,
                     shape = RoundedCornerShape(16.dp),
-                    border = BorderStroke(1.dp, Stroke),
+                    border = BorderStroke(1.dp, BookconverterTheme.colors.stroke),
                 ) {
                     Row(
                         modifier = Modifier
@@ -332,7 +323,7 @@ private fun SeriesListScreen(
                         Column(Modifier.weight(1f)) {
                             Text(
                                 text = book.title,
-                                color = TextPrimary,
+                                color = BookconverterTheme.colors.textPrimary,
                                 fontSize = 15.sp,
                                 fontWeight = FontWeight.SemiBold,
                                 maxLines = 1,
@@ -342,7 +333,7 @@ private fun SeriesListScreen(
                             if (meta.isNotEmpty()) {
                                 Text(
                                     text = meta,
-                                    color = TextSecondary,
+                                    color = BookconverterTheme.colors.textSecondary,
                                     fontSize = 12.sp,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
@@ -352,9 +343,9 @@ private fun SeriesListScreen(
                         Spacer(Modifier.width(12.dp))
                         OutlinedButton(
                             onClick = { onCreateFromBook(book) },
-                            border = BorderStroke(1.dp, Stroke),
+                            border = BorderStroke(1.dp, BookconverterTheme.colors.stroke),
                             shape = RoundedCornerShape(12.dp),
-                            colors = ButtonDefaults.outlinedButtonColors(contentColor = Accent),
+                            colors = ButtonDefaults.outlinedButtonColors(contentColor = BookconverterTheme.colors.accent),
                             modifier = Modifier.defaultMinSize(minHeight = 48.dp),
                         ) {
                             Text("Criar série", fontSize = 12.sp)
@@ -390,9 +381,9 @@ private fun SeriesCard(
             .padding(bottom = 12.dp)
             .clip(RoundedCornerShape(16.dp))
             .clickable(onClickLabel = "Abrir série", role = Role.Button, onClick = onClick),
-        color = Surface,
+        color = BookconverterTheme.colors.surface,
         shape = RoundedCornerShape(16.dp),
-        border = BorderStroke(1.dp, Stroke),
+        border = BorderStroke(1.dp, BookconverterTheme.colors.stroke),
     ) {
         Row(
             modifier = Modifier
@@ -404,13 +395,13 @@ private fun SeriesCard(
                 modifier = Modifier
                     .size(8.dp)
                     .clip(CircleShape)
-                    .background(Accent)
+                    .background(BookconverterTheme.colors.accent)
             )
             Spacer(Modifier.width(16.dp))
             Column(Modifier.weight(1f)) {
                 Text(
                     text = series.name,
-                    color = TextPrimary,
+                    color = BookconverterTheme.colors.textPrimary,
                     fontSize = 17.sp,
                     fontWeight = FontWeight.SemiBold,
                     maxLines = 1,
@@ -419,7 +410,7 @@ private fun SeriesCard(
                 if (!series.author.isNullOrBlank()) {
                     Text(
                         text = series.author,
-                        color = TextSecondary,
+                        color = BookconverterTheme.colors.textSecondary,
                         fontSize = 13.sp,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
@@ -432,25 +423,25 @@ private fun SeriesCard(
                 ) {
                     Text(
                         text = "$booksText · $termsText",
-                        color = TextSecondary,
+                        color = BookconverterTheme.colors.textSecondary,
                         fontSize = 13.sp,
                     )
                     Box(
                         modifier = Modifier
                             .clip(RoundedCornerShape(4.dp))
-                            .background(AccentSoft)
+                            .background(BookconverterTheme.colors.accentSoft)
                             .padding(horizontal = 6.dp, vertical = 2.dp)
                     ) {
                         Text(
                             text = "v${series.glossaryVersion}",
-                            color = Accent,
+                            color = BookconverterTheme.colors.accent,
                             fontSize = 11.sp,
                             fontWeight = FontWeight.Bold,
                         )
                     }
                 }
             }
-            Text("›", color = TextSecondary, fontSize = 22.sp, modifier = Modifier.padding(start = 8.dp))
+            Text("›", color = BookconverterTheme.colors.textSecondary, fontSize = 22.sp, modifier = Modifier.padding(start = 8.dp))
         }
     }
 }
@@ -548,14 +539,14 @@ private fun SeriesDetailScreen(
                         .semantics { contentDescription = "Voltar" },
                     contentAlignment = Alignment.Center,
                 ) {
-                    Text("‹", fontSize = 28.sp, color = TextPrimary)
+                    Text("‹", fontSize = 28.sp, color = BookconverterTheme.colors.textPrimary)
                 }
                 Spacer(Modifier.width(8.dp))
                 Column(Modifier.weight(1f)) {
-                    Text("Série", color = TextSecondary, fontSize = 12.sp)
+                    Text("Série", color = BookconverterTheme.colors.textSecondary, fontSize = 12.sp)
                     Text(
                         text = series.name,
-                        color = TextPrimary,
+                        color = BookconverterTheme.colors.textPrimary,
                         fontSize = 18.sp,
                         fontWeight = FontWeight.Bold,
                         maxLines = 1,
@@ -564,7 +555,7 @@ private fun SeriesDetailScreen(
                     if (!series.author.isNullOrBlank()) {
                         Text(
                             text = series.author,
-                            color = TextSecondary,
+                            color = BookconverterTheme.colors.textSecondary,
                             fontSize = 13.sp,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
@@ -573,10 +564,10 @@ private fun SeriesDetailScreen(
                 }
                 OutlinedButton(
                     onClick = { showRenameDialog = true },
-                    border = BorderStroke(1.dp, Stroke),
+                    border = BorderStroke(1.dp, BookconverterTheme.colors.stroke),
                     shape = RoundedCornerShape(8.dp),
                     contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                    colors = ButtonDefaults.outlinedButtonColors(contentColor = TextSecondary),
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = BookconverterTheme.colors.textSecondary),
                     modifier = Modifier.defaultMinSize(minHeight = 48.dp),
                 ) {
                     Text("Editar", fontSize = 12.sp)
@@ -602,9 +593,9 @@ private fun SeriesDetailScreen(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(bottom = 16.dp),
-                    color = Surface,
+                    color = BookconverterTheme.colors.surface,
                     shape = RoundedCornerShape(16.dp),
-                    border = BorderStroke(1.dp, Stroke),
+                    border = BorderStroke(1.dp, BookconverterTheme.colors.stroke),
                 ) {
                     Column(Modifier.padding(16.dp)) {
                         Text(
@@ -612,12 +603,12 @@ private fun SeriesDetailScreen(
                             fontFamily = Serif,
                             fontWeight = FontWeight.Bold,
                             fontSize = 18.sp,
-                            color = TextPrimary,
+                            color = BookconverterTheme.colors.textPrimary,
                         )
                         if (!series.summary.isNullOrBlank()) {
                             Text(
                                 text = series.summary,
-                                color = TextSecondary,
+                                color = BookconverterTheme.colors.textSecondary,
                                 fontSize = 13.sp,
                                 modifier = Modifier.padding(top = 6.dp),
                             )
@@ -637,7 +628,7 @@ private fun SeriesDetailScreen(
                         if (seriesAttribution != null) {
                             Text(
                                 text = seriesAttribution,
-                                color = TextTertiary,
+                                color = BookconverterTheme.colors.textTertiary,
                                 fontSize = 11.sp,
                                 modifier = Modifier.padding(top = 8.dp),
                             )
@@ -653,9 +644,9 @@ private fun SeriesDetailScreen(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(bottom = 16.dp),
-                color = Surface,
+                color = BookconverterTheme.colors.surface,
                 shape = RoundedCornerShape(16.dp),
-                border = BorderStroke(1.dp, Stroke),
+                border = BorderStroke(1.dp, BookconverterTheme.colors.stroke),
             ) {
                 Column(Modifier.padding(16.dp)) {
                     Text(
@@ -663,11 +654,11 @@ private fun SeriesDetailScreen(
                         fontFamily = Serif,
                         fontWeight = FontWeight.Bold,
                         fontSize = 18.sp,
-                        color = TextPrimary,
+                        color = BookconverterTheme.colors.textPrimary,
                     )
                     Text(
                         text = "Orientações e diretrizes de tom enviadas ao modelo de tradução.",
-                        color = TextSecondary,
+                        color = BookconverterTheme.colors.textSecondary,
                         fontSize = 12.sp,
                         modifier = Modifier.padding(top = 2.dp, bottom = 12.dp),
                     )
@@ -687,7 +678,7 @@ private fun SeriesDetailScreen(
                         Button(
                             onClick = { onUpdateSeries(series.id, series.name, series.author, notesText, null, true) },
                             enabled = isNotesModified,
-                            colors = ButtonDefaults.buttonColors(containerColor = Accent),
+                            colors = ButtonDefaults.buttonColors(containerColor = BookconverterTheme.colors.accent),
                             shape = RoundedCornerShape(12.dp),
                             modifier = Modifier.defaultMinSize(minHeight = 48.dp),
                         ) {
@@ -704,9 +695,9 @@ private fun SeriesDetailScreen(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(bottom = 16.dp),
-                color = Surface,
+                color = BookconverterTheme.colors.surface,
                 shape = RoundedCornerShape(16.dp),
-                border = BorderStroke(1.dp, Stroke),
+                border = BorderStroke(1.dp, BookconverterTheme.colors.stroke),
             ) {
                 Column(Modifier.padding(16.dp)) {
                     Row(
@@ -720,19 +711,19 @@ private fun SeriesDetailScreen(
                                 fontFamily = Serif,
                                 fontWeight = FontWeight.Bold,
                                 fontSize = 18.sp,
-                                color = TextPrimary,
+                                color = BookconverterTheme.colors.textPrimary,
                             )
                             Text(
                                 text = "${linkedBooks.size} ${if (linkedBooks.size == 1) "livro vinculado" else "livros vinculados"}",
-                                color = TextSecondary,
+                                color = BookconverterTheme.colors.textSecondary,
                                 fontSize = 12.sp,
                             )
                         }
                         OutlinedButton(
                             onClick = { showLinkBooksDialog = true },
-                            border = BorderStroke(1.dp, Stroke),
+                            border = BorderStroke(1.dp, BookconverterTheme.colors.stroke),
                             shape = RoundedCornerShape(12.dp),
-                            colors = ButtonDefaults.outlinedButtonColors(contentColor = Accent),
+                            colors = ButtonDefaults.outlinedButtonColors(contentColor = BookconverterTheme.colors.accent),
                             modifier = Modifier.defaultMinSize(minHeight = 48.dp),
                         ) {
                             Text("+ Vincular", fontSize = 13.sp)
@@ -745,9 +736,9 @@ private fun SeriesDetailScreen(
                             lookupInitialBookId = linkedBooks.firstOrNull()?.id
                             showMetadataLookup = true
                         },
-                        border = BorderStroke(1.dp, Accent),
+                        border = BorderStroke(1.dp, BookconverterTheme.colors.accent),
                         shape = RoundedCornerShape(12.dp),
-                        colors = ButtonDefaults.outlinedButtonColors(contentColor = Accent),
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = BookconverterTheme.colors.accent),
                         modifier = Modifier
                             .fillMaxWidth()
                             .defaultMinSize(minHeight = 48.dp),
@@ -770,7 +761,7 @@ private fun SeriesDetailScreen(
                     if (linkedBooks.isEmpty()) {
                         Text(
                             text = "Nenhum livro vinculado a esta série. Vincule livros importados da sua biblioteca para compartilhar o glossário e estilo.",
-                            color = TextTertiary,
+                            color = BookconverterTheme.colors.textTertiary,
                             fontSize = 13.sp,
                         )
                     } else {
@@ -787,8 +778,8 @@ private fun SeriesDetailScreen(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .clip(RoundedCornerShape(12.dp))
-                                        .background(Field)
-                                        .border(1.dp, Stroke, RoundedCornerShape(12.dp))
+                                        .background(BookconverterTheme.colors.field)
+                                        .border(1.dp, BookconverterTheme.colors.stroke, RoundedCornerShape(12.dp))
                                         .padding(12.dp),
                                 ) {
                                     Row(
@@ -803,7 +794,7 @@ private fun SeriesDetailScreen(
                                             }
                                             Text(
                                                 text = displayTitle,
-                                                color = TextPrimary,
+                                                color = BookconverterTheme.colors.textPrimary,
                                                 fontSize = 14.sp,
                                                 fontWeight = FontWeight.Medium,
                                                 maxLines = 2,
@@ -817,11 +808,11 @@ private fun SeriesDetailScreen(
                                                 book.format,
                                                 sizeLabel(book.sizeBytes),
                                             ).joinToString(" · ")
-                                            Text(details, color = TextSecondary, fontSize = 12.sp)
+                                            Text(details, color = BookconverterTheme.colors.textSecondary, fontSize = 12.sp)
                                         }
                                         TextButton(
                                             onClick = { onToggleBook(book) },
-                                            colors = ButtonDefaults.textButtonColors(contentColor = TextSecondary),
+                                            colors = ButtonDefaults.textButtonColors(contentColor = BookconverterTheme.colors.textSecondary),
                                             modifier = Modifier.defaultMinSize(minHeight = 48.dp),
                                         ) {
                                             Text("Desvincular", fontSize = 12.sp)
@@ -838,7 +829,7 @@ private fun SeriesDetailScreen(
                                     if (!book.summary.isNullOrBlank()) {
                                         Text(
                                             text = book.summary,
-                                            color = TextSecondary,
+                                            color = BookconverterTheme.colors.textSecondary,
                                             fontSize = 12.sp,
                                             maxLines = 3,
                                             overflow = TextOverflow.Ellipsis,
@@ -848,7 +839,7 @@ private fun SeriesDetailScreen(
                                     if (bookCharacters.isNotEmpty()) {
                                         Text(
                                             text = "Personagens: ${bookCharacters.joinToString(", ") { it.name }}",
-                                            color = TextSecondary,
+                                            color = BookconverterTheme.colors.textSecondary,
                                             fontSize = 11.sp,
                                             maxLines = 2,
                                             overflow = TextOverflow.Ellipsis,
@@ -858,7 +849,7 @@ private fun SeriesDetailScreen(
                                     if (bookLocations.isNotEmpty()) {
                                         Text(
                                             text = "Locais: ${bookLocations.joinToString(", ") { it.name }}",
-                                            color = TextSecondary,
+                                            color = BookconverterTheme.colors.textSecondary,
                                             fontSize = 11.sp,
                                             maxLines = 2,
                                             overflow = TextOverflow.Ellipsis,
@@ -868,7 +859,7 @@ private fun SeriesDetailScreen(
                                     if (bookAttr != null) {
                                         Text(
                                             text = bookAttr,
-                                            color = TextTertiary,
+                                            color = BookconverterTheme.colors.textTertiary,
                                             fontSize = 11.sp,
                                             modifier = Modifier.padding(top = 4.dp),
                                         )
@@ -887,9 +878,9 @@ private fun SeriesDetailScreen(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(bottom = 16.dp),
-                color = Surface,
+                color = BookconverterTheme.colors.surface,
                 shape = RoundedCornerShape(16.dp),
-                border = BorderStroke(1.dp, Stroke),
+                border = BorderStroke(1.dp, BookconverterTheme.colors.stroke),
             ) {
                 Column(Modifier.padding(16.dp)) {
                     Row(
@@ -907,17 +898,17 @@ private fun SeriesDetailScreen(
                                     fontFamily = Serif,
                                     fontWeight = FontWeight.Bold,
                                     fontSize = 18.sp,
-                                    color = TextPrimary,
+                                    color = BookconverterTheme.colors.textPrimary,
                                 )
                                 Box(
                                     modifier = Modifier
                                         .clip(RoundedCornerShape(4.dp))
-                                        .background(AccentSoft)
+                                        .background(BookconverterTheme.colors.accentSoft)
                                         .padding(horizontal = 6.dp, vertical = 2.dp)
                                 ) {
                                     Text(
                                         text = "v${series.glossaryVersion}",
-                                        color = Accent,
+                                        color = BookconverterTheme.colors.accent,
                                         fontSize = 11.sp,
                                         fontWeight = FontWeight.Bold,
                                     )
@@ -925,7 +916,7 @@ private fun SeriesDetailScreen(
                             }
                             Text(
                                 text = "${glossary.size} ${if (glossary.size == 1) "termo cadastrado" else "termos cadastrados"}",
-                                color = TextSecondary,
+                                color = BookconverterTheme.colors.textSecondary,
                                 fontSize = 12.sp,
                             )
                         }
@@ -937,7 +928,7 @@ private fun SeriesDetailScreen(
                     ) {
                         Button(
                             onClick = { showAddTermDialog = true },
-                            colors = ButtonDefaults.buttonColors(containerColor = Accent),
+                            colors = ButtonDefaults.buttonColors(containerColor = BookconverterTheme.colors.accent),
                             shape = RoundedCornerShape(12.dp),
                             modifier = Modifier
                                 .weight(1f)
@@ -950,9 +941,9 @@ private fun SeriesDetailScreen(
                             onClick = {
                                 importLauncher.launch(arrayOf("text/plain", "*/*"))
                             },
-                            border = BorderStroke(1.dp, Stroke),
+                            border = BorderStroke(1.dp, BookconverterTheme.colors.stroke),
                             shape = RoundedCornerShape(12.dp),
-                            colors = ButtonDefaults.outlinedButtonColors(contentColor = TextPrimary),
+                            colors = ButtonDefaults.outlinedButtonColors(contentColor = BookconverterTheme.colors.textPrimary),
                             modifier = Modifier
                                 .weight(1.1f)
                                 .defaultMinSize(minHeight = 48.dp),
@@ -966,9 +957,9 @@ private fun SeriesDetailScreen(
                                 exportLauncher.launch(filename)
                             },
                             enabled = glossary.isNotEmpty(),
-                            border = BorderStroke(1.dp, Stroke),
+                            border = BorderStroke(1.dp, BookconverterTheme.colors.stroke),
                             shape = RoundedCornerShape(12.dp),
-                            colors = ButtonDefaults.outlinedButtonColors(contentColor = TextPrimary),
+                            colors = ButtonDefaults.outlinedButtonColors(contentColor = BookconverterTheme.colors.textPrimary),
                             modifier = Modifier
                                 .weight(1.1f)
                                 .defaultMinSize(minHeight = 48.dp),
@@ -981,7 +972,7 @@ private fun SeriesDetailScreen(
                     if (glossary.isEmpty()) {
                         Text(
                             text = "Nenhum termo cadastrado. Adicione termos manualmente ou importe um arquivo .txt compatível com desktop (Original → Traduzido).",
-                            color = TextTertiary,
+                            color = BookconverterTheme.colors.textTertiary,
                             fontSize = 13.sp,
                         )
                     } else {
@@ -991,8 +982,8 @@ private fun SeriesDetailScreen(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .clip(RoundedCornerShape(12.dp))
-                                        .background(Field)
-                                        .border(1.dp, Stroke, RoundedCornerShape(12.dp))
+                                        .background(BookconverterTheme.colors.field)
+                                        .border(1.dp, BookconverterTheme.colors.stroke, RoundedCornerShape(12.dp))
                                         .padding(12.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                 ) {
@@ -1000,26 +991,26 @@ private fun SeriesDetailScreen(
                                         Row(verticalAlignment = Alignment.CenterVertically) {
                                             Text(
                                                 text = entry.sourceTerm,
-                                                color = TextPrimary,
+                                                color = BookconverterTheme.colors.textPrimary,
                                                 fontSize = 14.sp,
                                                 fontWeight = FontWeight.SemiBold,
                                             )
                                             Text(
                                                 text = " → ",
-                                                color = Accent,
+                                                color = BookconverterTheme.colors.accent,
                                                 fontSize = 14.sp,
                                                 fontWeight = FontWeight.Bold,
                                             )
                                             Text(
                                                 text = entry.targetTerm,
-                                                color = TextPrimary,
+                                                color = BookconverterTheme.colors.textPrimary,
                                                 fontSize = 14.sp,
                                             )
                                         }
                                         if (!entry.notes.isNullOrBlank()) {
                                             Text(
                                                 text = entry.notes,
-                                                color = TextSecondary,
+                                                color = BookconverterTheme.colors.textSecondary,
                                                 fontSize = 11.sp,
                                                 modifier = Modifier.padding(top = 2.dp),
                                             )
@@ -1030,7 +1021,7 @@ private fun SeriesDetailScreen(
                                             onClick = { termToEdit = entry },
                                             modifier = Modifier.defaultMinSize(minHeight = 48.dp),
                                             contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
-                                            colors = ButtonDefaults.textButtonColors(contentColor = TextSecondary),
+                                            colors = ButtonDefaults.textButtonColors(contentColor = BookconverterTheme.colors.textSecondary),
                                         ) {
                                             Text("Editar", fontSize = 12.sp)
                                         }
@@ -1040,7 +1031,7 @@ private fun SeriesDetailScreen(
                                                 .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
                                                 .semantics { contentDescription = "Excluir termo" },
                                             contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
-                                            colors = ButtonDefaults.textButtonColors(contentColor = Danger),
+                                            colors = ButtonDefaults.textButtonColors(contentColor = BookconverterTheme.colors.danger),
                                         ) {
                                             Text("✕", fontSize = 14.sp)
                                         }
@@ -1071,9 +1062,9 @@ private fun SeriesDetailScreen(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(bottom = 16.dp),
-                color = Surface,
+                color = BookconverterTheme.colors.surface,
                 shape = RoundedCornerShape(16.dp),
-                border = BorderStroke(1.dp, Stroke),
+                border = BorderStroke(1.dp, BookconverterTheme.colors.stroke),
             ) {
                 Column(Modifier.padding(16.dp)) {
                     // Header
@@ -1088,11 +1079,11 @@ private fun SeriesDetailScreen(
                                 fontFamily = Serif,
                                 fontWeight = FontWeight.Bold,
                                 fontSize = 18.sp,
-                                color = TextPrimary,
+                                color = BookconverterTheme.colors.textPrimary,
                             )
                             Text(
                                 text = "Extraia termos, personagens e estilo de livros da biblioteca com IA.",
-                                color = TextSecondary,
+                                color = BookconverterTheme.colors.textSecondary,
                                 fontSize = 12.sp,
                                 modifier = Modifier.padding(top = 2.dp),
                             )
@@ -1105,7 +1096,7 @@ private fun SeriesDetailScreen(
                     Button(
                         onClick = { showPickBookDialog = true },
                         enabled = !isExtractingMemory,
-                        colors = ButtonDefaults.buttonColors(containerColor = Accent),
+                        colors = ButtonDefaults.buttonColors(containerColor = BookconverterTheme.colors.accent),
                         shape = RoundedCornerShape(12.dp),
                         modifier = Modifier
                             .fillMaxWidth()
@@ -1122,9 +1113,9 @@ private fun SeriesDetailScreen(
                     if (isExtractingMemory) {
                         Spacer(Modifier.height(12.dp))
                         M3Surface(
-                            color = Field,
+                            color = BookconverterTheme.colors.field,
                             shape = RoundedCornerShape(12.dp),
-                            border = BorderStroke(1.dp, Accent.copy(alpha = 0.5f)),
+                            border = BorderStroke(1.dp, BookconverterTheme.colors.accent.copy(alpha = 0.5f)),
                             modifier = Modifier.fillMaxWidth(),
                         ) {
                             Row(
@@ -1135,20 +1126,20 @@ private fun SeriesDetailScreen(
                             ) {
                                 CircularProgressIndicator(
                                     modifier = Modifier.size(20.dp),
-                                    color = Accent,
+                                    color = BookconverterTheme.colors.accent,
                                     strokeWidth = 2.dp,
                                 )
                                 Spacer(Modifier.width(12.dp))
                                 Text(
                                     text = extractionProgress ?: "Analisando livro com IA…",
-                                    color = TextPrimary,
+                                    color = BookconverterTheme.colors.textPrimary,
                                     fontSize = 13.sp,
                                     modifier = Modifier.weight(1f),
                                 )
                                 Spacer(Modifier.width(8.dp))
                                 TextButton(
                                     onClick = onCancelExtraction,
-                                    colors = ButtonDefaults.textButtonColors(contentColor = Danger),
+                                    colors = ButtonDefaults.textButtonColors(contentColor = BookconverterTheme.colors.danger),
                                     modifier = Modifier.defaultMinSize(minHeight = 48.dp),
                                 ) {
                                     Text("Cancelar", fontSize = 12.sp)
@@ -1176,10 +1167,10 @@ private fun SeriesDetailScreen(
                                     .weight(1f)
                                     .defaultMinSize(minHeight = 48.dp)
                                     .clip(RoundedCornerShape(12.dp))
-                                    .background(if (selected) AccentSoft else Field)
+                                    .background(if (selected) BookconverterTheme.colors.accentSoft else BookconverterTheme.colors.field)
                                     .border(
                                         width = 1.dp,
-                                        color = if (selected) Accent else Stroke,
+                                        color = if (selected) BookconverterTheme.colors.accent else BookconverterTheme.colors.stroke,
                                         shape = RoundedCornerShape(12.dp),
                                     )
                                     .clickable(
@@ -1192,7 +1183,7 @@ private fun SeriesDetailScreen(
                             ) {
                                 Text(
                                     text = label,
-                                    color = if (selected) Accent else TextSecondary,
+                                    color = if (selected) BookconverterTheme.colors.accent else BookconverterTheme.colors.textSecondary,
                                     fontSize = 11.sp,
                                     fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
                                     maxLines = 1,
@@ -1214,7 +1205,7 @@ private fun SeriesDetailScreen(
                         }
                         Text(
                             text = emptyMsg,
-                            color = TextTertiary,
+                            color = BookconverterTheme.colors.textTertiary,
                             fontSize = 13.sp,
                             modifier = Modifier.padding(vertical = 8.dp),
                         )
@@ -1223,9 +1214,9 @@ private fun SeriesDetailScreen(
                             filteredEntries.forEach { entry ->
                                 M3Surface(
                                     modifier = Modifier.fillMaxWidth(),
-                                    color = Field,
+                                    color = BookconverterTheme.colors.field,
                                     shape = RoundedCornerShape(12.dp),
-                                    border = BorderStroke(1.dp, Stroke),
+                                    border = BorderStroke(1.dp, BookconverterTheme.colors.stroke),
                                 ) {
                                     Column(
                                         modifier = Modifier
@@ -1241,19 +1232,19 @@ private fun SeriesDetailScreen(
                                             Box(
                                                 modifier = Modifier
                                                     .clip(RoundedCornerShape(4.dp))
-                                                    .background(AccentSoft)
+                                                    .background(BookconverterTheme.colors.accentSoft)
                                                     .padding(horizontal = 6.dp, vertical = 2.dp)
                                             ) {
                                                 Text(
                                                     text = memoryCategoryLabel(entry.category),
-                                                    color = Accent,
+                                                    color = BookconverterTheme.colors.accent,
                                                     fontSize = 11.sp,
                                                     fontWeight = FontWeight.Bold,
                                                 )
                                             }
                                             val (statusBg, statusColor) = when (entry.status) {
-                                                MemoryStatus.APPROVED -> Color(0x2E35B77B) to Positive
-                                                MemoryStatus.REJECTED -> Color(0x2EF36D7A) to Danger
+                                                MemoryStatus.APPROVED -> Color(0x2E35B77B) to BookconverterTheme.colors.positive
+                                                MemoryStatus.REJECTED -> Color(0x2EF36D7A) to BookconverterTheme.colors.danger
                                                 else -> Color(0x2EF59E0B) to Color(0xFFF59E0B)
                                             }
                                             Box(
@@ -1272,7 +1263,7 @@ private fun SeriesDetailScreen(
                                             Spacer(Modifier.width(2.dp))
                                             Text(
                                                 text = "· ${entry.sourceBookTitle}",
-                                                color = TextSecondary,
+                                                color = BookconverterTheme.colors.textSecondary,
                                                 fontSize = 12.sp,
                                                 maxLines = 1,
                                                 overflow = TextOverflow.Ellipsis,
@@ -1286,19 +1277,19 @@ private fun SeriesDetailScreen(
                                         Row(verticalAlignment = Alignment.CenterVertically) {
                                             Text(
                                                 text = entry.sourceTerm,
-                                                color = TextPrimary,
+                                                color = BookconverterTheme.colors.textPrimary,
                                                 fontSize = 15.sp,
                                                 fontWeight = FontWeight.SemiBold,
                                             )
                                             Text(
                                                 text = " → ",
-                                                color = Accent,
+                                                color = BookconverterTheme.colors.accent,
                                                 fontSize = 15.sp,
                                                 fontWeight = FontWeight.Bold,
                                             )
                                             Text(
                                                 text = entry.targetTerm,
-                                                color = TextPrimary,
+                                                color = BookconverterTheme.colors.textPrimary,
                                                 fontSize = 15.sp,
                                             )
                                         }
@@ -1306,7 +1297,7 @@ private fun SeriesDetailScreen(
                                         if (!entry.notes.isNullOrBlank()) {
                                             Text(
                                                 text = entry.notes,
-                                                color = TextSecondary,
+                                                color = BookconverterTheme.colors.textSecondary,
                                                 fontSize = 12.sp,
                                                 modifier = Modifier.padding(top = 2.dp),
                                             )
@@ -1315,22 +1306,22 @@ private fun SeriesDetailScreen(
                                         // Excerpt & Source Book
                                         Spacer(Modifier.height(8.dp))
                                         M3Surface(
-                                            color = Surface,
+                                            color = BookconverterTheme.colors.surface,
                                             shape = RoundedCornerShape(8.dp),
-                                            border = BorderStroke(1.dp, Stroke),
+                                            border = BorderStroke(1.dp, BookconverterTheme.colors.stroke),
                                             modifier = Modifier.fillMaxWidth(),
                                         ) {
                                             Column(Modifier.padding(10.dp)) {
                                                 Text(
                                                     text = "Trecho original em \"${entry.sourceBookTitle}\":",
-                                                    color = TextTertiary,
+                                                    color = BookconverterTheme.colors.textTertiary,
                                                     fontSize = 11.sp,
                                                     fontWeight = FontWeight.Medium,
                                                 )
                                                 Spacer(Modifier.height(3.dp))
                                                 Text(
                                                     text = "“${entry.excerpt}”",
-                                                    color = TextSecondary,
+                                                    color = BookconverterTheme.colors.textSecondary,
                                                     fontSize = 12.sp,
                                                     fontStyle = FontStyle.Italic,
                                                 )
@@ -1341,9 +1332,9 @@ private fun SeriesDetailScreen(
                                         if (!entry.conflictWarning.isNullOrBlank()) {
                                             Spacer(Modifier.height(8.dp))
                                             M3Surface(
-                                                color = Danger.copy(alpha = 0.12f),
+                                                color = BookconverterTheme.colors.danger.copy(alpha = 0.12f),
                                                 shape = RoundedCornerShape(8.dp),
-                                                border = BorderStroke(1.dp, Danger.copy(alpha = 0.45f)),
+                                                border = BorderStroke(1.dp, BookconverterTheme.colors.danger.copy(alpha = 0.45f)),
                                                 modifier = Modifier.fillMaxWidth(),
                                             ) {
                                                 Row(
@@ -1351,10 +1342,10 @@ private fun SeriesDetailScreen(
                                                     verticalAlignment = Alignment.CenterVertically,
                                                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                                                 ) {
-                                                    Text("⚠", color = Danger, fontSize = 13.sp)
+                                                    Text("⚠", color = BookconverterTheme.colors.danger, fontSize = 13.sp)
                                                     Text(
                                                         text = entry.conflictWarning,
-                                                        color = Danger,
+                                                        color = BookconverterTheme.colors.danger,
                                                         fontSize = 12.sp,
                                                         fontWeight = FontWeight.Medium,
                                                     )
@@ -1372,7 +1363,10 @@ private fun SeriesDetailScreen(
                                             if (entry.status == MemoryStatus.PENDING) {
                                                 Button(
                                                     onClick = { onApproveProposal(entry.id, null) },
-                                                    colors = ButtonDefaults.buttonColors(containerColor = Positive),
+                                                    colors = ButtonDefaults.buttonColors(
+                                                        containerColor = BookconverterTheme.colors.positive,
+                                                        contentColor = BookconverterTheme.colors.onPositive,
+                                                    ),
                                                     shape = RoundedCornerShape(8.dp),
                                                     modifier = Modifier.defaultMinSize(minHeight = 48.dp),
                                                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
@@ -1381,9 +1375,9 @@ private fun SeriesDetailScreen(
                                                 }
                                                 OutlinedButton(
                                                     onClick = { entryToEdit = entry },
-                                                    border = BorderStroke(1.dp, Stroke),
+                                                    border = BorderStroke(1.dp, BookconverterTheme.colors.stroke),
                                                     shape = RoundedCornerShape(8.dp),
-                                                    colors = ButtonDefaults.outlinedButtonColors(contentColor = TextPrimary),
+                                                    colors = ButtonDefaults.outlinedButtonColors(contentColor = BookconverterTheme.colors.textPrimary),
                                                     modifier = Modifier.defaultMinSize(minHeight = 48.dp),
                                                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                                                 ) {
@@ -1391,7 +1385,7 @@ private fun SeriesDetailScreen(
                                                 }
                                                 TextButton(
                                                     onClick = { onRejectProposal(entry.id) },
-                                                    colors = ButtonDefaults.textButtonColors(contentColor = Danger),
+                                                    colors = ButtonDefaults.textButtonColors(contentColor = BookconverterTheme.colors.danger),
                                                     modifier = Modifier.defaultMinSize(minHeight = 48.dp),
                                                     contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
                                                 ) {
@@ -1400,9 +1394,9 @@ private fun SeriesDetailScreen(
                                             } else if (entry.status == MemoryStatus.APPROVED) {
                                                 OutlinedButton(
                                                     onClick = { entryToEdit = entry },
-                                                    border = BorderStroke(1.dp, Stroke),
+                                                    border = BorderStroke(1.dp, BookconverterTheme.colors.stroke),
                                                     shape = RoundedCornerShape(8.dp),
-                                                    colors = ButtonDefaults.outlinedButtonColors(contentColor = TextSecondary),
+                                                    colors = ButtonDefaults.outlinedButtonColors(contentColor = BookconverterTheme.colors.textSecondary),
                                                     modifier = Modifier.defaultMinSize(minHeight = 48.dp),
                                                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                                                 ) {
@@ -1411,9 +1405,9 @@ private fun SeriesDetailScreen(
                                             } else if (entry.status == MemoryStatus.REJECTED) {
                                                 OutlinedButton(
                                                     onClick = { onApproveProposal(entry.id, null) },
-                                                    border = BorderStroke(1.dp, Positive),
+                                                    border = BorderStroke(1.dp, BookconverterTheme.colors.positive),
                                                     shape = RoundedCornerShape(8.dp),
-                                                    colors = ButtonDefaults.outlinedButtonColors(contentColor = Positive),
+                                                    colors = ButtonDefaults.outlinedButtonColors(contentColor = BookconverterTheme.colors.positive),
                                                     modifier = Modifier.defaultMinSize(minHeight = 48.dp),
                                                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                                                 ) {
@@ -1429,7 +1423,7 @@ private fun SeriesDetailScreen(
                                                     .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
                                                     .semantics { contentDescription = "Excluir proposta de memória" },
                                                 contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
-                                                colors = ButtonDefaults.textButtonColors(contentColor = Danger),
+                                                colors = ButtonDefaults.textButtonColors(contentColor = BookconverterTheme.colors.danger),
                                             ) {
                                                 Text("✕", fontSize = 14.sp)
                                             }
@@ -1449,9 +1443,9 @@ private fun SeriesDetailScreen(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(bottom = 24.dp),
-                color = Surface,
+                color = BookconverterTheme.colors.surface,
                 shape = RoundedCornerShape(16.dp),
-                border = BorderStroke(1.dp, Stroke),
+                border = BorderStroke(1.dp, BookconverterTheme.colors.stroke),
             ) {
                 Column(Modifier.padding(16.dp)) {
                     Text(
@@ -1459,19 +1453,19 @@ private fun SeriesDetailScreen(
                         fontFamily = Serif,
                         fontWeight = FontWeight.Bold,
                         fontSize = 16.sp,
-                        color = Danger,
+                        color = BookconverterTheme.colors.danger,
                     )
                     Text(
                         text = "A exclusão apagará o glossário e as notas de estilo desta série. Os livros da sua biblioteca NÃO serão apagados.",
-                        color = TextSecondary,
+                        color = BookconverterTheme.colors.textSecondary,
                         fontSize = 12.sp,
                         modifier = Modifier.padding(top = 2.dp, bottom = 12.dp),
                     )
                     OutlinedButton(
                         onClick = { showDeleteSeriesDialog = true },
-                        border = BorderStroke(1.dp, Danger),
+                        border = BorderStroke(1.dp, BookconverterTheme.colors.danger),
                         shape = RoundedCornerShape(12.dp),
-                        colors = ButtonDefaults.outlinedButtonColors(contentColor = Danger),
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = BookconverterTheme.colors.danger),
                         modifier = Modifier
                             .fillMaxWidth()
                             .defaultMinSize(minHeight = 48.dp),
@@ -1625,9 +1619,9 @@ private fun MessageBanner(
         modifier = modifier
             .fillMaxWidth()
             .padding(bottom = 16.dp),
-        color = Field,
+        color = BookconverterTheme.colors.field,
         shape = RoundedCornerShape(12.dp),
-        border = BorderStroke(1.dp, Stroke),
+        border = BorderStroke(1.dp, BookconverterTheme.colors.stroke),
     ) {
         Row(
             modifier = Modifier
@@ -1638,7 +1632,7 @@ private fun MessageBanner(
         ) {
             Text(
                 text = message,
-                color = TextPrimary,
+                color = BookconverterTheme.colors.textPrimary,
                 fontSize = 13.sp,
                 modifier = Modifier
                     .weight(1f)
@@ -1653,7 +1647,7 @@ private fun MessageBanner(
                     .padding(4.dp),
                 contentAlignment = Alignment.Center,
             ) {
-                Text("✕", color = TextSecondary, fontSize = 14.sp)
+                Text("✕", color = BookconverterTheme.colors.textSecondary, fontSize = 14.sp)
             }
         }
     }
@@ -1690,13 +1684,13 @@ private fun CreateSeriesDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        containerColor = Surface,
+        containerColor = BookconverterTheme.colors.surface,
         title = {
             Text(
                 text = "Nova série",
                 fontFamily = Serif,
                 fontWeight = FontWeight.Bold,
-                color = TextPrimary,
+                color = BookconverterTheme.colors.textPrimary,
             )
         },
         text = {
@@ -1706,9 +1700,9 @@ private fun CreateSeriesDialog(
                         onClearBookMetadataSearch()
                         showLookup = true
                     },
-                    border = BorderStroke(1.dp, Accent),
+                    border = BorderStroke(1.dp, BookconverterTheme.colors.accent),
                     shape = RoundedCornerShape(12.dp),
-                    colors = ButtonDefaults.outlinedButtonColors(contentColor = Accent),
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = BookconverterTheme.colors.accent),
                     modifier = Modifier
                         .fillMaxWidth()
                         .defaultMinSize(minHeight = 48.dp),
@@ -1732,7 +1726,7 @@ private fun CreateSeriesDialog(
                         } else {
                             "Dados prontos para aplicar ao criar."
                         },
-                        color = Positive,
+                        color = BookconverterTheme.colors.positive,
                         fontSize = 11.sp,
                         modifier = Modifier.padding(top = 6.dp),
                     )
@@ -1786,7 +1780,7 @@ private fun CreateSeriesDialog(
                 if (showError) {
                     Text(
                         text = "O nome da série é obrigatório.",
-                        color = Danger,
+                        color = BookconverterTheme.colors.danger,
                         fontSize = 12.sp,
                         modifier = Modifier.padding(top = 8.dp),
                     )
@@ -1809,7 +1803,7 @@ private fun CreateSeriesDialog(
                         showError = true
                     }
                 },
-                colors = ButtonDefaults.buttonColors(containerColor = Accent),
+                colors = ButtonDefaults.buttonColors(containerColor = BookconverterTheme.colors.accent),
                 shape = RoundedCornerShape(12.dp),
                 modifier = Modifier.defaultMinSize(minHeight = 48.dp),
             ) {
@@ -1819,7 +1813,7 @@ private fun CreateSeriesDialog(
         dismissButton = {
             TextButton(
                 onClick = onDismiss,
-                colors = ButtonDefaults.textButtonColors(contentColor = TextSecondary),
+                colors = ButtonDefaults.textButtonColors(contentColor = BookconverterTheme.colors.textSecondary),
                 modifier = Modifier.defaultMinSize(minHeight = 48.dp),
             ) {
                 Text("Cancelar")
@@ -1875,22 +1869,22 @@ private fun EditSeriesDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        containerColor = Surface,
+        containerColor = BookconverterTheme.colors.surface,
         title = {
             Text(
                 text = "Editar série",
                 fontFamily = Serif,
                 fontWeight = FontWeight.Bold,
-                color = TextPrimary,
+                color = BookconverterTheme.colors.textPrimary,
             )
         },
         text = {
             Column(Modifier.fillMaxWidth()) {
                 OutlinedButton(
                     onClick = onOpenLookup,
-                    border = BorderStroke(1.dp, Accent),
+                    border = BorderStroke(1.dp, BookconverterTheme.colors.accent),
                     shape = RoundedCornerShape(12.dp),
-                    colors = ButtonDefaults.outlinedButtonColors(contentColor = Accent),
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = BookconverterTheme.colors.accent),
                     modifier = Modifier
                         .fillMaxWidth()
                         .defaultMinSize(minHeight = 48.dp),
@@ -1933,7 +1927,7 @@ private fun EditSeriesDialog(
                 if (showError) {
                     Text(
                         text = "O nome da série não pode ser vazio.",
-                        color = Danger,
+                        color = BookconverterTheme.colors.danger,
                         fontSize = 12.sp,
                         modifier = Modifier.padding(top = 8.dp),
                     )
@@ -1953,7 +1947,7 @@ private fun EditSeriesDialog(
                         showError = true
                     }
                 },
-                colors = ButtonDefaults.buttonColors(containerColor = Accent),
+                colors = ButtonDefaults.buttonColors(containerColor = BookconverterTheme.colors.accent),
                 shape = RoundedCornerShape(12.dp),
                 modifier = Modifier.defaultMinSize(minHeight = 48.dp),
             ) {
@@ -1963,7 +1957,7 @@ private fun EditSeriesDialog(
         dismissButton = {
             TextButton(
                 onClick = onDismiss,
-                colors = ButtonDefaults.textButtonColors(contentColor = TextSecondary),
+                colors = ButtonDefaults.textButtonColors(contentColor = BookconverterTheme.colors.textSecondary),
                 modifier = Modifier.defaultMinSize(minHeight = 48.dp),
             ) {
                 Text("Cancelar")
@@ -1981,27 +1975,27 @@ private fun LinkBooksDialog(
 ) {
     AlertDialog(
         onDismissRequest = onDismiss,
-        containerColor = Surface,
+        containerColor = BookconverterTheme.colors.surface,
         title = {
             Text(
                 text = "Vincular livros à série",
                 fontFamily = Serif,
                 fontWeight = FontWeight.Bold,
-                color = TextPrimary,
+                color = BookconverterTheme.colors.textPrimary,
             )
         },
         text = {
             Column(Modifier.fillMaxWidth().heightIn(max = 400.dp)) {
                 Text(
                     text = "Selecione os livros que pertencem a \"${series.name}\":",
-                    color = TextSecondary,
+                    color = BookconverterTheme.colors.textSecondary,
                     fontSize = 13.sp,
                     modifier = Modifier.padding(bottom = 12.dp),
                 )
                 if (allBooks.isEmpty()) {
                     Text(
                         text = "Nenhum livro importado na biblioteca.",
-                        color = TextSecondary,
+                        color = BookconverterTheme.colors.textSecondary,
                         fontSize = 13.sp,
                         modifier = Modifier.padding(vertical = 16.dp),
                     )
@@ -2024,16 +2018,16 @@ private fun LinkBooksDialog(
                                     checked = isLinked,
                                     onCheckedChange = { onToggleBook(book) },
                                     colors = CheckboxDefaults.colors(
-                                        checkedColor = Accent,
-                                        uncheckedColor = TextSecondary,
-                                        checkmarkColor = TextPrimary,
+                                        checkedColor = BookconverterTheme.colors.accent,
+                                        uncheckedColor = BookconverterTheme.colors.textSecondary,
+                                        checkmarkColor = BookconverterTheme.colors.textPrimary,
                                     ),
                                 )
                                 Spacer(Modifier.width(8.dp))
                                 Column(Modifier.weight(1f)) {
                                     Text(
                                         text = book.title,
-                                        color = TextPrimary,
+                                        color = BookconverterTheme.colors.textPrimary,
                                         fontSize = 14.sp,
                                         fontWeight = FontWeight.Medium,
                                         maxLines = 1,
@@ -2046,7 +2040,7 @@ private fun LinkBooksDialog(
                                     }
                                     Text(
                                         text = statusNote,
-                                        color = if (isLinked) Accent else TextTertiary,
+                                        color = if (isLinked) BookconverterTheme.colors.accent else BookconverterTheme.colors.textTertiary,
                                         fontSize = 11.sp,
                                     )
                                 }
@@ -2059,7 +2053,7 @@ private fun LinkBooksDialog(
         confirmButton = {
             Button(
                 onClick = onDismiss,
-                colors = ButtonDefaults.buttonColors(containerColor = Accent),
+                colors = ButtonDefaults.buttonColors(containerColor = BookconverterTheme.colors.accent),
                 shape = RoundedCornerShape(12.dp),
                 modifier = Modifier.defaultMinSize(minHeight = 48.dp),
             ) {
@@ -2082,13 +2076,13 @@ private fun AddEditTermDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        containerColor = Surface,
+        containerColor = BookconverterTheme.colors.surface,
         title = {
             Text(
                 text = if (initialEntry == null) "Novo termo" else "Editar termo",
                 fontFamily = Serif,
                 fontWeight = FontWeight.Bold,
-                color = TextPrimary,
+                color = BookconverterTheme.colors.textPrimary,
             )
         },
         text = {
@@ -2133,7 +2127,7 @@ private fun AddEditTermDialog(
                 if (showError) {
                     Text(
                         text = "Preencha o termo original e a tradução.",
-                        color = Danger,
+                        color = BookconverterTheme.colors.danger,
                         fontSize = 12.sp,
                         modifier = Modifier.padding(top = 8.dp),
                     )
@@ -2149,7 +2143,7 @@ private fun AddEditTermDialog(
                         showError = true
                     }
                 },
-                colors = ButtonDefaults.buttonColors(containerColor = Accent),
+                colors = ButtonDefaults.buttonColors(containerColor = BookconverterTheme.colors.accent),
                 shape = RoundedCornerShape(12.dp),
                 modifier = Modifier.defaultMinSize(minHeight = 48.dp),
             ) {
@@ -2159,7 +2153,7 @@ private fun AddEditTermDialog(
         dismissButton = {
             TextButton(
                 onClick = onDismiss,
-                colors = ButtonDefaults.textButtonColors(contentColor = TextSecondary),
+                colors = ButtonDefaults.textButtonColors(contentColor = BookconverterTheme.colors.textSecondary),
                 modifier = Modifier.defaultMinSize(minHeight = 48.dp),
             ) {
                 Text("Cancelar")
@@ -2176,36 +2170,31 @@ private fun DeleteSeriesDialog(
 ) {
     AlertDialog(
         onDismissRequest = onDismiss,
-        containerColor = Surface,
+        containerColor = BookconverterTheme.colors.surface,
         title = {
             Text(
                 text = "Excluir série?",
                 fontFamily = Serif,
                 fontWeight = FontWeight.Bold,
-                color = Danger,
+                color = BookconverterTheme.colors.danger,
             )
         },
         text = {
             Text(
                 text = "Tem certeza de que deseja excluir a série \"$seriesName\"?\n\nAs notas de estilo e todo o glossário serão apagados permanentemente.\n\nOs livros da sua biblioteca NÃO serão apagados e continuarão intactos.",
-                color = TextSecondary,
+                color = BookconverterTheme.colors.textSecondary,
                 fontSize = 14.sp,
             )
         },
         confirmButton = {
-            Button(
-                onClick = onConfirm,
-                colors = ButtonDefaults.buttonColors(containerColor = Danger, contentColor = TextPrimary),
-                shape = RoundedCornerShape(12.dp),
-                modifier = Modifier.defaultMinSize(minHeight = 48.dp),
-            ) {
+            DangerButton(onClick = onConfirm) {
                 Text("Excluir série")
             }
         },
         dismissButton = {
             TextButton(
                 onClick = onDismiss,
-                colors = ButtonDefaults.textButtonColors(contentColor = TextSecondary),
+                colors = ButtonDefaults.textButtonColors(contentColor = BookconverterTheme.colors.textSecondary),
                 modifier = Modifier.defaultMinSize(minHeight = 48.dp),
             ) {
                 Text("Cancelar")
@@ -2222,27 +2211,27 @@ private fun PickBookForExtractionDialog(
 ) {
     AlertDialog(
         onDismissRequest = onDismiss,
-        containerColor = Surface,
+        containerColor = BookconverterTheme.colors.surface,
         title = {
             Text(
                 text = "Extrair memória de um livro",
                 fontFamily = Serif,
                 fontWeight = FontWeight.Bold,
-                color = TextPrimary,
+                color = BookconverterTheme.colors.textPrimary,
             )
         },
         text = {
             Column(Modifier.fillMaxWidth().heightIn(max = 420.dp)) {
                 Text(
                     text = "Escolha um livro da sua biblioteca (original, traduzido no PC ou em português) para extrair termos, personagens e estilo via IA:",
-                    color = TextSecondary,
+                    color = BookconverterTheme.colors.textSecondary,
                     fontSize = 13.sp,
                     modifier = Modifier.padding(bottom = 12.dp),
                 )
                 if (allBooks.isEmpty()) {
                     Text(
                         text = "Nenhum livro importado na biblioteca.",
-                        color = TextSecondary,
+                        color = BookconverterTheme.colors.textSecondary,
                         fontSize = 13.sp,
                         modifier = Modifier.padding(vertical = 16.dp),
                     )
@@ -2261,9 +2250,9 @@ private fun PickBookForExtractionDialog(
                                         onClickLabel = "Selecionar ${book.title}",
                                         onClick = { onSelectBook(book) }
                                     ),
-                                color = Field,
+                                color = BookconverterTheme.colors.field,
                                 shape = RoundedCornerShape(10.dp),
-                                border = BorderStroke(1.dp, Stroke),
+                                border = BorderStroke(1.dp, BookconverterTheme.colors.stroke),
                             ) {
                                 Row(
                                     modifier = Modifier
@@ -2275,7 +2264,7 @@ private fun PickBookForExtractionDialog(
                                     Column(Modifier.weight(1f)) {
                                         Text(
                                             text = book.title,
-                                            color = TextPrimary,
+                                            color = BookconverterTheme.colors.textPrimary,
                                             fontSize = 14.sp,
                                             fontWeight = FontWeight.Medium,
                                             maxLines = 1,
@@ -2285,12 +2274,12 @@ private fun PickBookForExtractionDialog(
                                             .joinToString(" · ")
                                         Text(
                                             text = details,
-                                            color = TextSecondary,
+                                            color = BookconverterTheme.colors.textSecondary,
                                             fontSize = 12.sp,
                                         )
                                     }
                                     Spacer(Modifier.width(8.dp))
-                                    Text("›", color = Accent, fontSize = 20.sp)
+                                    Text("›", color = BookconverterTheme.colors.accent, fontSize = 20.sp)
                                 }
                             }
                         }
@@ -2302,7 +2291,7 @@ private fun PickBookForExtractionDialog(
         dismissButton = {
             TextButton(
                 onClick = onDismiss,
-                colors = ButtonDefaults.textButtonColors(contentColor = TextSecondary),
+                colors = ButtonDefaults.textButtonColors(contentColor = BookconverterTheme.colors.textSecondary),
                 modifier = Modifier.defaultMinSize(minHeight = 48.dp),
             ) {
                 Text("Cancelar")
@@ -2323,13 +2312,13 @@ private fun EditMemoryProposalDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        containerColor = Surface,
+        containerColor = BookconverterTheme.colors.surface,
         title = {
             Text(
                 text = if (entry.status == MemoryStatus.PENDING) "Editar e aprovar proposta" else "Editar tradução",
                 fontFamily = Serif,
                 fontWeight = FontWeight.Bold,
-                color = TextPrimary,
+                color = BookconverterTheme.colors.textPrimary,
             )
         },
         text = {
@@ -2341,19 +2330,19 @@ private fun EditMemoryProposalDialog(
                     Box(
                         modifier = Modifier
                             .clip(RoundedCornerShape(4.dp))
-                            .background(AccentSoft)
+                            .background(BookconverterTheme.colors.accentSoft)
                             .padding(horizontal = 6.dp, vertical = 2.dp)
                     ) {
                         Text(
                             text = memoryCategoryLabel(entry.category),
-                            color = Accent,
+                            color = BookconverterTheme.colors.accent,
                             fontSize = 11.sp,
                             fontWeight = FontWeight.Bold,
                         )
                     }
                     Text(
                         text = entry.sourceBookTitle,
-                        color = TextSecondary,
+                        color = BookconverterTheme.colors.textSecondary,
                         fontSize = 12.sp,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
@@ -2362,7 +2351,7 @@ private fun EditMemoryProposalDialog(
                 Spacer(Modifier.height(8.dp))
                 Text(
                     text = "Original: ${entry.sourceTerm}",
-                    color = TextPrimary,
+                    color = BookconverterTheme.colors.textPrimary,
                     fontWeight = FontWeight.SemiBold,
                     fontSize = 14.sp,
                 )
@@ -2382,29 +2371,29 @@ private fun EditMemoryProposalDialog(
                 if (showError) {
                     Text(
                         text = "A tradução não pode ficar vazia.",
-                        color = Danger,
+                        color = BookconverterTheme.colors.danger,
                         fontSize = 12.sp,
                         modifier = Modifier.padding(top = 4.dp),
                     )
                 }
                 Spacer(Modifier.height(12.dp))
                 M3Surface(
-                    color = Field,
+                    color = BookconverterTheme.colors.field,
                     shape = RoundedCornerShape(8.dp),
-                    border = BorderStroke(1.dp, Stroke),
+                    border = BorderStroke(1.dp, BookconverterTheme.colors.stroke),
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     Column(Modifier.padding(10.dp)) {
                         Text(
                             text = "Trecho original em \"${entry.sourceBookTitle}\":",
-                            color = TextTertiary,
+                            color = BookconverterTheme.colors.textTertiary,
                             fontSize = 11.sp,
                             fontWeight = FontWeight.Medium,
                         )
                         Spacer(Modifier.height(4.dp))
                         Text(
                             text = "“${entry.excerpt}”",
-                            color = TextSecondary,
+                            color = BookconverterTheme.colors.textSecondary,
                             fontSize = 12.sp,
                             fontStyle = FontStyle.Italic,
                             maxLines = 5,
@@ -2424,7 +2413,10 @@ private fun EditMemoryProposalDialog(
                             showError = true
                         }
                     },
-                    colors = ButtonDefaults.buttonColors(containerColor = Positive),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = BookconverterTheme.colors.positive,
+                        contentColor = BookconverterTheme.colors.onPositive,
+                    ),
                     shape = RoundedCornerShape(12.dp),
                     modifier = Modifier.defaultMinSize(minHeight = 48.dp),
                 ) {
@@ -2439,7 +2431,7 @@ private fun EditMemoryProposalDialog(
                             showError = true
                         }
                     },
-                    colors = ButtonDefaults.buttonColors(containerColor = Accent),
+                    colors = ButtonDefaults.buttonColors(containerColor = BookconverterTheme.colors.accent),
                     shape = RoundedCornerShape(12.dp),
                     modifier = Modifier.defaultMinSize(minHeight = 48.dp),
                 ) {
@@ -2450,7 +2442,7 @@ private fun EditMemoryProposalDialog(
         dismissButton = {
             TextButton(
                 onClick = onDismiss,
-                colors = ButtonDefaults.textButtonColors(contentColor = TextSecondary),
+                colors = ButtonDefaults.textButtonColors(contentColor = BookconverterTheme.colors.textSecondary),
                 modifier = Modifier.defaultMinSize(minHeight = 48.dp),
             ) {
                 Text("Cancelar")
@@ -2475,17 +2467,17 @@ private fun memoryStatusLabel(status: String): String = when (status) {
 
 @Composable
 private fun seriesFieldColors() = OutlinedTextFieldDefaults.colors(
-    focusedBorderColor = Accent,
-    unfocusedBorderColor = Stroke,
-    focusedTextColor = TextPrimary,
-    unfocusedTextColor = TextPrimary,
-    focusedLabelColor = TextSecondary,
-    unfocusedLabelColor = TextSecondary,
-    focusedPlaceholderColor = TextSecondary,
-    unfocusedPlaceholderColor = TextSecondary,
-    focusedContainerColor = Field,
-    unfocusedContainerColor = Field,
-    cursorColor = Accent,
+    focusedBorderColor = BookconverterTheme.colors.accent,
+    unfocusedBorderColor = BookconverterTheme.colors.stroke,
+    focusedTextColor = BookconverterTheme.colors.textPrimary,
+    unfocusedTextColor = BookconverterTheme.colors.textPrimary,
+    focusedLabelColor = BookconverterTheme.colors.textSecondary,
+    unfocusedLabelColor = BookconverterTheme.colors.textSecondary,
+    focusedPlaceholderColor = BookconverterTheme.colors.textSecondary,
+    unfocusedPlaceholderColor = BookconverterTheme.colors.textSecondary,
+    focusedContainerColor = BookconverterTheme.colors.field,
+    unfocusedContainerColor = BookconverterTheme.colors.field,
+    cursorColor = BookconverterTheme.colors.accent,
 )
 
 @Composable
@@ -2501,7 +2493,7 @@ private fun SavedNamedItemsBlock(
     ) {
         Text(
             text = title,
-            color = TextPrimary,
+            color = BookconverterTheme.colors.textPrimary,
             fontSize = 13.sp,
             fontWeight = FontWeight.SemiBold,
         )
@@ -2516,20 +2508,20 @@ private fun SavedNamedItemsBlock(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(8.dp))
-                    .background(Field)
-                    .border(1.dp, Stroke, RoundedCornerShape(8.dp))
+                    .background(BookconverterTheme.colors.field)
+                    .border(1.dp, BookconverterTheme.colors.stroke, RoundedCornerShape(8.dp))
                     .padding(horizontal = 10.dp, vertical = 6.dp),
             ) {
                 Text(
                     text = "${item.name} ($origin)",
-                    color = TextPrimary,
+                    color = BookconverterTheme.colors.textPrimary,
                     fontSize = 12.sp,
                     fontWeight = FontWeight.Medium,
                 )
                 if (detail.isNotEmpty()) {
                     Text(
                         text = detail,
-                        color = TextSecondary,
+                        color = BookconverterTheme.colors.textSecondary,
                         fontSize = 11.sp,
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
