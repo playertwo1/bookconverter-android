@@ -172,6 +172,11 @@ object MobiEpubPackager {
 
       normalizeAndLinkStylesheets(head, cssFiles, resourceIndex)
       rewriteResources(doc, resourceIndex)
+      // EPUB rejects MOBI-only attributes and images without alt (EPUBCheck RSC-005).
+      for (img in doc.select("img")) {
+        img.removeAttr("recindex").removeAttr("hirecindex").removeAttr("lorecindex")
+        if (!img.hasAttr("alt")) img.attr("alt", "")
+      }
       wrapLooseContentInBody(body)
 
       val chapterId = "chapter_${String.format("%04d", index)}"
@@ -185,7 +190,10 @@ object MobiEpubPackager {
     val bookAuthor = author?.takeIf { it.isNotBlank() } ?: "Desconhecido"
     val bookLang = language?.takeIf { it.isNotBlank() } ?: "pt"
 
+    // The NCX and the OPF must carry the same identifier (EPUBCheck NCX-001).
+    val uuid = UUID.randomUUID().toString()
     val tocXml = buildNcx(
+      uuid = uuid,
       bookTitle = bookTitle,
       chapters = chapters,
       existingNcxFile = existingNcxFile,
@@ -207,6 +215,7 @@ object MobiEpubPackager {
     }
 
     val opfXml = buildOpf(
+      uuid = uuid,
       title = bookTitle,
       author = bookAuthor,
       language = bookLang,
@@ -461,13 +470,12 @@ object MobiEpubPackager {
     element.children().any { isBlockTag(it.normalName()) }
 
   private fun buildNcx(
+    uuid: String,
     bookTitle: String,
     chapters: List<ChapterInfo>,
     existingNcxFile: File?,
     markupFiles: List<File>,
   ): String {
-    val uuid = UUID.randomUUID().toString()
-
     val existingNavPoints = if (existingNcxFile != null && existingNcxFile.exists()) {
       try {
         val doc = Jsoup.parse(existingNcxFile.readText(Charsets.UTF_8), "", Parser.xmlParser())
@@ -540,14 +548,13 @@ ${navMapEntries.joinToString("\n")}
   }
 
   private fun buildOpf(
+    uuid: String,
     title: String,
     author: String,
     language: String,
     chapters: List<ChapterInfo>,
     resources: List<Pair<String, String>>,
   ): String {
-    val uuid = UUID.randomUUID().toString()
-
     val manifestItems = buildList {
       add("""    <item id="ncx" href="toc.ncx" media-type="application/x-dtbncx+xml"/>""")
       for (ch in chapters) {

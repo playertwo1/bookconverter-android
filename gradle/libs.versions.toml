@@ -16,6 +16,7 @@ anthropic = "3.3.0"
 junit = "4.13.2"
 testExtJunit = "1.2.1"
 testRunner = "1.6.2"
+epubcheck = "5.4.0"
 
 [libraries]
 androidx-core-ktx = { group = "androidx.core", name = "core-ktx", version.ref = "coreKtx" }
@@ -41,6 +42,7 @@ okhttp = { group = "com.squareup.okhttp3", name = "okhttp", version.ref = "okhtt
 okhttp-mockwebserver = { group = "com.squareup.okhttp3", name = "mockwebserver", version.ref = "okhttp" }
 anthropic-java = { group = "com.anthropic", name = "anthropic-java", version.ref = "anthropic" }
 junit = { group = "junit", name = "junit", version.ref = "junit" }
+epubcheck = { group = "org.w3c", name = "epubcheck", version.ref = "epubcheck" }
 
 [plugins]
 android-application = { id = "com.android.application", version.ref = "agp" }
