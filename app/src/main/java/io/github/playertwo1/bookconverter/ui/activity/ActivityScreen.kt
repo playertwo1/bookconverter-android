@@ -12,10 +12,8 @@ import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -52,10 +50,10 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import io.github.playertwo1.bookconverter.worker.TranslationWorker
 import io.github.playertwo1.bookconverter.data.JobStatus
 import io.github.playertwo1.bookconverter.data.JobWithBook
+import io.github.playertwo1.bookconverter.ui.components.AdaptiveInsetContainer
 import io.github.playertwo1.bookconverter.ui.count
 import io.github.playertwo1.bookconverter.ui.theme.Accent
 import io.github.playertwo1.bookconverter.ui.theme.AccentSoft
-import io.github.playertwo1.bookconverter.ui.theme.Background
 import io.github.playertwo1.bookconverter.ui.theme.Danger
 import io.github.playertwo1.bookconverter.ui.theme.Field
 import io.github.playertwo1.bookconverter.ui.theme.Positive
@@ -82,14 +80,11 @@ fun ActivityScreen(
     var pendingActionType by rememberSaveable { mutableStateOf<String?>(null) }
     var pendingBookTitle by rememberSaveable { mutableStateOf<String?>(null) }
 
-    LazyColumn(
-        modifier = modifier
-            .fillMaxSize()
-            .background(Background)
-            .statusBarsPadding()
-            .navigationBarsPadding(),
-        contentPadding = PaddingValues(start = 24.dp, end = 24.dp, top = 24.dp, bottom = 96.dp),
-    ) {
+    AdaptiveInsetContainer(modifier = modifier, includeIme = false) {
+        LazyColumn(
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(start = 24.dp, end = 24.dp, top = 24.dp, bottom = 96.dp),
+        ) {
         item {
             Text("Atividade", style = MaterialTheme.typography.displaySmall, color = TextPrimary)
             Spacer(Modifier.height(20.dp))
@@ -159,6 +154,7 @@ fun ActivityScreen(
                     Spacer(Modifier.height(12.dp))
                 }
             }
+        }
         }
     }
 
