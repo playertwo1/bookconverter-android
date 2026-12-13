@@ -39,6 +39,23 @@ class BookMetadataAggregatorTest {
   }
 
   @Test
+  fun sameIsbnWithDisagreeingTitleOrAuthorNeedsReview() = runBlocking {
+    val base = SourceBookCandidate(
+      source = MetadataSource.OPEN_LIBRARY, title = "O Jardim de Vidro", author = "Lia Fontes", isbn = "9780000000019",
+    )
+    for (other in listOf(base.copy(title = "Outra Obra"), base.copy(author = "Outro Nome"))) {
+      val records = listOf(base, other.copy(source = MetadataSource.HARDCOVER))
+      val aggregator = BookMetadataAggregator(records.map {
+        StubProvider(it.source, SourceSearchResult.Success(it.source, listOf(it)))
+      })
+      val result = aggregator.search(BookMetadataQuery(isbn = base.isbn))
+
+      assertEquals(1, result.candidates.size)
+      assertNull(result.confirmedEditionForAutoApply(base.isbn))
+    }
+  }
+
+  @Test
   fun keepsPublisherAndDateWithTheirOwnIsbn() = runBlocking {
     val firstEdition = SourceBookCandidate(
       source = MetadataSource.OPEN_LIBRARY,

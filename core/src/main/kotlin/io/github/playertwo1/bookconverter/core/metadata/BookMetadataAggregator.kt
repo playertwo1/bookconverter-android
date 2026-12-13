@@ -51,8 +51,12 @@ data class AggregatedSearchResponse(
   /** Title and author matches are useful for review, but cannot confirm an edition. */
   fun confirmedEditionForAutoApply(rawIsbn: String?): AggregatedBookCandidate? {
     val requested = editionIsbn(rawIsbn) ?: return null
-    return candidates.singleOrNull {
+    val match = candidates.singleOrNull {
       !it.editionFieldsUnverified && editionIsbn(it.value(MetadataField.ISBN)) == requested
+    }
+    // Sources that disagree on what the book is, under the same ISBN, need the user's decision.
+    return match?.takeIf {
+      listOf(MetadataField.TITLE, MetadataField.AUTHOR).none { field -> it.fields[field]?.hasConflict == true }
     }
   }
 
