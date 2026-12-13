@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonColors
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -27,29 +28,35 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import io.github.playertwo1.bookconverter.ui.components.AdaptiveControlsDefaults
 
 @Composable
 fun PrimaryButton(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
+    minHeight: Dp = AdaptiveControlsDefaults.DefaultButtonMinHeight,
     shape: Shape = RoundedCornerShape(12.dp),
-    contentPadding: PaddingValues = ButtonDefaults.ContentPadding,
+    colors: ButtonColors? = null,
+    contentPadding: PaddingValues = AdaptiveControlsDefaults.ButtonContentPadding,
     content: @Composable RowScope.() -> Unit,
 ) {
-    val colors = BookconverterTheme.colors
+    val themeColors = BookconverterTheme.colors
     Button(
         onClick = onClick,
-        modifier = modifier.defaultMinSize(minHeight = 48.dp),
+        modifier = modifier.defaultMinSize(
+            minHeight = minHeight.coerceAtLeast(AdaptiveControlsDefaults.MinTouchTargetHeight),
+        ),
         enabled = enabled,
         shape = shape,
-        colors = ButtonDefaults.buttonColors(
-            containerColor = colors.accent,
-            contentColor = colors.onAccent,
-            disabledContainerColor = colors.field,
-            disabledContentColor = colors.textTertiary,
+        colors = colors ?: ButtonDefaults.buttonColors(
+            containerColor = themeColors.accent,
+            contentColor = themeColors.onAccent,
+            disabledContainerColor = themeColors.field,
+            disabledContentColor = themeColors.textTertiary,
         ),
         contentPadding = contentPadding,
         content = content,
@@ -61,14 +68,17 @@ fun DangerButton(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
+    minHeight: Dp = AdaptiveControlsDefaults.DefaultButtonMinHeight,
     shape: Shape = RoundedCornerShape(12.dp),
-    contentPadding: PaddingValues = ButtonDefaults.ContentPadding,
+    contentPadding: PaddingValues = AdaptiveControlsDefaults.ButtonContentPadding,
     content: @Composable RowScope.() -> Unit,
 ) {
     val colors = BookconverterTheme.colors
     Button(
         onClick = onClick,
-        modifier = modifier.defaultMinSize(minHeight = 48.dp),
+        modifier = modifier.defaultMinSize(
+            minHeight = minHeight.coerceAtLeast(AdaptiveControlsDefaults.MinTouchTargetHeight),
+        ),
         enabled = enabled,
         shape = shape,
         colors = ButtonDefaults.buttonColors(

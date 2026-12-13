@@ -84,17 +84,39 @@ object MobiSniffer {
 object MobiEpubPackager {
   private data class ChapterInfo(val path: String, val title: String, val id: String)
 
+  private data class ChapterTarget(
+    val index: Int,
+    val fileName: String,
+    val zipPath: String,
+    val id: String,
+  )
+
+  private data class ChapterIndex(
+    val targets: List<ChapterTarget>,
+    val byExactName: Map<String, ChapterTarget>,
+    val byPartNumber: Map<Int, ChapterTarget>,
+  )
+
+  private data class CanonicalResourceKey(
+    val family: String,
+    val preferred: Boolean,
+    val id: Int,
+    val ext: String,
+  )
+
   private data class ResourceIndex(
     val files: List<File>,
     val byExactName: Map<String, File>,
-    val byIdAndExt: Map<Pair<Int, String>, File>,
-    val byId: Map<Int, File>,
+    val byFamilyIdAndExt: Map<Triple<String, Int, String>, File>,
+    val byFamilyAndId: Map<Pair<String, Int>, File>,
+    val resById: Map<Int, File>,
   )
 
   private const val STREAM_BUFFER_BYTES = 64 * 1024
-  /** libmobi points CSS, links and media at "resourceNNNNN.ext", while the extracted file is "res_NNNNN.ext". */
-  private val ALIAS_REF_REGEX = Regex("(?<=[\"'(])resource_?\\d+\\.\\w+", RegexOption.IGNORE_CASE)
-  private val CANONICAL_RES_REGEX = Regex("^(res_|resource_?)(\\d+)(?:\\.([^.]+))?$", RegexOption.IGNORE_CASE)
+  /** libmobi points CSS, links and media at "resourceNNNNN.ext" / "flowNNNNN.ext", while extracted files are "res_NNNNN.ext" / "flow_NNNNN.ext". */
+  private val ALIAS_REF_REGEX = Regex("(?<=[\"'(])(?:resource|flow)_?\\d+\\.\\w+", RegexOption.IGNORE_CASE)
+  private val CANONICAL_RES_REGEX = Regex("^(res_|resource_?|flow_?)(\\d+)(?:\\.([^.]+))?$", RegexOption.IGNORE_CASE)
+  private val PART_FILE_REGEX = Regex("^part_?(\\d+)\\.(?:xhtml|html|htm)$", RegexOption.IGNORE_CASE)
 
   private val BLOCK_TAGS = setOf(
     "p", "div", "h1", "h2", "h3", "h4", "h5", "h6",
@@ -143,6 +165,7 @@ object MobiEpubPackager {
     val resourceIndex = buildResourceIndex(rawResourceFiles.filter { it.extension.lowercase() != "ncx" })
     val resourceFiles = resourceIndex.files
     val cssFiles = resourceFiles.filter { it.extension.lowercase() == "css" }
+    val chapterIndex = buildChapterIndex(markupFiles)
     val memoryEntries = LinkedHashMap<String, ByteArray>()
     val chapters = mutableListOf<ChapterInfo>()
 
@@ -172,6 +195,7 @@ object MobiEpubPackager {
 
       normalizeAndLinkStylesheets(head, cssFiles, resourceIndex)
       rewriteResources(doc, resourceIndex)
+      rewriteChapterLinks(doc, chapterIndex)
       // EPUB rejects MOBI-only attributes and images without alt (EPUBCheck RSC-005).
       for (img in doc.select("img")) {
         img.removeAttr("recindex").removeAttr("hirecindex").removeAttr("lorecindex")
@@ -179,8 +203,9 @@ object MobiEpubPackager {
       }
       wrapLooseContentInBody(body)
 
-      val chapterId = "chapter_${String.format("%04d", index)}"
-      val chapterZipPath = "OEBPS/chapters/part_${String.format("%04d", index)}.xhtml"
+      val chapterTarget = chapterIndex.targets[index]
+      val chapterId = chapterTarget.id
+      val chapterZipPath = chapterTarget.zipPath
       val serialized = serializeDoc(doc)
       memoryEntries[chapterZipPath] = rewriteAliasRefs(serialized, resourceIndex, "../resources/")
       chapters.add(ChapterInfo(path = chapterZipPath, title = chapterTitle, id = chapterId))
@@ -197,7 +222,7 @@ object MobiEpubPackager {
       bookTitle = bookTitle,
       chapters = chapters,
       existingNcxFile = existingNcxFile,
-      markupFiles = markupFiles,
+      chapterIndex = chapterIndex,
     )
     memoryEntries["OEBPS/toc.ncx"] = tocXml.toByteArray(Charsets.UTF_8)
 
@@ -235,57 +260,125 @@ object MobiEpubPackager {
     writeEpubZip(memoryEntries, fileEntries, outputEpub)
   }
 
-  private fun parseCanonicalResourceKey(fileName: String): Triple<String, Int, String>? {
+  private fun buildChapterIndex(markupFiles: List<File>): ChapterIndex {
+    val targets = ArrayList<ChapterTarget>(markupFiles.size)
+    val byExactName = LinkedHashMap<String, ChapterTarget>(markupFiles.size)
+    val byPartNumber = LinkedHashMap<Int, ChapterTarget>()
+
+    markupFiles.forEachIndexed { index, file ->
+      val fileName = "part_${String.format("%04d", index)}.xhtml"
+      val target = ChapterTarget(
+        index = index,
+        fileName = fileName,
+        zipPath = "OEBPS/chapters/$fileName",
+        id = "chapter_${String.format("%04d", index)}",
+      )
+      targets.add(target)
+      byExactName[file.name.lowercase()] = target
+      val partNumber = PART_FILE_REGEX.matchEntire(file.name)?.groupValues?.get(1)?.toIntOrNull()
+      if (partNumber != null) {
+        byPartNumber.putIfAbsent(partNumber, target)
+      }
+    }
+
+    return ChapterIndex(
+      targets = targets,
+      byExactName = byExactName,
+      byPartNumber = byPartNumber,
+    )
+  }
+
+  private fun resolveChapterTarget(ref: String, chapterIndex: ChapterIndex): ChapterTarget? {
+    val trimmed = ref.trim()
+    if (trimmed.isEmpty() || trimmed.startsWith("#")) return null
+    val lower = trimmed.lowercase()
+    if (
+      lower.startsWith("http://") ||
+      lower.startsWith("https://") ||
+      lower.startsWith("mailto:") ||
+      lower.startsWith("tel:") ||
+      lower.startsWith("data:")
+    ) {
+      return null
+    }
+    val baseName = trimmed.substringBefore('?').substringBefore('#').substringAfterLast('/')
+    if (baseName.isEmpty()) return null
+    chapterIndex.byExactName[baseName.lowercase()]?.let { return it }
+
+    val partNumber = PART_FILE_REGEX.matchEntire(baseName)?.groupValues?.get(1)?.toIntOrNull()
+    if (partNumber != null) {
+      chapterIndex.byPartNumber[partNumber]?.let { return it }
+    }
+    return null
+  }
+
+  private fun rewriteChapterLinks(doc: Document, chapterIndex: ChapterIndex) {
+    for (el in doc.select("a[href], area[href]")) {
+      val href = el.attr("href")
+      val target = resolveChapterTarget(href, chapterIndex) ?: continue
+      val trimmed = href.trim()
+      val fragment = if ('#' in trimmed) "#" + trimmed.substringAfter('#') else ""
+      el.attr("href", "${target.fileName}$fragment")
+    }
+  }
+
+  private fun parseCanonicalResourceKey(fileName: String): CanonicalResourceKey? {
     val match = CANONICAL_RES_REGEX.matchEntire(fileName) ?: return null
     val prefix = match.groupValues[1].lowercase()
     val id = match.groupValues[2].toIntOrNull() ?: return null
     val ext = match.groupValues[3].lowercase()
-    return Triple(prefix, id, ext)
+    val family = if (prefix.startsWith("flow")) "flow" else "res"
+    val preferred = prefix == "res_" || prefix == "flow_"
+    return CanonicalResourceKey(family = family, preferred = preferred, id = id, ext = ext)
   }
 
   private fun buildResourceIndex(rawFiles: List<File>): ResourceIndex {
-    // Deduplicate alias pairs like res_00001.jpg + resource00001.jpg, preferring canonical res_* naming.
-    val canonicalByIdExt = LinkedHashMap<Pair<Int, String>, File>()
+    // Deduplicate alias pairs like res_00001.jpg + resource00001.jpg and flow_00001.css + flow00001.css,
+    // preferring canonical underscored res_* / flow_* naming while keeping families isolated.
+    val canonicalByFamilyIdExt = LinkedHashMap<Triple<String, Int, String>, File>()
     val nonCanonicalFiles = mutableListOf<File>()
     for (file in rawFiles) {
       val parsed = parseCanonicalResourceKey(file.name)
       if (parsed == null) {
         nonCanonicalFiles.add(file)
       } else {
-        val (prefix, id, ext) = parsed
-        val key = id to ext
-        val existing = canonicalByIdExt[key]
+        val key = Triple(parsed.family, parsed.id, parsed.ext)
+        val existing = canonicalByFamilyIdExt[key]
         if (existing == null) {
-          canonicalByIdExt[key] = file
+          canonicalByFamilyIdExt[key] = file
         } else {
-          val existingPrefix = parseCanonicalResourceKey(existing.name)?.first.orEmpty()
-          if (prefix == "res_" && existingPrefix != "res_") {
-            canonicalByIdExt[key] = file
+          val existingPreferred = parseCanonicalResourceKey(existing.name)?.preferred == true
+          if (parsed.preferred && !existingPreferred) {
+            canonicalByFamilyIdExt[key] = file
           }
         }
       }
     }
 
-    val deduplicated = (nonCanonicalFiles + canonicalByIdExt.values).sortedBy { it.name }
+    val deduplicated = (nonCanonicalFiles + canonicalByFamilyIdExt.values).sortedBy { it.name }
     val byExactName = LinkedHashMap<String, File>(deduplicated.size)
-    val byIdAndExt = LinkedHashMap<Pair<Int, String>, File>()
-    val byId = LinkedHashMap<Int, File>()
+    val byFamilyIdAndExt = LinkedHashMap<Triple<String, Int, String>, File>()
+    val byFamilyAndId = LinkedHashMap<Pair<String, Int>, File>()
+    val resById = LinkedHashMap<Int, File>()
 
     for (file in deduplicated) {
       byExactName[file.name.lowercase()] = file
       val parsed = parseCanonicalResourceKey(file.name)
       if (parsed != null) {
-        val (_, id, ext) = parsed
-        byIdAndExt.putIfAbsent(id to ext, file)
-        byId.putIfAbsent(id, file)
+        byFamilyIdAndExt.putIfAbsent(Triple(parsed.family, parsed.id, parsed.ext), file)
+        byFamilyAndId.putIfAbsent(parsed.family to parsed.id, file)
+        if (parsed.family == "res") {
+          resById.putIfAbsent(parsed.id, file)
+        }
       }
     }
 
     return ResourceIndex(
       files = deduplicated,
       byExactName = byExactName,
-      byIdAndExt = byIdAndExt,
-      byId = byId,
+      byFamilyIdAndExt = byFamilyIdAndExt,
+      byFamilyAndId = byFamilyAndId,
+      resById = resById,
     )
   }
 
@@ -367,11 +460,10 @@ object MobiEpubPackager {
 
     val parsed = parseCanonicalResourceKey(baseName)
     if (parsed != null) {
-      val (_, id, ext) = parsed
-      if (ext.isNotEmpty()) {
-        resourceIndex.byIdAndExt[id to ext]?.let { return it }
+      if (parsed.ext.isNotEmpty()) {
+        resourceIndex.byFamilyIdAndExt[Triple(parsed.family, parsed.id, parsed.ext)]?.let { return it }
       }
-      resourceIndex.byId[id]?.let { return it }
+      resourceIndex.byFamilyAndId[parsed.family to parsed.id]?.let { return it }
     }
     return null
   }
@@ -393,8 +485,8 @@ object MobiEpubPackager {
       } else null
 
     // recindex is 1-based, while libmobi names resources by 0-based uid: recindex 1 is res_00000.
-    if (recindex != null && resourceIndex.byId.isNotEmpty()) {
-      resourceIndex.byId[recindex - 1]?.let { return it }
+    if (recindex != null && resourceIndex.resById.isNotEmpty()) {
+      resourceIndex.resById[recindex - 1]?.let { return it }
     } else if (recindex != null) {
       val candidate = resourceFiles.firstOrNull { f ->
         val base = f.nameWithoutExtension
@@ -474,7 +566,7 @@ object MobiEpubPackager {
     bookTitle: String,
     chapters: List<ChapterInfo>,
     existingNcxFile: File?,
-    markupFiles: List<File>,
+    chapterIndex: ChapterIndex,
   ): String {
     val existingNavPoints = if (existingNcxFile != null && existingNcxFile.exists()) {
       try {
@@ -491,22 +583,26 @@ object MobiEpubPackager {
       var mappedCount = 0
       for ((index, np) in existingNavPoints.withIndex()) {
         val text = np.select("navLabel > text").text().takeIf { it.isNotBlank() } ?: "Capítulo ${index + 1}"
-        val src = np.select("content").attr("src")
-        val targetFileName = src.substringBefore('#').substringAfterLast('/')
+        val src = np.select("content").attr("src").trim()
         val fragment = if ('#' in src) "#" + src.substringAfter('#') else ""
 
-        val chapterIndex = markupFiles.indexOfFirst { it.name.equals(targetFileName, ignoreCase = true) }
-        val targetChapter = if (chapterIndex >= 0) chapters.getOrNull(chapterIndex) else chapters.getOrNull(index)
+        val resolvedTarget = resolveChapterTarget(src, chapterIndex)
+        val targetChapter = if (resolvedTarget != null) {
+          chapters.getOrNull(resolvedTarget.index)
+        } else {
+          val baseName = src.substringBefore('?').substringBefore('#').substringAfterLast('/')
+          if (PART_FILE_REGEX.matches(baseName)) null else chapters.getOrNull(index)
+        }
 
         if (targetChapter != null) {
-          val playOrder = index + 1
+          val playOrder = mappedCount + 1
           val cleanSrc = "chapters/${targetChapter.path.substringAfterLast('/')}$fragment"
           navMapEntries.add(
             """    <navPoint id="navPoint-$playOrder" playOrder="$playOrder">
       <navLabel>
         <text>${escapeXml(text)}</text>
       </navLabel>
-      <content src="$cleanSrc"/>
+      <content src="${escapeXml(cleanSrc)}"/>
     </navPoint>"""
           )
           mappedCount++
