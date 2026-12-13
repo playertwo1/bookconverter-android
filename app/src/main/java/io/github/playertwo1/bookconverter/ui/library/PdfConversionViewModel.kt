@@ -223,9 +223,10 @@ class PdfConversionViewModel(app: Application) : AndroidViewModel(app) {
                             File(directory, "page-${index + 1}.txt").readText(Charsets.UTF_8)
                         },
                     )
-                    val check = staged!!.inputStream().buffered().use { Epub.read(it) }
-                    val verification = check.verify()
-                    if (check.spine.size != state.pageCount || verification.tocBroken > 0 || verification.blocks == 0) {
+                    val (spineSize, verification) = Epub.open(staged!!).use { check ->
+                        check.spine.size to check.verify()
+                    }
+                    if (spineSize != state.pageCount || verification.tocBroken > 0 || verification.blocks == 0) {
                         throw IOException("O EPUB gerado não passou na verificação de capítulos, índice e texto")
                     }
                     val finalFile = File(dir, "converted-${UUID.randomUUID()}.epub")

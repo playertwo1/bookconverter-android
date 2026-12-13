@@ -3,9 +3,11 @@ package io.github.playertwo1.bookconverter.data
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import io.github.playertwo1.bookconverter.core.provider.Provider
+import io.github.playertwo1.bookconverter.core.provider.ProviderError
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -45,6 +47,22 @@ class ProviderSettingsTest {
         assertEquals("https://gateway.example/v1beta", s.baseUrl(Provider.GEMINI))
         assertTrue(s.setBaseUrl(Provider.GEMINI, " "))
         assertNull(s.baseUrl(Provider.GEMINI))
+    }
+
+    @Test fun openRouterClientUsesSavedKeyAndGatewayUrl() {
+        val s = ProviderSettings(context)
+        s.setKey(Provider.OPENROUTER, "")
+        assertNull(s.client(Provider.OPENROUTER))
+        try {
+            s.setKey(Provider.OPENROUTER, fake)
+            assertTrue(s.setBaseUrl(Provider.OPENROUTER, "https://gateway.invalid/v1"))
+            // ".invalid" never resolves: the failure names the host and nothing leaves the device.
+            val error = assertThrows(ProviderError::class.java) { s.client(Provider.OPENROUTER)!!.listModels() }
+            assertTrue(error.message.orEmpty().contains("gateway.invalid"))
+        } finally {
+            s.setKey(Provider.OPENROUTER, "")
+            s.setBaseUrl(Provider.OPENROUTER, null)
+        }
     }
 
     @Test fun rejectedEffortIsRememberedPerModel() {

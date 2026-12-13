@@ -3,6 +3,7 @@ package io.github.playertwo1.bookconverter.data
 import android.content.Context
 import androidx.room.Dao
 import androidx.room.Database
+import androidx.room.Transaction
 import androidx.room.Entity
 import androidx.room.Index
 import androidx.room.Insert
@@ -49,6 +50,9 @@ interface BookDao {
     @Query("SELECT * FROM Book WHERE id = :id")
     suspend fun byId(id: Long): Book?
 
+    @Query("SELECT * FROM Book WHERE id = :id")
+    fun observeById(id: Long): Flow<Book?>
+
     @Query("SELECT * FROM Book WHERE sha256 = :sha256")
     suspend fun bySha(sha256: String): Book?
 
@@ -56,7 +60,15 @@ interface BookDao {
     suspend fun insert(book: Book): Long
 
     @Update
-    suspend fun updateBook(book: Book)
+    suspend fun updateBook(book: Book): Int
+
+    @Transaction
+    suspend fun updateMetadataIfUnchanged(expected: Book, transform: (Book) -> Book?): Book? {
+        val current = byId(expected.id) ?: return null
+        if (current != expected) return null
+        val updated = transform(current) ?: return null
+        return updated.takeIf { updateBook(it) == 1 }
+    }
 
     @Query("UPDATE Book SET seriesId = :seriesId WHERE id = :bookId")
     suspend fun setSeries(bookId: Long, seriesId: Long?)

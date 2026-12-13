@@ -231,12 +231,6 @@ Java_io_github_playertwo1_bookconverter_data_NativeMobiBridge_extractMobiToDir(
         snprintf(res_path, sizeof(res_path), "%s/resources/res_%05zu.%s", c_output, curr->uid, ext);
         write_file_data(res_path, curr->data, curr->size);
 
-        char alias_path[1024];
-        snprintf(alias_path, sizeof(alias_path), "%s/resources/resource%05zu.%s", c_output, curr->uid, ext);
-        if (strcmp(res_path, alias_path) != 0) {
-            write_file_data(alias_path, curr->data, curr->size);
-        }
-
         curr = curr->next;
     }
 

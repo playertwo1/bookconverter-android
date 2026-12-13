@@ -2,12 +2,9 @@
 **Edição de planejamento:** 15/11/2026 | **Estado:** proposta / especificação, NÃO aplicativo funcional
 
 ## O que contém
-- `01_DOCUMENTOS/Bookconverter_Android_Manual_Produto_MVP.docx`: manual de produto, MVP, operação e exemplos de uso.
 - `02_ESPECIFICACOES/`: contratos de produto, design, arquitetura, modelo de dados, fluxos e privacidade.
 - `03_ROADMAP/ROADMAP.md`: fases, dependências, critérios de saída, riscos e prioridades.
-- `04_DESIGN/screens/`: **23 mockups individuais PNG** (fluxos completos).
-- `04_DESIGN/boards/`: **4 pranchas** com as 23 telas.
-- `04_DESIGN/referencias_aprovadas/`: imagem de referência fornecida pelo usuário e conceitos anteriores; as pranchas novas seguem a paleta índigo.
+- `04_DESIGN/`: catálogo de telas (`CATALOGO_TELAS.json`), tokens (`TOKENS.json`) e capturas ativas referenciadas no `README.md` (os binários arquivais `.docx`, pranchas e mockups excedentes foram removidos do `HEAD` do Git por higiene de repositório).
 - `05_CRITERIOS_DE_ACEITE/`: cenários de teste e bloqueios de liberação.
 - `06_PROMPTS/`: AGENTS.md e instruções de execução para equipes de implementação/auditoria.
 - `07_REFERENCIAS/`: fontes, compatibilidade, limites e atribuições.
