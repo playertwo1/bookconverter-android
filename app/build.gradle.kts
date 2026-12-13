@@ -8,6 +8,7 @@ plugins {
 android {
   namespace = "io.github.playertwo1.bookconverter"
   compileSdk = 36
+  ndkVersion = "28.2.13676358"
 
   defaultConfig {
     applicationId = "io.github.playertwo1.bookconverter"

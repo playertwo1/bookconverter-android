@@ -15,27 +15,35 @@ permissions:
 
 jobs:
   build:
-    name: Testes JVM + assembleDebug
+    name: Testes JVM, Lint + assembleDebug
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
 
       - name: JDK 17
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: '17'
 
+      - name: Android SDK
+        uses: android-actions/setup-android@v4
+
+      - name: Instalar Android SDK 36, CMake 3.22.1 e NDK 28.2.13676358
+        run: |
+          yes | sdkmanager --licenses > /dev/null || true
+          sdkmanager --install "platforms;android-36" "cmake;3.22.1" "ndk;28.2.13676358"
+
       - name: Gradle (cache)
         uses: gradle/actions/setup-gradle@v4
 
-      - name: Testes (core + app) e APK debug
+      - name: Testes (core + app), Lint e APK debug
         run: |
           chmod +x gradlew
           ./scripts/ci.sh
 
-      - name: Relatórios de teste
+      - name: Relatórios de teste e lint
         if: failure()
         uses: actions/upload-artifact@v4
         with:
@@ -43,4 +51,5 @@ jobs:
           path: |
             core/build/reports/tests/
             app/build/reports/tests/
+            app/build/reports/lint-results-debug.*
           if-no-files-found: ignore

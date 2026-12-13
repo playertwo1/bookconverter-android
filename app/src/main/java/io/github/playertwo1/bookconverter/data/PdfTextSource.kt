@@ -6,6 +6,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.ParcelFileDescriptor
 import android.os.StatFs
+import android.os.ext.SdkExtensions
 import android.provider.OpenableColumns
 import android.graphics.pdf.content.PdfPageTextContent
 import java.io.Closeable
@@ -135,6 +136,9 @@ private class AndroidPdfTextSource(
     override val pageCount: Int get() = renderer.pageCount
 
     override fun textForPage(index: Int): String {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.VANILLA_ICE_CREAM || SdkExtensions.getExtensionVersion(Build.VERSION_CODES.S) < 13) {
+            throw IOException("Extração de texto PDF requer Android 15 (API 35) nesta versão")
+        }
         require(index in 0 until pageCount) { "Página fora do PDF" }
         val page = renderer.openPage(index)
         return try {
