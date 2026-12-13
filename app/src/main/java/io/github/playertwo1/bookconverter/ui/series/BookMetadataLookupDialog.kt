@@ -16,10 +16,8 @@ import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -68,6 +66,7 @@ import io.github.playertwo1.bookconverter.data.Series
 import io.github.playertwo1.bookconverter.data.defaultAppliedFields
 import io.github.playertwo1.bookconverter.data.removedMetadataFields
 import io.github.playertwo1.bookconverter.data.formatNamedItemOrigin
+import io.github.playertwo1.bookconverter.ui.components.AdaptiveInsetContainer
 import io.github.playertwo1.bookconverter.ui.theme.BookconverterTheme
 import io.github.playertwo1.bookconverter.ui.theme.Serif
 
@@ -113,13 +112,8 @@ internal fun BookMetadataLookupDialog(
         },
         properties = DialogProperties(usePlatformDefaultWidth = false),
     ) {
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(BookconverterTheme.colors.background)
-                .statusBarsPadding()
-                .navigationBarsPadding(),
-        ) {
+        AdaptiveInsetContainer {
+            Column(modifier = Modifier.fillMaxSize()) {
             val candidate = pickedCandidate
             if (candidate == null) {
                 LookupSearchStep(
@@ -159,6 +153,7 @@ internal fun BookMetadataLookupDialog(
                     onBackToResults = { pickedCandidate = null },
                     onConfirm = { selection -> onConfirm(selectedBook, selection) },
                 )
+            }
             }
         }
     }

@@ -13,10 +13,8 @@ import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -45,6 +43,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -55,6 +54,8 @@ import io.github.playertwo1.bookconverter.data.Book
 import io.github.playertwo1.bookconverter.data.Series
 import io.github.playertwo1.bookconverter.data.suggestSeriesName
 import io.github.playertwo1.bookconverter.ui.PtBr
+import io.github.playertwo1.bookconverter.ui.components.AdaptiveInsetContainer
+import io.github.playertwo1.bookconverter.ui.components.AdaptivePrimaryButton
 import io.github.playertwo1.bookconverter.ui.count
 import io.github.playertwo1.bookconverter.ui.languageLabel
 import io.github.playertwo1.bookconverter.ui.sizeLabel
@@ -68,15 +69,13 @@ fun VerificationScreen(bookId: Long, onBack: () -> Unit, onStartTranslation: (Lo
     val vm: VerificationViewModel = viewModel(key = "verify-$bookId") { VerificationViewModel(app, bookId) }
     val state by vm.state.collectAsStateWithLifecycle()
 
-    Column(
-        Modifier
-            .fillMaxSize()
-            .background(BookconverterTheme.colors.background)
-            .statusBarsPadding()
-            .navigationBarsPadding()
-            .verticalScroll(rememberScrollState())
-            .padding(horizontal = 24.dp),
-    ) {
+    AdaptiveInsetContainer {
+        Column(
+            Modifier
+                .fillMaxSize()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 24.dp),
+        ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Box(
                 Modifier
@@ -106,6 +105,7 @@ fun VerificationScreen(bookId: Long, onBack: () -> Unit, onStartTranslation: (Lo
                 onStartTranslation = onStartTranslation,
                 onCreateSeries = vm::createSeriesForBook,
             )
+        }
         }
     }
 }
@@ -177,12 +177,13 @@ private fun ReadyContent(
             detail = listOfNotNull(series.name, series.author?.takeIf { it.isNotBlank() }).joinToString(" · "),
         )
     }
-    PrimaryButton(
+    AdaptivePrimaryButton(
         onClick = { onStartTranslation(book.id) },
-        modifier = Modifier.padding(top = 16.dp).fillMaxWidth().height(56.dp),
+        modifier = Modifier.padding(top = 16.dp).fillMaxWidth(),
+        minHeight = 56.dp,
         shape = RoundedCornerShape(16.dp),
     ) {
-        Text("Nova tradução", fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
+        Text("Nova tradução", fontSize = 17.sp, fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center)
     }
     if (series == null) {
         Spacer(Modifier.height(10.dp))

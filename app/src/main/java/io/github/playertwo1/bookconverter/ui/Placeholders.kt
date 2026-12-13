@@ -16,10 +16,8 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -71,6 +69,7 @@ import io.github.playertwo1.bookconverter.core.update.UpdateCheckResult
 import io.github.playertwo1.bookconverter.data.BackupManager
 import io.github.playertwo1.bookconverter.data.GoogleDriveSettings
 import io.github.playertwo1.bookconverter.data.ProviderSettings
+import io.github.playertwo1.bookconverter.ui.components.AdaptiveInsetContainer
 import io.github.playertwo1.bookconverter.ui.theme.BookconverterTheme
 import io.github.playertwo1.bookconverter.ui.theme.DangerButton
 import io.github.playertwo1.bookconverter.ui.theme.PrimaryButton
@@ -177,13 +176,13 @@ fun SettingsScreen(onOpenProviders: () -> Unit) {
         }
     }
 
-    Column(
-        Modifier
-            .fillMaxSize()
-            .statusBarsPadding()
-            .verticalScroll(rememberScrollState())
-            .padding(24.dp),
-    ) {
+    AdaptiveInsetContainer {
+        Column(
+            Modifier
+                .fillMaxSize()
+                .verticalScroll(rememberScrollState())
+                .padding(24.dp),
+        ) {
         Text("Ajustes", style = MaterialTheme.typography.displaySmall, color = BookconverterTheme.colors.textPrimary)
 
         Row(
@@ -960,7 +959,8 @@ fun SettingsScreen(onOpenProviders: () -> Unit) {
             fontSize = 13.sp,
             modifier = Modifier.padding(top = 24.dp),
         )
-        Spacer(Modifier.navigationBarsPadding().height(80.dp))
+        Spacer(Modifier.height(80.dp))
+        }
     }
 
     pendingRestoreUriString?.let { uriStr ->
@@ -1091,7 +1091,7 @@ fun SettingsScreen(onOpenProviders: () -> Unit) {
                                     currentBrowseId = "root"
                                     currentBrowseName = "Meu Drive (raiz)"
                                 },
-                                modifier = Modifier.defaultMinSize(minHeight = 44.dp),
+                                modifier = Modifier.defaultMinSize(minHeight = 48.dp),
                             ) {
                                 Text("Ir para raiz", color = BookconverterTheme.colors.textTertiary, fontSize = 12.sp)
                             }
@@ -1139,7 +1139,7 @@ fun SettingsScreen(onOpenProviders: () -> Unit) {
                                         }
                                     }
                                 },
-                                modifier = Modifier.defaultMinSize(minHeight = 44.dp),
+                                modifier = Modifier.defaultMinSize(minHeight = 48.dp),
                             ) {
                                 Text("Tentar novamente", color = BookconverterTheme.colors.accent, fontSize = 13.sp)
                             }
