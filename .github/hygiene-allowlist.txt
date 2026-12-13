@@ -1,0 +1,12 @@
+# Explicit allowlist for tracked files exceeding the 500 KB hygiene threshold.
+# Add entries one per line (relative to repository root). Lines starting with # are comments.
+
+# Hero design board embedded in README.md
+docs/spec/04_DESIGN/referencias_aprovadas/Conceito_Biblioteca_Leitura_Bilingue.png
+
+# Bundled typography resource used by the Android app
+app/src/main/res/font/noto_serif_bold.ttf
+
+# Real EPUB test fixtures used by :core unit tests
+core/src/test/resources/books/animal_farm_bilingual.epub
+core/src/test/resources/books/animal_farm.epub

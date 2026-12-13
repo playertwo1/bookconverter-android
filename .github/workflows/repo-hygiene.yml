@@ -1,0 +1,62 @@
+name: Repository Hygiene
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  hygiene:
+    name: Check tracked file sizes and disallowed binaries
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Enforce repository hygiene rules
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          MAX_BYTES=$((500 * 1024))
+          ALLOWLIST_FILE=".github/hygiene-allowlist.txt"
+
+          declare -A ALLOWLIST=()
+          if [ -f "$ALLOWLIST_FILE" ]; then
+            while IFS= read -r line; do
+              line="${line%%#*}"
+              line="$(printf '%s' "$line" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')"
+              if [ -n "$line" ]; then
+                ALLOWLIST["$line"]=1
+              fi
+            done < "$ALLOWLIST_FILE"
+          fi
+
+          oversized=0
+          disallowed=0
+
+          while IFS= read -r -d '' file; do
+            [ -f "$file" ] || continue
+
+            case "${file,,}" in
+              *.exe|*.zip|*.dll|*.docx)
+                echo "::error file=$file::Disallowed binary extension tracked in Git: $file. Attach release archives or binaries to GitHub Releases instead."
+                disallowed=$((disallowed + 1))
+                ;;
+            esac
+
+            size="$(stat -c%s "$file")"
+            if [ "$size" -gt "$MAX_BYTES" ] && [ -z "${ALLOWLIST[$file]+x}" ]; then
+              echo "::error file=$file::Tracked file exceeds 500 KB ($size bytes): $file. Attach large assets to GitHub Releases or add a justified entry to $ALLOWLIST_FILE."
+              oversized=$((oversized + 1))
+            fi
+          done < <(git ls-files -z)
+
+          if [ "$disallowed" -gt 0 ] || [ "$oversized" -gt 0 ]; then
+            echo "Repository hygiene check failed: $disallowed disallowed binary file(s), $oversized oversized file(s)." >&2
+            exit 1
+          fi
+
+          echo "Repository hygiene check passed."

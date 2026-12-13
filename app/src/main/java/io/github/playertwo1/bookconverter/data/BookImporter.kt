@@ -168,8 +168,20 @@ suspend fun importEpub(
         val format = sniff(tmp.inputStream().use { it.readNBytes(68) })
         when (format) {
             FileFormat.EPUB -> {
-                val epub = tmp.inputStream().buffered().use { Epub.read(it) }
-                val verification = epub.verify()
+                val verification: Verification
+                val epubTitle: String?
+                val epubAuthor: String?
+                val epubLanguage: String?
+                val epubSeries: String?
+                val epubIsbn: String?
+                Epub.open(tmp).use { epub ->
+                    verification = epub.verify()
+                    epubTitle = epub.title
+                    epubAuthor = epub.author
+                    epubLanguage = epub.language
+                    epubSeries = epub.series
+                    epubIsbn = epub.isbn
+                }
                 if (verification.blocks == 0) throw EpubException("Nenhum texto extraível: o livro parece ter só imagens")
                 val sha = digest.digest().joinToString("") { "%02x".format(it) }
                 dao.bySha(sha)?.let { return@withContext ImportResult(it, alreadyInLibrary = true, verification) }
@@ -179,12 +191,12 @@ suspend fun importEpub(
                 if (!tmp.renameTo(target) && !(target.delete() && tmp.renameTo(target))) {
                     throw IOException("Não consegui gravar a cópia privada do livro")
                 }
-                val bookAuthor = epub.author?.trim()?.takeIf { it.isNotEmpty() }
-                val linkedSeries = resolveOrCreateSeries(epub.series, bookAuthor, seriesDao, now)
+                val bookAuthor = epubAuthor?.trim()?.takeIf { it.isNotEmpty() }
+                val linkedSeries = resolveOrCreateSeries(epubSeries, bookAuthor, seriesDao, now)
                 val book = Book(
-                    title = epub.title?.trim()?.takeIf { it.isNotEmpty() } ?: sourceName.substringBeforeLast('.'),
+                    title = epubTitle?.trim()?.takeIf { it.isNotEmpty() } ?: sourceName.substringBeforeLast('.'),
                     author = bookAuthor,
-                    language = epub.language?.trim()?.takeIf { it.isNotEmpty() },
+                    language = epubLanguage?.trim()?.takeIf { it.isNotEmpty() },
                     format = "EPUB",
                     sha256 = sha,
                     privatePath = target.absolutePath,
@@ -192,7 +204,7 @@ suspend fun importEpub(
                     sizeBytes = size,
                     importedAt = now,
                     seriesId = linkedSeries?.id,
-                    isbn = epub.isbn,
+                    isbn = epubIsbn,
                 )
                 ImportResult(
                     book.copy(id = dao.insert(book)),
@@ -208,29 +220,41 @@ suspend fun importEpub(
                 }
                 val sha = digest.digest().joinToString("") { "%02x".format(it) }
                 dao.bySha(sha)?.let { existing ->
-                    val verification = File(existing.privatePath).inputStream().buffered().use { Epub.read(it).verify() }
+                    val verification = Epub.open(File(existing.privatePath)).use { it.verify() }
                     return@withContext ImportResult(existing, alreadyInLibrary = true, verification)
                 }
 
                 val target = File(booksDir, "$sha.epub")
                 try {
                     val meta = mobiToEpub(tmp, target)
-                    val epub = target.inputStream().buffered().use { Epub.read(it) }
-                    val verification = epub.verify()
+                    val verification: Verification
+                    val epubTitle: String?
+                    val epubAuthor: String?
+                    val epubLanguage: String?
+                    val epubSeries: String?
+                    val epubIsbn: String?
+                    Epub.open(target).use { epub ->
+                        verification = epub.verify()
+                        epubTitle = epub.title
+                        epubAuthor = epub.author
+                        epubLanguage = epub.language
+                        epubSeries = epub.series
+                        epubIsbn = epub.isbn
+                    }
                     if (verification.blocks == 0) {
                         target.delete()
                         throw EpubException("Livro MOBI/AZW3 sem texto extraível")
                     }
                     val bookAuthor = meta.author?.trim()?.takeIf { it.isNotEmpty() }
-                        ?: epub.author?.trim()?.takeIf { it.isNotEmpty() }
-                    val linkedSeries = resolveOrCreateSeries(epub.series, bookAuthor, seriesDao, now)
+                        ?: epubAuthor?.trim()?.takeIf { it.isNotEmpty() }
+                    val linkedSeries = resolveOrCreateSeries(epubSeries, bookAuthor, seriesDao, now)
                     val book = Book(
                         title = meta.title?.trim()?.takeIf { it.isNotEmpty() }
-                            ?: epub.title?.trim()?.takeIf { it.isNotEmpty() }
+                            ?: epubTitle?.trim()?.takeIf { it.isNotEmpty() }
                             ?: sourceName.substringBeforeLast('.'),
                         author = bookAuthor,
                         language = meta.language?.trim()?.takeIf { it.isNotEmpty() }
-                            ?: epub.language?.trim()?.takeIf { it.isNotEmpty() },
+                            ?: epubLanguage?.trim()?.takeIf { it.isNotEmpty() },
                         format = meta.format.ifBlank { probe?.kind?.name ?: "MOBI" },
                         sha256 = sha,
                         privatePath = target.absolutePath,
@@ -238,7 +262,7 @@ suspend fun importEpub(
                         sizeBytes = size,
                         importedAt = now,
                         seriesId = linkedSeries?.id,
-                        isbn = epub.isbn,
+                        isbn = epubIsbn,
                     )
                     ImportResult(
                         book.copy(id = dao.insert(book)),

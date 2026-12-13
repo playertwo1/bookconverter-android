@@ -173,7 +173,7 @@ class NewTranslationViewModel internal constructor(
             val loaded = withContext(Dispatchers.IO) {
                 try {
                     val book = db.books().byId(bookId) ?: return@withContext Result.failure(Exception("Livro não encontrado"))
-                    val blocks = File(book.privatePath).inputStream().buffered().use { Epub.read(it) }.blocks()
+                    val blocks = Epub.open(File(book.privatePath)).use { it.blocks() }
                     Result.success(book to chunk(blocks))
                 } catch (e: Exception) {
                     Result.failure(e)

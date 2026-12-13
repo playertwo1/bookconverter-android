@@ -37,7 +37,7 @@ class VerificationViewModel(app: Application, private val bookId: Long) : Androi
             _state.value = withContext(Dispatchers.IO) {
                 try {
                     val book = dao.byId(bookId) ?: return@withContext VerifyState.Failed("Livro não encontrado")
-                    val v = File(book.privatePath).inputStream().buffered().use { Epub.read(it) }.verify()
+                    val v = Epub.open(File(book.privatePath)).use { it.verify() }
                     val series = book.seriesId?.let { seriesDao.byId(it) }
                     VerifyState.Ready(book, v, series)
                 } catch (e: EpubException) {

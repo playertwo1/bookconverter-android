@@ -86,12 +86,21 @@ object EpubExporter {
         return result
     }
 
+    private data class OriginalStructureSnapshot(
+        val spine: List<String>,
+        val declaredSpine: List<DeclaredSpineItem>,
+        val tocWarnings: List<String>,
+        val blockCountsBySpine: IntArray,
+        val totalBlocks: Int,
+    )
+
     fun buildBlockMapFromChunks(
         originalFile: File,
         chunkTranslations: List<ChunkTranslationInput>,
     ): Map<String, String> {
-        val book = originalFile.inputStream().buffered().use { Epub.read(it) }
-        return buildBlockMapFromChunks(book, chunkTranslations)
+        return Epub.open(originalFile).use { book ->
+            buildBlockMapFromChunks(book, chunkTranslations)
+        }
     }
 
     /**
@@ -117,46 +126,65 @@ object EpubExporter {
             "originalFile não existe: ${originalFile.absolutePath}"
         }
 
-        val originalBook = originalFile.inputStream().buffered().use { Epub.read(it) }
-        val originalBlocks = originalBook.blocks()
-        val totalBlocks = originalBlocks.size
-        val spineCountOriginal = originalBook.spine.size
-
-        val translatedBlocks = originalBlocks.count { block ->
-            translatedByBlockId[block.id]?.isNotBlank() == true
-        }
-        val untranslatedBlocks = totalBlocks - translatedBlocks
-
-        val rewrite = originalBook.rewriteWithReport { block ->
-            translatedByBlockId[block.id]?.takeIf { it.isNotBlank() }
-        }
-
         val outputDir = outputFile.absoluteFile.parentFile ?: error("Diretório de saída inválido")
         if (!outputDir.exists() && !outputDir.mkdirs()) error("Não foi possível criar o diretório de exportação")
         val staged = File.createTempFile(".epub-export-", ".tmp", outputDir)
         try {
-            staged.writeBytes(rewrite.bytes)
+            val snapshot: OriginalStructureSnapshot
+            val translatedBlocks: Int
+            val untranslatedBlocks: Int
+            val rewriteWarnings: List<String>
 
-            val exportedBook = try {
-                staged.inputStream().buffered().use { Epub.read(it) }
+            Epub.open(originalFile).use { originalBook ->
+                val blockCountsBySpine = IntArray(originalBook.spine.size)
+                var totalBlocks = 0
+                var translated = 0
+                val originalBlocks = originalBook.blocks()
+                for (block in originalBlocks) {
+                    totalBlocks++
+                    if (block.spineIndex in blockCountsBySpine.indices) {
+                        blockCountsBySpine[block.spineIndex]++
+                    }
+                    if (translatedByBlockId[block.id]?.isNotBlank() == true) {
+                        translated++
+                    }
+                }
+                snapshot = OriginalStructureSnapshot(
+                    spine = originalBook.spine,
+                    declaredSpine = originalBook.declaredSpine,
+                    tocWarnings = originalBook.tocWarnings,
+                    blockCountsBySpine = blockCountsBySpine,
+                    totalBlocks = totalBlocks,
+                )
+                translatedBlocks = translated
+                untranslatedBlocks = totalBlocks - translated
+
+                rewriteWarnings = originalBook.rewriteToFile(staged) { block ->
+                    translatedByBlockId[block.id]?.takeIf { it.isNotBlank() }
+                }.warnings
+            }
+
+            val report = try {
+                Epub.open(staged).use { exportedBook ->
+                    validateAgainstSnapshot(
+                        original = snapshot,
+                        exportedBook = exportedBook,
+                        translatedBlocks = translatedBlocks,
+                        untranslatedBlocks = untranslatedBlocks,
+                    ).copy(warnings = (snapshot.tocWarnings + rewriteWarnings + exportedBook.tocWarnings).distinct())
+                }
             } catch (e: Exception) {
                 return ExportValidationReport(
                     valid = false,
-                    spineCountOriginal = spineCountOriginal,
+                    spineCountOriginal = snapshot.spine.size,
                     spineCountExported = 0,
-                    totalBlocks = totalBlocks,
+                    totalBlocks = snapshot.totalBlocks,
                     translatedBlocks = translatedBlocks,
                     untranslatedBlocks = untranslatedBlocks,
                     issues = listOf("Falha ao ler EPUB exportado: ${e.message}"),
                 )
             }
 
-            val report = validate(
-                originalBook = originalBook,
-                exportedBook = exportedBook,
-                translatedBlocks = translatedBlocks,
-                untranslatedBlocks = untranslatedBlocks,
-            ).copy(warnings = (originalBook.tocWarnings + rewrite.warnings + exportedBook.tocWarnings).distinct())
             if (report.valid) {
                 try {
                     Files.move(staged.toPath(), outputFile.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
@@ -180,10 +208,37 @@ object EpubExporter {
         untranslatedBlocks: Int = -1,
     ): ExportValidationReport {
         val originalBlocks = originalBook.blocks()
+        val blockCountsBySpine = IntArray(originalBook.spine.size)
+        for (block in originalBlocks) {
+            if (block.spineIndex in blockCountsBySpine.indices) {
+                blockCountsBySpine[block.spineIndex]++
+            }
+        }
+        val snapshot = OriginalStructureSnapshot(
+            spine = originalBook.spine,
+            declaredSpine = originalBook.declaredSpine,
+            tocWarnings = originalBook.tocWarnings,
+            blockCountsBySpine = blockCountsBySpine,
+            totalBlocks = originalBlocks.size,
+        )
+        return validateAgainstSnapshot(
+            original = snapshot,
+            exportedBook = exportedBook,
+            translatedBlocks = translatedBlocks,
+            untranslatedBlocks = untranslatedBlocks,
+        )
+    }
+
+    private fun validateAgainstSnapshot(
+        original: OriginalStructureSnapshot,
+        exportedBook: Epub,
+        translatedBlocks: Int = -1,
+        untranslatedBlocks: Int = -1,
+    ): ExportValidationReport {
         val exportedBlocks = exportedBook.blocks()
-        val spineCountOriginal = originalBook.spine.size
+        val spineCountOriginal = original.spine.size
         val spineCountExported = exportedBook.spine.size
-        val totalBlocks = originalBlocks.size
+        val totalBlocks = original.totalBlocks
 
         val issues = mutableListOf<String>()
 
@@ -191,34 +246,42 @@ object EpubExporter {
             issues.add("Contagem de capítulos divergente: original=$spineCountOriginal, exportado=$spineCountExported")
         }
 
-        if (exportedBook.spine != originalBook.spine) {
+        if (exportedBook.spine != original.spine) {
             issues.add("Spine divergente do original: caminhos ou ordem alterados")
         }
 
-        if (exportedBook.declaredSpine != originalBook.declaredSpine) {
+        if (exportedBook.declaredSpine != original.declaredSpine) {
             issues.add("Spine declarada no OPF divergente do original (referências, ordem ou itens não lineares)")
         }
 
-        fun tocTargets(items: List<io.github.playertwo1.bookconverter.core.epub.TocEntry>): List<io.github.playertwo1.bookconverter.core.epub.TocEntry> =
+        fun tocTargets(items: List<TocEntry>): List<TocEntry> =
             items.flatMap { listOf(it) + tocTargets(it.children) }
+        val anchorCache = HashMap<String, Set<String>>()
         for (entry in tocTargets(exportedBook.toc)) {
-            if (entry.path !in exportedBook.entries) issues.add("Link do índice aponta para arquivo ausente: ${entry.path}")
-            else if (entry.fragment != null) {
-                val target = org.jsoup.Jsoup.parse(String(exportedBook.entries.getValue(entry.path), Charsets.UTF_8), "", org.jsoup.parser.Parser.xmlParser())
-                if (target.allElements.none { it.id() == entry.fragment || it.attr("name") == entry.fragment }) {
+            if (!exportedBook.hasEntry(entry.path)) {
+                issues.add("Link do índice aponta para arquivo ausente: ${entry.path}")
+            } else if (entry.fragment != null) {
+                if (!exportedBook.hasAnchor(entry.path, entry.fragment, anchorCache)) {
                     issues.add("Link do índice aponta para âncora ausente em ${entry.path}")
                 }
             }
         }
 
-        if (exportedBlocks.size != originalBlocks.size) {
+        if (exportedBlocks.size != totalBlocks) {
             issues.add("Contagem total de blocos divergente: original=$totalBlocks, exportado=${exportedBlocks.size}")
         }
 
-        for (i in originalBook.spine.indices) {
-            val origCount = originalBlocks.count { it.spineIndex == i }
-            val expCount = exportedBlocks.count { it.spineIndex == i }
-            val path = originalBook.spine.getOrNull(i).orEmpty()
+        val exportedBlockCountsBySpine = IntArray(original.spine.size)
+        for (block in exportedBlocks) {
+            if (block.spineIndex in exportedBlockCountsBySpine.indices) {
+                exportedBlockCountsBySpine[block.spineIndex]++
+            }
+        }
+
+        for (i in original.spine.indices) {
+            val origCount = original.blockCountsBySpine[i]
+            val expCount = exportedBlockCountsBySpine[i]
+            val path = original.spine.getOrNull(i).orEmpty()
             if (origCount > 0 && expCount == 0) {
                 issues.add("Capítulo $i ($path) ficou inesperadamente vazio após exportação")
             } else if (origCount != expCount) {
@@ -237,7 +300,7 @@ object EpubExporter {
             translatedBlocks = actualTranslated,
             untranslatedBlocks = actualUntranslated,
             issues = issues,
-            warnings = originalBook.tocWarnings + exportedBook.tocWarnings,
+            warnings = original.tocWarnings + exportedBook.tocWarnings,
         )
     }
 }
