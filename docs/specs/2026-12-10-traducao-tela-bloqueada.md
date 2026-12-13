@@ -1,6 +1,6 @@
 # Correção: continuar traduzindo com a tela bloqueada no Android
 
-**Estado: especificação para correção; comportamento ainda não alterado.**
+**Estado: implementado. A tradução roda num serviço em primeiro plano (`TranslationService`, tipo `dataSync`), com wake lock parcial de 10 min renovado por bloco; o WorkManager ficou só para retomada. Motivo: no Android 16, jobs do WorkManager gastam cota mesmo com serviço em primeiro plano. Teste com tela bloqueada por 20–30 min no S25: não executado.**
 
 ## Início
 
