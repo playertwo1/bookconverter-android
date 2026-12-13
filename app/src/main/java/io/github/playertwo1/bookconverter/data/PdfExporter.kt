@@ -3,6 +3,7 @@ package io.github.playertwo1.bookconverter.data
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.pdf.PdfDocument
+import android.graphics.text.LineBreaker
 import android.text.Layout
 import android.text.StaticLayout
 import android.text.TextPaint
@@ -82,7 +83,7 @@ object PdfExporter {
                 .setAlignment(Layout.Alignment.ALIGN_NORMAL)
                 .setLineSpacing(0f, 1.15f)
                 .setIncludePad(false)
-                .setBreakStrategy(Layout.BREAK_STRATEGY_SIMPLE)
+                .setBreakStrategy(LineBreaker.BREAK_STRATEGY_SIMPLE)
                 .build()
 
             val totalLines = bodyLayout.lineCount

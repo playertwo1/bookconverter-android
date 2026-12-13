@@ -3,6 +3,9 @@ package io.github.playertwo1.bookconverter.data
 import android.graphics.pdf.PdfRenderer
 import android.os.Build
 import android.os.ParcelFileDescriptor
+import android.os.ext.SdkExtensions
+import androidx.annotation.RequiresApi
+import androidx.annotation.RequiresExtension
 import java.io.File
 import java.io.IOException
 import java.text.Normalizer
@@ -22,7 +25,9 @@ object PdfEditableExporter {
     const val MAX_REVIEWED_TEXT_BYTES = 4L * 1024 * 1024
 
     fun write(sourcePageCount: Int, pages: List<ReviewedPdfPage>, title: String, output: File): EditablePdfReport {
-        if (Build.VERSION.SDK_INT < 35) throw IOException("PDF editável indisponível: esta instalação não consegue verificar texto PDF (API 35 necessária)")
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.VANILLA_ICE_CREAM || SdkExtensions.getExtensionVersion(Build.VERSION_CODES.S) < 13) {
+            throw IOException("PDF editável indisponível: esta instalação não consegue verificar texto PDF (API 35 necessária)")
+        }
         require(sourcePageCount in 1..MAX_PAGES && pages.size == sourcePageCount) { "Informe as $sourcePageCount páginas revisadas (limite $MAX_PAGES)" }
         require(title.isNotBlank()) { "Informe um título" }
         require(output.name.endsWith(".pdf", ignoreCase = true)) { "O destino precisa terminar em .pdf" }
@@ -63,6 +68,8 @@ object PdfEditableExporter {
         }
     }
 
+    @RequiresApi(Build.VERSION_CODES.VANILLA_ICE_CREAM)
+    @RequiresExtension(extension = Build.VERSION_CODES.S, version = 13)
     private fun verifyTextLayer(file: File, expectedTexts: List<String>) {
         val descriptor = ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY)
         val extracted = try {
