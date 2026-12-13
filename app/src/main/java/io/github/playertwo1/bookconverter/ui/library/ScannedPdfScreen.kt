@@ -51,17 +51,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.playertwo1.bookconverter.data.ScannedPageStatus
-import io.github.playertwo1.bookconverter.ui.theme.Accent
-import io.github.playertwo1.bookconverter.ui.theme.AccentSoft
-import io.github.playertwo1.bookconverter.ui.theme.Background
-import io.github.playertwo1.bookconverter.ui.theme.Danger
-import io.github.playertwo1.bookconverter.ui.theme.Field
-import io.github.playertwo1.bookconverter.ui.theme.Positive
-import io.github.playertwo1.bookconverter.ui.theme.Stroke
-import io.github.playertwo1.bookconverter.ui.theme.Surface
-import io.github.playertwo1.bookconverter.ui.theme.TextPrimary
-import io.github.playertwo1.bookconverter.ui.theme.TextSecondary
-import io.github.playertwo1.bookconverter.ui.theme.TextTertiary
+import io.github.playertwo1.bookconverter.ui.theme.BookconverterColors
+import io.github.playertwo1.bookconverter.ui.theme.BookconverterTheme
 
 /**
  * Tela stateless do fluxo "PDF escaneado → PDF editável".
@@ -81,7 +72,7 @@ fun ScannedPdfScreen(
     Column(
         Modifier
             .fillMaxSize()
-            .background(Background)
+            .background(BookconverterTheme.colors.background)
             .statusBarsPadding()
             .navigationBarsPadding()
             .verticalScroll(rememberScrollState())
@@ -93,12 +84,12 @@ fun ScannedPdfScreen(
         uiState.errorMessage?.let { message ->
             ScannedBanner(
                 text = message,
-                color = Danger,
+                color = BookconverterTheme.colors.danger,
                 onDismiss = { onEvent(ScannedPdfEvent.ClearError) },
             )
         }
         uiState.statusText?.let { status ->
-            ScannedBanner(text = status, color = TextSecondary)
+            ScannedBanner(text = status, color = BookconverterTheme.colors.textSecondary)
         }
 
         when (uiState.step) {
@@ -195,7 +186,7 @@ private fun ConfigureStep(uiState: ScannedPdfUiState, onEvent: (ScannedPdfEvent)
             } else {
                 "Não conectado"
             },
-            color = if (uiState.codexConnected) Positive else TextSecondary,
+            color = if (uiState.codexConnected) BookconverterTheme.colors.positive else BookconverterTheme.colors.textSecondary,
             fontSize = 14.sp,
             modifier = Modifier.padding(top = 4.dp),
         )
@@ -312,8 +303,8 @@ private fun TranscribingStep(uiState: ScannedPdfUiState, onEvent: (ScannedPdfEve
         LinearProgressIndicator(
             progress = { fraction },
             modifier = Modifier.fillMaxWidth(),
-            color = Accent,
-            trackColor = Field,
+            color = BookconverterTheme.colors.accent,
+            trackColor = BookconverterTheme.colors.field,
         )
         Spacer(Modifier.height(8.dp))
         BodyText("Não feche o app. Cancelar interrompe o envio e preserva as páginas já concluídas para retomada.")
@@ -348,6 +339,7 @@ private fun ReviewStep(
         !uiState.isBusy &&
         (!hasPending || uiState.partialExportConfirmed)
 
+    val colors = BookconverterTheme.colors
     ScannedCard {
         SectionTitle("Revisão · $approved de ${uiState.pageCount} aprovadas")
         BodyText("Confira cada página contra a imagem original antes de aprovar.")
@@ -360,12 +352,12 @@ private fun ReviewStep(
             perRow = 5,
             label = { "$it" },
             selected = { it == active },
-            dot = { n -> statusColor(uiState.pages.firstOrNull { it.pageNumber == n }?.status) },
+            dot = { n -> statusColor(uiState.pages.firstOrNull { it.pageNumber == n }?.status, colors) },
             onClick = { onEvent(ScannedPdfEvent.SelectReviewPage(it)) },
         )
         Text(
             "Página $active · ${statusLabel(page?.status)}",
-            color = statusColor(page?.status),
+            color = statusColor(page?.status, colors),
             fontSize = 14.sp,
             modifier = Modifier.padding(top = 8.dp),
         )
@@ -532,7 +524,7 @@ private fun ReviewImage(bitmap: Bitmap?, pageNumber: Int, modifier: Modifier = M
                 .fillMaxWidth()
                 .heightIn(min = 200.dp, max = 420.dp)
                 .clip(RoundedCornerShape(12.dp))
-                .background(Field),
+                .background(BookconverterTheme.colors.field),
             contentAlignment = Alignment.Center,
         ) {
             if (bitmap != null) {
@@ -577,7 +569,7 @@ private fun ReviewTextFields(
             modifier = Modifier.fillMaxWidth(),
         )
         page?.error?.let { error ->
-            Text(error, color = Danger, fontSize = 13.sp)
+            Text(error, color = BookconverterTheme.colors.danger, fontSize = 13.sp)
         }
     }
 }
@@ -596,12 +588,12 @@ private fun TopBar(title: String, onBack: () -> Unit) {
                 .semantics { contentDescription = "Voltar" },
             contentAlignment = Alignment.Center,
         ) {
-            Text("‹", fontSize = 28.sp, color = TextPrimary)
+            Text("‹", fontSize = 28.sp, color = BookconverterTheme.colors.textPrimary)
         }
         Text(
             title,
             fontSize = 17.sp,
-            color = TextPrimary,
+            color = BookconverterTheme.colors.textPrimary,
             fontWeight = FontWeight.SemiBold,
             modifier = Modifier.weight(1f),
         )
@@ -612,9 +604,9 @@ private fun TopBar(title: String, onBack: () -> Unit) {
 private fun ScannedCard(modifier: Modifier = Modifier, content: @Composable () -> Unit) {
     M3Surface(
         modifier = modifier.fillMaxWidth(),
-        color = Surface,
+        color = BookconverterTheme.colors.surface,
         shape = RoundedCornerShape(16.dp),
-        border = BorderStroke(1.dp, Stroke),
+        border = BorderStroke(1.dp, BookconverterTheme.colors.stroke),
     ) {
         Column(Modifier.defaultMinSize(minHeight = 64.dp).padding(16.dp)) { content() }
     }
@@ -624,7 +616,7 @@ private fun ScannedCard(modifier: Modifier = Modifier, content: @Composable () -
 private fun ScannedBanner(text: String, color: Color, onDismiss: (() -> Unit)? = null) {
     M3Surface(
         modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
-        color = Field,
+        color = BookconverterTheme.colors.field,
         shape = RoundedCornerShape(16.dp),
         border = BorderStroke(1.dp, color.copy(alpha = 0.4f)),
     ) {
@@ -635,7 +627,7 @@ private fun ScannedBanner(text: String, color: Color, onDismiss: (() -> Unit)? =
             Text(text, color = color, fontSize = 14.sp, modifier = Modifier.weight(1f))
             if (onDismiss != null) {
                 TextButton(onClick = onDismiss, modifier = Modifier.heightIn(min = 48.dp)) {
-                    Text("Fechar", color = TextSecondary, fontSize = 14.sp)
+                    Text("Fechar", color = BookconverterTheme.colors.textSecondary, fontSize = 14.sp)
                 }
             }
         }
@@ -644,11 +636,11 @@ private fun ScannedBanner(text: String, color: Color, onDismiss: (() -> Unit)? =
 
 @Composable
 private fun SectionTitle(text: String) {
-    Text(text, color = TextPrimary, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
+    Text(text, color = BookconverterTheme.colors.textPrimary, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
 }
 
 @Composable
-private fun BodyText(text: String, color: Color = TextSecondary) {
+private fun BodyText(text: String, color: Color = BookconverterTheme.colors.textSecondary) {
     Text(text, color = color, fontSize = 13.sp, modifier = Modifier.padding(top = 4.dp))
 }
 
@@ -656,7 +648,7 @@ private fun BodyText(text: String, color: Color = TextSecondary) {
 private fun WarningText(text: String) {
     Text(
         "Atenção · $text",
-        color = TextPrimary,
+        color = BookconverterTheme.colors.textPrimary,
         fontSize = 13.sp,
         modifier = Modifier.padding(top = 4.dp),
     )
@@ -676,10 +668,10 @@ private fun ScannedButton(
         modifier = modifier.height(56.dp),
         shape = RoundedCornerShape(16.dp),
         colors = ButtonDefaults.buttonColors(
-            containerColor = if (secondary) Field else Accent,
-            contentColor = TextPrimary,
-            disabledContainerColor = Field,
-            disabledContentColor = TextTertiary,
+            containerColor = if (secondary) BookconverterTheme.colors.field else BookconverterTheme.colors.accent,
+            contentColor = if (secondary) BookconverterTheme.colors.textPrimary else BookconverterTheme.colors.onAccent,
+            disabledContainerColor = BookconverterTheme.colors.field,
+            disabledContentColor = BookconverterTheme.colors.textTertiary,
         ),
     ) {
         // 15sp para que dois botões caibam na mesma linha em telas estreitas.
@@ -692,7 +684,7 @@ private fun ScannedTextButton(label: String, danger: Boolean = false, onClick: (
     TextButton(
         onClick = onClick,
         modifier = Modifier.defaultMinSize(minHeight = 48.dp),
-        colors = ButtonDefaults.textButtonColors(contentColor = if (danger) Danger else TextSecondary),
+        colors = ButtonDefaults.textButtonColors(contentColor = if (danger) BookconverterTheme.colors.danger else BookconverterTheme.colors.textSecondary),
     ) {
         Text(label, fontSize = 15.sp)
     }
@@ -710,8 +702,8 @@ private fun ScannedChip(
         modifier = modifier
             .heightIn(min = 48.dp)
             .clip(RoundedCornerShape(12.dp))
-            .background(if (selected) AccentSoft else Field)
-            .border(1.dp, if (selected) Accent else Stroke, RoundedCornerShape(12.dp))
+            .background(if (selected) BookconverterTheme.colors.accentSoft else BookconverterTheme.colors.field)
+            .border(1.dp, if (selected) BookconverterTheme.colors.accent else BookconverterTheme.colors.stroke, RoundedCornerShape(12.dp))
             .clickable(role = Role.Button, onClickLabel = label, onClick = onClick)
             .padding(horizontal = 12.dp, vertical = 8.dp),
         contentAlignment = Alignment.Center,
@@ -723,7 +715,7 @@ private fun ScannedChip(
             }
             Text(
                 label,
-                color = if (selected) TextPrimary else TextSecondary,
+                color = if (selected) BookconverterTheme.colors.textPrimary else BookconverterTheme.colors.textSecondary,
                 fontSize = 15.sp,
                 fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
                 maxLines = 1,
@@ -777,26 +769,26 @@ private fun ConsentRow(checked: Boolean, text: String, onChange: (Boolean) -> Un
             checked = checked,
             onCheckedChange = null,
             colors = CheckboxDefaults.colors(
-                checkedColor = Accent,
-                uncheckedColor = TextSecondary,
-                checkmarkColor = TextPrimary,
+                checkedColor = BookconverterTheme.colors.accent,
+                uncheckedColor = BookconverterTheme.colors.textSecondary,
+                checkmarkColor = BookconverterTheme.colors.textPrimary,
             ),
         )
         Spacer(Modifier.width(8.dp))
-        Text(text, color = TextPrimary, fontSize = 14.sp, modifier = Modifier.weight(1f))
+        Text(text, color = BookconverterTheme.colors.textPrimary, fontSize = 14.sp, modifier = Modifier.weight(1f))
     }
 }
 
 @Composable
 private fun scannedFieldColors() = OutlinedTextFieldDefaults.colors(
-    focusedBorderColor = Accent,
-    unfocusedBorderColor = Stroke,
-    focusedTextColor = TextPrimary,
-    unfocusedTextColor = TextPrimary,
-    focusedLabelColor = TextSecondary,
-    unfocusedLabelColor = TextSecondary,
-    focusedPlaceholderColor = TextSecondary,
-    unfocusedPlaceholderColor = TextSecondary,
+    focusedBorderColor = BookconverterTheme.colors.accent,
+    unfocusedBorderColor = BookconverterTheme.colors.stroke,
+    focusedTextColor = BookconverterTheme.colors.textPrimary,
+    unfocusedTextColor = BookconverterTheme.colors.textPrimary,
+    focusedLabelColor = BookconverterTheme.colors.textSecondary,
+    unfocusedLabelColor = BookconverterTheme.colors.textSecondary,
+    focusedPlaceholderColor = BookconverterTheme.colors.textSecondary,
+    unfocusedPlaceholderColor = BookconverterTheme.colors.textSecondary,
     focusedContainerColor = Color.Transparent,
     unfocusedContainerColor = Color.Transparent,
 )
@@ -808,10 +800,9 @@ private fun statusLabel(status: ScannedPageStatus?): String = when (status) {
     ScannedPageStatus.FAILED -> "Falhou"
 }
 
-// Tokens de tema são getters comuns (não @Composable), então pode ser usado dentro de lambdas simples.
-private fun statusColor(status: ScannedPageStatus?): Color = when (status) {
-    null, ScannedPageStatus.PENDING -> TextTertiary
-    ScannedPageStatus.TRANSCRIBED -> Accent
-    ScannedPageStatus.APPROVED -> Positive
-    ScannedPageStatus.FAILED -> Danger
+private fun statusColor(status: ScannedPageStatus?, colors: BookconverterColors): Color = when (status) {
+    null, ScannedPageStatus.PENDING -> colors.textTertiary
+    ScannedPageStatus.TRANSCRIBED -> colors.accent
+    ScannedPageStatus.APPROVED -> colors.positive
+    ScannedPageStatus.FAILED -> colors.danger
 }

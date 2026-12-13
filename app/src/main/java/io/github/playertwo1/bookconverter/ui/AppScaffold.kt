@@ -39,12 +39,7 @@ import io.github.playertwo1.bookconverter.ui.series.SeriesScreen
 import io.github.playertwo1.bookconverter.ui.settings.ProvidersScreen
 import io.github.playertwo1.bookconverter.ui.translate.NewTranslationScreen
 import io.github.playertwo1.bookconverter.ui.verify.VerificationScreen
-import io.github.playertwo1.bookconverter.ui.theme.AccentSoft
-import io.github.playertwo1.bookconverter.ui.theme.Background
-import io.github.playertwo1.bookconverter.ui.theme.Stroke
-import io.github.playertwo1.bookconverter.ui.theme.Surface
-import io.github.playertwo1.bookconverter.ui.theme.TextPrimary
-import io.github.playertwo1.bookconverter.ui.theme.TextSecondary
+import io.github.playertwo1.bookconverter.ui.theme.BookconverterTheme
 
 enum class Tab(val label: String) {
     Biblioteca("Biblioteca"),
@@ -63,7 +58,7 @@ fun AppScaffold() {
     var showQuickTranslate by rememberSaveable { mutableStateOf(false) }
     var showPdfConversion by rememberSaveable { mutableStateOf(false) }
     var showScannedPdf by rememberSaveable { mutableStateOf(false) }
-    Box(Modifier.fillMaxSize().background(Background)) {
+    Box(Modifier.fillMaxSize().background(BookconverterTheme.colors.background)) {
         val verifying = openBookId
         val translating = translateBookId
         val reviewing = reviewJobId
@@ -149,8 +144,8 @@ private fun FloatingNav(selected: Tab, onSelect: (Tab) -> Unit, modifier: Modifi
             .fillMaxWidth()
             .height(64.dp),
         shape = RoundedCornerShape(50),
-        color = Surface,
-        border = BorderStroke(1.dp, Stroke),
+        color = BookconverterTheme.colors.surface,
+        border = BorderStroke(1.dp, BookconverterTheme.colors.stroke),
     ) {
         Row(Modifier.fillMaxSize().padding(6.dp).selectableGroup()) {
             Tab.entries.forEach { tab ->
@@ -161,13 +156,13 @@ private fun FloatingNav(selected: Tab, onSelect: (Tab) -> Unit, modifier: Modifi
                         .fillMaxHeight()
                         .defaultMinSize(minHeight = 48.dp)
                         .clip(RoundedCornerShape(50))
-                        .background(if (isSelected) AccentSoft else Color.Transparent)
+                        .background(if (isSelected) BookconverterTheme.colors.accentSoft else Color.Transparent)
                         .selectable(selected = isSelected, role = Role.Tab, onClick = { onSelect(tab) }),
                     contentAlignment = Alignment.Center,
                 ) {
                     Text(
                         text = tab.label,
-                        color = if (isSelected) TextPrimary else TextSecondary,
+                        color = if (isSelected) BookconverterTheme.colors.textPrimary else BookconverterTheme.colors.textSecondary,
                         fontSize = 13.sp,
                     )
                 }

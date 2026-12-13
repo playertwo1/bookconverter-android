@@ -53,15 +53,8 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
-import io.github.playertwo1.bookconverter.ui.theme.Accent
-import io.github.playertwo1.bookconverter.ui.theme.Background
-import io.github.playertwo1.bookconverter.ui.theme.Danger
-import io.github.playertwo1.bookconverter.ui.theme.Positive
-import io.github.playertwo1.bookconverter.ui.theme.Stroke
-import io.github.playertwo1.bookconverter.ui.theme.Surface
-import io.github.playertwo1.bookconverter.ui.theme.TextPrimary
-import io.github.playertwo1.bookconverter.ui.theme.TextSecondary
-import io.github.playertwo1.bookconverter.ui.theme.TextTertiary
+import io.github.playertwo1.bookconverter.ui.theme.BookconverterTheme
+import io.github.playertwo1.bookconverter.ui.theme.PrimaryButton
 
 @Composable
 fun QuickTranslateScreen(
@@ -104,7 +97,7 @@ fun QuickTranslateScreen(
     Column(
         modifier = modifier
             .fillMaxSize()
-            .background(Background)
+            .background(BookconverterTheme.colors.background)
             .statusBarsPadding()
             .navigationBarsPadding()
             .verticalScroll(rememberScrollState())
@@ -124,13 +117,13 @@ fun QuickTranslateScreen(
                     .semantics { contentDescription = "Voltar" },
                 contentAlignment = Alignment.Center,
             ) {
-                Text("‹", fontSize = 28.sp, color = TextPrimary)
+                Text("‹", fontSize = 28.sp, color = BookconverterTheme.colors.textPrimary)
             }
             Spacer(Modifier.width(8.dp))
             Text(
                 "Traduzir texto",
                 fontSize = 17.sp,
-                color = TextPrimary,
+                color = BookconverterTheme.colors.textPrimary,
                 fontWeight = FontWeight.SemiBold,
             )
         }
@@ -156,7 +149,7 @@ fun QuickTranslateScreen(
         ) {
             Text(
                 "Texto original",
-                color = TextSecondary,
+                color = BookconverterTheme.colors.textSecondary,
                 fontSize = 13.sp,
                 fontWeight = FontWeight.SemiBold,
             )
@@ -169,11 +162,11 @@ fun QuickTranslateScreen(
                         }
                     },
                 ) {
-                    Text("Colar", color = Accent, fontSize = 13.sp)
+                    Text("Colar", color = BookconverterTheme.colors.accent, fontSize = 13.sp)
                 }
                 if (state.sourceText.isNotEmpty()) {
                     TextButton(onClick = viewModel::clearSourceText) {
-                        Text("Limpar", color = TextTertiary, fontSize = 13.sp)
+                        Text("Limpar", color = BookconverterTheme.colors.textTertiary, fontSize = 13.sp)
                     }
                 }
             }
@@ -192,7 +185,7 @@ fun QuickTranslateScreen(
         if (state.sourceText.isNotEmpty()) {
             Text(
                 "${state.sourceText.length} caracteres",
-                color = TextTertiary,
+                color = BookconverterTheme.colors.textTertiary,
                 fontSize = 11.sp,
                 modifier = Modifier.padding(top = 4.dp, start = 4.dp),
             )
@@ -202,8 +195,8 @@ fun QuickTranslateScreen(
         Spacer(Modifier.height(16.dp))
         M3Surface(
             shape = RoundedCornerShape(16.dp),
-            color = Surface,
-            border = BorderStroke(1.dp, Stroke),
+            color = BookconverterTheme.colors.surface,
+            border = BorderStroke(1.dp, BookconverterTheme.colors.stroke),
             modifier = Modifier.fillMaxWidth(),
         ) {
             Column(Modifier.padding(16.dp)) {
@@ -212,10 +205,10 @@ fun QuickTranslateScreen(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text("Provedor ativo", color = TextSecondary, fontSize = 13.sp)
+                    Text("Provedor ativo", color = BookconverterTheme.colors.textSecondary, fontSize = 13.sp)
                     Text(
                         text = state.providerLabel.ifBlank { "Nenhum provedor" },
-                        color = if (state.hasCredentials) TextPrimary else Danger,
+                        color = if (state.hasCredentials) BookconverterTheme.colors.textPrimary else BookconverterTheme.colors.danger,
                         fontSize = 13.sp,
                         fontWeight = FontWeight.Medium,
                     )
@@ -237,24 +230,24 @@ fun QuickTranslateScreen(
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Column {
-                            Text("Série (glossário/estilo)", color = TextSecondary, fontSize = 13.sp)
+                            Text("Série (glossário/estilo)", color = BookconverterTheme.colors.textSecondary, fontSize = 13.sp)
                             Text(
                                 text = selectedSeries?.name ?: "Nenhuma série selecionada",
-                                color = if (selectedSeries != null) Accent else TextPrimary,
+                                color = if (selectedSeries != null) BookconverterTheme.colors.accent else BookconverterTheme.colors.textPrimary,
                                 fontSize = 14.sp,
                                 fontWeight = FontWeight.SemiBold,
                             )
                         }
-                        Text("Trocar ▾", color = Accent, fontSize = 13.sp)
+                        Text("Trocar ▾", color = BookconverterTheme.colors.accent, fontSize = 13.sp)
                     }
 
                     DropdownMenu(
                         expanded = seriesMenuExpanded,
                         onDismissRequest = { seriesMenuExpanded = false },
-                        modifier = Modifier.background(Surface),
+                        modifier = Modifier.background(BookconverterTheme.colors.surface),
                     ) {
                         DropdownMenuItem(
-                            text = { Text("Nenhuma (sem glossário/estilo)", color = TextPrimary) },
+                            text = { Text("Nenhuma (sem glossário/estilo)", color = BookconverterTheme.colors.textPrimary) },
                             onClick = {
                                 viewModel.selectSeries(null)
                                 seriesMenuExpanded = false
@@ -264,11 +257,11 @@ fun QuickTranslateScreen(
                             DropdownMenuItem(
                                 text = {
                                     Column {
-                                        Text(s.name, color = TextPrimary, fontWeight = FontWeight.SemiBold)
+                                        Text(s.name, color = BookconverterTheme.colors.textPrimary, fontWeight = FontWeight.SemiBold)
                                         if (s.styleNotes.isNotBlank()) {
                                             Text(
                                                 s.styleNotes.take(40) + if (s.styleNotes.length > 40) "…" else "",
-                                                color = TextSecondary,
+                                                color = BookconverterTheme.colors.textSecondary,
                                                 fontSize = 11.sp,
                                             )
                                         }
@@ -287,35 +280,29 @@ fun QuickTranslateScreen(
 
         // Botão Traduzir
         Spacer(Modifier.height(20.dp))
-        Button(
+        PrimaryButton(
             onClick = viewModel::translate,
             enabled = !state.isTranslating && state.hasCredentials && state.sourceText.isNotBlank(),
             modifier = Modifier
                 .fillMaxWidth()
                 .height(48.dp),
             shape = RoundedCornerShape(12.dp),
-            colors = ButtonDefaults.buttonColors(
-                containerColor = Accent,
-                disabledContainerColor = Accent.copy(alpha = 0.3f),
-            ),
         ) {
             if (state.isTranslating) {
                 CircularProgressIndicator(
                     modifier = Modifier.size(20.dp),
-                    color = TextPrimary,
+                    color = BookconverterTheme.colors.textTertiary,
                     strokeWidth = 2.dp,
                 )
                 Spacer(Modifier.width(12.dp))
                 Text(
                     state.progressText ?: "Traduzindo…",
-                    color = TextPrimary,
                     fontSize = 15.sp,
                     fontWeight = FontWeight.SemiBold,
                 )
             } else {
                 Text(
                     "Traduzir",
-                    color = TextPrimary,
                     fontSize = 15.sp,
                     fontWeight = FontWeight.SemiBold,
                 )
@@ -325,7 +312,7 @@ fun QuickTranslateScreen(
         if (!state.hasCredentials) {
             Text(
                 "Configure um provedor de IA em Ajustes para traduzir.",
-                color = Danger,
+                color = BookconverterTheme.colors.danger,
                 fontSize = 12.sp,
                 modifier = Modifier.padding(top = 6.dp, start = 4.dp),
             )
@@ -336,8 +323,8 @@ fun QuickTranslateScreen(
             Spacer(Modifier.height(12.dp))
             M3Surface(
                 shape = RoundedCornerShape(12.dp),
-                color = Danger.copy(alpha = 0.15f),
-                border = BorderStroke(1.dp, Danger.copy(alpha = 0.4f)),
+                color = BookconverterTheme.colors.danger.copy(alpha = 0.15f),
+                border = BorderStroke(1.dp, BookconverterTheme.colors.danger.copy(alpha = 0.4f)),
                 modifier = Modifier.fillMaxWidth(),
             ) {
                 Row(
@@ -346,7 +333,7 @@ fun QuickTranslateScreen(
                 ) {
                     Text(
                         text = errorMsg,
-                        color = Danger,
+                        color = BookconverterTheme.colors.danger,
                         fontSize = 13.sp,
                         modifier = Modifier.weight(1f),
                     )
@@ -356,7 +343,7 @@ fun QuickTranslateScreen(
                             .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
                             .semantics { contentDescription = "Fechar mensagem" },
                     ) {
-                        Text("✕", color = Danger, fontSize = 14.sp)
+                        Text("✕", color = BookconverterTheme.colors.danger, fontSize = 14.sp)
                     }
                 }
             }
@@ -366,8 +353,8 @@ fun QuickTranslateScreen(
             Spacer(Modifier.height(12.dp))
             M3Surface(
                 shape = RoundedCornerShape(12.dp),
-                color = Positive.copy(alpha = 0.15f),
-                border = BorderStroke(1.dp, Positive.copy(alpha = 0.4f)),
+                color = BookconverterTheme.colors.positive.copy(alpha = 0.15f),
+                border = BorderStroke(1.dp, BookconverterTheme.colors.positive.copy(alpha = 0.4f)),
                 modifier = Modifier.fillMaxWidth(),
             ) {
                 Row(
@@ -376,7 +363,7 @@ fun QuickTranslateScreen(
                 ) {
                     Text(
                         text = statusMsg,
-                        color = Positive,
+                        color = BookconverterTheme.colors.positive,
                         fontSize = 13.sp,
                         modifier = Modifier.weight(1f),
                     )
@@ -386,7 +373,7 @@ fun QuickTranslateScreen(
                             .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
                             .semantics { contentDescription = "Fechar mensagem" },
                     ) {
-                        Text("✕", color = Positive, fontSize = 14.sp)
+                        Text("✕", color = BookconverterTheme.colors.positive, fontSize = 14.sp)
                     }
                 }
             }
@@ -402,7 +389,7 @@ fun QuickTranslateScreen(
             ) {
                 Text(
                     "Tradução (pt-BR)",
-                    color = TextSecondary,
+                    color = BookconverterTheme.colors.textSecondary,
                     fontSize = 13.sp,
                     fontWeight = FontWeight.SemiBold,
                 )
@@ -411,7 +398,7 @@ fun QuickTranslateScreen(
                         clipboardManager.setText(AnnotatedString(state.translatedText))
                     },
                 ) {
-                    Text("Copiar", color = Accent, fontSize = 13.sp)
+                    Text("Copiar", color = BookconverterTheme.colors.accent, fontSize = 13.sp)
                 }
             }
 
@@ -430,7 +417,7 @@ fun QuickTranslateScreen(
                 Spacer(Modifier.height(6.dp))
                 Text(
                     summary,
-                    color = TextSecondary,
+                    color = BookconverterTheme.colors.textSecondary,
                     fontSize = 12.sp,
                     modifier = Modifier.padding(start = 4.dp),
                 )
@@ -439,7 +426,7 @@ fun QuickTranslateScreen(
             Spacer(Modifier.height(20.dp))
             Text(
                 "Exportar tradução",
-                color = TextSecondary,
+                color = BookconverterTheme.colors.textSecondary,
                 fontSize = 13.sp,
                 fontWeight = FontWeight.SemiBold,
             )
@@ -495,10 +482,10 @@ fun QuickTranslateScreen(
                             .defaultMinSize(minHeight = 48.dp)
                             .semantics { contentDescription = "Enviar para o Google Drive" },
                         shape = RoundedCornerShape(12.dp),
-                        border = BorderStroke(1.dp, Stroke),
+                        border = BorderStroke(1.dp, BookconverterTheme.colors.stroke),
                         colors = ButtonDefaults.outlinedButtonColors(
-                            containerColor = Surface,
-                            contentColor = TextPrimary,
+                            containerColor = BookconverterTheme.colors.surface,
+                            contentColor = BookconverterTheme.colors.textPrimary,
                         ),
                     ) {
                         Text("Enviar p/ Drive ▾", fontSize = 13.sp, fontWeight = FontWeight.Medium)
@@ -507,11 +494,11 @@ fun QuickTranslateScreen(
                     DropdownMenu(
                         expanded = driveMenuExpanded,
                         onDismissRequest = { driveMenuExpanded = false },
-                        modifier = Modifier.background(Surface),
+                        modifier = Modifier.background(BookconverterTheme.colors.surface),
                     ) {
                         ExportFormat.entries.forEach { format ->
                             DropdownMenuItem(
-                                text = { Text("Enviar ${format.label} ao Drive", color = TextPrimary) },
+                                text = { Text("Enviar ${format.label} ao Drive", color = BookconverterTheme.colors.textPrimary) },
                                 onClick = {
                                     driveMenuExpanded = false
                                     viewModel.uploadToDrive(format)
@@ -536,10 +523,10 @@ private fun ExportButton(
         onClick = onClick,
         modifier = modifier.defaultMinSize(minHeight = 48.dp),
         shape = RoundedCornerShape(12.dp),
-        border = BorderStroke(1.dp, Stroke),
+        border = BorderStroke(1.dp, BookconverterTheme.colors.stroke),
         colors = ButtonDefaults.outlinedButtonColors(
-            containerColor = Surface,
-            contentColor = TextPrimary,
+            containerColor = BookconverterTheme.colors.surface,
+            contentColor = BookconverterTheme.colors.textPrimary,
         ),
     ) {
         Text(label, fontSize = 13.sp, fontWeight = FontWeight.Medium)
@@ -551,15 +538,15 @@ private fun suggestedFileName(title: String, format: ExportFormat): String =
 
 @Composable
 private fun fieldColors() = OutlinedTextFieldDefaults.colors(
-    focusedBorderColor = Accent,
-    unfocusedBorderColor = Stroke,
-    focusedTextColor = TextPrimary,
-    unfocusedTextColor = TextPrimary,
-    focusedLabelColor = TextSecondary,
-    unfocusedLabelColor = TextSecondary,
-    focusedPlaceholderColor = TextTertiary,
-    unfocusedPlaceholderColor = TextTertiary,
+    focusedBorderColor = BookconverterTheme.colors.accent,
+    unfocusedBorderColor = BookconverterTheme.colors.stroke,
+    focusedTextColor = BookconverterTheme.colors.textPrimary,
+    unfocusedTextColor = BookconverterTheme.colors.textPrimary,
+    focusedLabelColor = BookconverterTheme.colors.textSecondary,
+    unfocusedLabelColor = BookconverterTheme.colors.textSecondary,
+    focusedPlaceholderColor = BookconverterTheme.colors.textTertiary,
+    unfocusedPlaceholderColor = BookconverterTheme.colors.textTertiary,
     focusedContainerColor = Color.Transparent,
     unfocusedContainerColor = Color.Transparent,
-    cursorColor = Accent,
+    cursorColor = BookconverterTheme.colors.accent,
 )

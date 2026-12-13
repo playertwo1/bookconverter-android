@@ -64,21 +64,10 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
-import io.github.playertwo1.bookconverter.ui.theme.Accent
-import io.github.playertwo1.bookconverter.ui.theme.AccentSoft
-import io.github.playertwo1.bookconverter.ui.theme.Background
-import io.github.playertwo1.bookconverter.ui.theme.Danger
-import io.github.playertwo1.bookconverter.ui.theme.Field
-import io.github.playertwo1.bookconverter.ui.theme.Positive
-import io.github.playertwo1.bookconverter.ui.theme.Stroke
-import io.github.playertwo1.bookconverter.ui.theme.Surface
-import io.github.playertwo1.bookconverter.ui.theme.TextPrimary
-import io.github.playertwo1.bookconverter.ui.theme.TextSecondary
-import io.github.playertwo1.bookconverter.ui.theme.TextTertiary
+import io.github.playertwo1.bookconverter.ui.theme.BookconverterTheme
+import io.github.playertwo1.bookconverter.ui.theme.PrimaryButton
 import kotlinx.coroutines.launch
 
-private val WarningSoft = Color(0x2EF59E0B)
-private val WarningText = Color(0xFFFBBF24)
 private val PositiveSoft = Color(0x2E35B77B)
 private val DangerSoft = Color(0x2EF36D7A)
 
@@ -151,7 +140,7 @@ fun ReviewExportScreen(
     Box(
         modifier = modifier
             .fillMaxSize()
-            .background(Background)
+            .background(BookconverterTheme.colors.background)
             .statusBarsPadding()
             .navigationBarsPadding(),
     ) {
@@ -176,7 +165,7 @@ fun ReviewExportScreen(
                             .semantics { contentDescription = "Voltar" },
                         contentAlignment = Alignment.Center,
                     ) {
-                        Text("‹", fontSize = 28.sp, color = TextPrimary, fontWeight = FontWeight.Bold)
+                        Text("‹", fontSize = 28.sp, color = BookconverterTheme.colors.textPrimary, fontWeight = FontWeight.Bold)
                     }
 
                     Spacer(Modifier.width(8.dp))
@@ -185,7 +174,7 @@ fun ReviewExportScreen(
                         Text(
                             text = uiState.book?.title ?: "Revisão e Exportação",
                             style = MaterialTheme.typography.titleMedium,
-                            color = TextPrimary,
+                            color = BookconverterTheme.colors.textPrimary,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
@@ -193,7 +182,7 @@ fun ReviewExportScreen(
                             Text(
                                 text = uiState.book?.author.orEmpty(),
                                 style = MaterialTheme.typography.bodyMedium,
-                                color = TextSecondary,
+                                color = BookconverterTheme.colors.textSecondary,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
@@ -207,8 +196,8 @@ fun ReviewExportScreen(
                 M3Surface(
                     modifier = Modifier.fillMaxWidth(),
                     shape = RoundedCornerShape(16.dp),
-                    color = Surface,
-                    border = BorderStroke(1.dp, Stroke),
+                    color = BookconverterTheme.colors.surface,
+                    border = BorderStroke(1.dp, BookconverterTheme.colors.stroke),
                 ) {
                     Column(modifier = Modifier.padding(18.dp)) {
                         Row(
@@ -219,18 +208,18 @@ fun ReviewExportScreen(
                             Text(
                                 text = "Exportar EPUB pt-BR (D7)",
                                 style = MaterialTheme.typography.titleMedium,
-                                color = TextPrimary,
+                                color = BookconverterTheme.colors.textPrimary,
                             )
                             Box(
                                 modifier = Modifier
                                     .clip(RoundedCornerShape(6.dp))
-                                    .background(AccentSoft)
+                                    .background(BookconverterTheme.colors.accentSoft)
                                     .padding(horizontal = 8.dp, vertical = 4.dp),
                             ) {
                                 Text(
                                     text = "pt-BR",
                                     fontSize = 11.sp,
-                                    color = Accent,
+                                    color = BookconverterTheme.colors.accent,
                                     fontWeight = FontWeight.Bold,
                                 )
                             }
@@ -250,12 +239,12 @@ fun ReviewExportScreen(
                             Text(
                                 text = "$translated / $total blocos",
                                 fontSize = 13.sp,
-                                color = TextSecondary,
+                                color = BookconverterTheme.colors.textSecondary,
                             )
                             Text(
                                 text = "$percentage%",
                                 fontSize = 13.sp,
-                                color = if (progressFraction >= 1f) Positive else Accent,
+                                color = if (progressFraction >= 1f) BookconverterTheme.colors.positive else BookconverterTheme.colors.accent,
                                 fontWeight = FontWeight.SemiBold,
                             )
                         }
@@ -268,8 +257,8 @@ fun ReviewExportScreen(
                                 .fillMaxWidth()
                                 .height(6.dp)
                                 .clip(RoundedCornerShape(3.dp)),
-                            color = Accent,
-                            trackColor = Field,
+                            color = BookconverterTheme.colors.accent,
+                            trackColor = BookconverterTheme.colors.field,
                         )
 
                         Spacer(Modifier.height(16.dp))
@@ -278,19 +267,17 @@ fun ReviewExportScreen(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
-                            Button(
+                            PrimaryButton(
                                 onClick = {
                                     createDocumentLauncher.launch("$safeTitle-pt-BR.epub")
                                 },
                                 modifier = Modifier
                                     .weight(1f)
-                                    .defaultMinSize(minHeight = 48.dp)
                                     .semantics { contentDescription = "Salvar EPUB" },
-                                colors = ButtonDefaults.buttonColors(containerColor = Accent),
                                 shape = RoundedCornerShape(10.dp),
                                 enabled = !uiState.isExporting,
                             ) {
-                                Text("Salvar EPUB", color = TextPrimary, fontWeight = FontWeight.SemiBold)
+                                Text("Salvar EPUB", fontWeight = FontWeight.SemiBold)
                             }
 
                             OutlinedButton(
@@ -315,12 +302,12 @@ fun ReviewExportScreen(
                                     .weight(1f)
                                     .defaultMinSize(minHeight = 48.dp)
                                     .semantics { contentDescription = "Compartilhar EPUB" },
-                                border = BorderStroke(1.dp, Stroke),
-                                colors = ButtonDefaults.outlinedButtonColors(contentColor = TextPrimary),
+                                border = BorderStroke(1.dp, BookconverterTheme.colors.stroke),
+                                colors = ButtonDefaults.outlinedButtonColors(contentColor = BookconverterTheme.colors.textPrimary),
                                 shape = RoundedCornerShape(10.dp),
                                 enabled = !uiState.isExporting,
                             ) {
-                                Text("Compartilhar", color = TextPrimary, fontWeight = FontWeight.SemiBold)
+                                Text("Compartilhar", color = BookconverterTheme.colors.textPrimary, fontWeight = FontWeight.SemiBold)
                             }
                         }
 
@@ -338,12 +325,12 @@ fun ReviewExportScreen(
                                     .weight(1f)
                                     .defaultMinSize(minHeight = 48.dp)
                                     .semantics { contentDescription = "Exportar DOCX" },
-                                border = BorderStroke(1.dp, Stroke),
-                                colors = ButtonDefaults.outlinedButtonColors(contentColor = TextPrimary),
+                                border = BorderStroke(1.dp, BookconverterTheme.colors.stroke),
+                                colors = ButtonDefaults.outlinedButtonColors(contentColor = BookconverterTheme.colors.textPrimary),
                                 shape = RoundedCornerShape(10.dp),
                                 enabled = !uiState.isExporting,
                             ) {
-                                Text("Exportar DOCX", color = TextPrimary, fontWeight = FontWeight.SemiBold)
+                                Text("Exportar DOCX", color = BookconverterTheme.colors.textPrimary, fontWeight = FontWeight.SemiBold)
                             }
 
                             OutlinedButton(
@@ -354,12 +341,12 @@ fun ReviewExportScreen(
                                     .weight(1f)
                                     .defaultMinSize(minHeight = 48.dp)
                                     .semantics { contentDescription = "Exportar PDF" },
-                                border = BorderStroke(1.dp, Stroke),
-                                colors = ButtonDefaults.outlinedButtonColors(contentColor = TextPrimary),
+                                border = BorderStroke(1.dp, BookconverterTheme.colors.stroke),
+                                colors = ButtonDefaults.outlinedButtonColors(contentColor = BookconverterTheme.colors.textPrimary),
                                 shape = RoundedCornerShape(10.dp),
                                 enabled = !uiState.isExporting,
                             ) {
-                                Text("Exportar PDF", color = TextPrimary, fontWeight = FontWeight.SemiBold)
+                                Text("Exportar PDF", color = BookconverterTheme.colors.textPrimary, fontWeight = FontWeight.SemiBold)
                             }
                         }
 
@@ -375,12 +362,12 @@ fun ReviewExportScreen(
                                     .weight(1f)
                                     .defaultMinSize(minHeight = 48.dp)
                                     .semantics { contentDescription = "Enviar EPUB para o Google Drive" },
-                                border = BorderStroke(1.dp, Stroke),
-                                colors = ButtonDefaults.outlinedButtonColors(contentColor = TextPrimary),
+                                border = BorderStroke(1.dp, BookconverterTheme.colors.stroke),
+                                colors = ButtonDefaults.outlinedButtonColors(contentColor = BookconverterTheme.colors.textPrimary),
                                 shape = RoundedCornerShape(10.dp),
                                 enabled = !uiState.isExporting,
                             ) {
-                                Text("Enviar EPUB p/ Drive", color = TextPrimary, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                                Text("Enviar EPUB p/ Drive", color = BookconverterTheme.colors.textPrimary, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
                             }
 
                             OutlinedButton(
@@ -389,12 +376,12 @@ fun ReviewExportScreen(
                                     .weight(1f)
                                     .defaultMinSize(minHeight = 48.dp)
                                     .semantics { contentDescription = "Enviar PDF para o Google Drive" },
-                                border = BorderStroke(1.dp, Stroke),
-                                colors = ButtonDefaults.outlinedButtonColors(contentColor = TextPrimary),
+                                border = BorderStroke(1.dp, BookconverterTheme.colors.stroke),
+                                colors = ButtonDefaults.outlinedButtonColors(contentColor = BookconverterTheme.colors.textPrimary),
                                 shape = RoundedCornerShape(10.dp),
                                 enabled = !uiState.isExporting,
                             ) {
-                                Text("Enviar PDF p/ Drive", color = TextPrimary, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                                Text("Enviar PDF p/ Drive", color = BookconverterTheme.colors.textPrimary, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
                             }
                         }
 
@@ -407,7 +394,7 @@ fun ReviewExportScreen(
                                         .fillMaxWidth()
                                         .clip(RoundedCornerShape(8.dp))
                                         .background(PositiveSoft)
-                                        .border(1.dp, Positive, RoundedCornerShape(8.dp))
+                                        .border(1.dp, BookconverterTheme.colors.positive, RoundedCornerShape(8.dp))
                                         .padding(12.dp),
                                 ) {
                                     val summary = "EPUB válido · ${report.spineCountExported}/${report.spineCountOriginal} capítulos · ${report.translatedBlocks} blocos traduzidos · original intacto"
@@ -418,7 +405,7 @@ fun ReviewExportScreen(
                                     }
                                     Text(
                                         text = bannerText,
-                                        color = Positive,
+                                        color = BookconverterTheme.colors.positive,
                                         fontSize = 12.sp,
                                         fontWeight = FontWeight.Medium,
                                     )
@@ -429,12 +416,12 @@ fun ReviewExportScreen(
                                         .fillMaxWidth()
                                         .clip(RoundedCornerShape(8.dp))
                                         .background(DangerSoft)
-                                        .border(1.dp, Danger, RoundedCornerShape(8.dp))
+                                        .border(1.dp, BookconverterTheme.colors.danger, RoundedCornerShape(8.dp))
                                         .padding(12.dp),
                                 ) {
                                     Text(
                                         text = "Aviso na validação do EPUB: ${report.issues.joinToString("; ")}",
-                                        color = Danger,
+                                        color = BookconverterTheme.colors.danger,
                                         fontSize = 12.sp,
                                         fontWeight = FontWeight.Medium,
                                     )
@@ -453,7 +440,7 @@ fun ReviewExportScreen(
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(10.dp))
                             .background(PositiveSoft)
-                            .border(1.dp, Positive, RoundedCornerShape(10.dp))
+                            .border(1.dp, BookconverterTheme.colors.positive, RoundedCornerShape(10.dp))
                             .padding(horizontal = 14.dp, vertical = 10.dp),
                     ) {
                         Row(
@@ -461,7 +448,7 @@ fun ReviewExportScreen(
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Text(status, color = Positive, fontSize = 13.sp, modifier = Modifier.weight(1f))
+                            Text(status, color = BookconverterTheme.colors.positive, fontSize = 13.sp, modifier = Modifier.weight(1f))
                             Box(
                                 modifier = Modifier
                                     .size(48.dp)
@@ -469,7 +456,7 @@ fun ReviewExportScreen(
                                     .semantics { contentDescription = "Fechar mensagem de status" },
                                 contentAlignment = Alignment.Center,
                             ) {
-                                Text("✕", color = Positive, fontSize = 14.sp)
+                                Text("✕", color = BookconverterTheme.colors.positive, fontSize = 14.sp)
                             }
                         }
                     }
@@ -484,7 +471,7 @@ fun ReviewExportScreen(
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(10.dp))
                             .background(DangerSoft)
-                            .border(1.dp, Danger, RoundedCornerShape(10.dp))
+                            .border(1.dp, BookconverterTheme.colors.danger, RoundedCornerShape(10.dp))
                             .padding(horizontal = 14.dp, vertical = 10.dp),
                     ) {
                         Row(
@@ -492,7 +479,7 @@ fun ReviewExportScreen(
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Text(error, color = Danger, fontSize = 13.sp, modifier = Modifier.weight(1f))
+                            Text(error, color = BookconverterTheme.colors.danger, fontSize = 13.sp, modifier = Modifier.weight(1f))
                             Box(
                                 modifier = Modifier
                                     .size(48.dp)
@@ -500,7 +487,7 @@ fun ReviewExportScreen(
                                     .semantics { contentDescription = "Fechar mensagem de erro" },
                                 contentAlignment = Alignment.Center,
                             ) {
-                                Text("✕", color = Danger, fontSize = 14.sp)
+                                Text("✕", color = BookconverterTheme.colors.danger, fontSize = 14.sp)
                             }
                         }
                     }
@@ -541,7 +528,7 @@ fun ReviewExportScreen(
                     ) {
                         Text(
                             text = if (filter == ReviewFilter.PENDENTES) "Nenhum bloco pendente!" else "Nenhum bloco disponível.",
-                            color = TextSecondary,
+                            color = BookconverterTheme.colors.textSecondary,
                             fontSize = 14.sp,
                         )
                     }
@@ -572,15 +559,15 @@ fun ReviewExportScreen(
         if (editingChunkId != null) {
             AlertDialog(
                 onDismissRequest = { editingChunkId = null },
-                containerColor = Surface,
-                titleContentColor = TextPrimary,
-                textContentColor = TextPrimary,
+                containerColor = BookconverterTheme.colors.surface,
+                titleContentColor = BookconverterTheme.colors.textPrimary,
+                textContentColor = BookconverterTheme.colors.textPrimary,
                 shape = RoundedCornerShape(16.dp),
                 title = {
                     Text(
                         text = "Editar Bloco #$editingGlobalIndex",
                         style = MaterialTheme.typography.titleMedium,
-                        color = TextPrimary,
+                        color = BookconverterTheme.colors.textPrimary,
                     )
                 },
                 text = {
@@ -588,7 +575,7 @@ fun ReviewExportScreen(
                         Text(
                             text = "Ajuste o texto traduzido (pt-BR):",
                             fontSize = 12.sp,
-                            color = TextSecondary,
+                            color = BookconverterTheme.colors.textSecondary,
                         )
                         Spacer(Modifier.height(8.dp))
                         OutlinedTextField(
@@ -598,20 +585,20 @@ fun ReviewExportScreen(
                                 .fillMaxWidth()
                                 .heightIn(min = 140.dp, max = 260.dp),
                             colors = OutlinedTextFieldDefaults.colors(
-                                focusedTextColor = TextPrimary,
-                                unfocusedTextColor = TextPrimary,
-                                focusedBorderColor = Accent,
-                                unfocusedBorderColor = Stroke,
-                                focusedContainerColor = Field,
-                                unfocusedContainerColor = Field,
-                                cursorColor = Accent,
+                                focusedTextColor = BookconverterTheme.colors.textPrimary,
+                                unfocusedTextColor = BookconverterTheme.colors.textPrimary,
+                                focusedBorderColor = BookconverterTheme.colors.accent,
+                                unfocusedBorderColor = BookconverterTheme.colors.stroke,
+                                focusedContainerColor = BookconverterTheme.colors.field,
+                                unfocusedContainerColor = BookconverterTheme.colors.field,
+                                cursorColor = BookconverterTheme.colors.accent,
                             ),
                             shape = RoundedCornerShape(10.dp),
                         )
                     }
                 },
                 confirmButton = {
-                    Button(
+                    PrimaryButton(
                         onClick = {
                             editingChunkId?.let { chunkId ->
                                 vm.saveEditedBlock(chunkId, editingBlockIndex, editingText)
@@ -619,12 +606,10 @@ fun ReviewExportScreen(
                             editingChunkId = null
                         },
                         modifier = Modifier
-                            .defaultMinSize(minHeight = 48.dp)
                             .semantics { contentDescription = "Salvar edição do bloco" },
-                        colors = ButtonDefaults.buttonColors(containerColor = Accent),
                         shape = RoundedCornerShape(8.dp),
                     ) {
-                        Text("Salvar", color = TextPrimary, fontWeight = FontWeight.SemiBold)
+                        Text("Salvar", fontWeight = FontWeight.SemiBold)
                     }
                 },
                 dismissButton = {
@@ -634,7 +619,7 @@ fun ReviewExportScreen(
                             .defaultMinSize(minHeight = 48.dp)
                             .semantics { contentDescription = "Cancelar edição do bloco" },
                     ) {
-                        Text("Cancelar", color = TextSecondary)
+                        Text("Cancelar", color = BookconverterTheme.colors.textSecondary)
                     }
                 },
             )
@@ -653,8 +638,8 @@ private fun FilterPill(
         modifier = modifier
             .defaultMinSize(minHeight = 48.dp)
             .clip(RoundedCornerShape(12.dp))
-            .background(if (selected) AccentSoft else Field)
-            .border(1.dp, if (selected) Accent else Stroke, RoundedCornerShape(12.dp))
+            .background(if (selected) BookconverterTheme.colors.accentSoft else BookconverterTheme.colors.field)
+            .border(1.dp, if (selected) BookconverterTheme.colors.accent else BookconverterTheme.colors.stroke, RoundedCornerShape(12.dp))
             .clickable(role = Role.Tab, onClick = onClick)
             .padding(horizontal = 14.dp, vertical = 12.dp),
         contentAlignment = Alignment.Center,
@@ -662,7 +647,7 @@ private fun FilterPill(
         Text(
             text = label,
             fontSize = 13.sp,
-            color = if (selected) TextPrimary else TextSecondary,
+            color = if (selected) BookconverterTheme.colors.textPrimary else BookconverterTheme.colors.textSecondary,
             fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
         )
     }
@@ -680,8 +665,8 @@ private fun ReviewBlockCard(
     M3Surface(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(14.dp),
-        color = Surface,
-        border = BorderStroke(1.dp, Stroke),
+        color = BookconverterTheme.colors.surface,
+        border = BorderStroke(1.dp, BookconverterTheme.colors.stroke),
     ) {
         Column(modifier = Modifier.padding(16.dp)) {
             // Header: Block Index and Status Badge
@@ -693,7 +678,7 @@ private fun ReviewBlockCard(
                 Text(
                     text = "Bloco #${item.globalIndex}",
                     fontSize = 14.sp,
-                    color = TextPrimary,
+                    color = BookconverterTheme.colors.textPrimary,
                     fontWeight = FontWeight.SemiBold,
                 )
 
@@ -707,7 +692,7 @@ private fun ReviewBlockCard(
                         Text(
                             text = "Traduzido",
                             fontSize = 11.sp,
-                            color = Positive,
+                            color = BookconverterTheme.colors.positive,
                             fontWeight = FontWeight.Medium,
                         )
                     }
@@ -715,13 +700,13 @@ private fun ReviewBlockCard(
                     Box(
                         modifier = Modifier
                             .clip(RoundedCornerShape(6.dp))
-                            .background(WarningSoft)
+                            .background(BookconverterTheme.colors.warningSoft)
                             .padding(horizontal = 8.dp, vertical = 3.dp),
                     ) {
                         Text(
                             text = "Pendente",
                             fontSize = 11.sp,
-                            color = WarningText,
+                            color = BookconverterTheme.colors.warning,
                             fontWeight = FontWeight.Medium,
                         )
                     }
@@ -734,7 +719,7 @@ private fun ReviewBlockCard(
             Text(
                 text = "ORIGINAL",
                 fontSize = 11.sp,
-                color = TextTertiary,
+                color = BookconverterTheme.colors.textTertiary,
                 fontWeight = FontWeight.Bold,
                 letterSpacing = 0.5.sp,
             )
@@ -743,14 +728,14 @@ private fun ReviewBlockCard(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(8.dp))
-                    .background(Field)
-                    .border(1.dp, Stroke, RoundedCornerShape(8.dp))
+                    .background(BookconverterTheme.colors.field)
+                    .border(1.dp, BookconverterTheme.colors.stroke, RoundedCornerShape(8.dp))
                     .padding(12.dp),
             ) {
                 Text(
                     text = item.originalText,
                     fontSize = 13.sp,
-                    color = TextPrimary,
+                    color = BookconverterTheme.colors.textPrimary,
                     lineHeight = 18.sp,
                 )
             }
@@ -761,7 +746,7 @@ private fun ReviewBlockCard(
             Text(
                 text = "TRADUÇÃO (PT-BR)",
                 fontSize = 11.sp,
-                color = TextTertiary,
+                color = BookconverterTheme.colors.textTertiary,
                 fontWeight = FontWeight.Bold,
                 letterSpacing = 0.5.sp,
             )
@@ -770,22 +755,22 @@ private fun ReviewBlockCard(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(8.dp))
-                    .background(Field)
-                    .border(1.dp, Stroke, RoundedCornerShape(8.dp))
+                    .background(BookconverterTheme.colors.field)
+                    .border(1.dp, BookconverterTheme.colors.stroke, RoundedCornerShape(8.dp))
                     .padding(12.dp),
             ) {
                 if (isTranslated) {
                     Text(
                         text = item.translatedText.orEmpty(),
                         fontSize = 13.sp,
-                        color = TextPrimary,
+                        color = BookconverterTheme.colors.textPrimary,
                         lineHeight = 18.sp,
                     )
                 } else {
                     Text(
                         text = "(Bloco ainda não traduzido)",
                         fontSize = 13.sp,
-                        color = TextTertiary,
+                        color = BookconverterTheme.colors.textTertiary,
                         fontStyle = FontStyle.Italic,
                     )
                 }
@@ -804,20 +789,18 @@ private fun ReviewBlockCard(
                         .weight(1f)
                         .defaultMinSize(minHeight = 48.dp)
                         .semantics { contentDescription = "Editar bloco #${item.globalIndex}" },
-                    border = BorderStroke(1.dp, Stroke),
-                    colors = ButtonDefaults.outlinedButtonColors(contentColor = TextPrimary),
+                    border = BorderStroke(1.dp, BookconverterTheme.colors.stroke),
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = BookconverterTheme.colors.textPrimary),
                     shape = RoundedCornerShape(8.dp),
                 ) {
                     Text("Editar", fontSize = 13.sp, fontWeight = FontWeight.Medium)
                 }
 
-                Button(
+                PrimaryButton(
                     onClick = onRetranslate,
                     modifier = Modifier
                         .weight(1f)
-                        .defaultMinSize(minHeight = 48.dp)
                         .semantics { contentDescription = "Retraduzir bloco #${item.globalIndex}" },
-                    colors = ButtonDefaults.buttonColors(containerColor = Accent),
                     shape = RoundedCornerShape(8.dp),
                     enabled = !isRetranslating,
                 ) {
@@ -829,9 +812,9 @@ private fun ReviewBlockCard(
                             CircularProgressIndicator(
                                 modifier = Modifier.size(16.dp),
                                 strokeWidth = 2.dp,
-                                color = TextPrimary,
+                                color = BookconverterTheme.colors.textTertiary,
                             )
-                            Text("Retraduzindo…", fontSize = 12.sp, color = TextPrimary)
+                            Text("Retraduzindo…", fontSize = 12.sp)
                         }
                     } else {
                         Text("Retraduzir", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
