@@ -12,7 +12,6 @@ import io.github.playertwo1.bookconverter.core.provider.ErrorKind
 import io.github.playertwo1.bookconverter.core.provider.Provider
 import io.github.playertwo1.bookconverter.core.provider.ProviderClient
 import io.github.playertwo1.bookconverter.core.provider.ProviderError
-import io.github.playertwo1.bookconverter.core.provider.providerClient
 import io.github.playertwo1.bookconverter.core.translate.Glossary
 import io.github.playertwo1.bookconverter.core.translate.Prompt
 import io.github.playertwo1.bookconverter.core.translate.TextExporter
@@ -190,20 +189,7 @@ class ReviewExportViewModel(private val app: Application) : AndroidViewModel(app
                         ?: Provider.entries.firstOrNull { settings.hasKey(it) }
                         ?: error("Nenhum provedor configurado. Configure uma chave em Ajustes.")
 
-                    val client: ProviderClient = when (provider) {
-                        Provider.CHATGPT -> settings.client(Provider.CHATGPT)
-                        Provider.OPENROUTER -> {
-                            settings.client(Provider.OPENROUTER)
-                                ?: settings.key(Provider.OPENROUTER)?.let { key ->
-                                    providerClient(
-                                        Provider.OPENROUTER,
-                                        key,
-                                        settings.baseUrl(Provider.OPENROUTER),
-                                    )
-                                }
-                        }
-                        else -> settings.client(provider)
-                    } ?: error("Credencial ausente ou sessão expirada para ${provider.label}")
+                    val client: ProviderClient = settings.client(provider) ?: error("Credencial ausente ou sessão expirada para ${provider.label}")
 
                     var model = currentJob.modelId.takeIf { it.isNotBlank() }
                         ?: settings.lastModel(provider)

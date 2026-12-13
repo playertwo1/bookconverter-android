@@ -1,6 +1,5 @@
 package io.github.playertwo1.bookconverter.worker
 
-import android.app.ForegroundServiceStartNotAllowedException
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -8,6 +7,7 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.os.PowerManager
 import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.work.CoroutineWorker
@@ -23,7 +23,6 @@ import io.github.playertwo1.bookconverter.core.provider.Provider
 import io.github.playertwo1.bookconverter.core.provider.ProviderClient
 import io.github.playertwo1.bookconverter.core.provider.ProviderError
 import io.github.playertwo1.bookconverter.core.provider.batchProviderClient
-import io.github.playertwo1.bookconverter.core.provider.providerClient
 import io.github.playertwo1.bookconverter.core.translate.Effort
 import io.github.playertwo1.bookconverter.core.translate.Glossary
 import io.github.playertwo1.bookconverter.core.translate.GlossaryTerm
@@ -43,41 +42,57 @@ import io.github.playertwo1.bookconverter.data.ProviderSettings
 import io.github.playertwo1.bookconverter.data.TranslationDao
 import io.github.playertwo1.bookconverter.data.TranslationJob
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.withContext
 import java.io.File
 
-class TranslationWorker(
-    appContext: Context,
-    params: WorkerParameters,
-) : CoroutineWorker(appContext, params) {
+enum class RunResult { DONE, BUSY, WAIT_NETWORK, WAIT_BATCH }
+
+/**
+ * Runs the translation queue from the persisted checkpoints. Hosted by [TranslationService] (normal path) or
+ * [TranslationWorker] (recovery path); the process-wide lock keeps a single executor between them.
+ */
+class TranslationRunner(private val applicationContext: Context) {
 
     private val notificationManager =
         applicationContext.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
 
-    override suspend fun doWork(): Result {
+    /** True once this run has saved at least one block. */
+    var progressed = false
+        private set
+
+    suspend fun run(): RunResult {
+        if (!lock.tryLock()) return RunResult.BUSY
+        // Keeps the CPU awake with the screen off. The timeout is renewed per block, so a hung run cannot hold it.
+        val wakeLock = (applicationContext.getSystemService(Context.POWER_SERVICE) as PowerManager)
+            .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "bookconverter:translation")
+            .apply { setReferenceCounted(false) }
+        var currentJobId: Long? = null
+        try {
+            return runQueue(wakeLock) { currentJobId = it }
+        } catch (ce: CancellationException) {
+            // Stopped by the system: show the job as waiting instead of RUNNING without an executor.
+            withContext(NonCancellable) {
+                currentJobId?.let {
+                    AppDatabase.get(applicationContext).translations()
+                        .updateStatusIfRunning(it, JobStatus.QUEUED, INTERRUPTED_REASON, System.currentTimeMillis())
+                }
+            }
+            throw ce
+        } finally {
+            if (wakeLock.isHeld) wakeLock.release()
+            lock.unlock()
+        }
+    }
+
+    private suspend fun runQueue(wakeLock: PowerManager.WakeLock, onJob: (Long) -> Unit): RunResult {
         val db = AppDatabase.get(applicationContext)
         val dao = db.translations()
 
         createNotificationChannel()
-
-        val initialJob = dao.nextRunnableJob() ?: return Result.success()
-        val initialBook = db.books().byId(initialJob.bookId)
-        val initialBookTitle = initialBook?.title ?: "Livro"
-
-        try {
-            setForeground(
-                createForegroundInfo(
-                    initialBookTitle,
-                    initialJob.blockDone,
-                    initialJob.blockTotal,
-                    initialJob.id
-                )
-            )
-        } catch (e: ForegroundServiceStartNotAllowedException) {
-            Log.w(TAG, "Foreground service start not allowed in background; retrying")
-            return Result.retry()
-        } catch (e: Exception) {
-            Log.w(TAG, "Failed to start foreground service: ${e.message}")
-        }
 
         val providerSettings = ProviderSettings(applicationContext)
         val engine = TranslationEngine()
@@ -85,11 +100,11 @@ class TranslationWorker(
 
         try {
             while (true) {
-                if (isStopped) {
-                    return Result.retry()
-                }
+                currentCoroutineContext().ensureActive()
 
                 val job = dao.nextRunnableJob() ?: break
+                wakeLock.acquire(WAKE_LOCK_TIMEOUT_MS)
+                onJob(job.id)
                 val book = db.books().byId(job.bookId)
                 val bookTitle = book?.title ?: "Livro"
 
@@ -108,7 +123,7 @@ class TranslationWorker(
                     )
                     if (batchResult == BatchRunResult.RETRY) {
                         keepNotificationOnExit = true
-                        return Result.retry()
+                        return RunResult.WAIT_BATCH
                     }
                     continue
                 }
@@ -124,18 +139,8 @@ class TranslationWorker(
                 }
 
                 val client: ProviderClient? = if (provider != null) {
-                    try {
-                        when (provider) {
-                            Provider.CHATGPT,
-                            Provider.OPENAI,
-                            Provider.ANTHROPIC,
-                            Provider.GEMINI -> providerSettings.client(provider)
-                            Provider.OPENROUTER -> {
-                                val apiKey = providerSettings.key(provider)
-                                val baseUrl = providerSettings.baseUrl(provider)
-                                if (apiKey != null) providerClient(Provider.OPENROUTER, apiKey, baseUrl) else null
-                            }
-                        }
+                    clientForTests?.invoke(provider) ?: try {
+                        providerSettings.client(provider)
                     } catch (e: Exception) {
                         null
                     }
@@ -270,6 +275,8 @@ class TranslationWorker(
                         characters = characters,
                         examplePairs = examplePairs,
                         onProgress = { progress ->
+                            progressed = true
+                            wakeLock.acquire(WAKE_LOCK_TIMEOUT_MS)
                             val notif = buildNotification(bookTitle, progress.done, progress.total, job.id)
                             notificationManager.notify(NOTIFICATION_ID, notif)
                         },
@@ -293,13 +300,16 @@ class TranslationWorker(
                     is JobOutcome.Cancelled -> {
                         dao.updateJobStatus(job.id, JobStatus.CANCELLED, null, outcomeTime)
                     }
+                    // Conditional: a pause or cancel tapped during the request must not be overwritten.
                     is JobOutcome.WaitingNetwork -> {
-                        dao.updateJobStatus(job.id, JobStatus.WAITING_NETWORK, outcome.message, outcomeTime)
-                        return Result.retry()
+                        dao.updateStatusIfRunning(job.id, JobStatus.WAITING_NETWORK, outcome.message, outcomeTime)
+                        keepNotificationOnExit = true
+                        return RunResult.WAIT_NETWORK
                     }
                     is JobOutcome.WaitingRateLimit -> {
-                        dao.updateJobStatus(job.id, JobStatus.WAITING_RATE_LIMIT, outcome.message, outcomeTime)
-                        return Result.retry()
+                        dao.updateStatusIfRunning(job.id, JobStatus.WAITING_RATE_LIMIT, outcome.message, outcomeTime)
+                        keepNotificationOnExit = true
+                        return RunResult.WAIT_NETWORK
                     }
                     is JobOutcome.PausedBudget -> {
                         dao.updateJobStatus(
@@ -314,7 +324,7 @@ class TranslationWorker(
                     }
                 }
             }
-            return Result.success()
+            return RunResult.DONE
         } finally {
             if (!keepNotificationOnExit) {
                 notificationManager.cancel(NOTIFICATION_ID)
@@ -330,9 +340,9 @@ class TranslationWorker(
         db: AppDatabase = AppDatabase.get(applicationContext),
     ): BatchRunResult {
         val now = System.currentTimeMillis()
-        if (batchCeilingBlocks(job)) {
+        if (TranslationWorker.batchCeilingBlocks(job)) {
             // Stop before any provider call; "Continuar sem teto" in Activity clears the ceiling.
-            dao.updateJobStatus(job.id, JobStatus.PAUSED_BUDGET, BATCH_CEILING_REASON, now)
+            dao.updateJobStatus(job.id, JobStatus.PAUSED_BUDGET, TranslationWorker.BATCH_CEILING_REASON, now)
             return BatchRunResult.DONE
         }
         val provider = try {
@@ -430,8 +440,11 @@ class TranslationWorker(
                 )
             }
 
-            val batchId = try {
-                batchClient.submitBatch(job.modelId, job.effort, items)
+            try {
+                withContext(NonCancellable) {
+                    val batchId = batchClient.submitBatch(job.modelId, job.effort, items)
+                    dao.updateJobBatchId(job.id, batchId, JobStatus.WAITING_BATCH, System.currentTimeMillis())
+                }
             } catch (ce: CancellationException) {
                 throw ce
             } catch (pe: ProviderError) {
@@ -441,8 +454,6 @@ class TranslationWorker(
                 return BatchRunResult.DONE
             }
 
-            val submitTime = System.currentTimeMillis()
-            dao.updateJobBatchId(job.id, batchId, JobStatus.WAITING_BATCH, submitTime)
             val notif = buildNotification(bookTitle, "Lote Batch enviado (${items.size} blocos)", 0, items.size, job.id, ongoing = false)
             notificationManager.notify(NOTIFICATION_ID, notif)
             return BatchRunResult.RETRY
@@ -572,7 +583,7 @@ class TranslationWorker(
         }
     }
 
-    private fun createNotificationChannel() {
+    fun createNotificationChannel() {
         val channel = NotificationChannel(
             CHANNEL_ID,
             "Tradução de Livros",
@@ -583,7 +594,7 @@ class TranslationWorker(
         notificationManager.createNotificationChannel(channel)
     }
 
-    private fun buildNotification(
+    fun buildNotification(
         bookTitle: String,
         statusText: String,
         done: Int,
@@ -612,11 +623,7 @@ class TranslationWorker(
             .setProgress(safeTotal, safeDone, indeterminate)
             .setOngoing(ongoing)
             .setOnlyAlertOnce(true)
-            .addAction(
-                android.R.drawable.ic_media_pause,
-                "Pausar",
-                pausePendingIntent
-            )
+            .apply { if (jobId > 0L) addAction(android.R.drawable.ic_media_pause, "Pausar", pausePendingIntent) }
             .build()
     }
 
@@ -634,7 +641,7 @@ class TranslationWorker(
         return buildNotification(bookTitle, contentText, safeDone, safeTotal, jobId, ongoing)
     }
 
-    private fun createForegroundInfo(
+    fun createForegroundInfo(
         bookTitle: String,
         done: Int,
         total: Int,
@@ -706,7 +713,40 @@ class TranslationWorker(
     companion object {
         const val CHANNEL_ID = "translation_jobs"
         const val NOTIFICATION_ID = 4001
-        private const val TAG = "TranslationWorker"
+        private const val TAG = "TranslationRunner"
+        private const val WAKE_LOCK_TIMEOUT_MS = 10 * 60 * 1000L
+        private const val INTERRUPTED_REASON = "Interrompida pelo sistema. Retoma do último bloco salvo."
+        private val lock = Mutex()
+
+        /** Fake translator for instrumented tests; always null in the app. */
+        @Volatile
+        var clientForTests: ((Provider) -> ProviderClient)? = null
+    }
+}
+
+/** Recovery path: resumes the queue after process death, network loss or between Batch polls. */
+class TranslationWorker(
+    appContext: Context,
+    params: WorkerParameters,
+) : CoroutineWorker(appContext, params) {
+
+    override suspend fun doWork(): Result {
+        val db = AppDatabase.get(applicationContext)
+        val job = db.translations().nextRunnableJob() ?: return Result.success()
+        val runner = TranslationRunner(applicationContext)
+        try {
+            val title = db.books().byId(job.bookId)?.title ?: "Livro"
+            setForeground(runner.createForegroundInfo(title, job.blockDone, job.blockTotal, job.id))
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            // Refused in background: keep going as a regular job; checkpoints cover the job time limit.
+            Log.w("TranslationWorker", "Foreground not available: ${e.javaClass.simpleName}")
+        }
+        return if (runner.run() == RunResult.DONE) Result.success() else Result.retry()
+    }
+
+    companion object {
         const val BATCH_CEILING_REASON =
             "O modo econômico (Batch) não aplica teto de tokens. Continue sem teto ou cancele e crie de novo no modo normal para manter o teto."
 

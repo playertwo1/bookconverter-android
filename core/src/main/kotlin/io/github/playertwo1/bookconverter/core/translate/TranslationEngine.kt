@@ -257,7 +257,10 @@ class TranslationEngine(
         // Chunk succeeded
         val inTokens = translation.inputTokens ?: 0L
         val outTokens = translation.outputTokens ?: 0L
-        store.markChunkCompleted(jobId, chunk.id, translation.text, inTokens, outTokens)
+        // The provider call is blocking: a stop requested meanwhile must not discard a result already paid for.
+        withContext(NonCancellable) {
+          store.markChunkCompleted(jobId, chunk.id, translation.text, inTokens, outTokens)
+        }
         val progress = store.currentProgress(jobId)
         onProgress(progress)
         break@chunkLoop
