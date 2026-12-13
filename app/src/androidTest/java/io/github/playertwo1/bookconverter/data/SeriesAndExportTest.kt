@@ -25,6 +25,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import java.io.ByteArrayInputStream
+import java.io.File
 import java.util.zip.ZipInputStream
 
 @RunWith(AndroidJUnit4::class)
@@ -504,6 +505,36 @@ class SeriesAndExportTest {
         assertTrue("PDF longo deve ter tamanho substancial", longPdf.size > 3000)
         val longHeader = String(longPdf.copyOfRange(0, 5), Charsets.US_ASCII)
         assertEquals("%PDF-", longHeader)
+
+        // d) Streaming direto para arquivo via PdfExporter.writeTo (texto normal e texto vazio)
+        val streamedPdf = File.createTempFile("streamed-export-", ".pdf", context.cacheDir)
+        val streamedEmptyPdf = File.createTempFile("streamed-empty-", ".pdf", context.cacheDir)
+        try {
+            streamedPdf.outputStream().use { out ->
+                PdfExporter.writeTo(ptBrSample, out, title)
+            }
+            assertTrue("PDF streamed deve ser gravado em disco", streamedPdf.length() > 0)
+            val streamedHeader = streamedPdf.inputStream().use { input ->
+                val buf = ByteArray(5)
+                assertEquals(5, input.read(buf))
+                String(buf, Charsets.US_ASCII)
+            }
+            assertEquals("%PDF-", streamedHeader)
+
+            streamedEmptyPdf.outputStream().use { out ->
+                PdfExporter.writeTo("", out, null)
+            }
+            assertTrue("PDF vazio streamed deve ser gravado em disco", streamedEmptyPdf.length() > 0)
+            val streamedEmptyHeader = streamedEmptyPdf.inputStream().use { input ->
+                val buf = ByteArray(5)
+                assertEquals(5, input.read(buf))
+                String(buf, Charsets.US_ASCII)
+            }
+            assertEquals("%PDF-", streamedEmptyHeader)
+        } finally {
+            streamedPdf.delete()
+            streamedEmptyPdf.delete()
+        }
     }
 
     /**

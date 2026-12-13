@@ -16,7 +16,10 @@ import okhttp3.MediaType.Companion.toMediaTypeOrNull
 import okhttp3.MultipartBody
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.RequestBody
+import okhttp3.RequestBody.Companion.asRequestBody
 import okhttp3.RequestBody.Companion.toRequestBody
+import java.io.File
 import java.net.InetAddress
 import java.net.ServerSocket
 import java.net.SocketTimeoutException
@@ -317,15 +320,40 @@ class GoogleDriveApi(
     mimeType: String,
     bytes: ByteArray,
   ): DriveUploadedFile {
-    val metadata = buildJsonObject {
-      put("name", fileName)
-      if (!folderId.isNullOrBlank()) {
-        putJsonArray("parents") { add(folderId) }
-      }
-    }
+    val mediaType = mimeType.toMediaTypeOrNull() ?: "application/octet-stream".toMediaType()
+    return uploadMultipart(accessToken, folderId, fileName, bytes.toRequestBody(mediaType))
+  }
 
+  fun uploadFile(
+    accessToken: String,
+    folderId: String?,
+    fileName: String,
+    mimeType: String,
+    file: File,
+  ): DriveUploadedFile {
+    val mediaType = mimeType.toMediaTypeOrNull() ?: "application/octet-stream".toMediaType()
+    return if (file.length() > MULTIPART_UPLOAD_LIMIT_BYTES) {
+      uploadResumable(accessToken, folderId, fileName, mediaType, file)
+    } else {
+      uploadMultipart(accessToken, folderId, fileName, file.asRequestBody(mediaType))
+    }
+  }
+
+  private fun buildUploadMetadata(fileName: String, folderId: String?): JsonObject = buildJsonObject {
+    put("name", fileName)
+    if (!folderId.isNullOrBlank()) {
+      putJsonArray("parents") { add(folderId) }
+    }
+  }
+
+  private fun uploadMultipart(
+    accessToken: String,
+    folderId: String?,
+    fileName: String,
+    fileBody: RequestBody,
+  ): DriveUploadedFile {
+    val metadata = buildUploadMetadata(fileName, folderId)
     val metadataBody = metadata.toString().toRequestBody("application/json; charset=UTF-8".toMediaType())
-    val fileBody = bytes.toRequestBody(mimeType.toMediaTypeOrNull() ?: "application/octet-stream".toMediaType())
 
     val multipart = MultipartBody.Builder()
       .setType("multipart/related".toMediaType())
@@ -345,13 +373,64 @@ class GoogleDriveApi(
       .post(multipart)
       .build()
 
-    val res = executeCall(req)
-    return DriveUploadedFile(
-      id = res["id"]?.jsonPrimitive?.content ?: throw ProviderError(null, "Resposta sem id", ErrorKind.BAD_OUTPUT),
-      name = res["name"]?.jsonPrimitive?.content ?: fileName,
-      webViewLink = res["webViewLink"]?.jsonPrimitive?.content,
-    )
+    return parseUploadedFile(executeCall(req), fileName)
   }
+
+  private fun uploadResumable(
+    accessToken: String,
+    folderId: String?,
+    fileName: String,
+    mediaType: okhttp3.MediaType,
+    file: File,
+  ): DriveUploadedFile {
+    val metadata = buildUploadMetadata(fileName, folderId)
+    val metadataBody = metadata.toString().toRequestBody("application/json; charset=UTF-8".toMediaType())
+
+    val base = baseUrl.trimEnd('/')
+    val initUrl = "$base/upload/drive/v3/files".toHttpUrl().newBuilder()
+      .addQueryParameter("uploadType", "resumable")
+      .addQueryParameter("fields", "id,name,webViewLink")
+      .build()
+
+    val initReq = Request.Builder()
+      .url(initUrl)
+      .header("Authorization", "Bearer $accessToken")
+      .header("X-Upload-Content-Type", mediaType.toString())
+      .header("X-Upload-Content-Length", file.length().toString())
+      .post(metadataBody)
+      .build()
+
+    val initResponse = try {
+      http.newCall(initReq).execute()
+    } catch (e: java.io.IOException) {
+      throw ProviderError(null, "Falha de rede: ${e.message}", ErrorKind.NETWORK)
+    }
+
+    val sessionUrl = initResponse.use {
+      val body = it.body?.string().orEmpty()
+      if (!it.isSuccessful) {
+        val kind = if (it.code == 401) ErrorKind.SIGNED_OUT else classify(it.code, body)
+        throw ProviderError(it.code, body.take(500), kind)
+      }
+      val location = it.header("Location")?.takeIf { loc -> loc.isNotBlank() }
+        ?: throw ProviderError(it.code, "Resposta sem cabeçalho Location para upload resumable", ErrorKind.BAD_OUTPUT)
+      initUrl.resolve(location)
+        ?: throw ProviderError(it.code, "Cabeçalho Location inválido para upload resumable", ErrorKind.BAD_OUTPUT)
+    }
+
+    val putReq = Request.Builder()
+      .url(sessionUrl)
+      .put(file.asRequestBody(mediaType))
+      .build()
+
+    return parseUploadedFile(executeCall(putReq), fileName)
+  }
+
+  private fun parseUploadedFile(res: JsonObject, fallbackName: String): DriveUploadedFile = DriveUploadedFile(
+    id = res["id"]?.jsonPrimitive?.content ?: throw ProviderError(null, "Resposta sem id", ErrorKind.BAD_OUTPUT),
+    name = res["name"]?.jsonPrimitive?.content ?: fallbackName,
+    webViewLink = res["webViewLink"]?.jsonPrimitive?.content,
+  )
 
   private fun executeCall(request: Request): JsonObject {
     val response = try {
@@ -367,5 +446,9 @@ class GoogleDriveApi(
       }
       return if (body.isNotBlank()) json.parseToJsonElement(body).jsonObject else JsonObject(emptyMap())
     }
+  }
+
+  companion object {
+    const val MULTIPART_UPLOAD_LIMIT_BYTES = 5L * 1024L * 1024L
   }
 }

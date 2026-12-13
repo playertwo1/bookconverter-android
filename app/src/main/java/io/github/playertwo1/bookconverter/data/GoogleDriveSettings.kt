@@ -13,6 +13,7 @@ import io.github.playertwo1.bookconverter.core.provider.GoogleDriveTokens
 import io.github.playertwo1.bookconverter.core.provider.ProviderError
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import java.io.File
 import java.security.KeyStore
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
@@ -113,6 +114,12 @@ class GoogleDriveSettings(
         val token = validAccessToken() ?: throw ProviderError(401, "Google Drive não conectado", ErrorKind.SIGNED_OUT)
         val folderId = selectedFolderId.takeIf { it.isNotBlank() && it != "root" }
         api.uploadFile(token, folderId, fileName, mimeType, bytes)
+    }
+
+    suspend fun uploadToConfiguredFolder(fileName: String, mimeType: String, file: File): DriveUploadedFile = withContext(Dispatchers.IO) {
+        val token = validAccessToken() ?: throw ProviderError(401, "Google Drive não conectado", ErrorKind.SIGNED_OUT)
+        val folderId = selectedFolderId.takeIf { it.isNotBlank() && it != "root" }
+        api.uploadFile(token, folderId, fileName, mimeType, file)
     }
 
     private fun decrypt(name: String): String? {

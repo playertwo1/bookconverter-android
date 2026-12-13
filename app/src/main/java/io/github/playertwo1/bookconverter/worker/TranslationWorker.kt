@@ -693,14 +693,13 @@ class TranslationRunner(private val applicationContext: Context) {
                 if (!rep.valid) {
                     error("EPUB não aprovado na validação: ${rep.issues.joinToString("; ")}")
                 }
-                val bytes = tempOut.readBytes()
                 val safeTitle = book.title
                     .replace(Regex("[^a-zA-Z0-9._-]"), "_")
                     .trim('_')
                     .take(50)
                     .ifBlank { "livro" }
                 val fileName = "$safeTitle-pt-BR.epub"
-                driveSettings.uploadToConfiguredFolder(fileName, "application/epub+zip", bytes)
+                driveSettings.uploadToConfiguredFolder(fileName, "application/epub+zip", tempOut)
                 Log.i(TAG, "Auto-upload para o Google Drive concluído: $fileName")
             } finally {
                 tempOut.delete()

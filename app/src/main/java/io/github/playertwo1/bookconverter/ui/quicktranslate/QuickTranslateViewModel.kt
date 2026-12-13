@@ -29,6 +29,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.File
 import java.io.IOException
 
 enum class ExportFormat(val label: String, val extension: String, val mimeType: String) {
@@ -342,17 +343,14 @@ class QuickTranslateViewModel(app: Application) : AndroidViewModel(app) {
 
         viewModelScope.launch {
             try {
-                val bytes = withContext(Dispatchers.IO) {
-                    when (format) {
-                        ExportFormat.TXT -> TextExporter.toTxt(textToExport)
-                        ExportFormat.DOC -> TextExporter.toDocx(textToExport, titleToExport)
-                        ExportFormat.PDF -> PdfExporter.toPdfBytes(textToExport, titleToExport)
-                        ExportFormat.MD -> TextExporter.toMarkdown(textToExport, titleToExport)
-                    }
-                }
                 withContext(Dispatchers.IO) {
                     getApplication<Application>().contentResolver.openOutputStream(uri)?.use { stream ->
-                        stream.write(bytes)
+                        when (format) {
+                            ExportFormat.TXT -> stream.write(TextExporter.toTxt(textToExport))
+                            ExportFormat.DOC -> stream.write(TextExporter.toDocx(textToExport, titleToExport))
+                            ExportFormat.PDF -> PdfExporter.writeTo(textToExport, stream, titleToExport)
+                            ExportFormat.MD -> stream.write(TextExporter.toMarkdown(textToExport, titleToExport))
+                        }
                         stream.flush()
                     } ?: throw IOException("Falha ao abrir URI para gravação")
                 }
@@ -392,21 +390,35 @@ class QuickTranslateViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             _uiState.update { it.copy(progressText = "Enviando ao Drive…", errorMessage = null) }
             try {
-                val bytes = withContext(Dispatchers.IO) {
-                    when (format) {
-                        ExportFormat.TXT -> TextExporter.toTxt(textToExport)
-                        ExportFormat.DOC -> TextExporter.toDocx(textToExport, titleToExport)
-                        ExportFormat.PDF -> PdfExporter.toPdfBytes(textToExport, titleToExport)
-                        ExportFormat.MD -> TextExporter.toMarkdown(textToExport, titleToExport)
-                    }
-                }
-
                 val uploaded = withContext(Dispatchers.IO) {
-                    driveSettings.uploadToConfiguredFolder(
-                        fileName = fileName,
-                        mimeType = format.mimeType,
-                        bytes = bytes,
-                    )
+                    if (format == ExportFormat.PDF) {
+                        val exportsDir = File(getApplication<Application>().cacheDir, "exports").apply { mkdirs() }
+                        val tempOut = File.createTempFile("tmp_drive_", ".pdf", exportsDir)
+                        try {
+                            tempOut.outputStream().use { outStream ->
+                                PdfExporter.writeTo(textToExport, outStream, titleToExport)
+                            }
+                            driveSettings.uploadToConfiguredFolder(
+                                fileName = fileName,
+                                mimeType = format.mimeType,
+                                file = tempOut,
+                            )
+                        } finally {
+                            tempOut.delete()
+                        }
+                    } else {
+                        val bytes = when (format) {
+                            ExportFormat.TXT -> TextExporter.toTxt(textToExport)
+                            ExportFormat.DOC -> TextExporter.toDocx(textToExport, titleToExport)
+                            ExportFormat.MD -> TextExporter.toMarkdown(textToExport, titleToExport)
+                            ExportFormat.PDF -> error("Unreachable")
+                        }
+                        driveSettings.uploadToConfiguredFolder(
+                            fileName = fileName,
+                            mimeType = format.mimeType,
+                            bytes = bytes,
+                        )
+                    }
                 }
 
                 val folderName = driveSettings.selectedFolderName
