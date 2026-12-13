@@ -440,4 +440,186 @@ class MobiPackagerTest {
       assertTrue(chXml.contains("alt=\"C\"") && chXml.contains("../resources/img_c.jpg"))
     }
   }
+
+  @Test
+  fun packageExtractedDirMapsFlowAndPartAliasesAndMultiAnchorNcx() {
+    val extractedDir = tempFolder.newFolder("extracted_flow_part")
+    val markupDir = File(extractedDir, "markup").apply { mkdirs() }
+    val resourcesDir = File(extractedDir, "resources").apply { mkdirs() }
+
+    val img0Bytes = byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0xFF.toByte(), 0xE0.toByte(), 0x00)
+    val img1Bytes = byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0xFF.toByte(), 0xE0.toByte(), 0x01)
+    File(resourcesDir, "res_00000.jpg").writeBytes(img0Bytes)
+    File(resourcesDir, "res_00001.jpg").writeBytes(img1Bytes)
+    File(resourcesDir, "flow_00001.css").writeText(
+      """@import "flow00002.css"; body { background: url(flow00003.svg); color: #222; }""",
+      Charsets.UTF_8,
+    )
+    // Duplicate un-underscored flow alias to verify deduplication prefers flow_00001.css
+    File(resourcesDir, "flow00001.css").writeText("body { color: #999; }", Charsets.UTF_8)
+    File(resourcesDir, "flow_00002.css").writeText("p { line-height: 1.5; }", Charsets.UTF_8)
+    File(resourcesDir, "flow_00003.svg").writeText(
+      """<svg xmlns="http://www.w3.org/2000/svg" width="1" height="1"></svg>""",
+      Charsets.UTF_8,
+    )
+
+    File(resourcesDir, "toc.ncx").writeText(
+      """<?xml version="1.0" encoding="UTF-8"?>
+<ncx xmlns="http://www.daisy.org/z3986/2005/ncx/" version="2005-1">
+  <navMap>
+    <navPoint id="np1" playOrder="1">
+      <navLabel><text>Intro</text></navLabel>
+      <content src="part00000.html#intro"/>
+    </navPoint>
+    <navPoint id="np2" playOrder="2">
+      <navLabel><text>Subsection</text></navLabel>
+      <content src="part00000.html#subsec"/>
+    </navPoint>
+    <navPoint id="np3" playOrder="3">
+      <navLabel><text>Second Chapter</text></navLabel>
+      <content src="part00001.html#sec2"/>
+    </navPoint>
+  </navMap>
+</ncx>""",
+      Charsets.UTF_8,
+    )
+
+    File(markupDir, "part_0000.html").writeText(
+      """<!DOCTYPE html>
+<html>
+<head>
+  <title>Chapter 1</title>
+  <link rel="stylesheet" type="text/css" href="flow00001.css"/>
+</head>
+<body>
+  <h1 id="intro">Chapter 1</h1>
+  <p id="subsec">Jump to <a href="part00001.html#sec2">section 2</a> or <a href="#intro">top</a>.</p>
+  <p><a href="https://example.com/part00001.html">external</a> and <a href="mailto:test@example.com">mail</a> and <a href="resource00001.jpg">image</a>.</p>
+  <map name="m"><area href="part00001.html#sec2" alt="sec2"/></map>
+  <img recindex="2" alt="SecondRes"/>
+</body>
+</html>""",
+      Charsets.UTF_8,
+    )
+
+    File(markupDir, "part_0001.html").writeText(
+      """<!DOCTYPE html>
+<html>
+<head>
+  <title>Chapter 2</title>
+  <link rel="stylesheet" type="text/css" href="flow00001.css"/>
+</head>
+<body>
+  <h2 id="sec2">Chapter 2</h2>
+  <p><a href="part00000.html">Back to start</a></p>
+</body>
+</html>""",
+      Charsets.UTF_8,
+    )
+
+    val outputEpub = File(tempFolder.root, "flow_part.epub")
+    MobiEpubPackager.packageExtractedDir(extractedDir, outputEpub, "Flow & Part", "Author", "en")
+
+    val epubModel = Epub.read(outputEpub.readBytes())
+    val verification = epubModel.verify()
+    assertEquals(3, verification.tocEntries)
+    assertEquals(0, verification.tocBroken)
+    assertEquals(
+      listOf(
+        "OEBPS/chapters/part_0000.xhtml" to "intro",
+        "OEBPS/chapters/part_0000.xhtml" to "subsec",
+        "OEBPS/chapters/part_0001.xhtml" to "sec2",
+      ),
+      epubModel.toc.map { it.path to it.fragment },
+    )
+
+    Epub.open(outputEpub).use { epub ->
+      val resourceEntries = epub.entryNames.filter { it.startsWith("OEBPS/resources/") }.sorted()
+      assertEquals(
+        listOf(
+          "OEBPS/resources/flow_00001.css",
+          "OEBPS/resources/flow_00002.css",
+          "OEBPS/resources/flow_00003.svg",
+          "OEBPS/resources/res_00000.jpg",
+          "OEBPS/resources/res_00001.jpg",
+        ),
+        resourceEntries,
+      )
+
+      val flow1Css = String(epub.readEntry("OEBPS/resources/flow_00001.css")!!, Charsets.UTF_8)
+      assertTrue(flow1Css, flow1Css.contains("""@import "flow_00002.css";"""))
+      assertTrue(flow1Css, flow1Css.contains("url(flow_00003.svg)"))
+      assertFalse(flow1Css, flow1Css.contains("flow00002.css"))
+      assertFalse(flow1Css, flow1Css.contains("flow00003.svg"))
+
+      val ch0 = String(epub.readEntry("OEBPS/chapters/part_0000.xhtml")!!, Charsets.UTF_8)
+      val flow1LinkCount = Regex("<link[^>]*flow_00001\\.css[^>]*>").findAll(ch0).count()
+      assertEquals("flow_00001.css should be linked once", 1, flow1LinkCount)
+      assertFalse("Dangling flow00001.css link must not remain", ch0.contains("flow00001.css"))
+      assertTrue(ch0, ch0.contains("""href="part_0001.xhtml#sec2""""))
+      assertTrue(ch0, ch0.contains("""<area href="part_0001.xhtml#sec2""""))
+      assertTrue(ch0, ch0.contains("""href="#intro""""))
+      assertTrue(ch0, ch0.contains("""href="https://example.com/part00001.html""""))
+      assertTrue(ch0, ch0.contains("""href="mailto:test@example.com""""))
+      assertTrue(ch0, ch0.contains("""href="../resources/res_00001.jpg""""))
+      assertTrue("recindex=2 must resolve to res_00001.jpg, not flow_00001.css", ch0.contains("""src="../resources/res_00001.jpg""""))
+
+      val ch1 = String(epub.readEntry("OEBPS/chapters/part_0001.xhtml")!!, Charsets.UTF_8)
+      assertTrue(ch1, ch1.contains("""href="part_0000.xhtml""""))
+
+      val ncx = String(epub.readEntry("OEBPS/toc.ncx")!!, Charsets.UTF_8)
+      assertTrue(ncx, ncx.contains("""playOrder="1"""") && ncx.contains("""src="chapters/part_0000.xhtml#intro""""))
+      assertTrue(ncx, ncx.contains("""playOrder="2"""") && ncx.contains("""src="chapters/part_0000.xhtml#subsec""""))
+      assertTrue(ncx, ncx.contains("""playOrder="3"""") && ncx.contains("""src="chapters/part_0001.xhtml#sec2""""))
+    }
+  }
+
+  @Test
+  fun packageExtractedDirMapsNonSequentialPartNumbersByParsedId() {
+    val extractedDir = tempFolder.newFolder("extracted_sparse_parts")
+    val markupDir = File(extractedDir, "markup").apply { mkdirs() }
+    val resourcesDir = File(extractedDir, "resources").apply { mkdirs() }
+
+    File(markupDir, "part_0000.html").writeText(
+      """<html><body><h1>Start</h1><p><a href="part00002.html#end">Go to end</a></p></body></html>""",
+      Charsets.UTF_8,
+    )
+    File(markupDir, "part_0002.html").writeText(
+      """<html><body><h1 id="end">End</h1><p>Final chapter.</p></body></html>""",
+      Charsets.UTF_8,
+    )
+    File(resourcesDir, "toc.ncx").writeText(
+      """<?xml version="1.0" encoding="UTF-8"?>
+<ncx xmlns="http://www.daisy.org/z3986/2005/ncx/" version="2005-1">
+  <navMap>
+    <navPoint id="np1" playOrder="1">
+      <navLabel><text>Start</text></navLabel>
+      <content src="part00000.html"/>
+    </navPoint>
+    <navPoint id="np2" playOrder="2">
+      <navLabel><text>Missing</text></navLabel>
+      <content src="part00001.html"/>
+    </navPoint>
+    <navPoint id="np3" playOrder="3">
+      <navLabel><text>End</text></navLabel>
+      <content src="part00002.html#end"/>
+    </navPoint>
+  </navMap>
+</ncx>""",
+      Charsets.UTF_8,
+    )
+
+    val outputEpub = File(tempFolder.root, "sparse.epub")
+    MobiEpubPackager.packageExtractedDir(extractedDir, outputEpub, "Sparse", "Author", "en")
+
+    Epub.open(outputEpub).use { epub ->
+      val ch0 = String(epub.readEntry("OEBPS/chapters/part_0000.xhtml")!!, Charsets.UTF_8)
+      assertTrue(ch0, ch0.contains("""href="part_0001.xhtml#end""""))
+
+      val ncx = String(epub.readEntry("OEBPS/toc.ncx")!!, Charsets.UTF_8)
+      assertFalse("Unmatched part00001.html must not fall back positionally", ncx.contains("Missing"))
+      assertTrue(ncx, ncx.contains("""playOrder="1"""") && ncx.contains("""src="chapters/part_0000.xhtml""""))
+      assertTrue(ncx, ncx.contains("""playOrder="2"""") && ncx.contains("""src="chapters/part_0001.xhtml#end""""))
+    }
+  }
 }

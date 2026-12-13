@@ -156,4 +156,71 @@ class EpubCheckTest {
     assertEquals("MOBI", 0, errors(mobi))
     assertEquals("PDF", 0, errors(pdf))
   }
+
+  @Test
+  fun mobiPackagerWithFlowAndPartAliasesPassesEpubCheck() {
+    val extracted = tmp.newFolder("kf8_aliases")
+    val markup = File(extracted, "markup").apply { mkdirs() }
+    val resources = File(extracted, "resources").apply { mkdirs() }
+    val png1x1 = java.util.Base64.getDecoder()
+      .decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==")
+
+    File(resources, "res_00000.png").writeBytes(png1x1)
+    File(resources, "res_00001.png").writeBytes(png1x1)
+    File(resources, "flow_00001.css").writeText("""@import "flow00002.css"; body { margin: 1em; }""")
+    File(resources, "flow_00002.css").writeText("p { text-indent: 1em; }")
+    File(resources, "toc.ncx").writeText(
+      """<?xml version="1.0" encoding="UTF-8"?>
+<ncx xmlns="http://www.daisy.org/z3986/2005/ncx/" version="2005-1">
+  <navMap>
+    <navPoint id="np1" playOrder="1">
+      <navLabel><text>Chapter 1</text></navLabel>
+      <content src="part00000.html#start"/>
+    </navPoint>
+    <navPoint id="np2" playOrder="2">
+      <navLabel><text>Section 1.2</text></navLabel>
+      <content src="part00000.html#middle"/>
+    </navPoint>
+    <navPoint id="np3" playOrder="3">
+      <navLabel><text>Chapter 2</text></navLabel>
+      <content src="part00001.html#anchor"/>
+    </navPoint>
+  </navMap>
+</ncx>""",
+      Charsets.UTF_8,
+    )
+
+    File(markup, "part_0000.html").writeText(
+      """<html>
+<head>
+  <title>Chapter 1</title>
+  <link rel="stylesheet" type="text/css" href="flow00001.css"/>
+</head>
+<body>
+  <h1 id="start">Chapter 1</h1>
+  <p id="middle">See <a href="part00001.html#anchor">Chapter 2</a>.</p>
+  <p><img recindex="2" alt="Illustration"/></p>
+</body>
+</html>""",
+      Charsets.UTF_8,
+    )
+    File(markup, "part_0001.html").writeText(
+      """<html>
+<head>
+  <title>Chapter 2</title>
+  <link rel="stylesheet" type="text/css" href="flow00001.css"/>
+</head>
+<body>
+  <h1 id="anchor">Chapter 2</h1>
+  <p>Back to <a href="part00000.html#start">Chapter 1</a>.</p>
+</body>
+</html>""",
+      Charsets.UTF_8,
+    )
+
+    val epub = File(tmp.root, "kf8-aliases.epub")
+    MobiEpubPackager.packageExtractedDir(extracted, epub, "KF8 Aliases", "Author", "en")
+
+    assertEquals("KF8 aliases EPUBCheck errors", 0, errors(epub))
+  }
 }
