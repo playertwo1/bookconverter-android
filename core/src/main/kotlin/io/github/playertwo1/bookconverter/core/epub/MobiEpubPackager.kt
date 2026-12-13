@@ -92,6 +92,8 @@ object MobiEpubPackager {
   )
 
   private const val STREAM_BUFFER_BYTES = 64 * 1024
+  /** libmobi points CSS, links and media at "resourceNNNNN.ext", while the extracted file is "res_NNNNN.ext". */
+  private val ALIAS_REF_REGEX = Regex("(?<=[\"'(])resource_?\\d+\\.\\w+", RegexOption.IGNORE_CASE)
   private val CANONICAL_RES_REGEX = Regex("^(res_|resource_?)(\\d+)(?:\\.([^.]+))?$", RegexOption.IGNORE_CASE)
 
   private val BLOCK_TAGS = setOf(
@@ -175,7 +177,7 @@ object MobiEpubPackager {
       val chapterId = "chapter_${String.format("%04d", index)}"
       val chapterZipPath = "OEBPS/chapters/part_${String.format("%04d", index)}.xhtml"
       val serialized = serializeDoc(doc)
-      memoryEntries[chapterZipPath] = serialized
+      memoryEntries[chapterZipPath] = rewriteAliasRefs(serialized, resourceIndex, "../resources/")
       chapters.add(ChapterInfo(path = chapterZipPath, title = chapterTitle, id = chapterId))
     }
 
@@ -195,7 +197,12 @@ object MobiEpubPackager {
     val fileEntries = mutableListOf<Pair<String, File>>()
     resourceFiles.forEachIndexed { index, file ->
       val resZipPath = "OEBPS/resources/${file.name}"
-      fileEntries.add(resZipPath to file)
+      // Stylesheets and SVG are small text and may reference other resources; binary media stays on disk.
+      if (file.extension.lowercase() == "css" || file.extension.lowercase() == "svg") {
+        memoryEntries[resZipPath] = rewriteAliasRefs(file.readBytes(), resourceIndex, "")
+      } else {
+        fileEntries.add(resZipPath to file)
+      }
       manifestResourceItems.add("res_${String.format("%04d", index)}" to resZipPath)
     }
 
@@ -360,6 +367,15 @@ object MobiEpubPackager {
     return null
   }
 
+  private fun rewriteAliasRefs(bytes: ByteArray, resourceIndex: ResourceIndex, prefix: String): ByteArray {
+    // ISO-8859-1 maps bytes one to one, so only the ASCII file names change.
+    val text = String(bytes, Charsets.ISO_8859_1)
+    val rewritten = ALIAS_REF_REGEX.replace(text) { match ->
+      resolveResourceByRef(match.value, resourceIndex)?.let { prefix + it.name } ?: match.value
+    }
+    return rewritten.toByteArray(Charsets.ISO_8859_1)
+  }
+
   private fun findMatchingResource(recindexStr: String?, src: String?, resourceIndex: ResourceIndex): File? {
     val resourceFiles = resourceIndex.files
     val recindex = recindexStr?.toIntOrNull()
@@ -367,9 +383,10 @@ object MobiEpubPackager {
         src.substringAfter("kindle:embed:").substringBefore('?').toIntOrNull()
       } else null
 
-    if (recindex != null) {
-      resourceIndex.byId[recindex]?.let { return it }
-
+    // recindex is 1-based, while libmobi names resources by 0-based uid: recindex 1 is res_00000.
+    if (recindex != null && resourceIndex.byId.isNotEmpty()) {
+      resourceIndex.byId[recindex - 1]?.let { return it }
+    } else if (recindex != null) {
       val candidate = resourceFiles.firstOrNull { f ->
         val base = f.nameWithoutExtension
         base.toIntOrNull() == recindex ||

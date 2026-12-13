@@ -771,6 +771,64 @@ class EpubExporterTest {
     }
 
     @Test
+    fun largeBookIsExportedWithoutLoadingItsMediaIntoMemory() {
+        val original = tmp.newFile("big_orig.epub")
+        val output = tmp.newFile("big_out.epub")
+        val mediaCount = 8
+        val mediaBytes = 24L * 1024 * 1024
+        val block = ByteArray(1024 * 1024) { (it % 251).toByte() }
+        val names = (1..mediaCount).map { "OEBPS/media/m$it.bin" }
+        val chapters = (1..3).map { "OEBPS/text/c$it.xhtml" }
+
+        ZipOutputStream(original.outputStream().buffered()).use { z ->
+            fun put(name: String, text: String) {
+                z.putNextEntry(ZipEntry(name)); z.write(text.toByteArray()); z.closeEntry()
+            }
+            put("mimetype", "application/epub+zip")
+            put("META-INF/container.xml", """<container xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="OEBPS/content.opf"/></rootfiles></container>""")
+            val items = (1..3).joinToString("") { """<item id="c$it" href="text/c$it.xhtml" media-type="application/xhtml+xml"/>""" }
+            val media = (1..mediaCount).joinToString("") { """<item id="m$it" href="media/m$it.bin" media-type="application/octet-stream"/>""" }
+            val refs = (1..3).joinToString("") { """<itemref idref="c$it"/>""" }
+            put("OEBPS/content.opf", """<package xmlns="http://www.idpf.org/2007/opf" version="3.0"><metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title>Big</dc:title></metadata><manifest><item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>$items$media</manifest><spine>$refs</spine></package>""")
+            val nav = (1..3).joinToString("") { """<li><a href="text/c$it.xhtml#h$it">Chapter $it</a></li>""" }
+            put("OEBPS/nav.xhtml", """<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops"><body><nav epub:type="toc"><ol>$nav</ol></nav></body></html>""")
+            chapters.forEachIndexed { i, path ->
+                put(path, """<html xmlns="http://www.w3.org/1999/xhtml"><body><h1 id="h${i + 1}">Chapter ${i + 1}</h1><p>Text ${i + 1}. <a href="../media/m1.bin">media</a></p></body></html>""")
+            }
+            for (name in names) {
+                z.putNextEntry(ZipEntry(name))
+                repeat((mediaBytes / block.size).toInt()) { z.write(block) }
+                z.closeEntry()
+            }
+        }
+
+        val threads = java.lang.management.ManagementFactory.getThreadMXBean() as com.sun.management.ThreadMXBean
+        val thread = Thread.currentThread().id
+        val before = threads.getThreadAllocatedBytes(thread)
+        val report = EpubExporter.exportPtBr(original, output, mapOf("1:0" to "Capítulo 2"))
+        val allocated = threads.getThreadAllocatedBytes(thread) - before
+
+        assertTrue(report.issues.toString(), report.valid)
+        // Holding the media would cost at least 192 MB; a fixed copy buffer costs a small fraction of that.
+        assertTrue("alocado: ${allocated / (1024 * 1024)} MB", allocated < 48L * 1024 * 1024)
+
+        Epub.open(output).use { exported ->
+            assertEquals(chapters, exported.spine)
+            assertEquals(listOf("h1", "h2", "h3"), exported.toc.map { it.fragment })
+            assertEquals("Capítulo 2", exported.blocks().first { it.spineIndex == 1 }.text)
+            assertTrue(String(exported.readEntry(chapters[0])!!).contains("href=\"../media/m1.bin\""))
+        }
+        java.util.zip.ZipFile(original).use { a ->
+            java.util.zip.ZipFile(output).use { b ->
+                for (name in names) {
+                    assertEquals(name, a.getEntry(name).crc, b.getEntry(name).crc)
+                    assertEquals(name, mediaBytes, b.getEntry(name).size)
+                }
+            }
+        }
+    }
+
+    @Test
     fun fileBackedOpenAndStreamingExportPreservesLargeMediaByteForByte() {
         val originalFile = tmp.newFile("large_media_orig.epub")
         val outputFile = tmp.newFile("large_media_out.epub")

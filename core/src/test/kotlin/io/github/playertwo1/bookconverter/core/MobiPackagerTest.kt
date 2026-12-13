@@ -343,7 +343,7 @@ class MobiPackagerTest {
     )
 
     Epub.open(outputEpub).use { epub ->
-      val resourceEntries = epub.entryNames.filter { it.startsWith("OEBPS/resources/") }
+      val resourceEntries = epub.entryNames.filter { it.startsWith("OEBPS/resources/") }.sorted()
       assertEquals(
         listOf(
           "OEBPS/resources/res_00001.jpg",
@@ -367,10 +367,39 @@ class MobiPackagerTest {
       assertFalse("Referência alias de imagem não deve permanecer", chXml.contains("resource00001.jpg"))
       assertTrue(chXml.contains("src=\"../resources/res_00001.jpg\""))
       assertTrue(chXml.contains("src=\"../resources/res_00002.png\""))
+      assertTrue(Regex("<img[^>]*res_00001\\.jpg[^>]*Recindex Image|<img[^>]*Recindex Image[^>]*res_00001\\.jpg").containsMatchIn(chXml))
       assertTrue(chXml.contains("xlink:href=\"../resources/res_00001.jpg\""))
 
       assertTrue(epub.readEntry("OEBPS/resources/res_00001.jpg")!!.contentEquals(img1Bytes))
       assertTrue(epub.readEntry("OEBPS/resources/res_00002.png")!!.contentEquals(img2Bytes))
+    }
+  }
+
+  @Test
+  fun recindexIsOneBasedAndResourceReferencesInCssAndLinksFollowTheCanonicalName() {
+    val extractedDir = tempFolder.newFolder("extracted_libmobi_refs")
+    val markupDir = File(extractedDir, "markup").apply { mkdirs() }
+    val resourcesDir = File(extractedDir, "resources").apply { mkdirs() }
+    File(resourcesDir, "res_00000.jpg").writeBytes(byteArrayOf(1))
+    File(resourcesDir, "res_00001.jpg").writeBytes(byteArrayOf(2))
+    File(resourcesDir, "res_00002.otf").writeBytes(byteArrayOf(3))
+    File(resourcesDir, "flow_00001.css").writeText(
+      "@font-face { src: url(\"resource00002.otf\"); } p { content: 'á'; background: url(resource00001.jpg); }",
+    )
+    File(markupDir, "part_0000.html").writeText(
+      """<html><body><h1>Refs</h1><p><a href="resource00001.jpg">ver</a></p><img recindex="1" alt="primeira"/></body></html>""",
+    )
+
+    val outputEpub = File(tempFolder.root, "refs.epub")
+    MobiEpubPackager.packageExtractedDir(extractedDir, outputEpub, "Refs", "Author", "pt")
+
+    Epub.open(outputEpub).use { epub ->
+      val chapter = String(epub.readEntry("OEBPS/chapters/part_0000.xhtml")!!, Charsets.UTF_8)
+      assertTrue(chapter, chapter.contains("href=\"../resources/res_00001.jpg\""))
+      assertTrue(chapter, chapter.contains("src=\"../resources/res_00000.jpg\""))
+      val css = String(epub.readEntry("OEBPS/resources/flow_00001.css")!!, Charsets.UTF_8)
+      assertTrue(css, css.contains("url(\"res_00002.otf\")") && css.contains("url(res_00001.jpg)"))
+      assertTrue(css, css.contains("content: 'á'"))
     }
   }
 
