@@ -1,5 +1,8 @@
 package io.github.playertwo1.bookconverter.core
 
+import io.github.playertwo1.bookconverter.core.epub.ChunkTranslationInput
+import io.github.playertwo1.bookconverter.core.epub.Epub
+import io.github.playertwo1.bookconverter.core.epub.EpubExporter
 import io.github.playertwo1.bookconverter.core.provider.ErrorKind
 import io.github.playertwo1.bookconverter.core.provider.ProviderClient
 import io.github.playertwo1.bookconverter.core.provider.ProviderError
@@ -13,6 +16,7 @@ import io.github.playertwo1.bookconverter.core.translate.StoredChunk
 import io.github.playertwo1.bookconverter.core.translate.TranslationEngine
 import io.github.playertwo1.bookconverter.core.translate.TranslationStore
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
@@ -20,8 +24,19 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Test
+import java.io.ByteArrayOutputStream
+import java.io.File
+import java.nio.file.Files
+import java.util.Collections
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.zip.CRC32
+import java.util.zip.ZipEntry
+import java.util.zip.ZipOutputStream
 import kotlin.random.Random
+import kotlin.system.measureTimeMillis
 
 class TranslationEngineTest {
 
@@ -116,7 +131,7 @@ class TranslationEngineTest {
       Translation("⟦1⟧\nTraduzido 1", m, 10L, 20L)
     },
   ) : ProviderClient {
-    val calls = mutableListOf<String>()
+    val calls: MutableList<String> = Collections.synchronizedList(mutableListOf())
     override fun listModels(): List<String> = listOf("model-test")
     override fun translate(model: String, system: String, text: String, effort: String?): Translation {
       calls.add(text)
@@ -181,6 +196,7 @@ class TranslationEngineTest {
           store.stopSignal = JobStatus.PAUSED
         }
       },
+      maxConcurrency = 1,
     )
 
     assertEquals(JobOutcome.Paused, outcome1)
@@ -267,6 +283,7 @@ class TranslationEngineTest {
       },
       model = "model-test",
       store = store,
+      maxConcurrency = 1,
     )
 
     assertTrue(outcome1 is JobOutcome.WaitingNetwork)
@@ -490,7 +507,8 @@ class TranslationEngineTest {
     val crashCounter = AtomicInteger(20)
     val pauseCounter = AtomicInteger(50)
 
-    val delays = mutableListOf<Long>()
+    val randomLock = Any()
+    val delays = Collections.synchronizedList(mutableListOf<Long>())
     val engine = TranslationEngine(delayFn = { delays.add(it) })
 
     var iterations = 0
@@ -499,10 +517,10 @@ class TranslationEngineTest {
       if (iterations > 5000) fail("Loop de caos não convergiu após $iterations iterações")
 
       // Randomly simulate crash before running
-      if (crashCounter.get() > 0 && random.nextDouble() < 0.3) {
+      if (crashCounter.get() > 0 && synchronized(randomLock) { random.nextDouble() } < 0.3) {
         val pending = store.chunks.filter { it.status == ChunkStatus.PENDING }
         if (pending.isNotEmpty()) {
-          val victim = pending.random(random)
+          val victim = synchronized(randomLock) { pending.random(random) }
           victim.status = ChunkStatus.IN_PROGRESS // Simulates crash while chunk was leasing
           crashCounter.decrementAndGet()
         }
@@ -510,7 +528,7 @@ class TranslationEngineTest {
 
       // Configure chaos client
       val client = FakeClient { m, _, _, _ ->
-        val roll = random.nextDouble()
+        val roll = synchronized(randomLock) { random.nextDouble() }
         when {
           roll < 0.05 -> throw ProviderError(null, "Instabilidade de rede temporária", ErrorKind.NETWORK)
           roll < 0.10 -> throw ProviderError(429, "Too many requests", ErrorKind.RATE_LIMIT)
@@ -525,7 +543,7 @@ class TranslationEngineTest {
         store = store,
         onProgress = { p ->
           // Randomly trigger pause
-          if (pauseCounter.get() > 0 && random.nextDouble() < 0.05) {
+          if (pauseCounter.get() > 0 && synchronized(randomLock) { random.nextDouble() } < 0.05) {
             store.stopSignal = JobStatus.PAUSED
             pauseCounter.decrementAndGet()
           }
@@ -543,5 +561,393 @@ class TranslationEngineTest {
     assertEquals(200, store.currentProgress(1L).done)
     assertEquals(200, store.completionHistory.size)
     assertEquals(200, store.completionHistory.toSet().size)
+  }
+
+  @Test
+  fun benchmark40ChunksConcurrency4IsAtLeast3xFasterThanSerial() = runBlocking {
+    val chunkCount = 40
+    val mockDelayMs = 100L
+
+    fun makeStore(): FakeTranslationStore = FakeTranslationStore().apply {
+      for (i in 0 until chunkCount) {
+        addChunk(id = i.toLong(), chunkIndex = i, blockCount = 1, sourceText = "⟦1⟧\nChunk $i")
+      }
+    }
+
+    val delayedClient = FakeClient { m, _, _, _ ->
+      Thread.sleep(mockDelayMs)
+      Translation("⟦1⟧\nTraduzido", m, 50L, 50L)
+    }
+
+    val engine = TranslationEngine(delayFn = {})
+
+    val serialStore = makeStore()
+    val serialMs = measureTimeMillis {
+      val outcome = engine.runJob(
+        jobId = 1L,
+        client = delayedClient,
+        model = "model-test",
+        store = serialStore,
+        maxConcurrency = 1,
+      )
+      assertEquals(JobOutcome.Completed, outcome)
+    }
+
+    val parallelStore = makeStore()
+    val parallelMs = measureTimeMillis {
+      val outcome = engine.runJob(
+        jobId = 2L,
+        client = delayedClient,
+        model = "model-test",
+        store = parallelStore,
+        maxConcurrency = 4,
+      )
+      assertEquals(JobOutcome.Completed, outcome)
+    }
+
+    assertEquals(chunkCount, serialStore.currentProgress(1L).done)
+    assertEquals(chunkCount, parallelStore.currentProgress(2L).done)
+    val speedup = serialMs.toDouble() / parallelMs.coerceAtLeast(1L).toDouble()
+    println("BENCHMARK 40 chunks @ ${mockDelayMs}ms: serial=${serialMs}ms, parallel(4)=${parallelMs}ms, speedup=${"%.2f".format(speedup)}x")
+    assertTrue(
+      "Expected maxConcurrency=4 to be at least 3x faster than maxConcurrency=1 (serial=${serialMs}ms, parallel=${parallelMs}ms, speedup=${"%.2f".format(speedup)}x)",
+      speedup >= 3.0,
+    )
+  }
+
+  @Test
+  fun concurrentDispatchNeverDuplicatesChunksAndMatchesExactTotals() = runBlocking {
+    val chunkCount = 40
+    val store = FakeTranslationStore()
+    for (i in 0 until chunkCount) {
+      store.addChunk(id = i.toLong(), chunkIndex = i, blockCount = 2, sourceText = "⟦1⟧\nChunk $i A\n\n⟦2⟧\nChunk $i B")
+    }
+
+    val dispatchCounts = ConcurrentHashMap<String, AtomicInteger>()
+    val activeCount = AtomicInteger(0)
+    val peakConcurrency = AtomicInteger(0)
+
+    val client = FakeClient { m, _, text, _ ->
+      dispatchCounts.computeIfAbsent(text) { AtomicInteger(0) }.incrementAndGet()
+      val current = activeCount.incrementAndGet()
+      peakConcurrency.accumulateAndGet(current, Math::max)
+      try {
+        Thread.sleep(15L)
+        Translation(validReply(2), m, 120L, 80L)
+      } finally {
+        activeCount.decrementAndGet()
+      }
+    }
+
+    val observedDone = mutableListOf<Int>()
+    val engine = TranslationEngine(delayFn = {})
+    val outcome = engine.runJob(
+      jobId = 1L,
+      client = client,
+      model = "model-test",
+      store = store,
+      onProgress = { p -> observedDone.add(p.done) },
+      maxConcurrency = 4,
+    )
+
+    assertEquals(JobOutcome.Completed, outcome)
+    assertEquals(chunkCount, store.currentProgress(1L).done)
+    assertEquals(chunkCount * 200L, store.currentProgress(1L).tokensUsed)
+    assertEquals(chunkCount, store.completionHistory.size)
+    assertEquals(chunkCount, store.completionHistory.toSet().size)
+    assertEquals(chunkCount, dispatchCounts.size)
+    assertTrue("No chunk may be dispatched more than once", dispatchCounts.values.all { it.get() == 1 })
+    assertTrue("Expected concurrent execution (>1 active worker)", peakConcurrency.get() in 2..4)
+    assertTrue("Progress updates must be monotonically non-decreasing", observedDone == observedDone.sorted())
+  }
+
+  @Test
+  fun concurrentTokenBudgetStopsAtCeilingWithoutExcessDispatches() = runBlocking {
+    val store = FakeTranslationStore()
+    for (i in 0 until 20) {
+      store.addChunk(id = i.toLong(), chunkIndex = i, blockCount = 1, sourceText = "⟦1⟧\nParágrafo $i")
+    }
+
+    val client = FakeClient { m, _, _, _ ->
+      Thread.sleep(20L)
+      Translation("⟦1⟧\nTraduzido", m, 150L, 150L) // 300 tokens per chunk
+    }
+
+    val engine = TranslationEngine(delayFn = {})
+    // Budget 1400: 5 chunks = 1500 tokens (>= 1400), serial stops at 5 chunks (1500 tokens).
+    val outcome = engine.runJob(
+      jobId = 1L,
+      client = client,
+      model = "model-test",
+      tokenBudget = 1400L,
+      store = store,
+      maxConcurrency = 4,
+    )
+
+    assertTrue("Expected PausedBudget, got $outcome", outcome is JobOutcome.PausedBudget)
+    val paused = outcome as JobOutcome.PausedBudget
+    assertEquals(1500L, paused.tokensUsed)
+    assertEquals(1400L, paused.budget)
+    assertEquals(5, store.currentProgress(1L).done)
+    assertEquals(5, client.calls.size)
+    assertEquals(0, store.chunks.count { it.status == ChunkStatus.IN_PROGRESS })
+    assertEquals(15, store.chunks.count { it.status == ChunkStatus.PENDING })
+  }
+
+  @Test
+  fun concurrentRateLimitSharesBackoffWindowsAndLeavesZeroInProgress() = runBlocking {
+    val store = FakeTranslationStore()
+    for (i in 0 until 8) {
+      store.addChunk(id = i.toLong(), chunkIndex = i, blockCount = 1, sourceText = "⟦1⟧\nChunk $i")
+    }
+
+    val firstWaveLatch = CountDownLatch(4)
+    val recordedDelays = Collections.synchronizedList(mutableListOf<Long>())
+
+    val client = FakeClient { _, _, _, _ ->
+      firstWaveLatch.countDown()
+      firstWaveLatch.await(2, TimeUnit.SECONDS)
+      throw ProviderError(429, "Rate limit exceeded", ErrorKind.RATE_LIMIT)
+    }
+
+    val engine = TranslationEngine(delayFn = { ms ->
+      recordedDelays.add(ms)
+      delay(20L)
+    })
+
+    val outcome = engine.runJob(
+      jobId = 1L,
+      client = client,
+      model = "model-test",
+      store = store,
+      maxConcurrency = 4,
+    )
+
+    assertTrue("Expected WaitingRateLimit, got $outcome", outcome is JobOutcome.WaitingRateLimit)
+    assertEquals(4000L, (outcome as JobOutcome.WaitingRateLimit).retryAfterMs)
+    assertEquals(listOf(1000L, 2000L, 4000L), recordedDelays)
+    assertEquals(0, store.chunks.count { it.status == ChunkStatus.IN_PROGRESS })
+    assertEquals(8, store.chunks.count { it.status == ChunkStatus.PENDING })
+  }
+
+  @Test
+  fun concurrentPauseAndCancelPersistCompletedInFlightAndResetInterrupted() = runBlocking {
+    // Part 1: Pause mid-flight with 4 workers
+    val pauseStore = FakeTranslationStore()
+    for (i in 0 until 8) {
+      pauseStore.addChunk(id = i.toLong(), chunkIndex = i, blockCount = 1, sourceText = "⟦1⟧\nChunk $i")
+    }
+
+    val waveStarted = CountDownLatch(4)
+    val pauseClient = FakeClient { m, _, text, _ ->
+      waveStarted.countDown()
+      waveStarted.await(2, TimeUnit.SECONDS)
+      when {
+        text.endsWith("Chunk 0") -> {
+          // Signals pause while other workers are in flight, then completes normally
+          pauseStore.stopSignal = JobStatus.PAUSED
+          Translation("⟦1⟧\nTraduzido 0", m, 10L, 10L)
+        }
+        text.endsWith("Chunk 1") -> {
+          // Already in-flight blocking call finishes and must be persisted via NonCancellable
+          Thread.sleep(30L)
+          Translation("⟦1⟧\nTraduzido 1", m, 10L, 10L)
+        }
+        else -> {
+          // Fails/interrupted after stop signal -> must reset to PENDING
+          Thread.sleep(40L)
+          throw ProviderError(500, "Interrupted server error", ErrorKind.SERVER)
+        }
+      }
+    }
+
+    val engine = TranslationEngine(delayFn = { delay(1000L) })
+    val pauseOutcome = engine.runJob(
+      jobId = 1L,
+      client = pauseClient,
+      model = "model-test",
+      store = pauseStore,
+      maxConcurrency = 4,
+    )
+
+    assertEquals(JobOutcome.Paused, pauseOutcome)
+    assertEquals(ChunkStatus.COMPLETED, pauseStore.chunks[0].status)
+    assertEquals(ChunkStatus.COMPLETED, pauseStore.chunks[1].status)
+    assertEquals(ChunkStatus.PENDING, pauseStore.chunks[2].status)
+    assertEquals(ChunkStatus.PENDING, pauseStore.chunks[3].status)
+    assertEquals(0, pauseStore.chunks.count { it.status == ChunkStatus.IN_PROGRESS })
+
+    // Part 2: Coroutine cancellation while workers are in flight
+    val cancelStore = FakeTranslationStore()
+    for (i in 0 until 6) {
+      cancelStore.addChunk(id = i.toLong(), chunkIndex = i, blockCount = 1, sourceText = "⟦1⟧\nCancel $i")
+    }
+
+    val cancelWave = CountDownLatch(4)
+    lateinit var job: kotlinx.coroutines.Job
+    val cancelClient = FakeClient { m, _, text, _ ->
+      cancelWave.countDown()
+      cancelWave.await(2, TimeUnit.SECONDS)
+      when {
+        text.endsWith("Cancel 0") -> {
+          job.cancel(CancellationException("User cancelled"))
+          // Blocking call still returns -> must persist in NonCancellable
+          Translation("⟦1⟧\nTraduzido 0", m, 10L, 10L)
+        }
+        else -> {
+          throw CancellationException("Worker interrupted")
+        }
+      }
+    }
+
+    job = launch {
+      engine.runJob(
+        jobId = 2L,
+        client = cancelClient,
+        model = "model-test",
+        store = cancelStore,
+        maxConcurrency = 4,
+      )
+    }
+    job.join()
+
+    assertEquals(ChunkStatus.COMPLETED, cancelStore.chunks[0].status)
+    assertEquals(0, cancelStore.chunks.count { it.status == ChunkStatus.IN_PROGRESS })
+    assertEquals(5, cancelStore.chunks.count { it.status == ChunkStatus.PENDING })
+  }
+
+  @Test
+  fun outOfOrderChunkCompletionsProduceIdenticalBlockMapAndValidEpub() = runBlocking {
+    val tempDir = Files.createTempDirectory("epub_out_of_order_test").toFile()
+    try {
+      val originalFile = File(tempDir, "original.epub")
+      createSyntheticEpub(originalFile)
+
+      val blocks = Epub.open(originalFile).use { it.blocks() }
+      assertTrue("Synthetic EPUB should have multiple blocks", blocks.size >= 6)
+
+      // One chunk per block so chunks span multiple spines and complete out of order
+      fun buildStore(): FakeTranslationStore = FakeTranslationStore().apply {
+        blocks.forEachIndexed { idx, block ->
+          addChunk(id = idx.toLong() + 1L, chunkIndex = idx, blockCount = 1, sourceText = "⟦1⟧\n${block.html}")
+        }
+      }
+
+      // Deterministic translator whose latency is inverted (last chunks finish first!)
+      val outOfOrderClient = FakeClient { m, _, text, _ ->
+        val blockHtml = text.removePrefix("⟦1⟧\n")
+        val idx = blocks.indexOfFirst { it.html == blockHtml }.coerceAtLeast(0)
+        val invertedDelayMs = ((blocks.size - idx) * 15L).coerceAtLeast(5L)
+        Thread.sleep(invertedDelayMs)
+        Translation("⟦1⟧\n[PT-BR #$idx] $blockHtml", m, 20L, 25L)
+      }
+
+      val engine = TranslationEngine(delayFn = {})
+
+      val serialStore = buildStore()
+      assertEquals(
+        JobOutcome.Completed,
+        engine.runJob(jobId = 1L, client = outOfOrderClient, model = "m", store = serialStore, maxConcurrency = 1),
+      )
+
+      val parallelStore = buildStore()
+      assertEquals(
+        JobOutcome.Completed,
+        engine.runJob(jobId = 2L, client = outOfOrderClient, model = "m", store = parallelStore, maxConcurrency = 4),
+      )
+
+      // Confirm parallel actually completed out of chunkIndex order
+      assertTrue(
+        "Expected out-of-order completions in parallel run, got ${parallelStore.completionHistory}",
+        parallelStore.completionHistory != serialStore.completionHistory,
+      )
+
+      fun toChunkInputs(store: FakeTranslationStore): List<ChunkTranslationInput> =
+        store.chunks.sortedBy { it.chunkIndex }.map { record ->
+          val block = blocks[record.chunkIndex]
+          ChunkTranslationInput(
+            spineIndex = block.spineIndex,
+            startBlockIndex = block.index,
+            endBlockIndex = block.index,
+            blockCount = 1,
+            translatedText = record.translatedText,
+          )
+        }
+
+      val serialBlockMap = EpubExporter.buildBlockMapFromChunks(originalFile, toChunkInputs(serialStore))
+      val parallelBlockMap = EpubExporter.buildBlockMapFromChunks(originalFile, toChunkInputs(parallelStore))
+
+      assertEquals(serialBlockMap, parallelBlockMap)
+      assertEquals(blocks.size, parallelBlockMap.size)
+
+      val exportedEpub = File(tempDir, "exported-pt-br.epub")
+      val report = EpubExporter.exportPtBr(originalFile, exportedEpub, parallelBlockMap)
+      assertTrue("Exported EPUB must be valid; issues=${report.issues}", report.valid)
+      assertEquals(blocks.size, report.translatedBlocks)
+      assertEquals(0, report.untranslatedBlocks)
+    } finally {
+      tempDir.deleteRecursively()
+    }
+  }
+
+  private fun createSyntheticEpub(file: File) {
+    val opf = """
+      <package xmlns="http://www.idpf.org/2007/opf" version="2.0">
+        <metadata>
+          <dc:title xmlns:dc="http://purl.org/dc/elements/1.1/">Concurrent Export Test</dc:title>
+          <dc:language xmlns:dc="http://purl.org/dc/elements/1.1/">en</dc:language>
+        </metadata>
+        <manifest>
+          <item id="ncx" href="toc.ncx" media-type="application/x-dtbncx+xml"/>
+          <item id="c1" href="text/c1.xhtml" media-type="application/xhtml+xml"/>
+          <item id="c2" href="text/c2.xhtml" media-type="application/xhtml+xml"/>
+          <item id="c3" href="text/c3.xhtml" media-type="application/xhtml+xml"/>
+        </manifest>
+        <spine toc="ncx">
+          <itemref idref="c1"/>
+          <itemref idref="c2"/>
+          <itemref idref="c3"/>
+        </spine>
+      </package>
+    """.trimIndent()
+
+    val ncx = """
+      <ncx xmlns="http://www.daisy.org/z3986/2005/ncx/">
+        <navMap>
+          <navPoint id="p1"><navLabel><text>Chapter 1</text></navLabel><content src="text/c1.xhtml"/></navPoint>
+          <navPoint id="p2"><navLabel><text>Chapter 2</text></navLabel><content src="text/c2.xhtml"/></navPoint>
+          <navPoint id="p3"><navLabel><text>Chapter 3</text></navLabel><content src="text/c3.xhtml"/></navPoint>
+        </navMap>
+      </ncx>
+    """.trimIndent()
+
+    val c1 = """<html xmlns="http://www.w3.org/1999/xhtml"><head><title>C1</title></head><body><h1>Chapter One</h1><p>First paragraph.</p><p>Second paragraph.</p></body></html>"""
+    val c2 = """<html xmlns="http://www.w3.org/1999/xhtml"><head><title>C2</title></head><body><h1>Chapter Two</h1><p>Third paragraph.</p></body></html>"""
+    val c3 = """<html xmlns="http://www.w3.org/1999/xhtml"><head><title>C3</title></head><body><h1>Chapter Three</h1><p>Fourth paragraph.</p></body></html>"""
+
+    val bos = ByteArrayOutputStream()
+    ZipOutputStream(bos).use { z ->
+      fun put(name: String, bytes: ByteArray, stored: Boolean = false) {
+        val entry = ZipEntry(name)
+        if (stored) {
+          entry.method = ZipEntry.STORED
+          entry.size = bytes.size.toLong()
+          entry.compressedSize = bytes.size.toLong()
+          entry.crc = CRC32().apply { update(bytes) }.value
+        }
+        z.putNextEntry(entry)
+        z.write(bytes)
+        z.closeEntry()
+      }
+
+      put("mimetype", "application/epub+zip".toByteArray(), stored = true)
+      put("META-INF/container.xml", """<container xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="OEBPS/content.opf"/></rootfiles></container>""".toByteArray())
+      put("OEBPS/content.opf", opf.toByteArray())
+      put("OEBPS/toc.ncx", ncx.toByteArray())
+      put("OEBPS/text/c1.xhtml", c1.toByteArray())
+      put("OEBPS/text/c2.xhtml", c2.toByteArray())
+      put("OEBPS/text/c3.xhtml", c3.toByteArray())
+    }
+    file.writeBytes(bos.toByteArray())
   }
 }

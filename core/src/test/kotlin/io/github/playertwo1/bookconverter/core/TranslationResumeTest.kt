@@ -64,7 +64,7 @@ class TranslationResumeTest {
   }
 
   private suspend fun run(store: TranslationStore, client: ProviderClient) =
-    TranslationEngine(delayFn = {}).runJob(jobId = 1, client = client, model = "fake", store = store)
+    TranslationEngine(delayFn = {}).runJob(jobId = 1, client = client, model = "fake", store = store, maxConcurrency = 1)
 
   @Test
   fun interruptedJobKeepsFinishedBlocksAndDoesNotSendThemAgain() = runBlocking {

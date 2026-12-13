@@ -4,10 +4,25 @@ import io.github.playertwo1.bookconverter.core.provider.ErrorKind
 import io.github.playertwo1.bookconverter.core.provider.ProviderClient
 import io.github.playertwo1.bookconverter.core.provider.ProviderError
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import java.util.concurrent.atomic.AtomicBoolean
 
 enum class JobStatus {
   QUEUED,
@@ -68,7 +83,95 @@ interface TranslationStore {
 
 class TranslationEngine(
   private val delayFn: suspend (Long) -> Unit = { kotlinx.coroutines.delay(it) },
+  private val workerDispatcher: CoroutineDispatcher = Dispatchers.IO,
 ) {
+  companion object {
+    const val DEFAULT_MAX_CONCURRENCY = 4
+    private val RATE_LIMIT_DELAYS_MS = listOf(1000L, 2000L, 4000L)
+    private val SERVER_RETRY_DELAYS_MS = listOf(500L, 1000L)
+    private const val MAX_BAD_OUTPUT_RETRIES = 2
+  }
+
+  private sealed interface WorkerEvent {
+    val chunkId: Long
+
+    data class Completed(
+      override val chunkId: Long,
+      val tokensUsed: Long,
+      val progress: JobProgress?,
+    ) : WorkerEvent
+
+    data class Terminal(
+      override val chunkId: Long,
+      val outcome: JobOutcome,
+    ) : WorkerEvent
+
+    data class Cancelled(
+      override val chunkId: Long,
+      val cause: CancellationException,
+    ) : WorkerEvent
+  }
+
+  private class SharedRateLimitGate(
+    private val delayFn: suspend (Long) -> Unit,
+  ) {
+    private val mutex = Mutex()
+    private var consecutiveRateLimits = 0
+    private var epoch = 0L
+    private var cooldownJob: Deferred<Boolean>? = null
+
+    suspend fun currentEpoch(): Long = mutex.withLock { epoch }
+
+    suspend fun awaitIfCoolingDown() {
+      val active = mutex.withLock { cooldownJob }
+      active?.await()
+    }
+
+    suspend fun onRateLimit(scope: CoroutineScope, observedEpoch: Long): Boolean {
+      val deferred: Deferred<Boolean> = mutex.withLock {
+        val existing = cooldownJob
+        if (existing != null) {
+          return@withLock existing
+        }
+        if (observedEpoch < epoch) {
+          return@withLock CompletableDeferred(true)
+        }
+        if (consecutiveRateLimits >= RATE_LIMIT_DELAYS_MS.size) {
+          return@withLock CompletableDeferred(false)
+        }
+        val delayMs = RATE_LIMIT_DELAYS_MS[consecutiveRateLimits]
+        consecutiveRateLimits++
+        val job = scope.async {
+          try {
+            delayFn(delayMs)
+            true
+          } finally {
+            withContext(NonCancellable) {
+              mutex.withLock {
+                epoch++
+                cooldownJob = null
+              }
+            }
+          }
+        }
+        cooldownJob = job
+        job
+      }
+      return deferred.await()
+    }
+
+    suspend fun onSuccess() {
+      mutex.withLock {
+        consecutiveRateLimits = 0
+      }
+    }
+
+    suspend fun cancelCooldown() {
+      val active = mutex.withLock { cooldownJob }
+      active?.cancel()
+    }
+  }
+
   suspend fun runJob(
     jobId: Long,
     client: ProviderClient,
@@ -83,188 +186,470 @@ class TranslationEngine(
     examplePairs: List<GlossaryTerm> = emptyList(),
     onProgress: suspend (JobProgress) -> Unit = {},
     bookContext: BookContext? = null,
-  ): JobOutcome {
+    maxConcurrency: Int = DEFAULT_MAX_CONCURRENCY,
+  ): JobOutcome = coroutineScope {
+    val concurrency = maxConcurrency.coerceAtLeast(1)
+    val storeMutex = Mutex()
+    val progressMutex = Mutex()
+    val rateLimitGate = SharedRateLimitGate(delayFn)
+    val stopping = AtomicBoolean(false)
+
     // AC08: Reconcile chunks stranded IN_PROGRESS from previous crashed/killed runs
-    store.reconcileInProgress(jobId)
+    storeMutex.withLock {
+      store.reconcileInProgress(jobId)
+    }
 
     var currentEffort: Effort? = effort
+    var effortVerified = (effort == null)
+    var completedChunksCount = 0
+    var observedMaxChunkTokens = 0L
+    var lastReportedDone = -1
 
-    while (true) {
-      currentCoroutineContext().ensureActive()
+    val activeJobs = mutableMapOf<Long, Job>()
+    val inFlightChunks = mutableSetOf<Long>()
+    val inFlightReservations = mutableMapOf<Long, Long>()
+    val completions = Channel<WorkerEvent>(Channel.UNLIMITED)
 
-      when (store.stopSignal(jobId)) {
-        JobStatus.PAUSED -> return JobOutcome.Paused
-        JobStatus.CANCELLED -> return JobOutcome.Cancelled
-        else -> Unit
+    // Dedicated child scope for shared rate-limit cooldown jobs so graceful stop can cancel them
+    // without cancelling the coordinator coroutine itself.
+    val cooldownScope = CoroutineScope(coroutineContext + SupervisorJob(coroutineContext[Job]))
+
+    var terminalOutcome: JobOutcome? = null
+
+    suspend fun reportProgress(progress: JobProgress) {
+      progressMutex.withLock {
+        if (progress.done >= lastReportedDone) {
+          lastReportedDone = progress.done
+          onProgress(progress)
+        }
       }
+    }
 
-      val chunk = store.nextPendingChunk(jobId) ?: return JobOutcome.Completed
-
-      val currentProgress = store.currentProgress(jobId)
-      if (tokenBudget != null && currentProgress.tokensUsed >= tokenBudget) {
-        return JobOutcome.PausedBudget(tokensUsed = currentProgress.tokensUsed, budget = tokenBudget)
+    fun requestStop(outcome: JobOutcome) {
+      if (terminalOutcome == null) {
+        terminalOutcome = outcome
+      } else if (outcome == JobOutcome.Paused || outcome == JobOutcome.Cancelled) {
+        terminalOutcome = outcome
       }
+      stopping.set(true)
+    }
 
-      store.markChunkInProgress(chunk.id)
+    suspend fun handleEvent(event: WorkerEvent) {
+      activeJobs.remove(event.chunkId)
+      inFlightReservations.remove(event.chunkId)
+      when (event) {
+        is WorkerEvent.Completed -> {
+          completedChunksCount++
+          if (event.tokensUsed > observedMaxChunkTokens) {
+            observedMaxChunkTokens = event.tokensUsed
+          }
+          effortVerified = true
+          if (event.progress != null && !stopping.get()) {
+            reportProgress(event.progress)
+          }
+        }
+        is WorkerEvent.Terminal -> {
+          requestStop(event.outcome)
+        }
+        is WorkerEvent.Cancelled -> {
+          if (!stopping.get()) {
+            throw event.cause
+          }
+        }
+      }
+    }
 
+    suspend fun drainCompletedEvents() {
+      while (true) {
+        val next = completions.tryReceive().getOrNull() ?: break
+        handleEvent(next)
+      }
+    }
+
+    fun launchWorker(chunk: StoredChunk): Job = launch(workerDispatcher) {
       var badOutputRetries = 0
       var serverRetries = 0
-      var rateLimitRetries = 0
       var attemptsThisRun = 0
+      var chunkFinalized = false
 
-      chunkLoop@ while (true) {
-        currentCoroutineContext().ensureActive()
-
-        when (store.stopSignal(jobId)) {
-          JobStatus.PAUSED -> {
+      suspend fun resetChunkNonCancellable() {
+        if (chunkFinalized) return
+        chunkFinalized = true
+        withContext(NonCancellable) {
+          storeMutex.withLock {
             store.resetChunkToPending(chunk.id)
-            return JobOutcome.Paused
+            inFlightChunks.remove(chunk.id)
+          }
+        }
+      }
+
+      try {
+        chunkLoop@ while (true) {
+          currentCoroutineContext().ensureActive()
+
+          if (stopping.get()) {
+            resetChunkNonCancellable()
+            completions.trySend(WorkerEvent.Cancelled(chunk.id, CancellationException("Job stopping")))
+            return@launch
+          }
+
+          val signal = storeMutex.withLock { store.stopSignal(jobId) }
+          when (signal) {
+            JobStatus.PAUSED -> {
+              resetChunkNonCancellable()
+              completions.trySend(WorkerEvent.Terminal(chunk.id, JobOutcome.Paused))
+              return@launch
+            }
+            JobStatus.CANCELLED -> {
+              resetChunkNonCancellable()
+              completions.trySend(WorkerEvent.Terminal(chunk.id, JobOutcome.Cancelled))
+              return@launch
+            }
+            else -> Unit
+          }
+
+          attemptsThisRun++
+          val attemptEffort = storeMutex.withLock { currentEffort }
+          val attemptEpoch = rateLimitGate.currentEpoch()
+
+          val matchedGlossary = Glossary.matchTerms(chunk.sourceText, glossary)
+          val matchedCharacters = Glossary.matchTerms(chunk.sourceText, characters)
+          val rankedPairs = if (examplePairs.isNotEmpty()) {
+            SeriesRag.rankRelevantPairs(chunk.sourceText, examplePairs, topK = 5)
+          } else {
+            emptyList()
+          }
+          val promptToSend = Prompt.systemPrompt(
+            glossary = matchedGlossary,
+            styleNotes = styleNotes,
+            basePrompt = systemPrompt,
+            characters = matchedCharacters,
+            examplePairs = rankedPairs,
+            bookContext = bookContext,
+          )
+
+          val translation = try {
+            try {
+              client.translate(
+                model = model,
+                system = promptToSend,
+                text = chunk.sourceText,
+                effort = attemptEffort,
+              )
+            } catch (e: ProviderError) {
+              throw e
+            } catch (e: java.io.IOException) {
+              throw ProviderError(null, "Falha de rede: ${e.message}", ErrorKind.NETWORK)
+            } catch (ce: CancellationException) {
+              throw ce
+            } catch (e: Exception) {
+              throw ProviderError(null, e.message ?: "Erro inesperado", ErrorKind.OTHER)
+            }
+          } catch (ce: CancellationException) {
+            resetChunkNonCancellable()
+            completions.trySend(WorkerEvent.Cancelled(chunk.id, ce))
+            throw ce
+          } catch (e: ProviderError) {
+            if (stopping.get()) {
+              resetChunkNonCancellable()
+              completions.trySend(WorkerEvent.Cancelled(chunk.id, CancellationException("Job stopping")))
+              return@launch
+            }
+            when (e.kind) {
+              ErrorKind.EFFORT_REJECTED -> {
+                if (attemptEffort != null) {
+                  storeMutex.withLock {
+                    if (currentEffort != null) {
+                      currentEffort = null
+                      store.onEffortDowngraded(jobId, null)
+                    }
+                    effortVerified = true
+                  }
+                  continue@chunkLoop
+                } else {
+                  resetChunkNonCancellable()
+                  completions.trySend(WorkerEvent.Terminal(chunk.id, JobOutcome.Failed(e.userMessage)))
+                  return@launch
+                }
+              }
+              ErrorKind.BAD_OUTPUT -> {
+                if (badOutputRetries < MAX_BAD_OUTPUT_RETRIES) {
+                  badOutputRetries++
+                  continue@chunkLoop
+                } else {
+                  chunkFinalized = true
+                  withContext(NonCancellable) {
+                    storeMutex.withLock {
+                      store.markChunkFailed(chunk.id, chunk.attemptCount + attemptsThisRun, e.userMessage)
+                      inFlightChunks.remove(chunk.id)
+                    }
+                  }
+                  completions.trySend(WorkerEvent.Terminal(chunk.id, JobOutcome.Failed(e.userMessage)))
+                  return@launch
+                }
+              }
+              ErrorKind.SERVER -> {
+                if (serverRetries < SERVER_RETRY_DELAYS_MS.size) {
+                  val backoff = SERVER_RETRY_DELAYS_MS[serverRetries]
+                  serverRetries++
+                  delayFn(backoff)
+                  continue@chunkLoop
+                } else {
+                  chunkFinalized = true
+                  withContext(NonCancellable) {
+                    storeMutex.withLock {
+                      store.markChunkFailed(chunk.id, chunk.attemptCount + attemptsThisRun, e.userMessage)
+                      inFlightChunks.remove(chunk.id)
+                    }
+                  }
+                  completions.trySend(WorkerEvent.Terminal(chunk.id, JobOutcome.Failed(e.userMessage)))
+                  return@launch
+                }
+              }
+              ErrorKind.RATE_LIMIT -> {
+                val shouldRetry = rateLimitGate.onRateLimit(cooldownScope, attemptEpoch)
+                if (shouldRetry) {
+                  continue@chunkLoop
+                } else {
+                  resetChunkNonCancellable()
+                  completions.trySend(
+                    WorkerEvent.Terminal(
+                      chunk.id,
+                      JobOutcome.WaitingRateLimit(retryAfterMs = RATE_LIMIT_DELAYS_MS.last(), message = e.userMessage),
+                    )
+                  )
+                  return@launch
+                }
+              }
+              ErrorKind.NETWORK -> {
+                resetChunkNonCancellable()
+                completions.trySend(WorkerEvent.Terminal(chunk.id, JobOutcome.WaitingNetwork(e.userMessage)))
+                return@launch
+              }
+              ErrorKind.INVALID_KEY,
+              ErrorKind.SIGNED_OUT,
+              ErrorKind.PLAN_UNAVAILABLE,
+              ErrorKind.MODEL_UNAVAILABLE,
+              ErrorKind.REFUSED,
+              ErrorKind.OTHER -> {
+                resetChunkNonCancellable()
+                completions.trySend(WorkerEvent.Terminal(chunk.id, JobOutcome.Failed(e.userMessage)))
+                return@launch
+              }
+            }
+          }
+
+          // Validate and decode output according to Prompt format
+          try {
+            Prompt.decode(translation.text, chunk.blockCount)
+          } catch (ce: CancellationException) {
+            resetChunkNonCancellable()
+            completions.trySend(WorkerEvent.Cancelled(chunk.id, ce))
+            throw ce
+          } catch (e: ProviderError) {
+            if (stopping.get()) {
+              resetChunkNonCancellable()
+              completions.trySend(WorkerEvent.Cancelled(chunk.id, CancellationException("Job stopping")))
+              return@launch
+            }
+            if (e.kind == ErrorKind.BAD_OUTPUT && badOutputRetries < MAX_BAD_OUTPUT_RETRIES) {
+              badOutputRetries++
+              continue@chunkLoop
+            } else {
+              chunkFinalized = true
+              withContext(NonCancellable) {
+                storeMutex.withLock {
+                  store.markChunkFailed(chunk.id, chunk.attemptCount + attemptsThisRun, e.userMessage)
+                  inFlightChunks.remove(chunk.id)
+                }
+              }
+              completions.trySend(WorkerEvent.Terminal(chunk.id, JobOutcome.Failed(e.userMessage)))
+              return@launch
+            }
+          } catch (e: Exception) {
+            if (stopping.get()) {
+              resetChunkNonCancellable()
+              completions.trySend(WorkerEvent.Cancelled(chunk.id, CancellationException("Job stopping")))
+              return@launch
+            }
+            val msg = "A resposta da IA veio fora do formato esperado: ${e.message}"
+            if (badOutputRetries < MAX_BAD_OUTPUT_RETRIES) {
+              badOutputRetries++
+              continue@chunkLoop
+            } else {
+              chunkFinalized = true
+              withContext(NonCancellable) {
+                storeMutex.withLock {
+                  store.markChunkFailed(chunk.id, chunk.attemptCount + attemptsThisRun, msg)
+                  inFlightChunks.remove(chunk.id)
+                }
+              }
+              completions.trySend(WorkerEvent.Terminal(chunk.id, JobOutcome.Failed(msg)))
+              return@launch
+            }
+          }
+
+          // Chunk succeeded
+          val inTokens = translation.inputTokens ?: 0L
+          val outTokens = translation.outputTokens ?: 0L
+          // The provider call is blocking: a stop requested meanwhile must not discard a result already paid for.
+          chunkFinalized = true
+          withContext(NonCancellable) {
+            storeMutex.withLock {
+              store.markChunkCompleted(jobId, chunk.id, translation.text, inTokens, outTokens)
+              inFlightChunks.remove(chunk.id)
+            }
+          }
+          rateLimitGate.onSuccess()
+          val progress = if (isActive && !stopping.get()) {
+            storeMutex.withLock { store.currentProgress(jobId) }
+          } else {
+            null
+          }
+          completions.trySend(WorkerEvent.Completed(chunk.id, inTokens + outTokens, progress))
+          break@chunkLoop
+        }
+      } catch (ce: CancellationException) {
+        if (!chunkFinalized) {
+          resetChunkNonCancellable()
+          completions.trySend(WorkerEvent.Cancelled(chunk.id, ce))
+        }
+        throw ce
+      }
+    }
+
+    try {
+      while (terminalOutcome == null) {
+        currentCoroutineContext().ensureActive()
+        drainCompletedEvents()
+        if (terminalOutcome != null) break
+
+        when (storeMutex.withLock { store.stopSignal(jobId) }) {
+          JobStatus.PAUSED -> {
+            requestStop(JobOutcome.Paused)
+            break
           }
           JobStatus.CANCELLED -> {
-            store.resetChunkToPending(chunk.id)
-            return JobOutcome.Cancelled
+            requestStop(JobOutcome.Cancelled)
+            break
           }
           else -> Unit
         }
 
-        attemptsThisRun++
+        // Pause new dispatches while a shared rate-limit cooldown is active.
+        rateLimitGate.awaitIfCoolingDown()
+        drainCompletedEvents()
+        if (terminalOutcome != null) break
 
-        val matchedGlossary = Glossary.matchTerms(chunk.sourceText, glossary)
-        val matchedCharacters = Glossary.matchTerms(chunk.sourceText, characters)
-        val rankedPairs = if (examplePairs.isNotEmpty()) {
-          SeriesRag.rankRelevantPairs(chunk.sourceText, examplePairs, topK = 5)
-        } else {
-          emptyList()
-        }
-        val promptToSend = Prompt.systemPrompt(
-          glossary = matchedGlossary,
-          styleNotes = styleNotes,
-          basePrompt = systemPrompt,
-          characters = matchedCharacters,
-          examplePairs = rankedPairs,
-          bookContext = bookContext,
-        )
-
-        val translation = try {
-          try {
-            client.translate(
-              model = model,
-              system = promptToSend,
-              text = chunk.sourceText,
-              effort = currentEffort,
-            )
-          } catch (e: ProviderError) {
-            throw e
-          } catch (e: java.io.IOException) {
-            throw ProviderError(null, "Falha de rede: ${e.message}", ErrorKind.NETWORK)
-          } catch (ce: CancellationException) {
-            throw ce
-          } catch (e: Exception) {
-            throw ProviderError(null, e.message ?: "Erro inesperado", ErrorKind.OTHER)
-          }
-        } catch (ce: CancellationException) {
-          withContext(NonCancellable) {
-            store.resetChunkToPending(chunk.id)
-          }
-          throw ce
-        } catch (e: ProviderError) {
-          when (e.kind) {
-            ErrorKind.EFFORT_REJECTED -> {
-              if (currentEffort != null) {
-                currentEffort = null
-                store.onEffortDowngraded(jobId, null)
-                continue@chunkLoop
-              } else {
-                store.resetChunkToPending(chunk.id)
-                return JobOutcome.Failed(e.userMessage)
-              }
-            }
-            ErrorKind.BAD_OUTPUT -> {
-              if (badOutputRetries < 2) {
-                badOutputRetries++
-                continue@chunkLoop
-              } else {
-                store.markChunkFailed(chunk.id, chunk.attemptCount + attemptsThisRun, e.userMessage)
-                return JobOutcome.Failed(e.userMessage)
-              }
-            }
-            ErrorKind.SERVER -> {
-              if (serverRetries < 2) { // 1st attempt + 2 retries = 3 attempts total
-                serverRetries++
-                val backoff = if (serverRetries == 1) 500L else 1000L
-                delayFn(backoff)
-                continue@chunkLoop
-              } else {
-                store.markChunkFailed(chunk.id, chunk.attemptCount + attemptsThisRun, e.userMessage)
-                return JobOutcome.Failed(e.userMessage)
-              }
-            }
-            ErrorKind.RATE_LIMIT -> {
-              val rateLimitDelays = listOf(1000L, 2000L, 4000L)
-              if (rateLimitRetries < rateLimitDelays.size) {
-                val delayMs = rateLimitDelays[rateLimitRetries]
-                rateLimitRetries++
-                delayFn(delayMs)
-                continue@chunkLoop
-              } else {
-                store.resetChunkToPending(chunk.id)
-                return JobOutcome.WaitingRateLimit(retryAfterMs = 4000L, message = e.userMessage)
-              }
-            }
-            ErrorKind.NETWORK -> {
-              store.resetChunkToPending(chunk.id)
-              return JobOutcome.WaitingNetwork(e.userMessage)
-            }
-            ErrorKind.INVALID_KEY,
-            ErrorKind.SIGNED_OUT,
-            ErrorKind.PLAN_UNAVAILABLE,
-            ErrorKind.MODEL_UNAVAILABLE,
-            ErrorKind.REFUSED,
-            ErrorKind.OTHER -> {
-              store.resetChunkToPending(chunk.id)
-              return JobOutcome.Failed(e.userMessage)
-            }
-          }
+        // Compute allowed concurrency considering effort probe and token budget safety margin.
+        var allowedConcurrency = concurrency
+        if (!effortVerified) {
+          allowedConcurrency = 1
         }
 
-        // Validate and decode output according to Prompt format
-        try {
-          Prompt.decode(translation.text, chunk.blockCount)
-        } catch (ce: CancellationException) {
-          withContext(NonCancellable) {
-            store.resetChunkToPending(chunk.id)
+        if (tokenBudget != null) {
+          val progress = storeMutex.withLock { store.currentProgress(jobId) }
+          if (progress.tokensUsed >= tokenBudget) {
+            requestStop(JobOutcome.PausedBudget(tokensUsed = progress.tokensUsed, budget = tokenBudget))
+            break
           }
-          throw ce
-        } catch (e: ProviderError) {
-          if (e.kind == ErrorKind.BAD_OUTPUT && badOutputRetries < 2) {
-            badOutputRetries++
-            continue@chunkLoop
+          if (completedChunksCount == 0) {
+            // Calibrate real per-chunk token usage on the first chunk before fanning out.
+            allowedConcurrency = 1
           } else {
-            store.markChunkFailed(chunk.id, chunk.attemptCount + attemptsThisRun, e.userMessage)
-            return JobOutcome.Failed(e.userMessage)
-          }
-        } catch (e: Exception) {
-          val msg = "A resposta da IA veio fora do formato esperado: ${e.message}"
-          if (badOutputRetries < 2) {
-            badOutputRetries++
-            continue@chunkLoop
-          } else {
-            store.markChunkFailed(chunk.id, chunk.attemptCount + attemptsThisRun, msg)
-            return JobOutcome.Failed(msg)
+            val safetyMargin = observedMaxChunkTokens.coerceAtLeast(1L)
+            val reserved = inFlightReservations.values.sum()
+            val remaining = tokenBudget - (progress.tokensUsed + reserved)
+            if (remaining <= safetyMargin) {
+              // Throttle to serial near the ceiling so budget enforcement matches serial boundaries.
+              allowedConcurrency = 1
+            }
           }
         }
 
-        // Chunk succeeded
-        val inTokens = translation.inputTokens ?: 0L
-        val outTokens = translation.outputTokens ?: 0L
-        // The provider call is blocking: a stop requested meanwhile must not discard a result already paid for.
-        withContext(NonCancellable) {
-          store.markChunkCompleted(jobId, chunk.id, translation.text, inTokens, outTokens)
+        var dispatched = false
+        if (activeJobs.size < allowedConcurrency) {
+          val chunk = storeMutex.withLock {
+            val next = store.nextPendingChunk(jobId) ?: return@withLock null
+            store.markChunkInProgress(next.id)
+            inFlightChunks.add(next.id)
+            next
+          }
+          if (chunk != null) {
+            if (tokenBudget != null) {
+              val reservation = maxOf(observedMaxChunkTokens, estimateTokensFromText(chunk.sourceText))
+              inFlightReservations[chunk.id] = reservation
+            }
+            activeJobs[chunk.id] = launchWorker(chunk)
+            dispatched = true
+          }
         }
-        val progress = store.currentProgress(jobId)
-        onProgress(progress)
-        break@chunkLoop
+
+        if (!dispatched) {
+          if (activeJobs.isEmpty()) {
+            // No pending chunks left and no active workers -> job completed!
+            return@coroutineScope JobOutcome.Completed
+          }
+          val event = completions.receive()
+          handleEvent(event)
+        }
       }
+
+      // Graceful shutdown: stop new dispatches, cancel sleeping/waiting workers,
+      // and wait for all in-flight workers to persist completed translations or reset to PENDING.
+      stopping.set(true)
+      rateLimitGate.cancelCooldown()
+      val remainingJobs = activeJobs.values.toList()
+      for (job in remainingJobs) {
+        job.cancel()
+      }
+      for (job in remainingJobs) {
+        job.join()
+      }
+
+      // If pausing due to budget, re-read final tokensUsed after in-flight completions persisted.
+      val finalOutcome = when (val outcome = terminalOutcome) {
+        is JobOutcome.PausedBudget -> {
+          val finalProgress = storeMutex.withLock { store.currentProgress(jobId) }
+          JobOutcome.PausedBudget(tokensUsed = finalProgress.tokensUsed, budget = outcome.budget)
+        }
+        null -> JobOutcome.Completed
+        else -> outcome
+      }
+
+      // Respect PAUSED/CANCELLED stop signal if triggered while draining workers.
+      val finalSignal = storeMutex.withLock { store.stopSignal(jobId) }
+      return@coroutineScope when (finalSignal) {
+        JobStatus.PAUSED -> JobOutcome.Paused
+        JobStatus.CANCELLED -> JobOutcome.Cancelled
+        else -> finalOutcome
+      }
+    } finally {
+      stopping.set(true)
+      cooldownScope.coroutineContext[Job]?.cancel()
+      // Guarantee zero chunks remain IN_PROGRESS even under abrupt cancellation.
+      withContext(NonCancellable) {
+        val remaining = activeJobs.values.toList()
+        for (job in remaining) {
+          job.cancel()
+        }
+        for (job in remaining) {
+          job.join()
+        }
+        storeMutex.withLock {
+          val stranded = inFlightChunks.toList()
+          for (chunkId in stranded) {
+            store.resetChunkToPending(chunkId)
+            inFlightChunks.remove(chunkId)
+          }
+        }
+      }
+      completions.close()
     }
+  }
+
+  private fun estimateTokensFromText(sourceText: String): Long {
+    // Conservative rough estimate (~2 chars per token accounting for input + output)
+    return (sourceText.length / 2).toLong().coerceAtLeast(1L)
   }
 }
