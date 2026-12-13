@@ -104,6 +104,9 @@ interface TranslationDao {
     @Query("UPDATE TranslationJob SET status = :status, failureReason = :failureReason, updatedAt = :updatedAt WHERE id = :jobId")
     suspend fun updateJobStatus(jobId: Long, status: String, failureReason: String?, updatedAt: Long)
 
+    @Query("UPDATE TranslationJob SET status = :status, failureReason = :failureReason, updatedAt = :updatedAt WHERE id = :jobId AND status = 'RUNNING'")
+    suspend fun updateStatusIfRunning(jobId: Long, status: String, failureReason: String?, updatedAt: Long)
+
     @Query("UPDATE TranslationJob SET remoteBatchId = :remoteBatchId, status = :status, updatedAt = :updatedAt WHERE id = :jobId")
     suspend fun updateJobBatchId(jobId: Long, remoteBatchId: String?, status: String, updatedAt: Long)
 
