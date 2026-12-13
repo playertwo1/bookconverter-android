@@ -14,7 +14,6 @@ import io.github.playertwo1.bookconverter.core.metadata.OpenLibraryMetadataProvi
 import io.github.playertwo1.bookconverter.core.metadata.WikidataMetadataProvider
 import io.github.playertwo1.bookconverter.core.provider.Provider
 import io.github.playertwo1.bookconverter.core.provider.ProviderError
-import io.github.playertwo1.bookconverter.core.provider.providerClient
 import io.github.playertwo1.bookconverter.core.provider.translationModels
 import io.github.playertwo1.bookconverter.core.translate.Chunk
 import io.github.playertwo1.bookconverter.core.translate.Estimate
@@ -256,17 +255,7 @@ class NewTranslationViewModel internal constructor(
             _state.update { it.copy(models = Models.Loading) }
             val result = withContext(Dispatchers.IO) {
                 try {
-                    val client = when (p) {
-                        Provider.CHATGPT,
-                        Provider.OPENAI,
-                        Provider.ANTHROPIC,
-                        Provider.GEMINI -> settings.client(p)
-                        Provider.OPENROUTER -> {
-                            val apiKey = settings.key(p)
-                            val baseUrl = settings.baseUrl(p)
-                            if (apiKey != null) providerClient(Provider.OPENROUTER, apiKey, baseUrl) else null
-                        }
-                    } ?: return@withContext Models.Failed("Chave não encontrada. Salve a chave de novo em Ajustes.")
+                    val client = settings.client(p) ?: return@withContext Models.Failed("Chave não encontrada. Salve a chave de novo em Ajustes.")
                     Models.Ready(translationModels(client.listModels()))
                 } catch (e: ProviderError) {
                     Models.Failed(e.userMessage)
@@ -619,17 +608,7 @@ class NewTranslationViewModel internal constructor(
         viewModelScope.launch {
             val next = withContext(Dispatchers.IO) {
                 try {
-                    val client = when (p) {
-                        Provider.CHATGPT,
-                        Provider.OPENAI,
-                        Provider.ANTHROPIC,
-                        Provider.GEMINI -> settings.client(p)
-                        Provider.OPENROUTER -> {
-                            val apiKey = settings.key(p)
-                            val baseUrl = settings.baseUrl(p)
-                            if (apiKey != null) providerClient(Provider.OPENROUTER, apiKey, baseUrl) else null
-                        }
-                    } ?: return@withContext PreviewState.Failed("Chave não encontrada. Salve a chave de novo em Ajustes.")
+                    val client = settings.client(p) ?: return@withContext PreviewState.Failed("Chave não encontrada. Salve a chave de novo em Ajustes.")
                     val db = AppDatabase.get(getApplication())
                     val selectedSeriesId = s.selectedSeriesId
                     val series = selectedSeriesId?.let { db.series().byId(it) } ?: s.selectedSeries?.series

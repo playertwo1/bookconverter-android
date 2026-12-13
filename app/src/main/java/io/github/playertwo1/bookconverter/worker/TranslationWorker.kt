@@ -23,7 +23,6 @@ import io.github.playertwo1.bookconverter.core.provider.Provider
 import io.github.playertwo1.bookconverter.core.provider.ProviderClient
 import io.github.playertwo1.bookconverter.core.provider.ProviderError
 import io.github.playertwo1.bookconverter.core.provider.batchProviderClient
-import io.github.playertwo1.bookconverter.core.provider.providerClient
 import io.github.playertwo1.bookconverter.core.translate.Effort
 import io.github.playertwo1.bookconverter.core.translate.Glossary
 import io.github.playertwo1.bookconverter.core.translate.GlossaryTerm
@@ -141,17 +140,7 @@ class TranslationRunner(private val applicationContext: Context) {
 
                 val client: ProviderClient? = if (provider != null) {
                     clientForTests?.invoke(provider) ?: try {
-                        when (provider) {
-                            Provider.CHATGPT,
-                            Provider.OPENAI,
-                            Provider.ANTHROPIC,
-                            Provider.GEMINI -> providerSettings.client(provider)
-                            Provider.OPENROUTER -> {
-                                val apiKey = providerSettings.key(provider)
-                                val baseUrl = providerSettings.baseUrl(provider)
-                                if (apiKey != null) providerClient(Provider.OPENROUTER, apiKey, baseUrl) else null
-                            }
-                        }
+                        providerSettings.client(provider)
                     } catch (e: Exception) {
                         null
                     }
