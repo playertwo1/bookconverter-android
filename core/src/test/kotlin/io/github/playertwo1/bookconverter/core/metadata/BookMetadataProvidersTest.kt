@@ -22,10 +22,60 @@ class BookMetadataProvidersTest {
     .build()
 
   @Test
+  fun openLibraryWorkIsbnAndEditionFieldsRemainAvailableOnlyForReview() = runBlocking {
+    MockWebServer().use { server ->
+      server.enqueue(MockResponse().setResponseCode(404))
+      server.enqueue(MockResponse().setBody(fixture("openlibrary_search.json")))
+      val provider = OpenLibraryMetadataProvider(
+        baseUrl = server.url("/").toString(),
+        client = fastClient(),
+        rateLimiter = MetadataRateLimiter(0L),
+      )
+      val isbn = "9780441172719"
+      val result = BookMetadataAggregator(listOf(provider)).search(BookMetadataQuery(isbn = isbn, title = "Dune"))
+      assertNull(result.confirmedEditionForAutoApply(isbn))
+      val review = result.candidates.single()
+      assertEquals("Chilton Books", review.displayPublisher)
+      assertEquals("1965", review.displayYear)
+      assertEquals("en", review.value(MetadataField.LANGUAGE))
+
+      val confirmed = SourceBookCandidate(source = MetadataSource.HARDCOVER, isbn = isbn, title = "Dune",
+        author = "Frank Herbert")
+      val combined = result.copy(candidates = BookMetadataAggregator.mergeCandidates(
+        (result.sourceResults.single() as SourceSearchResult.Success).candidates + confirmed
+      ))
+      val edition = checkNotNull(combined.confirmedEditionForAutoApply(isbn))
+      assertNull(edition.displayPublisher)
+      assertNull(edition.displayYear)
+      assertNull(edition.value(MetadataField.LANGUAGE))
+      assertEquals(review.displayPublisher, combined.candidates.single { it != edition }.displayPublisher)
+    }
+  }
+
+  @Test
   fun userAgentIncludesAppVersionAndRepoWithoutPersonalEmail() {
     val ua = MetadataUserAgent.forApp("1.0.3")
     assertEquals("Bookconverter-Android/1.0.3 (https://github.com/playertwo1/bookconverter-android)", ua)
     assertFalse("User-Agent must never contain an email address", ua.contains("@"))
+  }
+
+  @Test
+  fun openLibraryIsbnEndpointMustReturnAnEditionWithTheRequestedIsbn() = runBlocking {
+    MockWebServer().use { server ->
+      server.enqueue(MockResponse().setBody("""{"key":"/books/OL1M","title":"Dune","publishers":["Example"]}"""))
+      server.enqueue(MockResponse().setBody("""{"key":"/works/OL1W","title":"Dune","isbn_13":["9780441172719"]}"""))
+      val provider = OpenLibraryMetadataProvider(
+        baseUrl = server.url("/").toString(),
+        client = fastClient(),
+        rateLimiter = MetadataRateLimiter(0L),
+      )
+      val isbn = "9780441172719"
+      repeat(2) {
+        val result = BookMetadataAggregator(listOf(provider)).search(BookMetadataQuery(isbn = isbn))
+        assertNull(result.confirmedEditionForAutoApply(isbn))
+        assertEquals("Dune", result.candidates.single().displayTitle)
+      }
+    }
   }
 
   @Test
@@ -59,6 +109,7 @@ class BookMetadataProvidersTest {
       assertEquals("Dune", c.title)
       assertEquals("Frank Herbert", c.author)
       assertEquals("9780441172719", c.isbn)
+      assertFalse(c.editionFieldsUnverified)
       assertEquals("Ace Books", c.publisher)
       assertEquals("1990", c.publishedDate)
       assertEquals("en", c.language)

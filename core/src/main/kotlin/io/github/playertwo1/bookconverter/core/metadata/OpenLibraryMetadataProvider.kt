@@ -71,9 +71,11 @@ class OpenLibraryMetadataProvider(
     val title = editionObj.stringField("title")
     val publisher = editionObj.firstArrayString("publishers")
     val publishedDate = editionObj.stringField("publish_date")
-    val resolvedIsbn = editionObj.firstArrayString("isbn_13")
-      ?: editionObj.firstArrayString("isbn_10")
-      ?: isbn
+    val editionKey = editionObj.stringField("key")
+    val editionIsbns = editionObj.stringList("isbn_13") + editionObj.stringList("isbn_10")
+    val requestedEdition = editionIsbn(isbn)
+    val matchingIsbn = editionIsbns.firstOrNull { requestedEdition != null && editionIsbn(it) == requestedEdition }
+    val resolvedIsbn = matchingIsbn ?: editionIsbns.firstOrNull()
     val language = editionObj["languages"]
       ?.asJsonArrayOrNull()
       ?.firstOrNull()
@@ -138,9 +140,10 @@ class OpenLibraryMetadataProvider(
       summary = trimToBriefSummary(summary),
       seriesName = null,
       seriesPosition = null, // Open Library is unreliable for series ordering
-      openLibraryKey = workKey ?: editionObj.stringField("key"),
+      openLibraryKey = workKey ?: editionKey,
       characters = characters,
       places = places,
+      editionFieldsUnverified = matchingIsbn == null || editionKey?.matches(EDITION_KEY) != true,
     )
   }
 
@@ -188,6 +191,7 @@ class OpenLibraryMetadataProvider(
         openLibraryKey = doc.stringField("key"),
         characters = extractOpenLibraryNamedItems(doc.stringList("subject_people"), isPerson = true),
         places = extractOpenLibraryNamedItems(doc.stringList("subject_places"), isPerson = false),
+        editionFieldsUnverified = true,
       )
     }
   }
@@ -219,6 +223,7 @@ class OpenLibraryMetadataProvider(
   companion object {
     const val DEFAULT_BASE_URL = "https://openlibrary.org"
     private const val MAX_RESULTS = 6
+    private val EDITION_KEY = Regex("/books/OL[0-9]+M")
   }
 }
 
