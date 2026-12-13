@@ -16,20 +16,16 @@ import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -39,12 +35,17 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.material3.Surface as M3Surface
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import io.github.playertwo1.bookconverter.ui.components.AdaptiveFilterPill
+import io.github.playertwo1.bookconverter.ui.components.AdaptiveInsetContainer
+import io.github.playertwo1.bookconverter.ui.components.AdaptiveOutlinedButton
+import io.github.playertwo1.bookconverter.ui.components.AdaptivePrimaryButton
 import io.github.playertwo1.bookconverter.ui.languageLabel
 import io.github.playertwo1.bookconverter.ui.sizeLabel
 import io.github.playertwo1.bookconverter.ui.theme.Accent
@@ -85,167 +86,143 @@ fun LibraryScreen(
         LibraryFilter.PENDING -> bookItems.filter { !it.hasCompletedTranslation }
     }
 
-    LazyColumn(
-        modifier = Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding(),
-        // 96dp clears the floating nav capsule (8dp margin + 64dp height, plus its own inset above the navigation bar).
-        contentPadding = PaddingValues(start = 24.dp, end = 24.dp, top = 24.dp, bottom = 96.dp),
-    ) {
-        item {
-            Text("Minha Biblioteca", style = MaterialTheme.typography.displaySmall, color = TextPrimary)
-            Spacer(Modifier.height(24.dp))
-        }
-        item {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                Button(
-                    onClick = {
-                        vm.clearMessage()
-                        picker.launch(arrayOf("*/*"))
-                    },
-                    enabled = !importing,
-                    modifier = Modifier.weight(1f).defaultMinSize(minHeight = 56.dp),
-                    shape = RoundedCornerShape(16.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = Accent),
-                    contentPadding = PaddingValues(horizontal = 8.dp),
+    AdaptiveInsetContainer(includeIme = false) {
+        LazyColumn(
+            modifier = Modifier.fillMaxSize(),
+            // 96dp clears the floating nav capsule (8dp margin + 64dp height, plus its own inset above the navigation bar).
+            contentPadding = PaddingValues(start = 24.dp, end = 24.dp, top = 24.dp, bottom = 96.dp),
+        ) {
+            item {
+                Text("Minha Biblioteca", style = MaterialTheme.typography.displaySmall, color = TextPrimary)
+                Spacer(Modifier.height(24.dp))
+            }
+            item {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    Text(if (importing) "Importando…" else "+ Importar livro")
+                    AdaptivePrimaryButton(
+                        onClick = {
+                            vm.clearMessage()
+                            picker.launch(arrayOf("*/*"))
+                        },
+                        enabled = !importing,
+                        modifier = Modifier.weight(1f),
+                        minHeight = 56.dp,
+                        shape = RoundedCornerShape(16.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = Accent),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 12.dp),
+                    ) {
+                        Text(
+                            if (importing) "Importando…" else "+ Importar livro",
+                            textAlign = TextAlign.Center,
+                        )
+                    }
+                    AdaptiveOutlinedButton(
+                        onClick = onOpenQuickTranslate,
+                        modifier = Modifier.weight(1f),
+                        minHeight = 56.dp,
+                        shape = RoundedCornerShape(16.dp),
+                        border = BorderStroke(1.dp, Stroke),
+                        colors = ButtonDefaults.outlinedButtonColors(
+                            containerColor = Surface,
+                            contentColor = TextPrimary,
+                        ),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 12.dp),
+                    ) {
+                        Text("Traduzir texto", textAlign = TextAlign.Center)
+                    }
                 }
-                OutlinedButton(
-                    onClick = onOpenQuickTranslate,
-                    modifier = Modifier.weight(1f).defaultMinSize(minHeight = 56.dp),
+                Spacer(Modifier.height(10.dp))
+                AdaptiveOutlinedButton(
+                    onClick = onOpenScannedPdf,
+                    modifier = Modifier.fillMaxWidth(),
+                    minHeight = 52.dp,
                     shape = RoundedCornerShape(16.dp),
                     border = BorderStroke(1.dp, Stroke),
                     colors = ButtonDefaults.outlinedButtonColors(
                         containerColor = Surface,
                         contentColor = TextPrimary,
                     ),
-                    contentPadding = PaddingValues(horizontal = 8.dp),
                 ) {
-                    Text("Traduzir texto")
+                    Text("PDF escaneado → PDF editável", textAlign = TextAlign.Center)
                 }
             }
-            Spacer(Modifier.height(10.dp))
-            OutlinedButton(
-                onClick = onOpenScannedPdf,
-                modifier = Modifier.fillMaxWidth().defaultMinSize(minHeight = 52.dp),
-                shape = RoundedCornerShape(16.dp),
-                border = BorderStroke(1.dp, Stroke),
-                colors = ButtonDefaults.outlinedButtonColors(
-                    containerColor = Surface,
-                    contentColor = TextPrimary,
-                ),
-            ) {
-                Text("PDF escaneado → PDF editável")
-            }
-        }
-        item {
-            OutlinedButton(
-                onClick = onConvertPdf,
-                modifier = Modifier.fillMaxWidth().padding(top = 10.dp).defaultMinSize(minHeight = 52.dp),
-                shape = RoundedCornerShape(16.dp),
-                border = BorderStroke(1.dp, Stroke),
-                colors = ButtonDefaults.outlinedButtonColors(containerColor = Surface, contentColor = TextPrimary),
-            ) {
-                Text("Converter PDF em EPUB")
-            }
-        }
-        message?.let { msg ->
             item {
-                Text(msg, color = TextSecondary, modifier = Modifier.padding(top = 12.dp))
-            }
-        }
-        if (bookItems.isNotEmpty()) {
-            item {
-                Spacer(Modifier.height(24.dp))
-                Text(
-                    "Livros",
-                    color = TextPrimary,
-                    fontFamily = Serif,
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 24.sp,
-                )
-                Spacer(Modifier.height(12.dp))
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                AdaptiveOutlinedButton(
+                    onClick = onConvertPdf,
+                    modifier = Modifier.fillMaxWidth().padding(top = 10.dp),
+                    minHeight = 52.dp,
+                    shape = RoundedCornerShape(16.dp),
+                    border = BorderStroke(1.dp, Stroke),
+                    colors = ButtonDefaults.outlinedButtonColors(containerColor = Surface, contentColor = TextPrimary),
                 ) {
-                    FilterPill(
-                        label = "Todos (${bookItems.size})",
-                        selected = filter == LibraryFilter.ALL,
-                        onClick = { vm.setFilter(LibraryFilter.ALL) },
-                    )
-                    FilterPill(
-                        label = "Traduzidos ($translatedCount)",
-                        selected = filter == LibraryFilter.TRANSLATED,
-                        onClick = { vm.setFilter(LibraryFilter.TRANSLATED) },
-                    )
-                    FilterPill(
-                        label = "Pendentes ($pendingCount)",
-                        selected = filter == LibraryFilter.PENDING,
-                        onClick = { vm.setFilter(LibraryFilter.PENDING) },
-                    )
+                    Text("Converter PDF em EPUB", textAlign = TextAlign.Center)
                 }
-                Spacer(Modifier.height(12.dp))
             }
-            if (visibleItems.isEmpty()) {
+            message?.let { msg ->
                 item {
-                    val emptyText = when (filter) {
-                        LibraryFilter.TRANSLATED -> "Nenhum livro traduzido ainda."
-                        LibraryFilter.PENDING -> "Todos os livros já foram traduzidos."
-                        LibraryFilter.ALL -> "Nenhum livro encontrado."
-                    }
+                    Text(msg, color = TextSecondary, modifier = Modifier.padding(top = 12.dp))
+                }
+            }
+            if (bookItems.isNotEmpty()) {
+                item {
+                    Spacer(Modifier.height(24.dp))
                     Text(
-                        text = emptyText,
-                        color = TextSecondary,
-                        fontSize = 14.sp,
-                        modifier = Modifier.padding(vertical = 12.dp),
+                        "Livros",
+                        color = TextPrimary,
+                        fontFamily = Serif,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 24.sp,
                     )
+                    Spacer(Modifier.height(12.dp))
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        AdaptiveFilterPill(
+                            label = "Todos (${bookItems.size})",
+                            selected = filter == LibraryFilter.ALL,
+                            onClick = { vm.setFilter(LibraryFilter.ALL) },
+                        )
+                        AdaptiveFilterPill(
+                            label = "Traduzidos ($translatedCount)",
+                            selected = filter == LibraryFilter.TRANSLATED,
+                            onClick = { vm.setFilter(LibraryFilter.TRANSLATED) },
+                        )
+                        AdaptiveFilterPill(
+                            label = "Pendentes ($pendingCount)",
+                            selected = filter == LibraryFilter.PENDING,
+                            onClick = { vm.setFilter(LibraryFilter.PENDING) },
+                        )
+                    }
+                    Spacer(Modifier.height(12.dp))
+                }
+                if (visibleItems.isEmpty()) {
+                    item {
+                        val emptyText = when (filter) {
+                            LibraryFilter.TRANSLATED -> "Nenhum livro traduzido ainda."
+                            LibraryFilter.PENDING -> "Todos os livros já foram traduzidos."
+                            LibraryFilter.ALL -> "Nenhum livro encontrado."
+                        }
+                        Text(
+                            text = emptyText,
+                            color = TextSecondary,
+                            fontSize = 14.sp,
+                            modifier = Modifier.padding(vertical = 12.dp),
+                        )
+                    }
+                } else {
+                    items(visibleItems, key = { it.book.id }) { item -> BookRow(item, onOpenBook) }
                 }
             } else {
-                items(visibleItems, key = { it.book.id }) { item -> BookRow(item, onOpenBook) }
+                item {
+                    Spacer(Modifier.height(24.dp))
+                    Text("Nenhum livro ainda. Importe um EPUB, MOBI ou AZW3 sem DRM.", color = TextSecondary)
+                }
             }
-        } else {
-            item {
-                Spacer(Modifier.height(24.dp))
-                Text("Nenhum livro ainda. Importe um EPUB, MOBI ou AZW3 sem DRM.", color = TextSecondary)
-            }
-        }
-    }
-}
-
-@Composable
-private fun FilterPill(
-    label: String,
-    selected: Boolean,
-    onClick: () -> Unit,
-) {
-    val bgColor = if (selected) AccentSoft else Surface
-    val borderColor = if (selected) Accent else Stroke
-    val textColor = if (selected) Accent else TextSecondary
-    M3Surface(
-        modifier = Modifier
-            .clip(RoundedCornerShape(50))
-            .clickable(role = Role.Tab, onClick = onClick),
-        color = bgColor,
-        shape = RoundedCornerShape(50),
-        border = BorderStroke(1.dp, borderColor),
-    ) {
-        Box(
-            modifier = Modifier
-                .defaultMinSize(minHeight = 36.dp)
-                .padding(horizontal = 12.dp, vertical = 6.dp),
-            contentAlignment = Alignment.Center,
-        ) {
-            Text(
-                text = label,
-                color = textColor,
-                fontSize = 13.sp,
-                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-            )
         }
     }
 }

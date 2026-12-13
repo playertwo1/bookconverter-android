@@ -17,16 +17,13 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CheckboxDefaults
@@ -47,13 +44,15 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.playertwo1.bookconverter.data.ScannedPageStatus
+import io.github.playertwo1.bookconverter.ui.components.AdaptiveInsetContainer
+import io.github.playertwo1.bookconverter.ui.components.AdaptivePrimaryButton
 import io.github.playertwo1.bookconverter.ui.theme.Accent
 import io.github.playertwo1.bookconverter.ui.theme.AccentSoft
-import io.github.playertwo1.bookconverter.ui.theme.Background
 import io.github.playertwo1.bookconverter.ui.theme.Danger
 import io.github.playertwo1.bookconverter.ui.theme.Field
 import io.github.playertwo1.bookconverter.ui.theme.Positive
@@ -78,15 +77,13 @@ fun ScannedPdfScreen(
     onSharePdf: () -> Unit,
     onEvent: (ScannedPdfEvent) -> Unit,
 ) {
-    Column(
-        Modifier
-            .fillMaxSize()
-            .background(Background)
-            .statusBarsPadding()
-            .navigationBarsPadding()
-            .verticalScroll(rememberScrollState())
-            .padding(horizontal = 24.dp),
-    ) {
+    AdaptiveInsetContainer {
+        Column(
+            Modifier
+                .fillMaxSize()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 24.dp),
+        ) {
         TopBar(title = "PDF escaneado → PDF editável", onBack = onBack)
         Spacer(Modifier.height(8.dp))
 
@@ -121,6 +118,7 @@ fun ScannedPdfScreen(
             )
         }
         Spacer(Modifier.height(24.dp))
+        }
     }
 }
 
@@ -670,10 +668,11 @@ private fun ScannedButton(
     secondary: Boolean = false,
     onClick: () -> Unit,
 ) {
-    Button(
+    AdaptivePrimaryButton(
         onClick = onClick,
         enabled = enabled,
-        modifier = modifier.height(56.dp),
+        modifier = modifier,
+        minHeight = 56.dp,
         shape = RoundedCornerShape(16.dp),
         colors = ButtonDefaults.buttonColors(
             containerColor = if (secondary) Field else Accent,
@@ -682,8 +681,7 @@ private fun ScannedButton(
             disabledContentColor = TextTertiary,
         ),
     ) {
-        // 15sp para que dois botões caibam na mesma linha em telas estreitas.
-        Text(label, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+        Text(label, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center)
     }
 }
 

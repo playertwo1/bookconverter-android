@@ -14,15 +14,12 @@ import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
@@ -48,13 +45,15 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import io.github.playertwo1.bookconverter.ui.components.AdaptiveInsetContainer
+import io.github.playertwo1.bookconverter.ui.components.AdaptivePrimaryButton
 import io.github.playertwo1.bookconverter.ui.theme.Accent
-import io.github.playertwo1.bookconverter.ui.theme.Background
 import io.github.playertwo1.bookconverter.ui.theme.Danger
 import io.github.playertwo1.bookconverter.ui.theme.Positive
 import io.github.playertwo1.bookconverter.ui.theme.Stroke
@@ -101,15 +100,13 @@ fun QuickTranslateScreen(
         uri?.let { viewModel.exportToUri(it, ExportFormat.MD) }
     }
 
-    Column(
-        modifier = modifier
-            .fillMaxSize()
-            .background(Background)
-            .statusBarsPadding()
-            .navigationBarsPadding()
-            .verticalScroll(rememberScrollState())
-            .padding(horizontal = 24.dp),
-    ) {
+    AdaptiveInsetContainer(modifier = modifier) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 24.dp),
+        ) {
         // Top bar
         Row(
             modifier = Modifier
@@ -287,12 +284,11 @@ fun QuickTranslateScreen(
 
         // Botão Traduzir
         Spacer(Modifier.height(20.dp))
-        Button(
+        AdaptivePrimaryButton(
             onClick = viewModel::translate,
             enabled = !state.isTranslating && state.hasCredentials && state.sourceText.isNotBlank(),
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(48.dp),
+            modifier = Modifier.fillMaxWidth(),
+            minHeight = 48.dp,
             shape = RoundedCornerShape(12.dp),
             colors = ButtonDefaults.buttonColors(
                 containerColor = Accent,
@@ -311,6 +307,7 @@ fun QuickTranslateScreen(
                     color = TextPrimary,
                     fontSize = 15.sp,
                     fontWeight = FontWeight.SemiBold,
+                    textAlign = TextAlign.Center,
                 )
             } else {
                 Text(
@@ -318,6 +315,7 @@ fun QuickTranslateScreen(
                     color = TextPrimary,
                     fontSize = 15.sp,
                     fontWeight = FontWeight.SemiBold,
+                    textAlign = TextAlign.Center,
                 )
             }
         }
@@ -522,6 +520,7 @@ fun QuickTranslateScreen(
                 }
             }
             Spacer(Modifier.height(32.dp))
+        }
         }
     }
 }

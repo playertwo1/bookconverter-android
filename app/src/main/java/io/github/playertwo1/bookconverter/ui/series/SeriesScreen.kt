@@ -19,10 +19,8 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -56,6 +54,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -76,6 +75,8 @@ import io.github.playertwo1.bookconverter.data.formatNamedItemOrigin
 import io.github.playertwo1.bookconverter.data.formatSourceAttribution
 import io.github.playertwo1.bookconverter.data.hasLinkedMetadata
 import io.github.playertwo1.bookconverter.data.suggestSeriesName
+import io.github.playertwo1.bookconverter.ui.components.AdaptiveInsetContainer
+import io.github.playertwo1.bookconverter.ui.components.AdaptivePrimaryButton
 import io.github.playertwo1.bookconverter.ui.sizeLabel
 import io.github.playertwo1.bookconverter.ui.theme.Accent
 import io.github.playertwo1.bookconverter.ui.theme.AccentSoft
@@ -211,40 +212,37 @@ private fun SeriesListScreen(
     onSelectSeries: (Long) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    LazyColumn(
-        modifier = modifier
-            .fillMaxSize()
-            .statusBarsPadding()
-            .navigationBarsPadding(),
-        contentPadding = PaddingValues(start = 24.dp, end = 24.dp, top = 24.dp, bottom = 96.dp),
-    ) {
-        item {
-            Text(
-                text = "Séries",
-                style = MaterialTheme.typography.displaySmall,
-                color = TextPrimary,
-            )
-            Text(
-                text = "Organize sagas, notas de estilo e glossários compartilhados.",
-                color = TextSecondary,
-                fontSize = 13.sp,
-                modifier = Modifier.padding(top = 4.dp, bottom = 20.dp),
-            )
-        }
-
-        item {
-            Button(
-                onClick = onOpenCreate,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(56.dp),
-                shape = RoundedCornerShape(16.dp),
-                colors = ButtonDefaults.buttonColors(containerColor = Accent),
-            ) {
-                Text("+ Nova série", fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
+    AdaptiveInsetContainer(modifier = modifier) {
+        LazyColumn(
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(start = 24.dp, end = 24.dp, top = 24.dp, bottom = 96.dp),
+        ) {
+            item {
+                Text(
+                    text = "Séries",
+                    style = MaterialTheme.typography.displaySmall,
+                    color = TextPrimary,
+                )
+                Text(
+                    text = "Organize sagas, notas de estilo e glossários compartilhados.",
+                    color = TextSecondary,
+                    fontSize = 13.sp,
+                    modifier = Modifier.padding(top = 4.dp, bottom = 20.dp),
+                )
             }
-            Spacer(Modifier.height(16.dp))
-        }
+
+            item {
+                AdaptivePrimaryButton(
+                    onClick = onOpenCreate,
+                    modifier = Modifier.fillMaxWidth(),
+                    minHeight = 56.dp,
+                    shape = RoundedCornerShape(16.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = Accent),
+                ) {
+                    Text("+ Nova série", fontWeight = FontWeight.SemiBold, fontSize = 15.sp, textAlign = TextAlign.Center)
+                }
+                Spacer(Modifier.height(16.dp))
+            }
 
         message?.let { msg ->
             item {
@@ -364,6 +362,7 @@ private fun SeriesListScreen(
                     }
                 }
             }
+        }
         }
     }
 }
@@ -528,13 +527,11 @@ private fun SeriesDetailScreen(
         if (uri != null) onExportTxt(uri)
     }
 
-    LazyColumn(
-        modifier = modifier
-            .fillMaxSize()
-            .statusBarsPadding()
-            .navigationBarsPadding(),
-        contentPadding = PaddingValues(start = 24.dp, end = 24.dp, top = 16.dp, bottom = 96.dp),
-    ) {
+    AdaptiveInsetContainer(modifier = modifier) {
+        LazyColumn(
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(start = 24.dp, end = 24.dp, top = 16.dp, bottom = 96.dp),
+        ) {
         // Navigation & Title Row
         item {
             Row(
@@ -1483,6 +1480,7 @@ private fun SeriesDetailScreen(
                     }
                 }
             }
+        }
         }
     }
 
