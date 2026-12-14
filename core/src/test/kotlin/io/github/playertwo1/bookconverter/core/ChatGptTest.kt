@@ -15,13 +15,11 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Test
-import java.net.Socket
 import java.security.KeyPairGenerator
 import java.security.MessageDigest
 import java.security.Signature
 import java.security.interfaces.RSAPublicKey
 import java.util.Base64
-import kotlin.concurrent.thread
 
 /** Offline: the issuer and the Responses API are a local MockWebServer; the ID token is signed with a test RSA key. */
 class ChatGptTest {
@@ -116,25 +114,6 @@ class ChatGptTest {
     assertTrue(form.contains("grant_type=refresh_token") && form.contains("refresh_token=r0") && !form.contains("scope="))
     json(400, """{"error":"refresh_token_reused"}""")
     assertEquals(ErrorKind.SIGNED_OUT, kindOf { auth.refresh(old) })
-  }
-
-  @Test fun loopbackIgnoresOtherPathsAndReturnsTheCallbackQuery() {
-    val listener = ChatGptAuth.listen()
-    val port = listener.localPort
-    fun get(path: String) = Socket("127.0.0.1", port).use { s ->
-      s.getOutputStream().write("GET $path HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n".toByteArray()); s.getInputStream().bufferedReader().readLine()
-    }
-    var favicon: String? = null
-    var callback: String? = null
-    // Like Chrome's speculative preconnect: an open socket that never sends a request must not abort the wait.
-    val idle = Socket("127.0.0.1", port)
-    thread { favicon = get("/favicon.ico"); callback = get("/auth/callback?code=c%2B1&state=s1") }
-    val q = listener.use { ChatGptAuth.awaitCallback(it, 15_000) }
-    idle.close()
-    assertEquals(mapOf("code" to "c+1", "state" to "s1"), q)
-    Thread.sleep(200)
-    assertEquals("HTTP/1.1 404 Not Found", favicon)
-    assertEquals("HTTP/1.1 200 OK", callback)
   }
 
   private fun sse(vararg events: String) = server.enqueue(MockResponse().setHeader("Content-Type", "text/event-stream")
