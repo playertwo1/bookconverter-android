@@ -376,4 +376,71 @@ class D5OpenRouterAndRagTest {
     assertTrue(prompt.contains("dragon fire breath"))
     assertTrue(prompt.contains("ancient glowing staff"))
   }
+
+  @Test
+  fun translationEngineRanksBeyondFivePairsAndCapsPromptAtFive() = runBlocking {
+    val allExamplePairs = listOf(
+      GlossaryTerm(source = "orbital plasma thruster", target = "propulsor orbital de plasma"),
+      GlossaryTerm(source = "neon cyberdeck terminal", target = "terminal cyberdeck neon"),
+      GlossaryTerm(source = "submerged ballast valve", target = "válvula de lastro submersa"),
+      GlossaryTerm(source = "quartz chronometer bezel", target = "bisel do cronômetro de quartzo"),
+      GlossaryTerm(source = "titanium bulkhead rivet", target = "rebite da antepara de titânio"),
+      GlossaryTerm(source = "crimson phoenix feather", target = "pena da fênix carmesim", notes = "sacred relic"),
+      GlossaryTerm(source = "obsidian ritual dagger", target = "adaga ritual de obsidiana", notes = "ancient altar"),
+      GlossaryTerm(source = "velvet parlor curtain", target = "cortina de veludo da sala")
+    )
+
+    var capturedSystemPrompt: String? = null
+
+    val fakeClient = object : io.github.playertwo1.bookconverter.core.provider.ProviderClient {
+      override fun listModels(): List<String> = listOf("test-model")
+      override fun translate(model: String, system: String, text: String, effort: String?): Translation {
+        capturedSystemPrompt = system
+        return Translation("⟦1⟧\nTradução teste", model, 10L, 10L)
+      }
+    }
+
+    val store = object : TranslationStore {
+      var completed = false
+      override suspend fun reconcileInProgress(jobId: Long) {}
+      override suspend fun nextPendingChunk(jobId: Long): StoredChunk? {
+        if (completed) return null
+        return StoredChunk(
+          id = 1L,
+          chunkIndex = 0,
+          blockCount = 1,
+          sourceText = "She held the crimson phoenix feather beside the obsidian ritual dagger on the altar.",
+          attemptCount = 0
+        )
+      }
+      override suspend fun markChunkInProgress(chunkId: Long) {}
+      override suspend fun resetChunkToPending(chunkId: Long) {}
+      override suspend fun markChunkCompleted(jobId: Long, chunkId: Long, translatedText: String, inputTokens: Long, outputTokens: Long) {
+        completed = true
+      }
+      override suspend fun markChunkFailed(chunkId: Long, attemptCount: Int, errorMessage: String) {}
+      override suspend fun currentProgress(jobId: Long): JobProgress = JobProgress(if (completed) 1 else 0, 1, 0L)
+      override suspend fun stopSignal(jobId: Long): JobStatus? = null
+      override suspend fun onEffortDowngraded(jobId: Long, newEffort: Effort?) {}
+    }
+
+    val engine = TranslationEngine()
+    val outcome = engine.runJob(
+      jobId = 101L,
+      client = fakeClient,
+      model = "test-model",
+      store = store,
+      examplePairs = allExamplePairs
+    )
+
+    assertEquals(JobOutcome.Completed, outcome)
+    val prompt = capturedSystemPrompt!!
+    val pairLines = prompt.substringAfter("Exemplos de estilo EN↔PT:\n")
+      .lines()
+      .filter { it.startsWith("- \"") }
+    assertEquals(5, pairLines.size)
+    assertTrue(pairLines.take(2).any { it.contains("crimson phoenix feather") })
+    assertTrue(pairLines.take(2).any { it.contains("obsidian ritual dagger") })
+    assertEquals(5, allExamplePairs.count { prompt.contains(it.source) })
+  }
 }

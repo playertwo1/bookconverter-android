@@ -26,7 +26,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
-import androidx.compose.material3.CheckboxDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -68,6 +67,7 @@ import io.github.playertwo1.bookconverter.data.formatNamedItemOrigin
 import io.github.playertwo1.bookconverter.ui.components.AdaptiveInsetContainer
 import io.github.playertwo1.bookconverter.ui.theme.BookconverterTheme
 import io.github.playertwo1.bookconverter.ui.theme.Serif
+import io.github.playertwo1.bookconverter.ui.theme.bookconverterCheckboxColors
 import io.github.playertwo1.bookconverter.ui.theme.bookconverterTextFieldColors
 
 /**
@@ -988,11 +988,7 @@ private fun ReviewNamedItemCard(
                     Checkbox(
                         checked = item.selected,
                         onCheckedChange = onSelectedChange,
-                        colors = CheckboxDefaults.colors(
-                            checkedColor = BookconverterTheme.colors.accent,
-                            uncheckedColor = BookconverterTheme.colors.textSecondary,
-                            checkmarkColor = BookconverterTheme.colors.textPrimary,
-                        ),
+                        colors = bookconverterCheckboxColors(),
                     )
                     Column(Modifier.weight(1f)) {
                         Text(
@@ -1056,10 +1052,9 @@ private fun ReviewNamedItemCard(
                     checked = item.addToGlossary && canAddToGlossary,
                     onCheckedChange = { if (canAddToGlossary) onAddToGlossaryChange(it) },
                     enabled = canAddToGlossary,
-                    colors = CheckboxDefaults.colors(
+                    colors = bookconverterCheckboxColors(
                         checkedColor = BookconverterTheme.colors.positive,
-                        uncheckedColor = BookconverterTheme.colors.textSecondary,
-                        checkmarkColor = BookconverterTheme.colors.textPrimary,
+                        checkmarkColor = BookconverterTheme.colors.onPositive,
                     ),
                 )
                 Column(Modifier.weight(1f)) {
@@ -1120,11 +1115,7 @@ private fun ReviewFieldCard(
                 Checkbox(
                     checked = checked,
                     onCheckedChange = onCheckedChange,
-                    colors = CheckboxDefaults.colors(
-                        checkedColor = BookconverterTheme.colors.accent,
-                        uncheckedColor = BookconverterTheme.colors.textSecondary,
-                        checkmarkColor = BookconverterTheme.colors.textPrimary,
-                    ),
+                    colors = bookconverterCheckboxColors(),
                 )
                 Column(Modifier.weight(1f)) {
                     Text(

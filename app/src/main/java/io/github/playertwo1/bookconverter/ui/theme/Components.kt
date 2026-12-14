@@ -22,7 +22,11 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonColors
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CheckboxColors
+import androidx.compose.material3.CheckboxDefaults
 import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.SwitchColors
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TextFieldColors
@@ -208,6 +212,44 @@ fun WarningBanner(
             )
         }
     }
+}
+
+@Composable
+fun bookconverterCheckboxColors(
+    checkedColor: Color = BookconverterTheme.colors.accent,
+    checkmarkColor: Color = if (checkedColor == BookconverterTheme.colors.positive) {
+        BookconverterTheme.colors.onPositive
+    } else {
+        BookconverterTheme.colors.onAccent
+    },
+): CheckboxColors {
+    val colors = BookconverterTheme.colors
+    return CheckboxDefaults.colors(
+        checkedColor = checkedColor,
+        uncheckedColor = colors.textSecondary,
+        checkmarkColor = checkmarkColor,
+        disabledCheckedColor = checkedColor.copy(alpha = 0.5f),
+        disabledUncheckedColor = colors.textTertiary,
+    )
+}
+
+@Composable
+fun bookconverterSwitchColors(): SwitchColors {
+    val colors = BookconverterTheme.colors
+    return SwitchDefaults.colors(
+        checkedThumbColor = colors.onAccent,
+        checkedTrackColor = colors.accent,
+        checkedBorderColor = colors.accent,
+        uncheckedThumbColor = colors.textSecondary,
+        uncheckedTrackColor = colors.field,
+        uncheckedBorderColor = colors.textSecondary,
+        disabledCheckedThumbColor = colors.onAccent.copy(alpha = 0.7f),
+        disabledCheckedTrackColor = colors.accent.copy(alpha = 0.5f),
+        disabledCheckedBorderColor = colors.accent.copy(alpha = 0.5f),
+        disabledUncheckedThumbColor = colors.textTertiary,
+        disabledUncheckedTrackColor = colors.field.copy(alpha = 0.5f),
+        disabledUncheckedBorderColor = colors.textTertiary.copy(alpha = 0.5f),
+    )
 }
 
 @Composable

@@ -7,46 +7,63 @@ import androidx.work.BackoffPolicy
 import androidx.work.Constraints
 import androidx.work.ExistingWorkPolicy
 import androidx.work.NetworkType
+import androidx.work.OneTimeWorkRequest
 import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.WorkManager
 import io.github.playertwo1.bookconverter.data.AppDatabase
 import io.github.playertwo1.bookconverter.data.JobStatus
+import io.github.playertwo1.bookconverter.data.TranslationDao
 import java.util.concurrent.TimeUnit
 
 object QueueManager {
     const val UNIQUE_WORK_NAME = "translation_queue"
 
     private const val TAG = "QueueManager"
-    private const val RECOVERY_DELAY_SECONDS = 60L
 
     /**
-     * Starts [TranslationService] (allowed while the app is visible) and leaves a WorkManager request behind
-     * to resume the queue if the process dies. If the service cannot start, WorkManager runs it now.
+     * Starts [TranslationService] (allowed while the app is visible). Only falls back to scheduling
+     * [TranslationWorker] immediately if the foreground service cannot be started.
      */
     fun enqueue(context: Context) {
         val app = context.applicationContext
-        val started = try {
-            app.startForegroundService(Intent(app, TranslationService::class.java))
-            true
+        enqueueWith(
+            startService = { app.startForegroundService(Intent(app, TranslationService::class.java)) },
+            scheduleFallback = { e ->
+                Log.w(TAG, "Foreground service not started: ${e.javaClass.simpleName}")
+                scheduleWork(app, 0L, ExistingWorkPolicy.KEEP)
+            },
+        )
+    }
+
+    internal fun enqueueWith(
+        startService: () -> Unit,
+        scheduleFallback: (RuntimeException) -> Unit,
+    ) {
+        try {
+            startService()
         } catch (e: RuntimeException) {
-            Log.w(TAG, "Foreground service not started: ${e.javaClass.simpleName}")
-            false
+            scheduleFallback(e)
         }
-        scheduleWork(app, if (started) RECOVERY_DELAY_SECONDS else 0L, ExistingWorkPolicy.KEEP)
     }
 
     fun scheduleWork(context: Context, delaySeconds: Long, policy: ExistingWorkPolicy) {
-        val request = OneTimeWorkRequestBuilder<TranslationWorker>()
+        val request = buildWorkRequest(delaySeconds)
+        WorkManager.getInstance(context.applicationContext).enqueueUniqueWork(UNIQUE_WORK_NAME, policy, request)
+    }
+
+    internal fun buildWorkRequest(delaySeconds: Long): OneTimeWorkRequest =
+        OneTimeWorkRequestBuilder<TranslationWorker>()
             .setConstraints(
                 Constraints.Builder()
                     .setRequiredNetworkType(NetworkType.CONNECTED)
                     .build()
             )
             .setInitialDelay(delaySeconds, TimeUnit.SECONDS)
-            .setBackoffCriteria(BackoffPolicy.LINEAR, 30L, TimeUnit.SECONDS)
+            .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 30L, TimeUnit.SECONDS)
             .build()
 
-        WorkManager.getInstance(context.applicationContext).enqueueUniqueWork(UNIQUE_WORK_NAME, policy, request)
+    fun cancelWork(context: Context) {
+        WorkManager.getInstance(context.applicationContext).cancelUniqueWork(UNIQUE_WORK_NAME)
     }
 
     /** Called when the app is opened: picks up any job left without an executor. */
@@ -58,6 +75,7 @@ object QueueManager {
         val dao = AppDatabase.get(context).translations()
         val now = System.currentTimeMillis()
         dao.updateJobStatus(jobId, JobStatus.PAUSED, null, now)
+        cancelWorkIfIdle(context, dao)
     }
 
     suspend fun resumeJob(context: Context, jobId: Long, clearBudget: Boolean = false) {
@@ -74,6 +92,7 @@ object QueueManager {
         val dao = AppDatabase.get(context).translations()
         val now = System.currentTimeMillis()
         dao.updateJobStatus(jobId, JobStatus.CANCELLED, null, now)
+        cancelWorkIfIdle(context, dao)
     }
 
     suspend fun deleteJob(context: Context, jobId: Long) {
@@ -81,5 +100,22 @@ object QueueManager {
         val now = System.currentTimeMillis()
         dao.updateJobStatus(jobId, JobStatus.CANCELLED, null, now)
         dao.deleteJob(jobId)
+        cancelWorkIfIdle(context, dao)
+    }
+
+    private suspend fun cancelWorkIfIdle(context: Context, dao: TranslationDao) {
+        cancelWorkIfIdle(
+            hasRunnableJob = { dao.nextRunnableJob() != null },
+            cancelWork = { cancelWork(context) },
+        )
+    }
+
+    internal suspend fun cancelWorkIfIdle(
+        hasRunnableJob: suspend () -> Boolean,
+        cancelWork: () -> Unit,
+    ) {
+        if (!hasRunnableJob()) {
+            cancelWork()
+        }
     }
 }

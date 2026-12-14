@@ -75,6 +75,16 @@ interface TranslationStore {
   suspend fun markChunkInProgress(chunkId: Long)
   suspend fun resetChunkToPending(chunkId: Long)
   suspend fun markChunkCompleted(jobId: Long, chunkId: Long, translatedText: String, inputTokens: Long, outputTokens: Long)
+  suspend fun markChunkCompletedAndProgress(
+    jobId: Long,
+    chunkId: Long,
+    translatedText: String,
+    inputTokens: Long,
+    outputTokens: Long,
+  ): JobProgress {
+    markChunkCompleted(jobId, chunkId, translatedText, inputTokens, outputTokens)
+    return currentProgress(jobId)
+  }
   suspend fun markChunkFailed(chunkId: Long, attemptCount: Int, errorMessage: String)
   suspend fun currentProgress(jobId: Long): JobProgress
   suspend fun stopSignal(jobId: Long): JobStatus?
@@ -494,19 +504,22 @@ class TranslationEngine(
           val outTokens = translation.outputTokens ?: 0L
           // The provider call is blocking: a stop requested meanwhile must not discard a result already paid for.
           chunkFinalized = true
+          val parentActive = isActive
           withContext(NonCancellable) {
             storeMutex.withLock {
-              store.markChunkCompleted(jobId, chunk.id, translation.text, inTokens, outTokens)
+              val updatedProgress = store.markChunkCompletedAndProgress(
+                jobId,
+                chunk.id,
+                translation.text,
+                inTokens,
+                outTokens,
+              )
               inFlightChunks.remove(chunk.id)
+              val progress = if (parentActive && !stopping.get()) updatedProgress else null
+              completions.trySend(WorkerEvent.Completed(chunk.id, inTokens + outTokens, progress))
             }
           }
           rateLimitGate.onSuccess()
-          val progress = if (isActive && !stopping.get()) {
-            storeMutex.withLock { store.currentProgress(jobId) }
-          } else {
-            null
-          }
-          completions.trySend(WorkerEvent.Completed(chunk.id, inTokens + outTokens, progress))
           break@chunkLoop
         }
       } catch (ce: CancellationException) {

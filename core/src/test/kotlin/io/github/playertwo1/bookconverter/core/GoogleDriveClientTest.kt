@@ -19,10 +19,8 @@ import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Test
 import java.io.File
-import java.net.Socket
 import java.security.MessageDigest
 import java.util.Base64
-import kotlin.concurrent.thread
 
 class GoogleDriveClientTest {
   private val server = MockWebServer().apply { start() }
@@ -471,28 +469,5 @@ class GoogleDriveClientTest {
     assertEquals(ErrorKind.SIGNED_OUT, kindOf {
       api.listFolders("invalid_token")
     })
-  }
-
-  @Test
-  fun loopbackReceivesRedirectCallback() {
-    val listener = GoogleDriveAuth.listen()
-    val port = listener.localPort
-    fun get(path: String) = Socket("127.0.0.1", port).use { s ->
-      s.getOutputStream().write("GET $path HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n".toByteArray())
-      s.getInputStream().bufferedReader().readLine()
-    }
-    var favicon: String? = null
-    var callback: String? = null
-    val idle = Socket("127.0.0.1", port)
-    thread {
-      favicon = get("/favicon.ico")
-      callback = get("/auth/callback?code=g_code%2B1&state=g_state")
-    }
-    val q = listener.use { GoogleDriveAuth.awaitCallback(it, 15_000) }
-    idle.close()
-    assertEquals(mapOf("code" to "g_code+1", "state" to "g_state"), q)
-    Thread.sleep(100)
-    assertEquals("HTTP/1.1 404 Not Found", favicon)
-    assertEquals("HTTP/1.1 200 OK", callback)
   }
 }

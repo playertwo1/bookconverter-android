@@ -30,7 +30,6 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
-import androidx.compose.material3.CheckboxDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -81,6 +80,7 @@ import io.github.playertwo1.bookconverter.ui.theme.DangerButton
 import io.github.playertwo1.bookconverter.ui.theme.DestructiveConfirmDialog
 import io.github.playertwo1.bookconverter.ui.theme.PrimaryButton
 import io.github.playertwo1.bookconverter.ui.theme.Serif
+import io.github.playertwo1.bookconverter.ui.theme.bookconverterCheckboxColors
 import io.github.playertwo1.bookconverter.ui.theme.bookconverterTextFieldColors
 
 @Composable
@@ -1246,9 +1246,9 @@ private fun SeriesDetailScreen(
                                                 )
                                             }
                                             val (statusBg, statusColor) = when (entry.status) {
-                                                MemoryStatus.APPROVED -> Color(0x2E35B77B) to BookconverterTheme.colors.positive
-                                                MemoryStatus.REJECTED -> Color(0x2EF36D7A) to BookconverterTheme.colors.danger
-                                                else -> Color(0x2EF59E0B) to Color(0xFFF59E0B)
+                                                MemoryStatus.APPROVED -> BookconverterTheme.colors.positiveSoft to BookconverterTheme.colors.positive
+                                                MemoryStatus.REJECTED -> BookconverterTheme.colors.dangerSoft to BookconverterTheme.colors.danger
+                                                else -> BookconverterTheme.colors.warningSoft to BookconverterTheme.colors.warning
                                             }
                                             Box(
                                                 modifier = Modifier
@@ -2059,11 +2059,7 @@ private fun LinkBooksDialog(
                                 Checkbox(
                                     checked = isLinked,
                                     onCheckedChange = { onToggleBook(book) },
-                                    colors = CheckboxDefaults.colors(
-                                        checkedColor = BookconverterTheme.colors.accent,
-                                        uncheckedColor = BookconverterTheme.colors.textSecondary,
-                                        checkmarkColor = BookconverterTheme.colors.textPrimary,
-                                    ),
+                                    colors = bookconverterCheckboxColors(),
                                 )
                                 Spacer(Modifier.width(8.dp))
                                 Column(Modifier.weight(1f)) {
