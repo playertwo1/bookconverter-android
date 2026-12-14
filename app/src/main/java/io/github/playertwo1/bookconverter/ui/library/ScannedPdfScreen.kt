@@ -26,7 +26,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
-import androidx.compose.material3.CheckboxDefaults
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
@@ -54,6 +53,7 @@ import io.github.playertwo1.bookconverter.ui.components.AdaptiveInsetContainer
 import io.github.playertwo1.bookconverter.ui.theme.BookconverterColors
 import io.github.playertwo1.bookconverter.ui.theme.BookconverterTheme
 import io.github.playertwo1.bookconverter.ui.theme.PrimaryButton
+import io.github.playertwo1.bookconverter.ui.theme.bookconverterCheckboxColors
 
 /**
  * Tela stateless do fluxo "PDF escaneado → PDF editável".
@@ -769,11 +769,7 @@ private fun ConsentRow(checked: Boolean, text: String, onChange: (Boolean) -> Un
         Checkbox(
             checked = checked,
             onCheckedChange = null,
-            colors = CheckboxDefaults.colors(
-                checkedColor = BookconverterTheme.colors.accent,
-                uncheckedColor = BookconverterTheme.colors.textSecondary,
-                checkmarkColor = BookconverterTheme.colors.textPrimary,
-            ),
+            colors = bookconverterCheckboxColors(),
         )
         Spacer(Modifier.width(8.dp))
         Text(text, color = BookconverterTheme.colors.textPrimary, fontSize = 14.sp, modifier = Modifier.weight(1f))
