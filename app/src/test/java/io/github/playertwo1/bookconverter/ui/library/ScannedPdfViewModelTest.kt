@@ -314,6 +314,193 @@ class ScannedPdfViewModelTest {
     }
 
     @Test
+    fun flushPendingOnClearedDrainsQueuedImmediateSaveAfterScopeCancel() {
+        val store = ScannedPdfSessionStore(tempFolder.newFolder("clear-queued-save"))
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val docHash = "a1b2c3d4e5f6"
+        val saveCount = AtomicInteger(0)
+        val inFlightStarted = CountDownLatch(1)
+        val allowInFlightToFinish = CountDownLatch(1)
+        val blockNextSave = AtomicBoolean(true)
+
+        try {
+            val controller = SessionPersistenceController(
+                scope = scope,
+                ioDispatcher = Dispatchers.IO,
+                debounceMs = 5_000L,
+                saveAction = { session ->
+                    if (blockNextSave.compareAndSet(true, false)) {
+                        inFlightStarted.countDown()
+                        allowInFlightToFinish.await(5, TimeUnit.SECONDS)
+                    }
+                    saveCount.incrementAndGet()
+                    store.save(session)
+                },
+                deleteAction = store::delete,
+                onSaveError = { throw AssertionError("Unexpected save error", it) },
+            )
+
+            // Hold the worker on the first save so the second saveImmediate stays queued
+            controller.saveImmediate(sampleSession(docHash = docHash, title = "Primeiro"))
+            assertTrue(inFlightStarted.await(5, TimeUnit.SECONDS))
+
+            val latest = sampleSession(docHash = docHash, title = "Salvo imediato na fila", pageText = "Conteúdo final")
+            controller.saveImmediate(latest)
+
+            // Simulate Android cancelling viewModelScope before calling onCleared()
+            scope.cancel()
+            allowInFlightToFinish.countDown()
+            controller.flushPendingOnCleared()
+
+            // Repeated call must remain a safe no-op
+            controller.flushPendingOnCleared()
+
+            assertEquals(2, saveCount.get())
+            assertEquals(latest, store.load(docHash))
+        } finally {
+            allowInFlightToFinish.countDown()
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun flushPendingOnClearedDrainsQueuedDeleteAndSkipsStaleSaveAfterScopeCancel() {
+        val store = ScannedPdfSessionStore(tempFolder.newFolder("clear-queued-delete"))
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val docHash = "a1b2c3d4e5f6"
+        val events = mutableListOf<String>()
+
+        try {
+            val initial = sampleSession(docHash = docHash, title = "Existente")
+            store.save(initial)
+            assertNotNull(store.load(docHash))
+
+            // Cancel scope before enqueuing so operations remain buffered in the channel
+            scope.cancel()
+            val controller = SessionPersistenceController(
+                scope = scope,
+                ioDispatcher = Dispatchers.IO,
+                debounceMs = 5_000L,
+                saveAction = { session ->
+                    events += "save:${session.title}"
+                    store.save(session)
+                },
+                deleteAction = { hash ->
+                    events += "delete:$hash"
+                    store.delete(hash)
+                },
+                onSaveError = { throw AssertionError("Unexpected save error", it) },
+            )
+
+            controller.saveImmediate(sampleSession(docHash = docHash, title = "Obsoleto"))
+            controller.cancelPendingAndDelete(
+                docHash = docHash,
+                beforeDelete = { events += "before" },
+                afterDelete = { events += "after" },
+            )
+
+            controller.flushPendingOnCleared()
+
+            assertNull(store.load(docHash))
+            assertEquals(listOf("before", "delete:$docHash", "after"), events)
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun flushPendingOnClearedWaitsForInFlightSaveBeforeRunningQueuedDelete() {
+        val store = ScannedPdfSessionStore(tempFolder.newFolder("clear-inflight-save-then-delete"))
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val docHash = "a1b2c3d4e5f6"
+        val inFlightStarted = CountDownLatch(1)
+        val allowInFlightToFinish = CountDownLatch(1)
+        val flushFinished = CountDownLatch(1)
+        val order = java.util.Collections.synchronizedList(mutableListOf<String>())
+
+        try {
+            val controller = SessionPersistenceController(
+                scope = scope,
+                ioDispatcher = Dispatchers.IO,
+                debounceMs = 5_000L,
+                saveAction = { session ->
+                    order += "save-start"
+                    inFlightStarted.countDown()
+                    allowInFlightToFinish.await(5, TimeUnit.SECONDS)
+                    store.save(session)
+                    order += "save-end"
+                },
+                deleteAction = { hash ->
+                    order += "delete"
+                    store.delete(hash)
+                },
+                onSaveError = { throw AssertionError("Unexpected save error", it) },
+            )
+
+            controller.saveImmediate(sampleSession(docHash = docHash, title = "Em andamento"))
+            assertTrue(inFlightStarted.await(5, TimeUnit.SECONDS))
+
+            controller.cancelPendingAndDelete(docHash = docHash)
+            scope.cancel()
+
+            val clearThread = Thread {
+                controller.flushPendingOnCleared()
+                flushFinished.countDown()
+            }
+            clearThread.start()
+
+            // flushPendingOnCleared must wait on ioLock while the in-flight save is still running
+            assertFalse(flushFinished.await(150, TimeUnit.MILLISECONDS))
+
+            allowInFlightToFinish.countDown()
+            assertTrue(flushFinished.await(5, TimeUnit.SECONDS))
+            clearThread.join(5_000)
+
+            assertNull(store.load(docHash))
+            assertEquals(listOf("save-start", "save-end", "delete"), order)
+        } finally {
+            allowInFlightToFinish.countDown()
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun flushPendingOnClearedCatchesIoExceptionWithoutCrashing() {
+        val store = ScannedPdfSessionStore(tempFolder.newFolder("clear-io-error"))
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val docHash = "a1b2c3d4e5f6"
+        val failFirst = AtomicBoolean(true)
+
+        try {
+            scope.cancel()
+            val controller = SessionPersistenceController(
+                scope = scope,
+                ioDispatcher = Dispatchers.IO,
+                debounceMs = 5_000L,
+                saveAction = { session ->
+                    if (failFirst.compareAndSet(true, false)) {
+                        throw IOException("Disco cheio")
+                    }
+                    store.save(session)
+                },
+                deleteAction = store::delete,
+                onSaveError = { throw AssertionError("onSaveError should not be called on clear", it) },
+            )
+
+            val first = sampleSession(docHash = docHash, title = "Falha")
+            val second = sampleSession(docHash = docHash, title = "Recuperado")
+            controller.saveImmediate(first)
+            controller.saveImmediate(second)
+
+            controller.flushPendingOnCleared()
+
+            assertEquals(second, store.load(docHash))
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test
     fun diskWriteFailureSurfacesNonDestructiveErrorAndKeepsQueueAlive() = runBlocking {
         val store = ScannedPdfSessionStore(tempFolder.newFolder("save-error"))
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
