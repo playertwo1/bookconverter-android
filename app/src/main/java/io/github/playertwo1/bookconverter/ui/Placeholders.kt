@@ -72,6 +72,7 @@ import io.github.playertwo1.bookconverter.data.ProviderSettings
 import io.github.playertwo1.bookconverter.ui.components.AdaptiveInsetContainer
 import io.github.playertwo1.bookconverter.ui.theme.BookconverterTheme
 import io.github.playertwo1.bookconverter.ui.theme.DangerButton
+import io.github.playertwo1.bookconverter.ui.theme.DestructiveConfirmDialog
 import io.github.playertwo1.bookconverter.ui.theme.PrimaryButton
 import io.github.playertwo1.bookconverter.ui.theme.AppThemeMode
 import io.github.playertwo1.bookconverter.ui.theme.ThemePreferences
@@ -93,6 +94,8 @@ fun SettingsScreen(onOpenProviders: () -> Unit) {
     var statusMessage by rememberSaveable { mutableStateOf<String?>(null) }
     var errorMessage by rememberSaveable { mutableStateOf<String?>(null) }
     var pendingRestoreUriString by rememberSaveable { mutableStateOf<String?>(null) }
+    var showRemoveHardcoverTokenDialog by rememberSaveable { mutableStateOf(false) }
+    var showDisconnectDriveDialog by rememberSaveable { mutableStateOf(false) }
 
     val driveSettings = remember { GoogleDriveSettings(context) }
     val providerSettings = remember { ProviderSettings(context) }
@@ -270,12 +273,7 @@ fun SettingsScreen(onOpenProviders: () -> Unit) {
                 }
                 if (hasHardcoverToken) {
                     Button(
-                        onClick = {
-                            providerSettings.setHardcoverToken(null)
-                            hasHardcoverToken = false
-                            hardcoverTokenInput = ""
-                            hardcoverStatusMessage = "Token da Hardcover removido."
-                        },
+                        onClick = { showRemoveHardcoverTokenDialog = true },
                         modifier = Modifier
                             .weight(1f)
                             .defaultMinSize(minHeight = 48.dp),
@@ -589,13 +587,7 @@ fun SettingsScreen(onOpenProviders: () -> Unit) {
                         }
 
                         Button(
-                            onClick = {
-                                driveSettings.clearAuth()
-                                isDriveConnected = false
-                                driveEmail = ""
-                                driveStatusMessage = "Google Drive desconectado."
-                                driveErrorMessage = null
-                            },
+                            onClick = { showDisconnectDriveDialog = true },
                             modifier = Modifier
                                 .weight(1f)
                                 .defaultMinSize(minHeight = 48.dp),
@@ -961,6 +953,46 @@ fun SettingsScreen(onOpenProviders: () -> Unit) {
         )
         Spacer(Modifier.height(80.dp))
         }
+    }
+
+    if (showRemoveHardcoverTokenDialog && hasHardcoverToken) {
+        DestructiveConfirmDialog(
+            title = "Remover token da Hardcover?",
+            message = "Deseja remover o token da API Hardcover salvo neste aparelho?",
+            secondaryMessage = "A busca de metadados na Hardcover será desativada até que você salve um novo token.",
+            confirmLabel = "Remover",
+            onConfirm = {
+                showRemoveHardcoverTokenDialog = false
+                providerSettings.setHardcoverToken(null)
+                hasHardcoverToken = false
+                hardcoverTokenInput = ""
+                hardcoverStatusMessage = "Token da Hardcover removido."
+            },
+            onDismiss = { showRemoveHardcoverTokenDialog = false },
+        )
+    }
+
+    if (showDisconnectDriveDialog && isDriveConnected) {
+        val accountLabel = driveEmail.takeIf { it.isNotBlank() && it != "Conectado" }
+        DestructiveConfirmDialog(
+            title = "Desconectar Google Drive?",
+            message = if (accountLabel != null) {
+                "Deseja desconectar a conta \"$accountLabel\" do Google Drive?"
+            } else {
+                "Deseja desconectar sua conta do Google Drive?"
+            },
+            secondaryMessage = "O envio automático para a nuvem será interrompido até que você faça login novamente.",
+            confirmLabel = "Desconectar",
+            onConfirm = {
+                showDisconnectDriveDialog = false
+                driveSettings.clearAuth()
+                isDriveConnected = false
+                driveEmail = ""
+                driveStatusMessage = "Google Drive desconectado."
+                driveErrorMessage = null
+            },
+            onDismiss = { showDisconnectDriveDialog = false },
+        )
     }
 
     pendingRestoreUriString?.let { uriStr ->

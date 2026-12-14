@@ -79,6 +79,7 @@ import io.github.playertwo1.bookconverter.ui.components.AdaptiveInsetContainer
 import io.github.playertwo1.bookconverter.ui.sizeLabel
 import io.github.playertwo1.bookconverter.ui.theme.BookconverterTheme
 import io.github.playertwo1.bookconverter.ui.theme.DangerButton
+import io.github.playertwo1.bookconverter.ui.theme.DestructiveConfirmDialog
 import io.github.playertwo1.bookconverter.ui.theme.PrimaryButton
 import io.github.playertwo1.bookconverter.ui.theme.Serif
 
@@ -485,11 +486,13 @@ private fun SeriesDetailScreen(
     var showMetadataLookup by rememberSaveable { mutableStateOf(false) }
     var lookupInitialBookId by rememberSaveable { mutableStateOf<Long?>(null) }
     var termToEdit by remember { mutableStateOf<GlossaryEntry?>(null) }
+    var termIdToDelete by rememberSaveable { mutableStateOf<Long?>(null) }
     var showAddTermDialog by rememberSaveable { mutableStateOf(false) }
     var showDeleteSeriesDialog by rememberSaveable { mutableStateOf(false) }
 
     var showPickBookDialog by rememberSaveable { mutableStateOf(false) }
     var entryToEdit by remember { mutableStateOf<SeriesMemoryEntry?>(null) }
+    var memoryEntryIdToDelete by rememberSaveable { mutableStateOf<Long?>(null) }
     var memoryFilter by rememberSaveable { mutableStateOf("PENDING") }
 
     var notesText by remember(series.id, series.styleNotes) { mutableStateOf(series.styleNotes) }
@@ -1026,7 +1029,7 @@ private fun SeriesDetailScreen(
                                             Text("Editar", fontSize = 12.sp)
                                         }
                                         TextButton(
-                                            onClick = { onDeleteTerm(entry.id) },
+                                            onClick = { termIdToDelete = entry.id },
                                             modifier = Modifier
                                                 .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
                                                 .semantics { contentDescription = "Excluir termo" },
@@ -1418,7 +1421,7 @@ private fun SeriesDetailScreen(
                                             Spacer(Modifier.weight(1f))
 
                                             TextButton(
-                                                onClick = { onDeleteMemoryEntry(entry.id) },
+                                                onClick = { memoryEntryIdToDelete = entry.id },
                                                 modifier = Modifier
                                                     .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
                                                     .semantics { contentDescription = "Excluir proposta de memória" },
@@ -1591,6 +1594,45 @@ private fun SeriesDetailScreen(
             },
             onDismiss = { showPickBookDialog = false },
         )
+    }
+
+    termIdToDelete?.let { entryId ->
+        val entry = glossary.firstOrNull { it.id == entryId }
+        if (entry != null) {
+            DestructiveConfirmDialog(
+                title = "Excluir termo do glossário?",
+                message = "Deseja excluir o termo \"${entry.sourceTerm} → ${entry.targetTerm}\" do glossário?",
+                secondaryMessage = "Esta exclusão é permanente e o termo deixará de ser aplicado nas próximas traduções desta série.",
+                confirmLabel = "Excluir termo",
+                onConfirm = {
+                    termIdToDelete = null
+                    onDeleteTerm(entry.id)
+                },
+                onDismiss = { termIdToDelete = null },
+            )
+        }
+    }
+
+    memoryEntryIdToDelete?.let { entryId ->
+        val entry = memoryEntries.firstOrNull { it.id == entryId }
+        if (entry != null) {
+            val entryText = if (entry.targetTerm.isNotBlank()) {
+                "${entry.sourceTerm} → ${entry.targetTerm}"
+            } else {
+                entry.sourceTerm
+            }
+            DestructiveConfirmDialog(
+                title = "Excluir entrada de memória?",
+                message = "Deseja excluir a entrada de memória \"$entryText\"?",
+                secondaryMessage = "Esta exclusão é permanente e não pode ser desfeita.",
+                confirmLabel = "Excluir",
+                onConfirm = {
+                    memoryEntryIdToDelete = null
+                    onDeleteMemoryEntry(entry.id)
+                },
+                onDismiss = { memoryEntryIdToDelete = null },
+            )
+        }
     }
 
     entryToEdit?.let { entry ->

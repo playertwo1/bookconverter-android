@@ -55,6 +55,7 @@ import io.github.playertwo1.bookconverter.data.label
 import io.github.playertwo1.bookconverter.ui.components.AdaptiveInsetContainer
 import io.github.playertwo1.bookconverter.ui.count
 import io.github.playertwo1.bookconverter.ui.theme.BookconverterTheme
+import io.github.playertwo1.bookconverter.ui.theme.DestructiveConfirmDialog
 import io.github.playertwo1.bookconverter.ui.theme.PrimaryButton
 
 @Composable
@@ -64,6 +65,9 @@ fun ProvidersScreen(onBack: () -> Unit) {
     val rows by vm.rows.collectAsStateWithLifecycle()
     // Stores the provider name only, so the open card survives recreation without holding any key.
     var expanded by rememberSaveable { mutableStateOf<String?>(null) }
+    var confirmChatGptSignOut by rememberSaveable { mutableStateOf(false) }
+    // Stores only the provider enum name so dialog state never holds raw keys or tokens.
+    var providerNameToRemoveKey by rememberSaveable { mutableStateOf<String?>(null) }
 
     AdaptiveInsetContainer {
         Column(
@@ -92,6 +96,8 @@ fun ProvidersScreen(onBack: () -> Unit) {
                 open = open,
                 onToggle = { expanded = if (open) null else row.provider.name },
                 vm = vm,
+                onRequestSignOutChatGpt = { confirmChatGptSignOut = true },
+                onRequestRemoveKey = { providerNameToRemoveKey = it.name },
             )
         }
         Card(Modifier.padding(bottom = 8.dp)) {
@@ -126,10 +132,57 @@ fun ProvidersScreen(onBack: () -> Unit) {
         Spacer(Modifier.height(24.dp))
         }
     }
+
+    if (confirmChatGptSignOut) {
+        val chatGptRow = rows.firstOrNull { it.provider == Provider.CHATGPT && it.hasKey }
+        if (chatGptRow != null) {
+            val accountLabel = chatGptRow.account?.takeIf { it.isNotBlank() && it != "conta conectada" }
+            DestructiveConfirmDialog(
+                title = "Sair da conta do ChatGPT?",
+                message = if (accountLabel != null) {
+                    "Deseja sair da conta \"$accountLabel\" do ChatGPT?"
+                } else {
+                    "Deseja sair da sua conta do ChatGPT?"
+                },
+                secondaryMessage = "A sessão será revogada neste aparelho e será necessário fazer login novamente no navegador para usar o ChatGPT.",
+                confirmLabel = "Sair da conta",
+                onConfirm = {
+                    confirmChatGptSignOut = false
+                    vm.signOutChatGpt()
+                },
+                onDismiss = { confirmChatGptSignOut = false },
+            )
+        }
+    }
+
+    providerNameToRemoveKey?.let { providerName ->
+        val targetProvider = Provider.entries.firstOrNull { it.name == providerName }
+        val targetRow = targetProvider?.let { p -> rows.firstOrNull { it.provider == p && it.hasKey } }
+        if (targetProvider != null && targetRow != null) {
+            DestructiveConfirmDialog(
+                title = "Remover chave de API?",
+                message = "Deseja remover a chave de API salva para ${targetProvider.label}?",
+                secondaryMessage = "As traduções com ${targetProvider.label} ficarão indisponíveis até que você salve uma nova chave.",
+                confirmLabel = "Remover chave",
+                onConfirm = {
+                    providerNameToRemoveKey = null
+                    vm.removeKey(targetProvider)
+                },
+                onDismiss = { providerNameToRemoveKey = null },
+            )
+        }
+    }
 }
 
 @Composable
-private fun ProviderCard(row: ProviderRow, open: Boolean, onToggle: () -> Unit, vm: ProvidersViewModel) {
+private fun ProviderCard(
+    row: ProviderRow,
+    open: Boolean,
+    onToggle: () -> Unit,
+    vm: ProvidersViewModel,
+    onRequestSignOutChatGpt: () -> Unit,
+    onRequestRemoveKey: (Provider) -> Unit,
+) {
     val p = row.provider
     Card(Modifier.padding(bottom = 8.dp)) {
         Row(
@@ -153,13 +206,17 @@ private fun ProviderCard(row: ProviderRow, open: Boolean, onToggle: () -> Unit, 
             }
         }
         if (open) {
-            if (p == Provider.CHATGPT) ChatGptFields(row, vm) else ProviderFields(row, vm)
+            if (p == Provider.CHATGPT) {
+                ChatGptFields(row, vm, onRequestSignOut = onRequestSignOutChatGpt)
+            } else {
+                ProviderFields(row, vm, onRequestRemoveKey = { onRequestRemoveKey(p) })
+            }
         }
     }
 }
 
 @Composable
-private fun ChatGptFields(row: ProviderRow, vm: ProvidersViewModel) {
+private fun ChatGptFields(row: ProviderRow, vm: ProvidersViewModel, onRequestSignOut: () -> Unit) {
     Spacer(Modifier.height(12.dp))
     Text(
         "Entre com a sua conta do ChatGPT (Go, Plus, Pro ou Business). As traduções usam a cota de Codex/trabalho " +
@@ -185,7 +242,7 @@ private fun ChatGptFields(row: ProviderRow, vm: ProvidersViewModel) {
                 AppButton("Entrar de novo", modifier = Modifier.weight(1f), secondary = true) { vm.signInChatGpt() }
             }
             TextButton(
-                onClick = vm::signOutChatGpt,
+                onClick = onRequestSignOut,
                 colors = ButtonDefaults.textButtonColors(contentColor = BookconverterTheme.colors.danger),
             ) { Text("Sair da conta", fontSize = 15.sp) }
         }
@@ -210,7 +267,7 @@ private fun statusLine(row: ProviderRow): Pair<String, Color> = when {
 }
 
 @Composable
-private fun ProviderFields(row: ProviderRow, vm: ProvidersViewModel) {
+private fun ProviderFields(row: ProviderRow, vm: ProvidersViewModel, onRequestRemoveKey: () -> Unit) {
     val p = row.provider
     // Typed key lives only here: plain remember, never rememberSaveable, so it stays out of saved instance state.
     var key by remember { mutableStateOf("") }
@@ -265,7 +322,7 @@ private fun ProviderFields(row: ProviderRow, vm: ProvidersViewModel) {
     error?.let { Text(it, color = BookconverterTheme.colors.danger, fontSize = 13.sp, modifier = Modifier.padding(top = 8.dp)) }
     if (row.hasKey) {
         TextButton(
-            onClick = { vm.removeKey(p) },
+            onClick = onRequestRemoveKey,
             colors = ButtonDefaults.textButtonColors(contentColor = BookconverterTheme.colors.danger),
         ) { Text("Remover chave", fontSize = 15.sp) }
     }
