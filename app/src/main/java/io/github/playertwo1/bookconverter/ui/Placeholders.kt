@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
@@ -70,6 +71,7 @@ import io.github.playertwo1.bookconverter.data.BackupManager
 import io.github.playertwo1.bookconverter.data.GoogleDriveSettings
 import io.github.playertwo1.bookconverter.data.ProviderSettings
 import io.github.playertwo1.bookconverter.ui.components.AdaptiveInsetContainer
+import io.github.playertwo1.bookconverter.ui.components.AdaptiveSelectableOptionRow
 import io.github.playertwo1.bookconverter.ui.theme.BookconverterTheme
 import io.github.playertwo1.bookconverter.ui.theme.DangerButton
 import io.github.playertwo1.bookconverter.ui.theme.DestructiveConfirmDialog
@@ -318,44 +320,17 @@ fun SettingsScreen(onOpenProviders: () -> Unit) {
             )
 
             Column(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .selectableGroup(),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 AppThemeMode.entries.forEach { mode ->
-                    val isSelected = currentThemeMode == mode
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .defaultMinSize(minHeight = 48.dp)
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(if (isSelected) BookconverterTheme.colors.accentSoft else BookconverterTheme.colors.field)
-                            .border(
-                                1.dp,
-                                if (isSelected) BookconverterTheme.colors.accent else BookconverterTheme.colors.stroke,
-                                RoundedCornerShape(12.dp),
-                            )
-                            .clickable(role = Role.RadioButton) {
-                                ThemePreferences.setMode(context, mode)
-                            }
-                            .padding(horizontal = 16.dp, vertical = 12.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                    ) {
-                        Text(
-                            text = mode.label,
-                            color = if (isSelected) BookconverterTheme.colors.textPrimary else BookconverterTheme.colors.textSecondary,
-                            fontSize = 15.sp,
-                            fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
-                        )
-                        if (isSelected) {
-                            Text(
-                                text = "✓",
-                                color = BookconverterTheme.colors.accent,
-                                fontSize = 16.sp,
-                                fontWeight = FontWeight.Bold,
-                            )
-                        }
-                    }
+                    AdaptiveSelectableOptionRow(
+                        label = mode.label,
+                        selected = currentThemeMode == mode,
+                        onClick = { ThemePreferences.setMode(context, mode) },
+                    )
                 }
             }
         }

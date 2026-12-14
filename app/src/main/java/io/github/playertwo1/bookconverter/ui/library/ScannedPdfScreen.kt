@@ -21,12 +21,11 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.Checkbox
-import androidx.compose.material3.CheckboxDefaults
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
@@ -50,7 +49,10 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.playertwo1.bookconverter.data.ScannedPageStatus
+import io.github.playertwo1.bookconverter.ui.components.AdaptiveCheckboxRow
 import io.github.playertwo1.bookconverter.ui.components.AdaptiveInsetContainer
+import io.github.playertwo1.bookconverter.ui.components.AdaptiveSelectableChip
+import io.github.playertwo1.bookconverter.ui.components.AdaptiveToggleChip
 import io.github.playertwo1.bookconverter.ui.theme.BookconverterColors
 import io.github.playertwo1.bookconverter.ui.theme.BookconverterTheme
 import io.github.playertwo1.bookconverter.ui.theme.PrimaryButton
@@ -207,7 +209,7 @@ private fun ConfigureStep(uiState: ScannedPdfUiState, onEvent: (ScannedPdfEvent)
         if (uiState.availableModels.isEmpty()) {
             BodyText("Nenhum modelo disponível até conectar o Codex.")
         } else {
-            ChipRows(
+            SelectableChipRows(
                 items = uiState.availableModels,
                 perRow = 2,
                 label = { it },
@@ -239,12 +241,12 @@ private fun ConfigureStep(uiState: ScannedPdfUiState, onEvent: (ScannedPdfEvent)
         }
         Spacer(Modifier.height(8.dp))
         BodyText("Selecionadas: $selectedCount de ${uiState.pageCount}")
-        ChipRows(
+        ToggleChipRows(
             items = (1..uiState.pageCount).toList(),
             perRow = 5,
             label = { "$it" },
-            selected = { n -> uiState.pages.firstOrNull { it.pageNumber == n }?.selected == true },
-            onClick = { onEvent(ScannedPdfEvent.TogglePage(it)) },
+            checked = { n -> uiState.pages.firstOrNull { it.pageNumber == n }?.selected == true },
+            onCheckedChange = { pageNumber, _ -> onEvent(ScannedPdfEvent.TogglePage(pageNumber)) },
         )
     }
     Spacer(Modifier.height(16.dp))
@@ -347,12 +349,13 @@ private fun ReviewStep(
         WarningText(
             "Reconstrução textual: pode haver diferenças de layout e de caracteres em relação ao original.",
         )
-        ChipRows(
+        SelectableChipRows(
             items = (1..uiState.pageCount).toList(),
             perRow = 5,
             label = { "$it" },
             selected = { it == active },
             dot = { n -> statusColor(uiState.pages.firstOrNull { it.pageNumber == n }?.status, colors) },
+            statusDescription = { n -> statusLabel(uiState.pages.firstOrNull { it.pageNumber == n }?.status) },
             onClick = { onEvent(ScannedPdfEvent.SelectReviewPage(it)) },
         )
         Text(
@@ -691,50 +694,49 @@ private fun ScannedTextButton(label: String, danger: Boolean = false, onClick: (
     }
 }
 
+/** Linhas de chips selecionáveis em grade simples, agrupadas com [Modifier.selectableGroup]. */
 @Composable
-private fun ScannedChip(
-    label: String,
-    selected: Boolean,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier,
-    dot: Color? = null,
-) {
-    Box(
-        modifier = modifier
-            .heightIn(min = 48.dp)
-            .clip(RoundedCornerShape(12.dp))
-            .background(if (selected) BookconverterTheme.colors.accentSoft else BookconverterTheme.colors.field)
-            .border(1.dp, if (selected) BookconverterTheme.colors.accent else BookconverterTheme.colors.stroke, RoundedCornerShape(12.dp))
-            .clickable(role = Role.Button, onClickLabel = label, onClick = onClick)
-            .padding(horizontal = 12.dp, vertical = 8.dp),
-        contentAlignment = Alignment.Center,
-    ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            if (dot != null) {
-                Box(Modifier.size(8.dp).clip(CircleShape).background(dot))
-                Spacer(Modifier.width(6.dp))
-            }
-            Text(
-                label,
-                color = if (selected) BookconverterTheme.colors.textPrimary else BookconverterTheme.colors.textSecondary,
-                fontSize = 15.sp,
-                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
-    }
-}
-
-/** Linhas de chips em grade simples (sem FlowRow), [perRow] itens por linha com peso igual. */
-@Composable
-private fun <T> ChipRows(
+private fun <T> SelectableChipRows(
     items: List<T>,
     perRow: Int,
     label: (T) -> String,
     selected: (T) -> Boolean,
     onClick: (T) -> Unit,
     dot: ((T) -> Color?)? = null,
+    statusDescription: ((T) -> String?)? = null,
+) {
+    Column(modifier = Modifier.fillMaxWidth().selectableGroup()) {
+        items.chunked(perRow).forEach { rowItems ->
+            Row(
+                Modifier.fillMaxWidth().padding(top = 8.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                rowItems.forEach { item ->
+                    AdaptiveSelectableChip(
+                        label = label(item),
+                        selected = selected(item),
+                        onClick = { onClick(item) },
+                        modifier = Modifier.weight(1f),
+                        statusDotColor = dot?.invoke(item),
+                        statusDescription = statusDescription?.invoke(item),
+                    )
+                }
+                repeat(perRow - rowItems.size) {
+                    Spacer(Modifier.weight(1f))
+                }
+            }
+        }
+    }
+}
+
+/** Linhas de chips alternáveis (multi-seleção) em grade simples. */
+@Composable
+private fun <T> ToggleChipRows(
+    items: List<T>,
+    perRow: Int,
+    label: (T) -> String,
+    checked: (T) -> Boolean,
+    onCheckedChange: (T, Boolean) -> Unit,
 ) {
     items.chunked(perRow).forEach { rowItems ->
         Row(
@@ -742,12 +744,11 @@ private fun <T> ChipRows(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             rowItems.forEach { item ->
-                ScannedChip(
+                AdaptiveToggleChip(
                     label = label(item),
-                    selected = selected(item),
-                    onClick = { onClick(item) },
+                    checked = checked(item),
+                    onCheckedChange = { next -> onCheckedChange(item, next) },
                     modifier = Modifier.weight(1f),
-                    dot = dot?.invoke(item),
                 )
             }
             repeat(perRow - rowItems.size) {
@@ -759,23 +760,11 @@ private fun <T> ChipRows(
 
 @Composable
 private fun ConsentRow(checked: Boolean, text: String, onChange: (Boolean) -> Unit) {
-    Row(
-        Modifier
-            .fillMaxWidth()
-            .defaultMinSize(minHeight = 48.dp)
-            .clickable(role = Role.Checkbox, onClick = { onChange(!checked) }),
-        verticalAlignment = Alignment.CenterVertically,
+    AdaptiveCheckboxRow(
+        checked = checked,
+        onCheckedChange = onChange,
+        modifier = Modifier.fillMaxWidth(),
     ) {
-        Checkbox(
-            checked = checked,
-            onCheckedChange = null,
-            colors = CheckboxDefaults.colors(
-                checkedColor = BookconverterTheme.colors.accent,
-                uncheckedColor = BookconverterTheme.colors.textSecondary,
-                checkmarkColor = BookconverterTheme.colors.textPrimary,
-            ),
-        )
-        Spacer(Modifier.width(8.dp))
         Text(text, color = BookconverterTheme.colors.textPrimary, fontSize = 14.sp, modifier = Modifier.weight(1f))
     }
 }

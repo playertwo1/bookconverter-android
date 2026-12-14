@@ -14,6 +14,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
@@ -42,8 +43,6 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
-import androidx.compose.material3.Switch
-import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.Surface as M3Surface
@@ -81,6 +80,7 @@ import io.github.playertwo1.bookconverter.data.label
 import io.github.playertwo1.bookconverter.data.privacyUrl
 import io.github.playertwo1.bookconverter.data.shortLabel
 import io.github.playertwo1.bookconverter.ui.components.AdaptiveInsetContainer
+import io.github.playertwo1.bookconverter.ui.components.AdaptiveSwitchRow
 import io.github.playertwo1.bookconverter.ui.count
 import io.github.playertwo1.bookconverter.ui.series.BookMetadataLookupDialog
 import io.github.playertwo1.bookconverter.ui.theme.BookconverterTheme
@@ -324,41 +324,40 @@ fun NewTranslationScreen(
                     modifier = Modifier.padding(top = 8.dp),
                 )
 
-                Card(
-                    modifier = Modifier.padding(top = 16.dp),
-                    onClick = if (state.supportsBatch) { { vm.setUseBatchMode(!state.useBatchMode) } } else null,
+                M3Surface(
+                    modifier = Modifier
+                        .padding(top = 16.dp)
+                        .fillMaxWidth(),
+                    color = BookconverterTheme.colors.surface,
+                    shape = RoundedCornerShape(16.dp),
+                    border = BorderStroke(1.dp, BookconverterTheme.colors.stroke),
                 ) {
-                    Column(Modifier.weight(1f).padding(end = 12.dp)) {
-                        Text(
-                            "Modo econômico (Batch API)",
-                            color = if (state.supportsBatch) BookconverterTheme.colors.textPrimary else BookconverterTheme.colors.textSecondary,
-                            fontSize = 15.sp,
-                            fontWeight = FontWeight.SemiBold,
-                        )
-                        Text(
-                            "Custo menor em lote assíncrono (até 24h). Disponível apenas com chave API (OpenAI, Anthropic, Gemini).",
-                            color = BookconverterTheme.colors.textSecondary,
-                            fontSize = 12.sp,
-                            modifier = Modifier.padding(top = 4.dp),
-                        )
-                    }
-                    Switch(
+                    AdaptiveSwitchRow(
                         checked = state.useBatchMode && state.supportsBatch,
-                        onCheckedChange = if (state.supportsBatch) { { vm.setUseBatchMode(it) } } else null,
+                        onCheckedChange = { vm.setUseBatchMode(it) },
                         enabled = state.supportsBatch,
-                        colors = SwitchDefaults.colors(
-                            checkedThumbColor = BookconverterTheme.colors.textPrimary,
-                            checkedTrackColor = BookconverterTheme.colors.accent,
-                            uncheckedThumbColor = BookconverterTheme.colors.textSecondary,
-                            uncheckedTrackColor = BookconverterTheme.colors.field,
-                            disabledCheckedTrackColor = BookconverterTheme.colors.accent.copy(alpha = 0.5f),
-                            disabledUncheckedTrackColor = BookconverterTheme.colors.field.copy(alpha = 0.5f),
-                            disabledUncheckedThumbColor = BookconverterTheme.colors.textTertiary,
-                        ),
-                        modifier = Modifier.semantics {
-                            contentDescription = "Modo econômico (Batch API)"
-                        },
-                    )
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .defaultMinSize(minHeight = 64.dp)
+                            .clip(RoundedCornerShape(16.dp)),
+                        contentPadding = PaddingValues(16.dp),
+                        spacing = 12.dp,
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                "Modo econômico (Batch API)",
+                                color = if (state.supportsBatch) BookconverterTheme.colors.textPrimary else BookconverterTheme.colors.textSecondary,
+                                fontSize = 15.sp,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                            Text(
+                                "Custo menor em lote assíncrono (até 24h). Disponível apenas com chave API (OpenAI, Anthropic, Gemini).",
+                                color = BookconverterTheme.colors.textSecondary,
+                                fontSize = 12.sp,
+                                modifier = Modifier.padding(top = 4.dp),
+                            )
+                        }
+                    }
                 }
             }
 

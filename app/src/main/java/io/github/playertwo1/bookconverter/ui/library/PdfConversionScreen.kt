@@ -16,7 +16,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.lazy.items
-import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
@@ -33,6 +32,7 @@ import androidx.core.content.FileProvider
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import io.github.playertwo1.bookconverter.data.PdfTextSourceFactory
+import io.github.playertwo1.bookconverter.ui.components.AdaptiveCheckboxRow
 import io.github.playertwo1.bookconverter.ui.components.AdaptiveInsetContainer
 import io.github.playertwo1.bookconverter.ui.components.AdaptiveOutlinedButton
 import io.github.playertwo1.bookconverter.ui.theme.PrimaryButton
@@ -157,8 +157,12 @@ fun PdfConversionScreen(
             if (state.incompletePages.isNotEmpty()) {
                 item {
                     Text("Páginas sem texto: ${state.incompletePages.joinToString()}", style = MaterialTheme.typography.bodyMedium)
-                    Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                        Checkbox(checked = state.allowIncomplete, onCheckedChange = vm::setIncompleteAllowed, enabled = !state.busy)
+                    AdaptiveCheckboxRow(
+                        checked = state.allowIncomplete,
+                        onCheckedChange = vm::setIncompleteAllowed,
+                        enabled = !state.busy,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
                         Text("Continuar com marcadores para as páginas sem texto")
                     }
                     Text("O EPUB marcará essas páginas como sem texto. Nenhuma imagem será tratada como texto.", style = MaterialTheme.typography.bodySmall)

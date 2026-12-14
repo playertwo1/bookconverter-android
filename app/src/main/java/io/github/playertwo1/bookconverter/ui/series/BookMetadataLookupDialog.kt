@@ -8,7 +8,6 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -25,7 +24,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CheckboxDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.OutlinedButton
@@ -66,7 +64,10 @@ import io.github.playertwo1.bookconverter.data.Series
 import io.github.playertwo1.bookconverter.data.defaultAppliedFields
 import io.github.playertwo1.bookconverter.data.removedMetadataFields
 import io.github.playertwo1.bookconverter.data.formatNamedItemOrigin
+import io.github.playertwo1.bookconverter.ui.components.AdaptiveCheckboxRow
 import io.github.playertwo1.bookconverter.ui.components.AdaptiveInsetContainer
+import io.github.playertwo1.bookconverter.ui.components.AdaptiveSelectablePill
+import io.github.playertwo1.bookconverter.ui.components.AdaptiveSelectablePillGroup
 import io.github.playertwo1.bookconverter.ui.theme.BookconverterTheme
 import io.github.playertwo1.bookconverter.ui.theme.Serif
 
@@ -233,17 +234,17 @@ private fun LookupSearchStep(
                             fontWeight = FontWeight.Medium,
                         )
                         Spacer(Modifier.height(8.dp))
-                        FlowRow(
+                        AdaptiveSelectablePillGroup(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                             verticalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            SelectablePill(
+                            AdaptiveSelectablePill(
                                 label = "Só na série",
                                 selected = selectedBook == null,
                                 onClick = { onSelectBook(null) },
                             )
                             books.forEach { book ->
-                                SelectablePill(
+                                AdaptiveSelectablePill(
                                     label = book.title,
                                     selected = selectedBook?.id == book.id,
                                     onClick = { onSelectBook(book) },
@@ -978,22 +979,12 @@ private fun ReviewNamedItemCard(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Row(
-                    modifier = Modifier
-                        .weight(1f)
-                        .defaultMinSize(minHeight = 48.dp)
-                        .clickable(role = Role.Checkbox) { onSelectedChange(!item.selected) },
-                    verticalAlignment = Alignment.CenterVertically,
+                AdaptiveCheckboxRow(
+                    checked = item.selected,
+                    onCheckedChange = onSelectedChange,
+                    modifier = Modifier.weight(1f),
+                    spacing = 12.dp,
                 ) {
-                    Checkbox(
-                        checked = item.selected,
-                        onCheckedChange = onSelectedChange,
-                        colors = CheckboxDefaults.colors(
-                            checkedColor = BookconverterTheme.colors.accent,
-                            uncheckedColor = BookconverterTheme.colors.textSecondary,
-                            checkmarkColor = BookconverterTheme.colors.textPrimary,
-                        ),
-                    )
                     Column(Modifier.weight(1f)) {
                         Text(
                             text = "Origem: $originLabel",
@@ -1040,28 +1031,22 @@ private fun ReviewNamedItemCard(
             )
 
             val canAddToGlossary = item.selected && item.name.isNotBlank()
-            Row(
+            AdaptiveCheckboxRow(
+                checked = item.addToGlossary && canAddToGlossary,
+                onCheckedChange = { if (canAddToGlossary) onAddToGlossaryChange(it) },
+                enabled = canAddToGlossary,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .defaultMinSize(minHeight = 48.dp)
                     .clip(RoundedCornerShape(10.dp))
-                    .background(BookconverterTheme.colors.field)
-                    .clickable(enabled = canAddToGlossary, role = Role.Checkbox) {
-                        onAddToGlossaryChange(!item.addToGlossary)
-                    }
-                    .padding(horizontal = 4.dp, vertical = 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
+                    .background(BookconverterTheme.colors.field),
+                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                spacing = 12.dp,
+                checkboxColors = CheckboxDefaults.colors(
+                    checkedColor = BookconverterTheme.colors.positive,
+                    uncheckedColor = BookconverterTheme.colors.textSecondary,
+                    checkmarkColor = BookconverterTheme.colors.textPrimary,
+                ),
             ) {
-                Checkbox(
-                    checked = item.addToGlossary && canAddToGlossary,
-                    onCheckedChange = { if (canAddToGlossary) onAddToGlossaryChange(it) },
-                    enabled = canAddToGlossary,
-                    colors = CheckboxDefaults.colors(
-                        checkedColor = BookconverterTheme.colors.positive,
-                        uncheckedColor = BookconverterTheme.colors.textSecondary,
-                        checkmarkColor = BookconverterTheme.colors.textPrimary,
-                    ),
-                )
                 Column(Modifier.weight(1f)) {
                     Text(
                         text = "Adicionar ao glossário da série",
@@ -1110,22 +1095,12 @@ private fun ReviewFieldCard(
                 .padding(12.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .defaultMinSize(minHeight = 48.dp)
-                    .clickable(role = Role.Checkbox) { onCheckedChange(!checked) },
-                verticalAlignment = Alignment.CenterVertically,
+            AdaptiveCheckboxRow(
+                checked = checked,
+                onCheckedChange = onCheckedChange,
+                modifier = Modifier.fillMaxWidth(),
+                spacing = 12.dp,
             ) {
-                Checkbox(
-                    checked = checked,
-                    onCheckedChange = onCheckedChange,
-                    colors = CheckboxDefaults.colors(
-                        checkedColor = BookconverterTheme.colors.accent,
-                        uncheckedColor = BookconverterTheme.colors.textSecondary,
-                        checkmarkColor = BookconverterTheme.colors.textPrimary,
-                    ),
-                )
                 Column(Modifier.weight(1f)) {
                     Text(
                         text = field.labelPtBr,
@@ -1174,13 +1149,13 @@ private fun ReviewFieldCard(
                     fontSize = 12.sp,
                     fontWeight = FontWeight.SemiBold,
                 )
-                FlowRow(
+                AdaptiveSelectablePillGroup(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     proposal.options.forEach { option ->
                         val isChosen = editedValue == option.value && selectedSource == option.source
-                        SelectablePill(
+                        AdaptiveSelectablePill(
                             label = "${option.source.displayName}: ${option.value.take(48)}",
                             selected = isChosen,
                             onClick = { onPickOption(option.value, option.source) },
@@ -1200,33 +1175,6 @@ private fun ReviewFieldCard(
                 modifier = Modifier.fillMaxWidth(),
             )
         }
-    }
-}
-
-@Composable
-private fun SelectablePill(
-    label: String,
-    selected: Boolean,
-    onClick: () -> Unit,
-) {
-    Box(
-        modifier = Modifier
-            .defaultMinSize(minHeight = 48.dp)
-            .clip(RoundedCornerShape(12.dp))
-            .background(if (selected) BookconverterTheme.colors.accentSoft else BookconverterTheme.colors.field)
-            .border(1.dp, if (selected) BookconverterTheme.colors.accent else BookconverterTheme.colors.stroke, RoundedCornerShape(12.dp))
-            .clickable(role = Role.RadioButton, onClick = onClick)
-            .padding(horizontal = 12.dp, vertical = 10.dp),
-        contentAlignment = Alignment.Center,
-    ) {
-        Text(
-            text = label,
-            color = if (selected) BookconverterTheme.colors.textPrimary else BookconverterTheme.colors.textSecondary,
-            fontSize = 12.sp,
-            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-            maxLines = 2,
-            overflow = TextOverflow.Ellipsis,
-        )
     }
 }
 
