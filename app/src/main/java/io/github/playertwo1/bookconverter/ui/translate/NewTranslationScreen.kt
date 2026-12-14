@@ -43,7 +43,6 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Switch
-import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.Surface as M3Surface
@@ -86,6 +85,7 @@ import io.github.playertwo1.bookconverter.ui.series.BookMetadataLookupDialog
 import io.github.playertwo1.bookconverter.ui.theme.BookconverterTheme
 import io.github.playertwo1.bookconverter.ui.theme.PrimaryButton
 import io.github.playertwo1.bookconverter.ui.theme.Serif
+import io.github.playertwo1.bookconverter.ui.theme.bookconverterSwitchColors
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -346,15 +346,7 @@ fun NewTranslationScreen(
                         checked = state.useBatchMode && state.supportsBatch,
                         onCheckedChange = if (state.supportsBatch) { { vm.setUseBatchMode(it) } } else null,
                         enabled = state.supportsBatch,
-                        colors = SwitchDefaults.colors(
-                            checkedThumbColor = BookconverterTheme.colors.textPrimary,
-                            checkedTrackColor = BookconverterTheme.colors.accent,
-                            uncheckedThumbColor = BookconverterTheme.colors.textSecondary,
-                            uncheckedTrackColor = BookconverterTheme.colors.field,
-                            disabledCheckedTrackColor = BookconverterTheme.colors.accent.copy(alpha = 0.5f),
-                            disabledUncheckedTrackColor = BookconverterTheme.colors.field.copy(alpha = 0.5f),
-                            disabledUncheckedThumbColor = BookconverterTheme.colors.textTertiary,
-                        ),
+                        colors = bookconverterSwitchColors(),
                         modifier = Modifier.semantics {
                             contentDescription = "Modo econômico (Batch API)"
                         },
@@ -683,7 +675,7 @@ private fun BookMetadataCard(
                         Box(
                             modifier = Modifier
                                 .clip(RoundedCornerShape(50))
-                                .background(Color(0x2E35B77B))
+                                .background(BookconverterTheme.colors.positiveSoft)
                                 .padding(horizontal = 10.dp, vertical = 4.dp),
                         ) {
                             Text(
