@@ -24,6 +24,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
@@ -62,6 +63,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import io.github.playertwo1.bookconverter.ui.components.AdaptiveFilterPill
 import io.github.playertwo1.bookconverter.ui.components.AdaptiveInsetContainer
 import io.github.playertwo1.bookconverter.ui.theme.BookconverterTheme
 import io.github.playertwo1.bookconverter.ui.theme.PrimaryButton
@@ -488,21 +490,31 @@ fun ReviewExportScreen(
             item(key = "filter_row") {
                 val pendingCount = uiState.totalBlocksCount - uiState.translatedBlocksCount
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .selectableGroup(),
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    FilterPill(
+                    AdaptiveFilterPill(
                         label = "Todos (${uiState.totalBlocksCount})",
                         selected = filter == ReviewFilter.TODOS,
                         onClick = { filter = ReviewFilter.TODOS },
                         modifier = Modifier.weight(1f),
+                        shape = RoundedCornerShape(12.dp),
+                        unselectedContainerColor = BookconverterTheme.colors.field,
+                        selectedContentColor = BookconverterTheme.colors.textPrimary,
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
                     )
 
-                    FilterPill(
+                    AdaptiveFilterPill(
                         label = "Pendentes ($pendingCount)",
                         selected = filter == ReviewFilter.PENDENTES,
                         onClick = { filter = ReviewFilter.PENDENTES },
                         modifier = Modifier.weight(1f),
+                        shape = RoundedCornerShape(12.dp),
+                        unselectedContainerColor = BookconverterTheme.colors.field,
+                        selectedContentColor = BookconverterTheme.colors.textPrimary,
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
                     )
                 }
             }
@@ -614,32 +626,6 @@ fun ReviewExportScreen(
                 },
             )
         }
-    }
-}
-
-@Composable
-private fun FilterPill(
-    label: String,
-    selected: Boolean,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    Box(
-        modifier = modifier
-            .defaultMinSize(minHeight = 48.dp)
-            .clip(RoundedCornerShape(12.dp))
-            .background(if (selected) BookconverterTheme.colors.accentSoft else BookconverterTheme.colors.field)
-            .border(1.dp, if (selected) BookconverterTheme.colors.accent else BookconverterTheme.colors.stroke, RoundedCornerShape(12.dp))
-            .clickable(role = Role.Tab, onClick = onClick)
-            .padding(horizontal = 14.dp, vertical = 12.dp),
-        contentAlignment = Alignment.Center,
-    ) {
-        Text(
-            text = label,
-            fontSize = 13.sp,
-            color = if (selected) BookconverterTheme.colors.textPrimary else BookconverterTheme.colors.textSecondary,
-            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-        )
     }
 }
 
