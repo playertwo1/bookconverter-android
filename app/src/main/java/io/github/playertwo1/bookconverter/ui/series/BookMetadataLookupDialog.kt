@@ -27,18 +27,17 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface as M3Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -70,6 +69,7 @@ import io.github.playertwo1.bookconverter.ui.components.AdaptiveSelectablePillGr
 import io.github.playertwo1.bookconverter.ui.theme.BookconverterTheme
 import io.github.playertwo1.bookconverter.ui.theme.Serif
 import io.github.playertwo1.bookconverter.ui.theme.bookconverterCheckboxColors
+import io.github.playertwo1.bookconverter.ui.theme.bookconverterTextFieldColors
 
 /**
  * Full-screen dark-mode modal flow (412dp-friendly, 48dp touch targets, pt-BR without em-dashes):
@@ -178,7 +178,7 @@ private fun LookupSearchStep(
     onPickCandidate: (AggregatedBookCandidate) -> Unit,
     onClose: () -> Unit,
 ) {
-    val fieldColors = lookupFieldColors()
+    val fieldColors = bookconverterTextFieldColors(containerColor = BookconverterTheme.colors.field)
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -1026,7 +1026,7 @@ private fun ReviewNamedItemCard(
                 onValueChange = onNameChange,
                 label = { Text("Nome") },
                 singleLine = true,
-                colors = lookupFieldColors(),
+                colors = bookconverterTextFieldColors(containerColor = BookconverterTheme.colors.field),
                 modifier = Modifier.fillMaxWidth(),
             )
 
@@ -1170,24 +1170,9 @@ private fun ReviewFieldCard(
                 singleLine = !multiline,
                 minLines = if (multiline) 3 else 1,
                 maxLines = if (multiline) 6 else 1,
-                colors = lookupFieldColors(),
+                colors = bookconverterTextFieldColors(containerColor = BookconverterTheme.colors.field),
                 modifier = Modifier.fillMaxWidth(),
             )
         }
     }
 }
-
-@Composable
-private fun lookupFieldColors() = OutlinedTextFieldDefaults.colors(
-    focusedBorderColor = BookconverterTheme.colors.accent,
-    unfocusedBorderColor = BookconverterTheme.colors.stroke,
-    focusedTextColor = BookconverterTheme.colors.textPrimary,
-    unfocusedTextColor = BookconverterTheme.colors.textPrimary,
-    focusedLabelColor = BookconverterTheme.colors.textSecondary,
-    unfocusedLabelColor = BookconverterTheme.colors.textSecondary,
-    focusedPlaceholderColor = BookconverterTheme.colors.textSecondary,
-    unfocusedPlaceholderColor = BookconverterTheme.colors.textSecondary,
-    focusedContainerColor = BookconverterTheme.colors.field,
-    unfocusedContainerColor = BookconverterTheme.colors.field,
-    cursorColor = BookconverterTheme.colors.accent,
-)

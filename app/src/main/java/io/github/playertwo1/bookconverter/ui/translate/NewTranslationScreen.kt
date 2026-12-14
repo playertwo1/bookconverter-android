@@ -42,19 +42,17 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.Surface as M3Surface
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.semantics.Role
@@ -86,7 +84,7 @@ import io.github.playertwo1.bookconverter.ui.series.BookMetadataLookupDialog
 import io.github.playertwo1.bookconverter.ui.theme.BookconverterTheme
 import io.github.playertwo1.bookconverter.ui.theme.PrimaryButton
 import io.github.playertwo1.bookconverter.ui.theme.Serif
-import io.github.playertwo1.bookconverter.ui.theme.bookconverterSwitchColors
+import io.github.playertwo1.bookconverter.ui.theme.bookconverterTextFieldColors
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -927,7 +925,7 @@ private fun PreviewDone(
         },
         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
         singleLine = true,
-        colors = fieldColors(),
+        colors = bookconverterTextFieldColors(),
         modifier = Modifier.fillMaxWidth().padding(top = 16.dp),
     )
     if (overBudget) {
@@ -1007,20 +1005,6 @@ private fun AppButton(
         Text(label, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
     }
 }
-
-@Composable
-private fun fieldColors() = OutlinedTextFieldDefaults.colors(
-    focusedBorderColor = BookconverterTheme.colors.accent,
-    unfocusedBorderColor = BookconverterTheme.colors.stroke,
-    focusedTextColor = BookconverterTheme.colors.textPrimary,
-    unfocusedTextColor = BookconverterTheme.colors.textPrimary,
-    focusedLabelColor = BookconverterTheme.colors.textSecondary,
-    unfocusedLabelColor = BookconverterTheme.colors.textSecondary,
-    focusedPlaceholderColor = BookconverterTheme.colors.textSecondary,
-    unfocusedPlaceholderColor = BookconverterTheme.colors.textSecondary,
-    focusedContainerColor = Color.Transparent,
-    unfocusedContainerColor = Color.Transparent,
-)
 
 @Composable
 private fun Card(

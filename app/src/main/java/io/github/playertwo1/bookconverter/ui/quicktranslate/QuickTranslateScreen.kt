@@ -26,7 +26,6 @@ import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface as M3Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -38,7 +37,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -54,6 +52,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import io.github.playertwo1.bookconverter.ui.components.AdaptiveInsetContainer
 import io.github.playertwo1.bookconverter.ui.theme.BookconverterTheme
 import io.github.playertwo1.bookconverter.ui.theme.PrimaryButton
+import io.github.playertwo1.bookconverter.ui.theme.bookconverterTextFieldColors
 
 @Composable
 fun QuickTranslateScreen(
@@ -132,7 +131,7 @@ fun QuickTranslateScreen(
             label = { Text("Título (opcional)") },
             placeholder = { Text("Ex.: Capítulo 1 ou Artigo") },
             singleLine = true,
-            colors = fieldColors(),
+            colors = bookconverterTextFieldColors(placeholderColor = BookconverterTheme.colors.textTertiary),
             shape = RoundedCornerShape(12.dp),
             modifier = Modifier.fillMaxWidth(),
         )
@@ -175,7 +174,7 @@ fun QuickTranslateScreen(
             placeholder = { Text("Cole ou digite aqui o texto em inglês…") },
             minLines = 5,
             maxLines = 12,
-            colors = fieldColors(),
+            colors = bookconverterTextFieldColors(placeholderColor = BookconverterTheme.colors.textTertiary),
             shape = RoundedCornerShape(12.dp),
             modifier = Modifier.fillMaxWidth(),
         )
@@ -406,7 +405,7 @@ fun QuickTranslateScreen(
                 onValueChange = viewModel::setTranslatedText,
                 minLines = 5,
                 maxLines = 15,
-                colors = fieldColors(),
+                colors = bookconverterTextFieldColors(placeholderColor = BookconverterTheme.colors.textTertiary),
                 shape = RoundedCornerShape(12.dp),
                 modifier = Modifier.fillMaxWidth(),
             )
@@ -534,18 +533,3 @@ private fun ExportButton(
 
 private fun suggestedFileName(title: String, format: ExportFormat): String =
     QuickTranslateViewModel.suggestedFileName(title, format)
-
-@Composable
-private fun fieldColors() = OutlinedTextFieldDefaults.colors(
-    focusedBorderColor = BookconverterTheme.colors.accent,
-    unfocusedBorderColor = BookconverterTheme.colors.stroke,
-    focusedTextColor = BookconverterTheme.colors.textPrimary,
-    unfocusedTextColor = BookconverterTheme.colors.textPrimary,
-    focusedLabelColor = BookconverterTheme.colors.textSecondary,
-    unfocusedLabelColor = BookconverterTheme.colors.textSecondary,
-    focusedPlaceholderColor = BookconverterTheme.colors.textTertiary,
-    unfocusedPlaceholderColor = BookconverterTheme.colors.textTertiary,
-    focusedContainerColor = Color.Transparent,
-    unfocusedContainerColor = Color.Transparent,
-    cursorColor = BookconverterTheme.colors.accent,
-)

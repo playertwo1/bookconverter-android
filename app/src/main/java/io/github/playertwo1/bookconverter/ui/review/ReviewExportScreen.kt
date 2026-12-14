@@ -35,7 +35,6 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface as M3Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -67,6 +66,7 @@ import io.github.playertwo1.bookconverter.ui.components.AdaptiveFilterPill
 import io.github.playertwo1.bookconverter.ui.components.AdaptiveInsetContainer
 import io.github.playertwo1.bookconverter.ui.theme.BookconverterTheme
 import io.github.playertwo1.bookconverter.ui.theme.PrimaryButton
+import io.github.playertwo1.bookconverter.ui.theme.bookconverterTextFieldColors
 import kotlinx.coroutines.launch
 
 @Composable
@@ -586,15 +586,7 @@ fun ReviewExportScreen(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .heightIn(min = 140.dp, max = 260.dp),
-                            colors = OutlinedTextFieldDefaults.colors(
-                                focusedTextColor = BookconverterTheme.colors.textPrimary,
-                                unfocusedTextColor = BookconverterTheme.colors.textPrimary,
-                                focusedBorderColor = BookconverterTheme.colors.accent,
-                                unfocusedBorderColor = BookconverterTheme.colors.stroke,
-                                focusedContainerColor = BookconverterTheme.colors.field,
-                                unfocusedContainerColor = BookconverterTheme.colors.field,
-                                cursorColor = BookconverterTheme.colors.accent,
-                            ),
+                            colors = bookconverterTextFieldColors(containerColor = BookconverterTheme.colors.field),
                             shape = RoundedCornerShape(10.dp),
                         )
                     }
