@@ -32,7 +32,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Switch
-import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -66,6 +65,7 @@ import io.github.playertwo1.bookconverter.ui.theme.DangerButton
 import io.github.playertwo1.bookconverter.ui.theme.DestructiveConfirmDialog
 import io.github.playertwo1.bookconverter.ui.theme.PrimaryButton
 import io.github.playertwo1.bookconverter.ui.theme.ThemePreferences
+import io.github.playertwo1.bookconverter.ui.theme.bookconverterSwitchColors
 
 @Composable
 fun SettingsScreen(onOpenProviders: () -> Unit) {
@@ -662,12 +662,7 @@ private fun GoogleDriveSettingsCard(
                     Switch(
                         checked = state.driveAutoUpload,
                         onCheckedChange = onAutoUploadChange,
-                        colors = SwitchDefaults.colors(
-                            checkedThumbColor = BookconverterTheme.colors.textPrimary,
-                            checkedTrackColor = BookconverterTheme.colors.accent,
-                            uncheckedThumbColor = BookconverterTheme.colors.textSecondary,
-                            uncheckedTrackColor = BookconverterTheme.colors.stroke,
-                        ),
+                        colors = bookconverterSwitchColors(),
                         modifier = Modifier
                             .defaultMinSize(minHeight = 48.dp)
                             .semantics {

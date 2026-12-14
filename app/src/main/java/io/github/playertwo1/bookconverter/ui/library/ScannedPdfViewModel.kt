@@ -712,6 +712,7 @@ internal class SessionPersistenceController(
     }
 
     private val stateLock = Any()
+    private val ioLock = Any()
     private val queue = Channel<PersistenceOp>(Channel.UNLIMITED)
     private var debounceJob: Job? = null
     private var pendingSnapshotProvider: (() -> ScannedPdfSession?)? = null
@@ -720,26 +721,36 @@ internal class SessionPersistenceController(
     init {
         scope.launch(ioDispatcher) {
             for (op in queue) {
-                when (op) {
-                    is PersistenceOp.Save -> {
-                        val activeGeneration = synchronized(stateLock) { generation }
-                        if (op.generation != activeGeneration) continue
+                executeOp(op, reportSaveErrors = true)
+            }
+        }
+    }
+
+    private fun executeOp(op: PersistenceOp, reportSaveErrors: Boolean) {
+        synchronized(ioLock) {
+            when (op) {
+                is PersistenceOp.Save -> {
+                    val activeGeneration = synchronized(stateLock) { generation }
+                    if (op.generation != activeGeneration) return
+                    if (reportSaveErrors) {
                         try {
                             saveAction(op.session)
                         } catch (e: IOException) {
                             onSaveError(e)
                         }
+                    } else {
+                        runCatching { saveAction(op.session) }
                     }
-                    is PersistenceOp.Delete -> {
-                        runCatching { op.beforeDelete() }
-                        if (op.docHash != null) {
-                            runCatching { deleteAction(op.docHash) }
-                        }
-                        runCatching { op.afterDelete() }
+                }
+                is PersistenceOp.Delete -> {
+                    runCatching { op.beforeDelete() }
+                    if (op.docHash != null) {
+                        runCatching { deleteAction(op.docHash) }
                     }
-                    is PersistenceOp.Barrier -> {
-                        op.ack.complete(Unit)
-                    }
+                    runCatching { op.afterDelete() }
+                }
+                is PersistenceOp.Barrier -> {
+                    op.ack.complete(Unit)
                 }
             }
         }
@@ -799,16 +810,22 @@ internal class SessionPersistenceController(
     }
 
     fun flushPendingOnCleared() {
-        val snapshot = synchronized(stateLock) {
+        synchronized(stateLock) {
             debounceJob?.cancel()
             debounceJob = null
             val provider = pendingSnapshotProvider
             pendingSnapshotProvider = null
-            provider?.invoke()
+            val snapshot = provider?.invoke()
+            if (snapshot != null) {
+                queue.trySend(PersistenceOp.Save(snapshot, generation))
+            }
+            queue.close()
         }
-        if (snapshot != null) {
-            runCatching { saveAction(snapshot) }
+        while (true) {
+            val op = queue.tryReceive().getOrNull() ?: break
+            executeOp(op, reportSaveErrors = false)
         }
+        synchronized(ioLock) {}
     }
 
     fun cancelPendingAndDelete(

@@ -15,6 +15,7 @@ import androidx.work.ForegroundInfo
 import androidx.work.WorkerParameters
 import io.github.playertwo1.bookconverter.core.epub.ChunkTranslationInput
 import io.github.playertwo1.bookconverter.core.epub.EpubExporter
+import io.github.playertwo1.bookconverter.core.provider.BatchItemResult
 import io.github.playertwo1.bookconverter.core.provider.BatchJobState
 import io.github.playertwo1.bookconverter.core.provider.BatchProviderClient
 import io.github.playertwo1.bookconverter.core.provider.BatchRequestItem
@@ -30,11 +31,16 @@ import io.github.playertwo1.bookconverter.core.translate.JobOutcome
 import io.github.playertwo1.bookconverter.core.translate.JobProgress
 import io.github.playertwo1.bookconverter.core.translate.JobStatus as CoreJobStatus
 import io.github.playertwo1.bookconverter.core.translate.Prompt
+import io.github.playertwo1.bookconverter.core.translate.SeriesRag
 import io.github.playertwo1.bookconverter.core.translate.StoredChunk
 import io.github.playertwo1.bookconverter.core.translate.TranslationEngine
 import io.github.playertwo1.bookconverter.core.translate.TranslationStore
 import io.github.playertwo1.bookconverter.data.AppDatabase
+import io.github.playertwo1.bookconverter.data.BatchChunkCompletion
+import io.github.playertwo1.bookconverter.data.BatchChunkFailure
+import io.github.playertwo1.bookconverter.data.BatchChunkMeta
 import io.github.playertwo1.bookconverter.data.BookContextBuilder
+import io.github.playertwo1.bookconverter.data.ChunkStatus
 import io.github.playertwo1.bookconverter.data.GoogleDriveSettings
 import io.github.playertwo1.bookconverter.data.JobStatus
 import io.github.playertwo1.bookconverter.data.MemoryCategory
@@ -66,27 +72,29 @@ class TranslationRunner(private val applicationContext: Context) {
     var progressed = false
         private set
 
-    suspend fun run(): RunResult {
-        if (!lock.tryLock()) return RunResult.BUSY
-        // Keeps the CPU awake with the screen off. The timeout is renewed per block, so a hung run cannot hold it.
-        val wakeLock = (applicationContext.getSystemService(Context.POWER_SERVICE) as PowerManager)
-            .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "bookconverter:translation")
-            .apply { setReferenceCounted(false) }
-        var currentJobId: Long? = null
-        try {
-            return runQueue(wakeLock) { currentJobId = it }
-        } catch (ce: CancellationException) {
-            // Stopped by the system: show the job as waiting instead of RUNNING without an executor.
-            withContext(NonCancellable) {
-                currentJobId?.let {
-                    AppDatabase.get(applicationContext).translations()
-                        .updateStatusIfRunning(it, JobStatus.QUEUED, INTERRUPTED_REASON, System.currentTimeMillis())
+    suspend fun run(): RunResult = runExclusive()
+
+    internal suspend fun runExclusive(onLockAcquired: (suspend () -> Unit)? = null): RunResult {
+        return runWithLock(onLockAcquired = onLockAcquired) {
+            // Keeps the CPU awake with the screen off. The timeout is renewed per block, so a hung run cannot hold it.
+            val wakeLock = (applicationContext.getSystemService(Context.POWER_SERVICE) as PowerManager)
+                .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "bookconverter:translation")
+                .apply { setReferenceCounted(false) }
+            var currentJobId: Long? = null
+            try {
+                runQueue(wakeLock) { currentJobId = it }
+            } catch (ce: CancellationException) {
+                // Stopped by the system: show the job as waiting instead of RUNNING without an executor.
+                withContext(NonCancellable) {
+                    currentJobId?.let {
+                        AppDatabase.get(applicationContext).translations()
+                            .updateStatusIfRunning(it, JobStatus.QUEUED, INTERRUPTED_REASON, System.currentTimeMillis())
+                    }
                 }
+                throw ce
+            } finally {
+                if (wakeLock.isHeld) wakeLock.release()
             }
-            throw ce
-        } finally {
-            if (wakeLock.isHeld) wakeLock.release()
-            lock.unlock()
         }
     }
 
@@ -166,7 +174,7 @@ class TranslationRunner(private val applicationContext: Context) {
 
                 val store = object : TranslationStore {
                     override suspend fun reconcileInProgress(jobId: Long) {
-                        dao.reconcileInProgress(jobId, System.currentTimeMillis())
+                        dao.reconcileInProgressAndSyncJob(jobId, System.currentTimeMillis())
                     }
 
                     override suspend fun nextPendingChunk(jobId: Long): StoredChunk? {
@@ -203,6 +211,32 @@ class TranslationRunner(private val applicationContext: Context) {
                             outputTokens = outputTokens,
                             updatedAt = System.currentTimeMillis()
                         )
+                    }
+
+                    override suspend fun markChunkCompletedAndProgress(
+                        jobId: Long,
+                        chunkId: Long,
+                        translatedText: String,
+                        inputTokens: Long,
+                        outputTokens: Long,
+                    ): JobProgress {
+                        val currentJob = dao.markChunkCompletedAndGetJob(
+                            jobId = jobId,
+                            chunkId = chunkId,
+                            translatedText = translatedText,
+                            inputTokens = inputTokens,
+                            outputTokens = outputTokens,
+                            updatedAt = System.currentTimeMillis()
+                        )
+                        return if (currentJob != null) {
+                            JobProgress(
+                                done = currentJob.blockDone,
+                                total = currentJob.blockTotal,
+                                tokensUsed = currentJob.inputTokens + currentJob.outputTokens
+                            )
+                        } else {
+                            JobProgress(0, 0, 0)
+                        }
                     }
 
                     override suspend fun markChunkFailed(
@@ -262,7 +296,6 @@ class TranslationRunner(private val applicationContext: Context) {
                 val examplePairs = approvedMemory
                     .filter { it.category == MemoryCategory.PAIR }
                     .map { GlossaryTerm(it.sourceTerm, it.targetTerm, it.notes) }
-                    .take(5)
 
                 val progressMutex = Mutex()
                 var maxDoneNotified = job.blockDone
@@ -422,7 +455,6 @@ class TranslationRunner(private val applicationContext: Context) {
         val examplePairs = approvedMemory
             .filter { it.category == MemoryCategory.PAIR }
             .map { GlossaryTerm(it.sourceTerm, it.targetTerm, it.notes) }
-            .take(5)
         val styleNotes = job.styleNotesSnapshot
 
         if (job.remoteBatchId == null) {
@@ -436,11 +468,16 @@ class TranslationRunner(private val applicationContext: Context) {
             val items = pending.map { chunk ->
                 val matchedGlossary = Glossary.matchTerms(chunk.sourceText, glossary)
                 val matchedChars = Glossary.matchTerms(chunk.sourceText, characters)
+                val rankedPairs = if (examplePairs.isNotEmpty()) {
+                    SeriesRag.rankRelevantPairs(chunk.sourceText, examplePairs, topK = 5)
+                } else {
+                    emptyList()
+                }
                 val systemPrompt = Prompt.systemPrompt(
                     glossary = matchedGlossary,
                     styleNotes = styleNotes,
                     characters = matchedChars,
-                    examplePairs = examplePairs,
+                    examplePairs = rankedPairs,
                     bookContext = bookContext,
                 )
                 BatchRequestItem(
@@ -501,50 +538,29 @@ class TranslationRunner(private val applicationContext: Context) {
                         return BatchRunResult.DONE
                     }
 
-                    val allChunks = dao.chunksForJob(job.id)
-                    val chunksById = allChunks.associateBy { it.id }
-
-                    for (item in results) {
-                        val chunkId = item.customId.toLongOrNull() ?: continue
-                        val chunk = chunksById[chunkId] ?: continue
-                        if (chunk.status == "COMPLETED") continue
-
-                        val itemTime = System.currentTimeMillis()
-                        val text = item.text
-                        if (item.errorMessage != null || text.isNullOrBlank()) {
-                            val err = item.errorMessage ?: "Resposta vazia do lote Batch"
-                            dao.markChunkFailed(chunk.id, chunk.attemptCount + 1, err, itemTime)
-                        } else {
-                            try {
-                                Prompt.decode(text, chunk.blockCount)
-                                dao.markBatchChunkCompleted(
-                                    jobId = job.id,
-                                    chunkId = chunk.id,
-                                    translatedText = text,
-                                    inputTokens = item.inputTokens,
-                                    outputTokens = item.outputTokens,
-                                    updatedAt = itemTime,
-                                )
-                            } catch (e: Exception) {
-                                val err = e.message ?: "Resposta fora do formato esperado"
-                                dao.markChunkFailed(chunk.id, chunk.attemptCount + 1, err, itemTime)
-                            }
-                        }
-                    }
-
-                    val updatedChunks = dao.chunksForJob(job.id)
-                    val remainingPending = updatedChunks.filter { it.status == "PENDING" }
-                    val failedChunks = updatedChunks.filter { it.status == "FAILED" }
+                    val chunksById = dao.batchChunkMetaForJob(job.id).associateBy { it.id }
+                    val commitTime = System.currentTimeMillis()
+                    val prepared = prepareBatchChunkUpdates(
+                        results = results,
+                        chunksById = chunksById,
+                        updatedAt = commitTime,
+                    )
+                    val summary = dao.applyBatchResultsAndSyncJob(
+                        jobId = job.id,
+                        completed = prepared.completed,
+                        failed = prepared.failed,
+                        updatedAt = commitTime,
+                    )
                     val finishTime = System.currentTimeMillis()
 
-                    if (remainingPending.isEmpty() && failedChunks.isEmpty()) {
+                    if (summary.pendingChunks == 0 && summary.failedChunks == 0) {
                         dao.updateJobStatus(job.id, JobStatus.COMPLETED, null, finishTime)
-                        val doneNotif = buildNotification(bookTitle, updatedChunks.size, updatedChunks.size, job.id, ongoing = false)
+                        val doneNotif = buildNotification(bookTitle, summary.totalChunks, summary.totalChunks, job.id, ongoing = false)
                         notificationManager.notify(NOTIFICATION_ID, doneNotif)
                         maybeAutoUploadToDrive(job.id, db)
                     } else {
-                        val failedCount = failedChunks.size + remainingPending.size
-                        val reason = "Lote Batch finalizado com falhas: $failedCount de ${updatedChunks.size} blocos não traduzidos."
+                        val failedCount = summary.failedChunks + summary.pendingChunks
+                        val reason = "Lote Batch finalizado com falhas: $failedCount de ${summary.totalChunks} blocos não traduzidos."
                         dao.updateJobStatus(job.id, JobStatus.FAILED, reason, finishTime)
                     }
                     return BatchRunResult.DONE
@@ -725,11 +741,89 @@ class TranslationRunner(private val applicationContext: Context) {
         private const val TAG = "TranslationRunner"
         private const val WAKE_LOCK_TIMEOUT_MS = 10 * 60 * 1000L
         private const val INTERRUPTED_REASON = "Interrompida pelo sistema. Retoma do último bloco salvo."
-        private val lock = Mutex()
+        internal val lock = Mutex()
+
+        internal suspend fun awaitIdle() {
+            lock.withLock { }
+        }
+
+        internal suspend fun runWithLock(
+            onLockAcquired: (suspend () -> Unit)? = null,
+            block: suspend () -> RunResult,
+        ): RunResult {
+            if (!lock.tryLock()) return RunResult.BUSY
+            try {
+                onLockAcquired?.invoke()
+                return block()
+            } finally {
+                lock.unlock()
+            }
+        }
 
         /** Fake translator for instrumented tests; always null in the app. */
         @Volatile
         var clientForTests: ((Provider) -> ProviderClient)? = null
+
+        internal data class PreparedBatchUpdates(
+            val completed: List<BatchChunkCompletion>,
+            val failed: List<BatchChunkFailure>,
+        )
+
+        /**
+         * Decodes and validates all batch response items in memory before opening a SQLite transaction.
+         * Skips chunks already marked COMPLETED prior to or earlier in this batch; if duplicate customId
+         * entries appear where an earlier item failed and a later item succeeded, the valid completion wins.
+         */
+        internal fun prepareBatchChunkUpdates(
+            results: List<BatchItemResult>,
+            chunksById: Map<Long, BatchChunkMeta>,
+            updatedAt: Long,
+        ): PreparedBatchUpdates {
+            val completedById = LinkedHashMap<Long, BatchChunkCompletion>()
+            val failedById = LinkedHashMap<Long, BatchChunkFailure>()
+
+            for (item in results) {
+                val chunkId = item.customId.toLongOrNull() ?: continue
+                val chunk = chunksById[chunkId] ?: continue
+                if (chunk.status == ChunkStatus.COMPLETED || completedById.containsKey(chunkId)) continue
+
+                val text = item.text
+                if (item.errorMessage != null || text.isNullOrBlank()) {
+                    val err = item.errorMessage ?: "Resposta vazia do lote Batch"
+                    failedById[chunkId] = BatchChunkFailure(
+                        chunkId = chunk.id,
+                        attemptCount = chunk.attemptCount + 1,
+                        errorMessage = err,
+                        updatedAt = updatedAt,
+                    )
+                } else {
+                    try {
+                        Prompt.decode(text, chunk.blockCount)
+                        failedById.remove(chunkId)
+                        completedById[chunkId] = BatchChunkCompletion(
+                            chunkId = chunk.id,
+                            translatedText = text,
+                            inputTokens = item.inputTokens,
+                            outputTokens = item.outputTokens,
+                            updatedAt = updatedAt,
+                        )
+                    } catch (e: Exception) {
+                        val err = e.message ?: "Resposta fora do formato esperado"
+                        failedById[chunkId] = BatchChunkFailure(
+                            chunkId = chunk.id,
+                            attemptCount = chunk.attemptCount + 1,
+                            errorMessage = err,
+                            updatedAt = updatedAt,
+                        )
+                    }
+                }
+            }
+
+            return PreparedBatchUpdates(
+                completed = completedById.values.toList(),
+                failed = failedById.values.toList(),
+            )
+        }
     }
 }
 
@@ -741,23 +835,31 @@ class TranslationWorker(
 
     override suspend fun doWork(): Result {
         val db = AppDatabase.get(applicationContext)
-        val job = db.translations().nextRunnableJob() ?: return Result.success()
+        if (db.translations().nextRunnableJob() == null) return Result.success()
         val runner = TranslationRunner(applicationContext)
-        try {
-            val title = db.books().byId(job.bookId)?.title ?: "Livro"
-            setForeground(runner.createForegroundInfo(title, job.blockDone, job.blockTotal, job.id))
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            // Refused in background: keep going as a regular job; checkpoints cover the job time limit.
-            Log.w("TranslationWorker", "Foreground not available: ${e.javaClass.simpleName}")
-        }
-        return if (runner.run() == RunResult.DONE) Result.success() else Result.retry()
+        val result = runner.runExclusive(onLockAcquired = {
+            val job = db.translations().nextRunnableJob() ?: return@runExclusive
+            try {
+                val title = db.books().byId(job.bookId)?.title ?: "Livro"
+                setForeground(runner.createForegroundInfo(title, job.blockDone, job.blockTotal, job.id))
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                // Refused in background: keep going as a regular job; checkpoints cover the job time limit.
+                Log.w("TranslationWorker", "Foreground not available: ${e.javaClass.simpleName}")
+            }
+        })
+        return resultFor(result)
     }
 
     companion object {
         const val BATCH_CEILING_REASON =
             "O modo econômico (Batch) não aplica teto de tokens. Continue sem teto ou cancele e crie de novo no modo normal para manter o teto."
+
+        internal fun resultFor(runResult: RunResult): Result = when (runResult) {
+            RunResult.DONE, RunResult.BUSY -> Result.success()
+            RunResult.WAIT_NETWORK, RunResult.WAIT_BATCH -> Result.retry()
+        }
 
         /** A new Batch (no remote id yet) with a positive ceiling would send the whole book unchecked. */
         fun batchCeilingBlocks(job: TranslationJob): Boolean =

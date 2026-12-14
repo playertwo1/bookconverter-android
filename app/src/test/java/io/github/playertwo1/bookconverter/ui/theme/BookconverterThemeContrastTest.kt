@@ -39,16 +39,73 @@ class BookconverterThemeContrastTest {
         assertEquals("Sistema", AppThemeMode.SYSTEM.label)
     }
 
+    @Test
+    fun materialColorSchemes_stayAlignedWithThemeDangerTokens() {
+        assertEquals(LightBookconverterColors.danger, LightColorScheme.error)
+        assertEquals(LightBookconverterColors.onDanger, LightColorScheme.onError)
+        assertEquals(DarkBookconverterColors.danger, DarkColorScheme.error)
+        assertEquals(DarkBookconverterColors.onDanger, DarkColorScheme.onError)
+    }
+
     private fun assertPaletteMeetsWcagAa(name: String, colors: BookconverterColors) {
         val minAa = 4.5
+        val minUiControl = 3.0
 
         assertMinContrast("$name onAccent on accent", colors.onAccent, colors.accent, minAa)
         assertMinContrast("$name onDanger on danger", colors.onDanger, colors.danger, minAa)
         assertMinContrast("$name onPositive on positive", colors.onPositive, colors.positive, minAa)
 
+        // Status text over surface and field
+        assertMinContrast("$name positive on surface", colors.positive, colors.surface, minAa)
+        assertMinContrast("$name positive on field", colors.positive, colors.field, minAa)
+        assertMinContrast("$name danger on surface", colors.danger, colors.surface, minAa)
+        assertMinContrast("$name danger on field", colors.danger, colors.field, minAa)
         assertMinContrast("$name warning on surface", colors.warning, colors.surface, minAa)
-        val effectiveWarningBg = compositeOver(colors.warningSoft, colors.surface)
-        assertMinContrast("$name warning on warningSoft", colors.warning, effectiveWarningBg, minAa)
+        assertMinContrast("$name warning on field", colors.warning, colors.field, minAa)
+
+        // Soft status badges composited over both surface and field
+        assertMinContrast(
+            "$name positive on positiveSoft (over surface)",
+            colors.positive,
+            compositeOver(colors.positiveSoft, colors.surface),
+            minAa,
+        )
+        assertMinContrast(
+            "$name positive on positiveSoft (over field)",
+            colors.positive,
+            compositeOver(colors.positiveSoft, colors.field),
+            minAa,
+        )
+        assertMinContrast(
+            "$name danger on dangerSoft (over surface)",
+            colors.danger,
+            compositeOver(colors.dangerSoft, colors.surface),
+            minAa,
+        )
+        assertMinContrast(
+            "$name danger on dangerSoft (over field)",
+            colors.danger,
+            compositeOver(colors.dangerSoft, colors.field),
+            minAa,
+        )
+        assertMinContrast(
+            "$name warning on warningSoft (over surface)",
+            colors.warning,
+            compositeOver(colors.warningSoft, colors.surface),
+            minAa,
+        )
+        assertMinContrast(
+            "$name warning on warningSoft (over field)",
+            colors.warning,
+            compositeOver(colors.warningSoft, colors.field),
+            minAa,
+        )
+
+        // Semantic Checkbox and Switch control foreground and border pairs (WCAG 2.1 AA 3.0:1)
+        assertMinContrast("$name checkbox/switch onAccent on accent", colors.onAccent, colors.accent, minUiControl)
+        assertMinContrast("$name positive checkbox onPositive on positive", colors.onPositive, colors.positive, minUiControl)
+        assertMinContrast("$name unchecked control border textSecondary on surface", colors.textSecondary, colors.surface, minUiControl)
+        assertMinContrast("$name unchecked control border/thumb textSecondary on field", colors.textSecondary, colors.field, minUiControl)
 
         assertMinContrast("$name textTertiary on surface", colors.textTertiary, colors.surface, minAa)
         assertMinContrast("$name textTertiary on field", colors.textTertiary, colors.field, minAa)
