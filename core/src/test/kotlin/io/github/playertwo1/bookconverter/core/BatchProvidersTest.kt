@@ -143,6 +143,117 @@ class BatchProvidersTest {
     assertEquals("Trecho recusado", r2.errorMessage)
   }
 
+  @Test
+  fun openAiFetchResultsFetchesErrorFileAlongsideOutputFile() = runBlocking {
+    val client = OpenAiBatchClient(apiKey = "sk-test", baseUrl = base, http = testHttp)
+
+    // 1. GET /batches/batch-partial
+    reply(200, """{"id":"batch-partial","output_file_id":"file-out-1","error_file_id":"file-err-1"}""")
+
+    // 2. GET /files/file-out-1/content (with explicit "error": null)
+    val outputJsonl = """
+      {"id":"b1","custom_id":"c1","response":{"status_code":200,"body":{"model":"gpt-5-mini","output":[{"type":"message","content":[{"type":"output_text","text":"Capítulo 1 traduzido"}]}],"usage":{"input_tokens":100,"output_tokens":40}}},"error":null}
+    """.trimIndent()
+    reply(200, outputJsonl, contentType = "application/jsonl")
+
+    // 3. GET /files/file-err-1/content (both "response": null and non-2xx with "error": null)
+    val errorJsonl = """
+      {"id":"b2","custom_id":"c2","response":null,"error":{"code":"batch_expired","message":"Request expired"}}
+      {"id":"b3","custom_id":"c3","response":{"status_code":429,"body":{"error":{"message":"Rate limit exceeded"}}},"error":null}
+    """.trimIndent()
+    reply(200, errorJsonl, contentType = "application/jsonl")
+
+    val results = client.fetchResults("batch-partial")
+    assertEquals(3, results.size)
+
+    assertEquals("c1", results[0].customId)
+    assertEquals("Capítulo 1 traduzido", results[0].text)
+    assertEquals(100L, results[0].inputTokens)
+    assertEquals(40L, results[0].outputTokens)
+    assertNull(results[0].errorMessage)
+
+    assertEquals("c2", results[1].customId)
+    assertNull(results[1].text)
+    assertEquals("Request expired", results[1].errorMessage)
+
+    assertEquals("c3", results[2].customId)
+    assertNull(results[2].text)
+    assertEquals("Rate limit exceeded", results[2].errorMessage)
+
+    assertEquals(3, server.requestCount)
+    assertEquals("/batches/batch-partial", server.takeRequest().path)
+    assertEquals("/files/file-out-1/content", server.takeRequest().path)
+    assertEquals("/files/file-err-1/content", server.takeRequest().path)
+  }
+
+  @Test
+  fun openAiFetchResultsIgnoresExplicitNullErrorFileId() = runBlocking {
+    val client = OpenAiBatchClient(apiKey = "sk-test", baseUrl = base, http = testHttp)
+
+    // 1. GET /batches/batch-null-err
+    reply(200, """{"id":"batch-null-err","output_file_id":"file-out-2","error_file_id":null}""")
+
+    // 2. GET /files/file-out-2/content
+    val outputJsonl = """
+      {"id":"b1","custom_id":"c1","response":{"status_code":200,"body":{"model":"gpt-5-mini","output":[{"type":"message","content":[{"type":"output_text","text":"OK"}]}],"usage":{"input_tokens":10,"output_tokens":5}}},"error":null}
+    """.trimIndent()
+    reply(200, outputJsonl, contentType = "application/jsonl")
+
+    val results = client.fetchResults("batch-null-err")
+    assertEquals(1, results.size)
+    assertEquals("c1", results[0].customId)
+    assertEquals("OK", results[0].text)
+    assertNull(results[0].errorMessage)
+
+    assertEquals(2, server.requestCount)
+    assertEquals("/batches/batch-null-err", server.takeRequest().path)
+    assertEquals("/files/file-out-2/content", server.takeRequest().path)
+  }
+
+  @Test
+  fun openAiFetchResultsHandlesErrorFileOnlyWithNullOutputFileId() = runBlocking {
+    val client = OpenAiBatchClient(apiKey = "sk-test", baseUrl = base, http = testHttp)
+
+    // 1. GET /batches/batch-err-only
+    reply(200, """{"id":"batch-err-only","output_file_id":null,"error_file_id":"file-err-only"}""")
+
+    // 2. GET /files/file-err-only/content
+    val errorJsonl = """
+      {"id":"b1","custom_id":"c1","response":null,"error":{"code":"server_error","message":"Internal error"}}
+    """.trimIndent()
+    reply(200, errorJsonl, contentType = "application/jsonl")
+
+    val results = client.fetchResults("batch-err-only")
+    assertEquals(1, results.size)
+    assertEquals("c1", results[0].customId)
+    assertNull(results[0].text)
+    assertEquals("Internal error", results[0].errorMessage)
+
+    assertEquals(2, server.requestCount)
+    assertEquals("/batches/batch-err-only", server.takeRequest().path)
+    assertEquals("/files/file-err-only/content", server.takeRequest().path)
+  }
+
+  @Test
+  fun openAiFetchResultsSkipsDuplicateDownloadWhenFileIdsMatch() = runBlocking {
+    val client = OpenAiBatchClient(apiKey = "sk-test", baseUrl = base, http = testHttp)
+
+    reply(200, """{"id":"batch-same","output_file_id":"file-same","error_file_id":"file-same"}""")
+    val jsonl = """
+      {"id":"b1","custom_id":"c1","response":{"status_code":200,"body":{"model":"gpt-5-mini","output":[{"type":"message","content":[{"type":"output_text","text":"Texto"}]}],"usage":{"input_tokens":15,"output_tokens":7}}},"error":null}
+    """.trimIndent()
+    reply(200, jsonl, contentType = "application/jsonl")
+
+    val results = client.fetchResults("batch-same")
+    assertEquals(1, results.size)
+    assertEquals("c1", results[0].customId)
+    assertEquals("Texto", results[0].text)
+
+    assertEquals(2, server.requestCount)
+    assertEquals("/batches/batch-same", server.takeRequest().path)
+    assertEquals("/files/file-same/content", server.takeRequest().path)
+  }
+
   // ==================== Anthropic Tests ====================
 
   @Test
