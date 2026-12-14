@@ -16,6 +16,7 @@ import io.github.playertwo1.bookconverter.data.PdfAgentId
 import io.github.playertwo1.bookconverter.data.PdfAgentRegistry
 import io.github.playertwo1.bookconverter.data.PdfEditableExporter
 import io.github.playertwo1.bookconverter.data.PdfImagePage
+import io.github.playertwo1.bookconverter.data.PdfPageTranscript
 import io.github.playertwo1.bookconverter.data.PdfTranscriptionWorkflow
 import io.github.playertwo1.bookconverter.data.ProviderSettings
 import io.github.playertwo1.bookconverter.data.ReviewedPdfPage
@@ -25,8 +26,13 @@ import io.github.playertwo1.bookconverter.data.ScannedPdfRepository
 import io.github.playertwo1.bookconverter.data.ScannedPdfSession
 import io.github.playertwo1.bookconverter.data.ScannedPdfSessionStore
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -36,6 +42,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.IOException
+import java.util.Collections
 
 class ScannedPdfViewModel(app: Application) : AndroidViewModel(app) {
 
@@ -54,6 +61,18 @@ class ScannedPdfViewModel(app: Application) : AndroidViewModel(app) {
     private var currentDocHash: String? = null
     private var processingJob: Job? = null
     private var bitmapJob: Job? = null
+
+    private val persistence = SessionPersistenceController(
+        scope = viewModelScope,
+        ioDispatcher = Dispatchers.IO,
+        saveAction = sessionStore::save,
+        deleteAction = sessionStore::delete,
+        onSaveError = { error ->
+            _uiState.update { state ->
+                state.copy(errorMessage = formatSessionSaveError(error))
+            }
+        },
+    )
 
     init {
         refreshProviders()
@@ -90,6 +109,7 @@ class ScannedPdfViewModel(app: Application) : AndroidViewModel(app) {
         _uiState.update { it.copy(isBusy = true, errorMessage = null, statusText = "Validando PDF via SAF…") }
         viewModelScope.launch {
             try {
+                persistence.flushPendingSave()
                 val staged = withContext(Dispatchers.IO) { repository.stageAndInspect(uri) }
                 stagedFile = staged.stagedFile
                 currentDocHash = staged.docHash
@@ -188,7 +208,7 @@ class ScannedPdfViewModel(app: Application) : AndroidViewModel(app) {
             }
             is ScannedPdfEvent.SetTitle -> {
                 _uiState.update { it.copy(title = event.title, errorMessage = null) }
-                persistCurrentSession()
+                persistCurrentSessionDebounced()
             }
             is ScannedPdfEvent.SetExternalConsent -> {
                 _uiState.update { it.copy(externalConsentChecked = event.checked, errorMessage = null) }
@@ -214,7 +234,7 @@ class ScannedPdfViewModel(app: Application) : AndroidViewModel(app) {
                         errorMessage = null,
                     )
                 }
-                persistCurrentSession()
+                persistCurrentSessionDebounced()
             }
             is ScannedPdfEvent.UpdateUnreadableMarker -> {
                 _uiState.update { state ->
@@ -232,7 +252,7 @@ class ScannedPdfViewModel(app: Application) : AndroidViewModel(app) {
                         errorMessage = null,
                     )
                 }
-                persistCurrentSession()
+                persistCurrentSessionDebounced()
             }
             is ScannedPdfEvent.ApprovePage -> {
                 _uiState.update { state ->
@@ -265,6 +285,7 @@ class ScannedPdfViewModel(app: Application) : AndroidViewModel(app) {
 
     private fun startTranscription(previewOnly: Boolean, explicitPages: List<Int>? = null) {
         if (processingJob?.isActive == true) return
+        persistence.flushPendingSaveAsync()
         val state = _uiState.value
         val file = stagedFile ?: return
         if (!state.codexConnected) {
@@ -302,6 +323,7 @@ class ScannedPdfViewModel(app: Application) : AndroidViewModel(app) {
 
         processingJob = viewModelScope.launch {
             try {
+                persistence.flushPendingSave()
                 val rendered = ArrayList<PdfImagePage>(targets.size)
                 var totalBytes = 0L
                 for ((idx, page) in targets.withIndex()) {
@@ -324,11 +346,13 @@ class ScannedPdfViewModel(app: Application) : AndroidViewModel(app) {
                 )
 
                 var completed = 0
+                val appliedPageNumbers = Collections.synchronizedSet(mutableSetOf<Int>())
                 val transcriber = ChatGptPdfImageTranscriber.create(
                     settings = settings,
                     selectedModel = _uiState.value.selectedModel,
                     onPageTranscribed = { transcript ->
                         completed++
+                        appliedPageNumbers += transcript.pageNumber
                         applyTranscriptAndPersist(transcript)
                         _uiState.update {
                             it.copy(
@@ -340,11 +364,16 @@ class ScannedPdfViewModel(app: Application) : AndroidViewModel(app) {
                 )
                 val workflow = PdfTranscriptionWorkflow(PdfAgentRegistry(listOf(transcriber)))
                 val transcripts = workflow.transcribe(rendered, selectedIds, consent)
-                transcripts.forEach { applyTranscriptAndPersist(it) }
+                val missingTranscripts = transcripts.filter { it.pageNumber !in appliedPageNumbers }
 
                 val firstPage = targets.first().pageNumber
                 _uiState.update { cur ->
                     cur.copy(
+                        pages = if (missingTranscripts.isEmpty()) {
+                            cur.pages
+                        } else {
+                            applyTranscriptsToPages(cur.pages, missingTranscripts)
+                        },
                         step = ScannedPdfStep.REVIEW,
                         previewCompleted = cur.previewCompleted || previewOnly,
                         activeReviewPage = firstPage,
@@ -415,21 +444,9 @@ class ScannedPdfViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    private fun applyTranscriptAndPersist(transcript: io.github.playertwo1.bookconverter.data.PdfPageTranscript) {
-        val joinedText = transcript.blocks.sortedBy { it.order }.joinToString("\n\n") { it.text }
+    private fun applyTranscriptAndPersist(transcript: PdfPageTranscript) {
         _uiState.update { state ->
-            state.copy(
-                pages = state.pages.map { p ->
-                    if (p.pageNumber == transcript.pageNumber) {
-                        p.copy(
-                            status = ScannedPageStatus.TRANSCRIBED,
-                            text = joinedText,
-                            unreadableMarker = transcript.unreadableMarker.orEmpty(),
-                            error = null,
-                        )
-                    } else p
-                },
-            )
+            state.copy(pages = applyTranscriptsToPages(state.pages, listOf(transcript)))
         }
         persistCurrentSession()
     }
@@ -440,12 +457,14 @@ class ScannedPdfViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun exportToSaf(destinationUri: Uri) {
+        persistence.flushPendingSaveAsync()
         val state = _uiState.value
         val reviewed = buildReviewedPagesOrReportError(state) ?: return
         _uiState.update { it.copy(isBusy = true, errorMessage = null, statusText = "Gerando e verificando PDF editável…") }
         viewModelScope.launch {
             var tempPdf: File? = null
             try {
+                persistence.flushPendingSave()
                 val report = withContext(Dispatchers.IO) {
                     if (!exportsDir.exists()) exportsDir.mkdirs()
                     tempPdf = File(exportsDir, "editable-${System.currentTimeMillis()}.pdf")
@@ -486,11 +505,13 @@ class ScannedPdfViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun prepareShareIntent(onReady: (Intent) -> Unit) {
+        persistence.flushPendingSaveAsync()
         val state = _uiState.value
         val reviewed = buildReviewedPagesOrReportError(state) ?: return
         _uiState.update { it.copy(isBusy = true, errorMessage = null, statusText = "Preparando PDF para compartilhamento…") }
         viewModelScope.launch {
             try {
+                persistence.flushPendingSave()
                 val sharedFile = withContext(Dispatchers.IO) {
                     cleanupExportsDir()
                     if (!exportsDir.exists()) exportsDir.mkdirs()
@@ -568,18 +589,14 @@ class ScannedPdfViewModel(app: Application) : AndroidViewModel(app) {
             val bmp = withContext(Dispatchers.IO) {
                 runCatching { repository.renderPageBitmap(file, pageNumber) }.getOrNull()
             }
-            val old = _previewBitmap.value
-            _previewBitmap.value = bmp
-            if (old != null && old !== bmp && !old.isRecycled) {
-                old.recycle()
-            }
+            replacePreviewBitmap(_previewBitmap, bmp)
         }
     }
 
-    private fun persistCurrentSession() {
-        val hash = currentDocHash ?: return
+    private fun buildCurrentSession(): ScannedPdfSession? {
+        val hash = currentDocHash ?: return null
         val state = _uiState.value
-        val session = ScannedPdfSession(
+        return ScannedPdfSession(
             docHash = hash,
             displayName = state.displayName,
             title = state.title,
@@ -598,25 +615,30 @@ class ScannedPdfViewModel(app: Application) : AndroidViewModel(app) {
                 )
             },
         )
-        viewModelScope.launch(Dispatchers.IO) {
-            runCatching { sessionStore.save(session) }
-        }
+    }
+
+    private fun persistCurrentSession() {
+        val session = buildCurrentSession() ?: return
+        persistence.saveImmediate(session)
+    }
+
+    private fun persistCurrentSessionDebounced() {
+        if (currentDocHash == null) return
+        persistence.scheduleDebouncedSave { buildCurrentSession() }
     }
 
     private fun discardSession() {
         cancelProcessing()
         bitmapJob?.cancel()
-        val old = _previewBitmap.value
-        _previewBitmap.value = null
-        if (old != null && !old.isRecycled) old.recycle()
+        replacePreviewBitmap(_previewBitmap, null)
         val hash = currentDocHash
         stagedFile = null
         currentDocHash = null
-        viewModelScope.launch(Dispatchers.IO) {
-            repository.cleanupStaged(hash)
-            if (hash != null) sessionStore.delete(hash)
-            cleanupExportsDir()
-        }
+        persistence.cancelPendingAndDelete(
+            docHash = hash,
+            beforeDelete = { repository.cleanupStaged(hash) },
+            afterDelete = { cleanupExportsDir() },
+        )
         _uiState.update { state ->
             ScannedPdfUiState(
                 codexConnected = state.codexConnected,
@@ -634,9 +656,172 @@ class ScannedPdfViewModel(app: Application) : AndroidViewModel(app) {
     override fun onCleared() {
         cancelProcessing()
         bitmapJob?.cancel()
-        val old = _previewBitmap.value
-        _previewBitmap.value = null
-        if (old != null && !old.isRecycled) old.recycle()
+        replacePreviewBitmap(_previewBitmap, null)
+        persistence.flushPendingOnCleared()
         repository.cleanupStaged(currentDocHash)
+    }
+}
+
+internal fun formatSessionSaveError(error: IOException): String =
+    error.message?.takeIf { it.isNotBlank() }
+        ?.let { "Não foi possível salvar o progresso da sessão: $it" }
+        ?: "Não foi possível salvar o progresso da sessão no dispositivo."
+
+internal fun applyTranscriptsToPages(
+    pages: List<ScannedPageUi>,
+    transcripts: List<PdfPageTranscript>,
+): List<ScannedPageUi> {
+    if (transcripts.isEmpty()) return pages
+    val byPage = transcripts.associateBy { it.pageNumber }
+    return pages.map { page ->
+        val transcript = byPage[page.pageNumber] ?: return@map page
+        val joinedText = transcript.blocks.sortedBy { it.order }.joinToString("\n\n") { it.text }
+        page.copy(
+            status = ScannedPageStatus.TRANSCRIBED,
+            text = joinedText,
+            unreadableMarker = transcript.unreadableMarker.orEmpty(),
+            error = null,
+        )
+    }
+}
+
+internal fun <T> replacePreviewBitmap(target: MutableStateFlow<T?>, next: T?) {
+    target.value = next
+}
+
+internal class SessionPersistenceController(
+    private val scope: CoroutineScope,
+    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+    private val debounceMs: Long = DEFAULT_SAVE_DEBOUNCE_MS,
+    private val saveAction: (ScannedPdfSession) -> Unit,
+    private val deleteAction: (String) -> Unit,
+    private val onSaveError: (IOException) -> Unit,
+) {
+    companion object {
+        const val DEFAULT_SAVE_DEBOUNCE_MS = 400L
+    }
+
+    private sealed interface PersistenceOp {
+        data class Save(val session: ScannedPdfSession, val generation: Long) : PersistenceOp
+        data class Delete(
+            val docHash: String?,
+            val beforeDelete: () -> Unit,
+            val afterDelete: () -> Unit,
+        ) : PersistenceOp
+        data class Barrier(val ack: CompletableDeferred<Unit>) : PersistenceOp
+    }
+
+    private val stateLock = Any()
+    private val queue = Channel<PersistenceOp>(Channel.UNLIMITED)
+    private var debounceJob: Job? = null
+    private var pendingSnapshotProvider: (() -> ScannedPdfSession?)? = null
+    private var generation: Long = 0L
+
+    init {
+        scope.launch(ioDispatcher) {
+            for (op in queue) {
+                when (op) {
+                    is PersistenceOp.Save -> {
+                        val activeGeneration = synchronized(stateLock) { generation }
+                        if (op.generation != activeGeneration) continue
+                        try {
+                            saveAction(op.session)
+                        } catch (e: IOException) {
+                            onSaveError(e)
+                        }
+                    }
+                    is PersistenceOp.Delete -> {
+                        runCatching { op.beforeDelete() }
+                        if (op.docHash != null) {
+                            runCatching { deleteAction(op.docHash) }
+                        }
+                        runCatching { op.afterDelete() }
+                    }
+                    is PersistenceOp.Barrier -> {
+                        op.ack.complete(Unit)
+                    }
+                }
+            }
+        }
+    }
+
+    fun scheduleDebouncedSave(snapshotProvider: () -> ScannedPdfSession?) {
+        synchronized(stateLock) {
+            debounceJob?.cancel()
+            pendingSnapshotProvider = snapshotProvider
+            val targetGeneration = generation
+            debounceJob = scope.launch(ioDispatcher) {
+                delay(debounceMs)
+                val snapshot = synchronized(stateLock) {
+                    if (generation != targetGeneration) return@synchronized null
+                    val provider = pendingSnapshotProvider ?: return@synchronized null
+                    pendingSnapshotProvider = null
+                    debounceJob = null
+                    provider()
+                } ?: return@launch
+                queue.trySend(PersistenceOp.Save(snapshot, targetGeneration))
+            }
+        }
+    }
+
+    fun saveImmediate(session: ScannedPdfSession) {
+        val targetGeneration = synchronized(stateLock) {
+            debounceJob?.cancel()
+            debounceJob = null
+            pendingSnapshotProvider = null
+            generation
+        }
+        queue.trySend(PersistenceOp.Save(session, targetGeneration))
+    }
+
+    fun flushPendingSaveAsync() {
+        val pending = synchronized(stateLock) {
+            debounceJob?.cancel()
+            debounceJob = null
+            val provider = pendingSnapshotProvider
+            pendingSnapshotProvider = null
+            if (provider != null) provider() to generation else null
+        }
+        if (pending != null) {
+            val (snapshot, targetGeneration) = pending
+            if (snapshot != null) {
+                queue.trySend(PersistenceOp.Save(snapshot, targetGeneration))
+            }
+        }
+    }
+
+    suspend fun flushPendingSave() {
+        flushPendingSaveAsync()
+        val ack = CompletableDeferred<Unit>()
+        if (queue.trySend(PersistenceOp.Barrier(ack)).isSuccess) {
+            ack.await()
+        }
+    }
+
+    fun flushPendingOnCleared() {
+        val snapshot = synchronized(stateLock) {
+            debounceJob?.cancel()
+            debounceJob = null
+            val provider = pendingSnapshotProvider
+            pendingSnapshotProvider = null
+            provider?.invoke()
+        }
+        if (snapshot != null) {
+            runCatching { saveAction(snapshot) }
+        }
+    }
+
+    fun cancelPendingAndDelete(
+        docHash: String?,
+        beforeDelete: () -> Unit = {},
+        afterDelete: () -> Unit = {},
+    ) {
+        synchronized(stateLock) {
+            generation++
+            debounceJob?.cancel()
+            debounceJob = null
+            pendingSnapshotProvider = null
+        }
+        queue.trySend(PersistenceOp.Delete(docHash, beforeDelete, afterDelete))
     }
 }

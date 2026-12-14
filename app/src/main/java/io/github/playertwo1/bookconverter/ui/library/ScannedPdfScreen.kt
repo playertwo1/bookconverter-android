@@ -34,6 +34,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.Surface as M3Surface
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -527,8 +528,9 @@ private fun ReviewImage(bitmap: Bitmap?, pageNumber: Int, modifier: Modifier = M
             contentAlignment = Alignment.Center,
         ) {
             if (bitmap != null) {
+                val imageBitmap = remember(bitmap) { bitmap.asImageBitmap() }
                 Image(
-                    bitmap = bitmap.asImageBitmap(),
+                    bitmap = imageBitmap,
                     contentDescription = "Imagem original da página $pageNumber",
                     contentScale = ContentScale.Fit,
                     modifier = Modifier.fillMaxSize(),

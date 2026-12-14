@@ -14,6 +14,11 @@ import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonArray
 import java.io.File
+import java.io.IOException
+import java.nio.file.AtomicMoveNotSupportedException
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
+import java.util.concurrent.ConcurrentHashMap
 
 enum class ScannedPageStatus {
     PENDING,
@@ -49,34 +54,54 @@ data class ScannedPdfSession(
  */
 class ScannedPdfSessionStore(private val sessionsDir: File) {
     private val json = Json { ignoreUnknownKeys = true }
+    private val docLocks = ConcurrentHashMap<String, Any>()
 
     fun load(docHash: String): ScannedPdfSession? {
-        val file = sessionFile(docHash)
-        if (!file.exists()) return null
-        return runCatching { fromJsonObject(json.parseToJsonElement(file.readText(Charsets.UTF_8)).jsonObject) }.getOrNull()
+        val safeHash = normalizedHash(docHash)
+        return synchronized(lockFor(safeHash)) {
+            val file = sessionFileForSafeHash(safeHash)
+            if (!file.exists()) return null
+            runCatching {
+                fromJsonObject(json.parseToJsonElement(file.readText(Charsets.UTF_8)).jsonObject)
+            }.getOrNull()
+        }
     }
 
     fun save(session: ScannedPdfSession) {
-        if (!sessionsDir.exists() && !sessionsDir.mkdirs()) {
-            throw java.io.IOException("Não foi possível criar pasta de sessão")
-        }
-        val target = sessionFile(session.docHash)
-        val tmp = File.createTempFile(".session-${session.docHash.take(8)}-", ".tmp", sessionsDir)
-        try {
-            tmp.writeText(toJsonObject(session).toString(), Charsets.UTF_8)
-            if (target.exists() && !target.delete()) {
-                throw java.io.IOException("Não foi possível atualizar sessão")
+        val safeHash = normalizedHash(session.docHash)
+        synchronized(lockFor(safeHash)) {
+            if (!sessionsDir.exists() && !sessionsDir.mkdirs() && !sessionsDir.isDirectory) {
+                throw IOException("Não foi possível criar pasta de sessão")
             }
-            if (!tmp.renameTo(target)) {
-                throw java.io.IOException("Não foi possível gravar sessão")
+            val target = sessionFileForSafeHash(safeHash)
+            val tmp = File.createTempFile(".session-${safeHash.take(8)}-", ".tmp", sessionsDir)
+            try {
+                tmp.writeText(toJsonObject(session).toString(), Charsets.UTF_8)
+                try {
+                    Files.move(
+                        tmp.toPath(),
+                        target.toPath(),
+                        StandardCopyOption.ATOMIC_MOVE,
+                        StandardCopyOption.REPLACE_EXISTING,
+                    )
+                } catch (_: AtomicMoveNotSupportedException) {
+                    Files.move(
+                        tmp.toPath(),
+                        target.toPath(),
+                        StandardCopyOption.REPLACE_EXISTING,
+                    )
+                }
+            } finally {
+                runCatching { Files.deleteIfExists(tmp.toPath()) }
             }
-        } finally {
-            tmp.delete()
         }
     }
 
     fun delete(docHash: String) {
-        sessionFile(docHash).delete()
+        val safeHash = normalizedHash(docHash)
+        synchronized(lockFor(safeHash)) {
+            Files.deleteIfExists(sessionFileForSafeHash(safeHash).toPath())
+        }
     }
 
     private fun toJsonObject(s: ScannedPdfSession): JsonObject = buildJsonObject {
@@ -128,9 +153,13 @@ class ScannedPdfSessionStore(private val sessionsDir: File) {
         )
     }
 
-    private fun sessionFile(docHash: String): File {
+    private fun normalizedHash(docHash: String): String {
         val safeHash = docHash.lowercase().filter { it in 'a'..'f' || it in '0'..'9' }
         require(safeHash.isNotEmpty()) { "Hash de documento inválido" }
-        return File(sessionsDir, "$safeHash.json")
+        return safeHash
     }
+
+    private fun lockFor(safeHash: String): Any = docLocks.computeIfAbsent(safeHash) { Any() }
+
+    private fun sessionFileForSafeHash(safeHash: String): File = File(sessionsDir, "$safeHash.json")
 }
