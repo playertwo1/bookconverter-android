@@ -79,6 +79,7 @@ class GlossarySnapshotTest {
       model = "fake-model",
       store = store,
       glossary = restored,
+      maxConcurrency = 1,
     )
 
     assertEquals(JobOutcome.Completed, outcome)

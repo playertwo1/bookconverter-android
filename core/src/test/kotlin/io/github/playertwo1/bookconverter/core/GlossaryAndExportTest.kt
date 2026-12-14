@@ -141,6 +141,7 @@ class GlossaryAndExportTest {
       store = store,
       glossary = glossaryTerms,
       styleNotes = "Mantenha o tom épico.",
+      maxConcurrency = 1,
     )
 
     assertEquals(JobOutcome.Completed, outcome)

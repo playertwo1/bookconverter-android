@@ -46,6 +46,7 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.File
 
@@ -61,6 +62,7 @@ class TranslationRunner(private val applicationContext: Context) {
         applicationContext.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
 
     /** True once this run has saved at least one block. */
+    @Volatile
     var progressed = false
         private set
 
@@ -262,6 +264,9 @@ class TranslationRunner(private val applicationContext: Context) {
                     .map { GlossaryTerm(it.sourceTerm, it.targetTerm, it.notes) }
                     .take(5)
 
+                val progressMutex = Mutex()
+                var maxDoneNotified = job.blockDone
+
                 val outcome = try {
                     engine.runJob(
                         jobId = job.id,
@@ -275,10 +280,15 @@ class TranslationRunner(private val applicationContext: Context) {
                         characters = characters,
                         examplePairs = examplePairs,
                         onProgress = { progress ->
-                            progressed = true
-                            wakeLock.acquire(WAKE_LOCK_TIMEOUT_MS)
-                            val notif = buildNotification(bookTitle, progress.done, progress.total, job.id)
-                            notificationManager.notify(NOTIFICATION_ID, notif)
+                            progressMutex.withLock {
+                                progressed = true
+                                wakeLock.acquire(WAKE_LOCK_TIMEOUT_MS)
+                                if (progress.done >= maxDoneNotified) {
+                                    maxDoneNotified = progress.done
+                                    val notif = buildNotification(bookTitle, progress.done, progress.total, job.id)
+                                    notificationManager.notify(NOTIFICATION_ID, notif)
+                                }
+                            }
                         },
                         bookContext = bookContext,
                     )
