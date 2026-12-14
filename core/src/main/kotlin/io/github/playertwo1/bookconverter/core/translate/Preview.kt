@@ -31,11 +31,16 @@ fun preview(
   bookContext: BookContext? = null,
 ): PreviewResult {
   val request = Prompt.encode(sample)
+  val rankedPairs = if (examplePairs.isNotEmpty()) {
+    SeriesRag.rankRelevantPairs(request, examplePairs, topK = 5)
+  } else {
+    emptyList()
+  }
   val system = Prompt.systemPrompt(
     glossary = glossary,
     styleNotes = styleNotes,
     characters = characters,
-    examplePairs = examplePairs,
+    examplePairs = rankedPairs,
     bookContext = bookContext,
   )
   var rejected = false

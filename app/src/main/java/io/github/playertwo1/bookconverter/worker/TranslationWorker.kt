@@ -30,6 +30,7 @@ import io.github.playertwo1.bookconverter.core.translate.JobOutcome
 import io.github.playertwo1.bookconverter.core.translate.JobProgress
 import io.github.playertwo1.bookconverter.core.translate.JobStatus as CoreJobStatus
 import io.github.playertwo1.bookconverter.core.translate.Prompt
+import io.github.playertwo1.bookconverter.core.translate.SeriesRag
 import io.github.playertwo1.bookconverter.core.translate.StoredChunk
 import io.github.playertwo1.bookconverter.core.translate.TranslationEngine
 import io.github.playertwo1.bookconverter.core.translate.TranslationStore
@@ -262,7 +263,6 @@ class TranslationRunner(private val applicationContext: Context) {
                 val examplePairs = approvedMemory
                     .filter { it.category == MemoryCategory.PAIR }
                     .map { GlossaryTerm(it.sourceTerm, it.targetTerm, it.notes) }
-                    .take(5)
 
                 val progressMutex = Mutex()
                 var maxDoneNotified = job.blockDone
@@ -422,7 +422,6 @@ class TranslationRunner(private val applicationContext: Context) {
         val examplePairs = approvedMemory
             .filter { it.category == MemoryCategory.PAIR }
             .map { GlossaryTerm(it.sourceTerm, it.targetTerm, it.notes) }
-            .take(5)
         val styleNotes = job.styleNotesSnapshot
 
         if (job.remoteBatchId == null) {
@@ -436,11 +435,16 @@ class TranslationRunner(private val applicationContext: Context) {
             val items = pending.map { chunk ->
                 val matchedGlossary = Glossary.matchTerms(chunk.sourceText, glossary)
                 val matchedChars = Glossary.matchTerms(chunk.sourceText, characters)
+                val rankedPairs = if (examplePairs.isNotEmpty()) {
+                    SeriesRag.rankRelevantPairs(chunk.sourceText, examplePairs, topK = 5)
+                } else {
+                    emptyList()
+                }
                 val systemPrompt = Prompt.systemPrompt(
                     glossary = matchedGlossary,
                     styleNotes = styleNotes,
                     characters = matchedChars,
-                    examplePairs = examplePairs,
+                    examplePairs = rankedPairs,
                     bookContext = bookContext,
                 )
                 BatchRequestItem(

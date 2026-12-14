@@ -630,7 +630,6 @@ class NewTranslationViewModel internal constructor(
                     val examplePairs = approvedMemory
                         .filter { it.category == MemoryCategory.PAIR }
                         .map { GlossaryTerm(it.sourceTerm, it.targetTerm, it.notes) }
-                        .take(5)
                     val styleNotes = series?.styleNotes?.takeIf { it.isNotBlank() }
                     val bookContext = BookContextBuilder.build(s.book, series)
 
