@@ -60,11 +60,14 @@ class MobiNativeTest {
         language: String = "en",
         htmlContent: String = "<html><body><h1>Chapter 1</h1><p>Hello from native libmobi on Android.</p></body></html>",
         encryptionType: Int = 0,
+        titleBytesOverride: ByteArray? = null,
+        authorBytesOverride: ByteArray? = null,
+        languageBytesOverride: ByteArray? = null,
     ): ByteArray {
         val textBytes = htmlContent.toByteArray(Charsets.UTF_8)
-        val titleBytes = title.toByteArray(Charsets.UTF_8)
-        val authorBytes = author.toByteArray(Charsets.UTF_8)
-        val langBytes = language.toByteArray(Charsets.UTF_8)
+        val titleBytes = titleBytesOverride ?: title.toByteArray(Charsets.UTF_8)
+        val authorBytes = authorBytesOverride ?: author.toByteArray(Charsets.UTF_8)
+        val langBytes = languageBytesOverride ?: language.toByteArray(Charsets.UTF_8)
 
         // EXTH records
         val exthBuf = ByteArrayOutputStream()
@@ -281,6 +284,100 @@ class MobiNativeTest {
 
         assertEquals("DRM", res.status)
         assertEquals("Document is protected by DRM", res.errorMessage)
+    }
+
+    @Test
+    fun nativeBridgeHandlesFourByteUtf8Metadata() {
+        val title = "\uD83D\uDCD6 Adventures \uD840\uDC00 \uD83D\uDE80" // 📖 Adventures 𠀀 🚀
+        val author = "Author \uD83D\uDD8A\uFE0F \uD835\uDD18\uD835\uDD2B\uD835\uDD26" // Author 🖊️ 𝔘𝔫𝔦
+        val mobiBytes = buildSyntheticMobi(
+            title = title,
+            author = author,
+            language = "en"
+        )
+        val mobiFile = tmp.newFile("four_byte_utf8.mobi")
+        mobiFile.writeBytes(mobiBytes)
+
+        val outDir = tmp.newFolder("utf8_4byte_extract")
+        val res = NativeMobiBridge.extract(mobiFile, outDir)
+
+        assertEquals("OK", res.status)
+        assertEquals("MOBI", res.format)
+        assertEquals(title, res.title)
+        assertEquals(author, res.author)
+        assertEquals("en", res.language)
+    }
+
+    @Test
+    fun nativeBridgeReplacesInvalidRawExthBytesWithReplacementChar() {
+        val invalidTitleBytes = byteArrayOf(
+            'B'.code.toByte(), 'o'.code.toByte(), 'o'.code.toByte(), 'k'.code.toByte(), ' '.code.toByte(),
+            0xE9.toByte(), // raw Latin-1 / incomplete 3-byte lead
+            0xFF.toByte()  // invalid UTF-8 byte
+        )
+        val invalidAuthorBytes = byteArrayOf(
+            'A'.code.toByte(),
+            0xC0.toByte(), 0xAF.toByte(),               // overlong '/'
+            0xED.toByte(), 0xA0.toByte(), 0x80.toByte(), // UTF-8 encoded lone high surrogate U+D800
+            0xF0.toByte(), 0x9F.toByte()                // truncated 4-byte sequence at end of string
+        )
+        val mobiBytes = buildSyntheticMobi(
+            title = "InvalidBytes",
+            titleBytesOverride = invalidTitleBytes,
+            authorBytesOverride = invalidAuthorBytes,
+            language = "en"
+        )
+        val mobiFile = tmp.newFile("invalid_exth.mobi")
+        mobiFile.writeBytes(mobiBytes)
+
+        val outDir = tmp.newFolder("invalid_exth_extract")
+        val res = NativeMobiBridge.extract(mobiFile, outDir)
+
+        assertEquals("OK", res.status)
+        assertEquals("Book \uFFFD\uFFFD", res.title)
+        assertEquals("A\uFFFD\uFFFD\uFFFD\uFFFD\uFFFD\uFFFD", res.author)
+    }
+
+    @Test
+    fun nativeBridgeFailsFastOnWriteError() {
+        val mobiBytes = buildSyntheticMobi(
+            title = "Write Error Test",
+            author = "Tester"
+        )
+        val mobiFile = tmp.newFile("write_error.mobi")
+        mobiFile.writeBytes(mobiBytes)
+
+        val outDir = tmp.newFolder("write_error_extract")
+        // Pre-creating the target markup file path as a directory forces fopen(..., "wb") to fail with EISDIR.
+        val blockingDir = File(outDir, "markup/part_0000.html")
+        assertTrue("Blocking directory must be created", blockingDir.mkdirs())
+
+        val res = NativeMobiBridge.extract(mobiFile, outDir)
+
+        assertEquals("ERROR", res.status)
+        assertTrue("Error message must not be blank", !res.errorMessage.isNullOrBlank())
+    }
+
+    @Test
+    fun nativeBridgeFailsOnOversizedOutputPath() {
+        val mobiBytes = buildSyntheticMobi(
+            title = "Oversized Path Test",
+            author = "Tester"
+        )
+        val mobiFile = tmp.newFile("oversized_path.mobi")
+        mobiFile.writeBytes(mobiBytes)
+
+        val baseDir = tmp.newFolder("oversized_base")
+        var oversizedDir = baseDir
+        val segment = "d".repeat(180)
+        while (oversizedDir.absolutePath.length <= 1024) {
+            oversizedDir = File(oversizedDir, segment)
+        }
+
+        val res = NativeMobiBridge.extract(mobiFile, oversizedDir)
+
+        assertEquals("ERROR", res.status)
+        assertTrue("Error message must not be blank", !res.errorMessage.isNullOrBlank())
     }
 
     @Test
