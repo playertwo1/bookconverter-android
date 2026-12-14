@@ -24,7 +24,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.CheckboxDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -70,6 +69,7 @@ import io.github.playertwo1.bookconverter.ui.components.AdaptiveSelectablePill
 import io.github.playertwo1.bookconverter.ui.components.AdaptiveSelectablePillGroup
 import io.github.playertwo1.bookconverter.ui.theme.BookconverterTheme
 import io.github.playertwo1.bookconverter.ui.theme.Serif
+import io.github.playertwo1.bookconverter.ui.theme.bookconverterCheckboxColors
 
 /**
  * Full-screen dark-mode modal flow (412dp-friendly, 48dp touch targets, pt-BR without em-dashes):
@@ -1041,10 +1041,9 @@ private fun ReviewNamedItemCard(
                     .background(BookconverterTheme.colors.field),
                 contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
                 spacing = 12.dp,
-                checkboxColors = CheckboxDefaults.colors(
+                checkboxColors = bookconverterCheckboxColors(
                     checkedColor = BookconverterTheme.colors.positive,
-                    uncheckedColor = BookconverterTheme.colors.textSecondary,
-                    checkmarkColor = BookconverterTheme.colors.textPrimary,
+                    checkmarkColor = BookconverterTheme.colors.onPositive,
                 ),
             ) {
                 Column(Modifier.weight(1f)) {

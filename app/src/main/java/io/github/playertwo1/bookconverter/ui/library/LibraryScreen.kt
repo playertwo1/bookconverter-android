@@ -52,8 +52,6 @@ import io.github.playertwo1.bookconverter.ui.theme.BookconverterTheme
 import io.github.playertwo1.bookconverter.ui.theme.PrimaryButton
 import io.github.playertwo1.bookconverter.ui.theme.Serif
 
-private val PositiveSoft = Color(0x2E35B77B)
-
 @Composable
 fun LibraryScreen(
     onOpenBook: (Long) -> Unit,
@@ -278,7 +276,7 @@ private fun TranslationStatusBadge(
 ) {
     val badge: Triple<String, Color, Color> = when (status) {
         is BookTranslationStatus.Translated ->
-            Triple("✓ Traduzido", PositiveSoft, BookconverterTheme.colors.positive)
+            Triple("✓ Traduzido", BookconverterTheme.colors.positiveSoft, BookconverterTheme.colors.positive)
         is BookTranslationStatus.InProgress -> {
             val label = if (hasCompletedTranslation) {
                 "Traduzindo ${status.percent}% · Já traduzido"

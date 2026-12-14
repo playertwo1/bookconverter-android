@@ -20,14 +20,8 @@ import okhttp3.RequestBody
 import okhttp3.RequestBody.Companion.asRequestBody
 import okhttp3.RequestBody.Companion.toRequestBody
 import java.io.File
-import java.net.InetAddress
 import java.net.ServerSocket
 import java.net.SocketTimeoutException
-import java.net.URLDecoder
-import java.net.URLEncoder
-import java.security.MessageDigest
-import java.security.SecureRandom
-import java.util.Base64
 
 internal fun defaultHttp(): OkHttpClient = http
 private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
@@ -94,10 +88,10 @@ class GoogleDriveAuth(
 ) {
 
   fun start(port: Int, clientId: String, clientSecret: String? = null): PendingGoogleSignIn {
-    val redirectUri = "http://127.0.0.1:$port/auth/callback"
-    val state = random()
-    val verifier = random(48)
-    val challenge = b64url(MessageDigest.getInstance("SHA-256").digest(verifier.toByteArray(Charsets.US_ASCII)))
+    val redirectUri = OAuthLoopback.redirectUri(port)
+    val state = OAuthLoopback.randomToken()
+    val verifier = OAuthLoopback.randomToken(48)
+    val challenge = OAuthLoopback.pkceChallenge(verifier)
     val params = listOf(
       "client_id" to clientId,
       "redirect_uri" to redirectUri,
@@ -109,20 +103,14 @@ class GoogleDriveAuth(
       "code_challenge" to challenge,
       "code_challenge_method" to "S256",
     )
-    val query = params.joinToString("&") { (k, v) -> "$k=" + URLEncoder.encode(v, "UTF-8").replace("+", "%20") }
+    val query = OAuthLoopback.encodeQuery(params)
     val separator = if (authEndpoint.contains("?")) "&" else "?"
     val url = "$authEndpoint$separator$query"
     return PendingGoogleSignIn(url, redirectUri, clientId, clientSecret, state, verifier)
   }
 
   fun finish(pending: PendingGoogleSignIn, callback: Map<String, String>): GoogleDriveTokens {
-    if (callback["state"] != pending.state) {
-      throw ProviderError(null, "Resposta de login com state inválido", ErrorKind.SIGNED_OUT)
-    }
-    callback["error"]?.let {
-      throw ProviderError(null, "Login não concluído: $it", ErrorKind.SIGNED_OUT)
-    }
-    val code = callback["code"] ?: throw ProviderError(null, "Login sem código de autorização", ErrorKind.SIGNED_OUT)
+    val code = OAuthLoopback.validateCallback(pending.state, callback)
 
     val formBuilder = FormBody.Builder()
       .add("grant_type", "authorization_code")
@@ -212,51 +200,18 @@ class GoogleDriveAuth(
 
   companion object {
     const val SCOPE_DRIVE = "https://www.googleapis.com/auth/drive"
-    const val PREFERRED_PORT = 1455
-
-    private val rng = SecureRandom()
-    private fun random(bytes: Int = 32) = b64url(ByteArray(bytes).also(rng::nextBytes))
-    private fun b64url(b: ByteArray) = Base64.getUrlEncoder().withoutPadding().encodeToString(b)
+    const val PREFERRED_PORT = OAuthLoopback.PREFERRED_PORT
+    private const val CALLBACK_HEADING = "Login do Google Drive recebido"
 
     /** Binds the loopback listener; 1455 when free, otherwise any port. */
-    fun listen(): ServerSocket = runCatching { ServerSocket(PREFERRED_PORT, 8, InetAddress.getByName("127.0.0.1")) }
-      .getOrElse { ServerSocket(0, 8, InetAddress.getByName("127.0.0.1")) }
+    fun listen(): ServerSocket = OAuthLoopback.listen()
 
     /**
      * Serves the loopback until /auth/callback arrives and returns its query.
      * Throws [SocketTimeoutException] after [timeoutMs].
      */
-    fun awaitCallback(server: ServerSocket, timeoutMs: Int = 10 * 60_000): Map<String, String> {
-      val deadline = System.currentTimeMillis() + timeoutMs
-      while (true) {
-        server.soTimeout = (deadline - System.currentTimeMillis()).coerceAtLeast(1).toInt()
-        server.accept().use { s ->
-          s.soTimeout = 2_000
-          val target = try {
-            val reader = s.getInputStream().bufferedReader(Charsets.US_ASCII)
-            reader.readLine()?.split(' ')?.getOrNull(1).orEmpty().also { while (!reader.readLine().isNullOrEmpty()) Unit }
-          } catch (e: java.io.IOException) {
-            null
-          } ?: return@use
-          val (path, query) = target.substringBefore('?') to target.substringAfter('?', "")
-          val ok = path == "/auth/callback"
-          val html = if (ok) PAGE else "Not found"
-          val body = html.toByteArray(Charsets.UTF_8)
-          s.getOutputStream().apply {
-            write(("HTTP/1.1 ${if (ok) "200 OK" else "404 Not Found"}\r\nContent-Type: text/html; charset=utf-8\r\n" +
-              "Content-Length: ${body.size}\r\nConnection: close\r\nCache-Control: no-store\r\n\r\n").toByteArray(Charsets.US_ASCII))
-            write(body); flush()
-          }
-          if (ok) return query.split('&').filter { '=' in it }.associate {
-            URLDecoder.decode(it.substringBefore('='), "UTF-8") to URLDecoder.decode(it.substringAfter('='), "UTF-8")
-          }
-        }
-      }
-    }
-
-    private const val PAGE = "<!doctype html><meta charset=utf-8><meta name=viewport content='width=device-width'>" +
-      "<body style='background:#000;color:#f5f5f7;font-family:sans-serif;padding:32px'>" +
-      "<h2>Login do Google Drive recebido</h2><p>Pode voltar ao Bookconverter.</p></body>"
+    fun awaitCallback(server: ServerSocket, timeoutMs: Int = OAuthLoopback.DEFAULT_TIMEOUT_MS): Map<String, String> =
+      OAuthLoopback.awaitCallback(server, CALLBACK_HEADING, timeoutMs)
   }
 }
 

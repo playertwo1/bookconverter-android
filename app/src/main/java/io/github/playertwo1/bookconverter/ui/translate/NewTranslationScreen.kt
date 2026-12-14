@@ -682,7 +682,7 @@ private fun BookMetadataCard(
                         Box(
                             modifier = Modifier
                                 .clip(RoundedCornerShape(50))
-                                .background(Color(0x2E35B77B))
+                                .background(BookconverterTheme.colors.positiveSoft)
                                 .padding(horizontal = 10.dp, vertical = 4.dp),
                         ) {
                             Text(

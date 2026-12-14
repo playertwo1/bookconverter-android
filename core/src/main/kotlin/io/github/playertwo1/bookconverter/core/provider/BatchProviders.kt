@@ -8,6 +8,7 @@ import kotlinx.serialization.json.add
 import kotlinx.serialization.json.addJsonObject
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
@@ -188,8 +189,8 @@ class OpenAiBatchClient(
       .build()
 
     val batchInfo = executeJson(http, pollReq)
-    val outputFileId = batchInfo["output_file_id"]?.jsonPrimitive?.content
-    val errorFileId = batchInfo["error_file_id"]?.jsonPrimitive?.content
+    val outputFileId = batchInfo["output_file_id"]?.jsonPrimitive?.contentOrNull
+    val errorFileId = batchInfo["error_file_id"]?.jsonPrimitive?.contentOrNull
 
     val results = mutableListOf<BatchItemResult>()
 
@@ -203,7 +204,7 @@ class OpenAiBatchClient(
       parseOpenAiJsonl(content, results)
     }
 
-    if (!errorFileId.isNullOrEmpty() && results.isEmpty()) {
+    if (!errorFileId.isNullOrEmpty() && errorFileId != outputFileId) {
       val errReq = Request.Builder()
         .url("$base/files/$errorFileId/content")
         .header("Authorization", "Bearer $apiKey")
@@ -220,16 +221,16 @@ class OpenAiBatchClient(
     content.lineSequence().forEach { line ->
       if (line.isBlank()) return@forEach
       val obj = BATCH_JSON.parseToJsonElement(line).jsonObject
-      val customId = obj["custom_id"]?.jsonPrimitive?.content.orEmpty()
-      val errorObj = obj["error"]?.jsonObject
-      val responseObj = obj["response"]?.jsonObject
+      val customId = obj["custom_id"]?.jsonPrimitive?.contentOrNull.orEmpty()
+      val errorObj = obj["error"] as? JsonObject
+      val responseObj = obj["response"] as? JsonObject
 
       if (errorObj != null) {
-        val msg = errorObj["message"]?.jsonPrimitive?.content ?: errorObj.toString()
+        val msg = errorObj["message"]?.jsonPrimitive?.contentOrNull ?: errorObj.toString()
         out.add(BatchItemResult(customId = customId, text = null, errorMessage = msg))
       } else if (responseObj != null) {
         val statusCode = responseObj["status_code"]?.jsonPrimitive?.intOrNull ?: 200
-        val body = responseObj["body"]?.jsonObject
+        val body = responseObj["body"] as? JsonObject
         if (statusCode in 200..299 && body != null) {
           val text = body["output"]?.jsonArray?.map { it.jsonObject }
             ?.filter { it["type"]?.jsonPrimitive?.content == "message" }
@@ -239,7 +240,7 @@ class OpenAiBatchClient(
             ?: body["choices"]?.jsonArray?.firstOrNull()?.jsonObject
               ?.get("message")?.jsonObject?.get("content")?.jsonPrimitive?.content
 
-          val usage = body["usage"]?.jsonObject
+          val usage = body["usage"] as? JsonObject
           val inTokens = usage?.get("input_tokens")?.jsonPrimitive?.longOrNull
             ?: usage?.get("prompt_tokens")?.jsonPrimitive?.longOrNull ?: 0L
           val outTokens = usage?.get("output_tokens")?.jsonPrimitive?.longOrNull
@@ -247,7 +248,7 @@ class OpenAiBatchClient(
 
           out.add(BatchItemResult(customId = customId, text = text, inputTokens = inTokens, outputTokens = outTokens))
         } else {
-          val err = body?.get("error")?.jsonObject?.get("message")?.jsonPrimitive?.content ?: "HTTP $statusCode"
+          val err = (body?.get("error") as? JsonObject)?.get("message")?.jsonPrimitive?.contentOrNull ?: "HTTP $statusCode"
           out.add(BatchItemResult(customId = customId, text = null, errorMessage = err))
         }
       }

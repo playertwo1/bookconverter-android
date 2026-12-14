@@ -69,9 +69,6 @@ import io.github.playertwo1.bookconverter.ui.theme.BookconverterTheme
 import io.github.playertwo1.bookconverter.ui.theme.PrimaryButton
 import kotlinx.coroutines.launch
 
-private val PositiveSoft = Color(0x2E35B77B)
-private val DangerSoft = Color(0x2EF36D7A)
-
 @Composable
 fun ReviewExportScreen(
     jobId: Long,
@@ -388,7 +385,7 @@ fun ReviewExportScreen(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .clip(RoundedCornerShape(8.dp))
-                                        .background(PositiveSoft)
+                                        .background(BookconverterTheme.colors.positiveSoft)
                                         .border(1.dp, BookconverterTheme.colors.positive, RoundedCornerShape(8.dp))
                                         .padding(12.dp),
                                 ) {
@@ -410,7 +407,7 @@ fun ReviewExportScreen(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .clip(RoundedCornerShape(8.dp))
-                                        .background(DangerSoft)
+                                        .background(BookconverterTheme.colors.dangerSoft)
                                         .border(1.dp, BookconverterTheme.colors.danger, RoundedCornerShape(8.dp))
                                         .padding(12.dp),
                                 ) {
@@ -434,7 +431,7 @@ fun ReviewExportScreen(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(10.dp))
-                            .background(PositiveSoft)
+                            .background(BookconverterTheme.colors.positiveSoft)
                             .border(1.dp, BookconverterTheme.colors.positive, RoundedCornerShape(10.dp))
                             .padding(horizontal = 14.dp, vertical = 10.dp),
                     ) {
@@ -465,7 +462,7 @@ fun ReviewExportScreen(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(10.dp))
-                            .background(DangerSoft)
+                            .background(BookconverterTheme.colors.dangerSoft)
                             .border(1.dp, BookconverterTheme.colors.danger, RoundedCornerShape(10.dp))
                             .padding(horizontal = 14.dp, vertical = 10.dp),
                     ) {
@@ -665,7 +662,7 @@ private fun ReviewBlockCard(
                     Box(
                         modifier = Modifier
                             .clip(RoundedCornerShape(6.dp))
-                            .background(PositiveSoft)
+                            .background(BookconverterTheme.colors.positiveSoft)
                             .padding(horizontal = 8.dp, vertical = 3.dp),
                     ) {
                         Text(

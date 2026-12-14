@@ -32,7 +32,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Switch
-import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -75,6 +74,7 @@ import io.github.playertwo1.bookconverter.ui.components.AdaptiveSelectableOption
 import io.github.playertwo1.bookconverter.ui.theme.BookconverterTheme
 import io.github.playertwo1.bookconverter.ui.theme.DangerButton
 import io.github.playertwo1.bookconverter.ui.theme.DestructiveConfirmDialog
+import io.github.playertwo1.bookconverter.ui.theme.bookconverterSwitchColors
 import io.github.playertwo1.bookconverter.ui.theme.PrimaryButton
 import io.github.playertwo1.bookconverter.ui.theme.AppThemeMode
 import io.github.playertwo1.bookconverter.ui.theme.ThemePreferences
@@ -605,12 +605,7 @@ fun SettingsScreen(onOpenProviders: () -> Unit) {
                                 driveSettings.autoUploadOnComplete = checked
                                 driveAutoUpload = checked
                             },
-                            colors = SwitchDefaults.colors(
-                                checkedThumbColor = BookconverterTheme.colors.textPrimary,
-                                checkedTrackColor = BookconverterTheme.colors.accent,
-                                uncheckedThumbColor = BookconverterTheme.colors.textSecondary,
-                                uncheckedTrackColor = BookconverterTheme.colors.stroke,
-                            ),
+                            colors = bookconverterSwitchColors(),
                             modifier = Modifier
                                 .defaultMinSize(minHeight = 48.dp)
                                 .semantics {

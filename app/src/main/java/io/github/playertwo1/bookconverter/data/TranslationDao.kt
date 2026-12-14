@@ -39,6 +39,41 @@ data class BookTranslationSummary(
     val updatedAt: Long,
 )
 
+data class ChunkProgressSnapshot(
+    val jobId: Long,
+    val status: String,
+    val inputTokens: Long,
+    val outputTokens: Long,
+)
+
+data class BatchChunkMeta(
+    val id: Long,
+    val status: String,
+    val blockCount: Int,
+    val attemptCount: Int,
+)
+
+data class BatchChunkCompletion(
+    val chunkId: Long,
+    val translatedText: String,
+    val inputTokens: Long,
+    val outputTokens: Long,
+    val updatedAt: Long,
+)
+
+data class BatchChunkFailure(
+    val chunkId: Long,
+    val attemptCount: Int,
+    val errorMessage: String,
+    val updatedAt: Long,
+)
+
+data class BatchApplySummary(
+    val totalChunks: Int,
+    val pendingChunks: Int,
+    val failedChunks: Int,
+)
+
 @Dao
 interface TranslationDao {
 
@@ -122,6 +157,12 @@ interface TranslationDao {
     @Query("UPDATE TranslationChunk SET status = 'PENDING', updatedAt = :updatedAt WHERE jobId = :jobId AND status = 'IN_PROGRESS'")
     suspend fun reconcileInProgress(jobId: Long, updatedAt: Long)
 
+    @Transaction
+    suspend fun reconcileInProgressAndSyncJob(jobId: Long, updatedAt: Long) {
+        reconcileInProgress(jobId, updatedAt)
+        syncJobProgress(jobId, updatedAt)
+    }
+
     @Query("UPDATE TranslationChunk SET status = 'PENDING', updatedAt = :updatedAt WHERE status = 'IN_PROGRESS'")
     suspend fun reconcileAllInProgress(updatedAt: Long)
 
@@ -154,6 +195,25 @@ interface TranslationDao {
         updatedAt: Long,
     )
 
+    @Query("SELECT jobId, status, inputTokens, outputTokens FROM TranslationChunk WHERE id = :chunkId")
+    suspend fun chunkProgressSnapshot(chunkId: Long): ChunkProgressSnapshot?
+
+    @Query("""
+        UPDATE TranslationJob
+        SET blockDone = blockDone + :deltaDone,
+            inputTokens = inputTokens + :deltaInputTokens,
+            outputTokens = outputTokens + :deltaOutputTokens,
+            updatedAt = :updatedAt
+        WHERE id = :jobId
+    """)
+    suspend fun applyJobProgressDelta(
+        jobId: Long,
+        deltaDone: Int,
+        deltaInputTokens: Long,
+        deltaOutputTokens: Long,
+        updatedAt: Long,
+    )
+
     @Query("""
         UPDATE TranslationJob 
         SET blockDone = (SELECT COUNT(*) FROM TranslationChunk WHERE jobId = :jobId AND status = 'COMPLETED'),
@@ -173,8 +233,38 @@ interface TranslationDao {
         outputTokens: Long,
         updatedAt: Long,
     ) {
+        val previous = chunkProgressSnapshot(chunkId) ?: return
         updateChunkCompleted(chunkId, translatedText, inputTokens, outputTokens, updatedAt)
-        syncJobProgress(jobId, updatedAt)
+        val deltaDone = if (previous.status == ChunkStatus.COMPLETED) 0 else 1
+        val deltaInputTokens = inputTokens - previous.inputTokens
+        val deltaOutputTokens = outputTokens - previous.outputTokens
+        applyJobProgressDelta(
+            jobId = previous.jobId,
+            deltaDone = deltaDone,
+            deltaInputTokens = deltaInputTokens,
+            deltaOutputTokens = deltaOutputTokens,
+            updatedAt = updatedAt,
+        )
+    }
+
+    @Transaction
+    suspend fun markChunkCompletedAndGetJob(
+        jobId: Long,
+        chunkId: Long,
+        translatedText: String,
+        inputTokens: Long,
+        outputTokens: Long,
+        updatedAt: Long,
+    ): TranslationJob? {
+        markChunkCompletedAndSyncJob(
+            jobId = jobId,
+            chunkId = chunkId,
+            translatedText = translatedText,
+            inputTokens = inputTokens,
+            outputTokens = outputTokens,
+            updatedAt = updatedAt,
+        )
+        return jobById(jobId)
     }
 
     @Transaction
@@ -187,6 +277,38 @@ interface TranslationDao {
         updatedAt: Long,
     ) {
         markChunkCompletedAndSyncJob(jobId, chunkId, translatedText, inputTokens, outputTokens, updatedAt)
+    }
+
+    @Transaction
+    suspend fun applyBatchResultsAndSyncJob(
+        jobId: Long,
+        completed: List<BatchChunkCompletion>,
+        failed: List<BatchChunkFailure>,
+        updatedAt: Long,
+    ): BatchApplySummary {
+        for (item in failed) {
+            markChunkFailed(
+                chunkId = item.chunkId,
+                attemptCount = item.attemptCount,
+                errorMessage = item.errorMessage,
+                updatedAt = item.updatedAt,
+            )
+        }
+        for (item in completed) {
+            updateChunkCompleted(
+                chunkId = item.chunkId,
+                translatedText = item.translatedText,
+                inputTokens = item.inputTokens,
+                outputTokens = item.outputTokens,
+                updatedAt = item.updatedAt,
+            )
+        }
+        syncJobProgress(jobId, updatedAt)
+        return BatchApplySummary(
+            totalChunks = countChunksForJob(jobId),
+            pendingChunks = countChunksByStatus(jobId, ChunkStatus.PENDING),
+            failedChunks = countChunksByStatus(jobId, ChunkStatus.FAILED),
+        )
     }
 
     @Query("""
@@ -210,12 +332,29 @@ interface TranslationDao {
         translatedText: String,
         updatedAt: Long,
     ) {
+        val previous = chunkProgressSnapshot(chunkId) ?: return
         updateChunkEdited(chunkId, translatedText, updatedAt)
-        syncJobProgress(jobId, updatedAt)
+        val deltaDone = if (previous.status == ChunkStatus.COMPLETED) 0 else 1
+        applyJobProgressDelta(
+            jobId = previous.jobId,
+            deltaDone = deltaDone,
+            deltaInputTokens = 0L,
+            deltaOutputTokens = 0L,
+            updatedAt = updatedAt,
+        )
     }
+
+    @Query("SELECT COUNT(*) FROM TranslationChunk WHERE jobId = :jobId")
+    suspend fun countChunksForJob(jobId: Long): Int
+
+    @Query("SELECT COUNT(*) FROM TranslationChunk WHERE jobId = :jobId AND status = :status")
+    suspend fun countChunksByStatus(jobId: Long, status: String): Int
 
     @Query("SELECT COUNT(*) FROM TranslationChunk WHERE jobId = :jobId AND status = 'COMPLETED'")
     suspend fun countCompletedChunks(jobId: Long): Int
+
+    @Query("SELECT id, status, blockCount, attemptCount FROM TranslationChunk WHERE jobId = :jobId")
+    suspend fun batchChunkMetaForJob(jobId: Long): List<BatchChunkMeta>
 
     @Query("SELECT * FROM TranslationChunk WHERE jobId = :jobId ORDER BY chunkIndex ASC")
     suspend fun chunksForJob(jobId: Long): List<TranslationChunk>

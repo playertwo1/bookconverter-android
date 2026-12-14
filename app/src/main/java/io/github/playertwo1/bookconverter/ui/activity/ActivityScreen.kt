@@ -58,9 +58,6 @@ import io.github.playertwo1.bookconverter.ui.theme.PrimaryButton
 import io.github.playertwo1.bookconverter.ui.theme.Serif
 import io.github.playertwo1.bookconverter.ui.theme.WarningBanner
 
-private val PositiveSoft = Color(0x2E35B77B)
-private val DangerSoft = Color(0x2EF36D7A)
-
 @Composable
 fun ActivityScreen(
     modifier: Modifier = Modifier,
@@ -622,10 +619,10 @@ private fun StatusBadge(status: String) {
         JobStatus.WAITING_NETWORK -> Triple("Sem conexão", BookconverterTheme.colors.warningSoft, BookconverterTheme.colors.warning)
         JobStatus.WAITING_RATE_LIMIT -> Triple("Aguardando API", BookconverterTheme.colors.warningSoft, BookconverterTheme.colors.warning)
         JobStatus.PAUSED -> Triple("Pausado", BookconverterTheme.colors.field, BookconverterTheme.colors.textSecondary)
-        JobStatus.PAUSED_BUDGET -> Triple("Teto atingido", DangerSoft, BookconverterTheme.colors.danger)
+        JobStatus.PAUSED_BUDGET -> Triple("Teto atingido", BookconverterTheme.colors.dangerSoft, BookconverterTheme.colors.danger)
         JobStatus.QUEUED -> Triple("Na fila", BookconverterTheme.colors.field, BookconverterTheme.colors.textSecondary)
-        JobStatus.COMPLETED -> Triple("Concluído", PositiveSoft, BookconverterTheme.colors.positive)
-        JobStatus.FAILED -> Triple("Falhou", DangerSoft, BookconverterTheme.colors.danger)
+        JobStatus.COMPLETED -> Triple("Concluído", BookconverterTheme.colors.positiveSoft, BookconverterTheme.colors.positive)
+        JobStatus.FAILED -> Triple("Falhou", BookconverterTheme.colors.dangerSoft, BookconverterTheme.colors.danger)
         JobStatus.CANCELLED -> Triple("Cancelado", BookconverterTheme.colors.field, BookconverterTheme.colors.textTertiary)
         else -> Triple(status, BookconverterTheme.colors.field, BookconverterTheme.colors.textSecondary)
     }
@@ -668,7 +665,7 @@ private fun BatchPill() {
 private fun AlertBanner(
     message: String,
     isWarning: Boolean = false,
-    containerColor: Color = if (isWarning) BookconverterTheme.colors.warningSoft else DangerSoft,
+    containerColor: Color = if (isWarning) BookconverterTheme.colors.warningSoft else BookconverterTheme.colors.dangerSoft,
     contentColor: Color = if (isWarning) BookconverterTheme.colors.warning else BookconverterTheme.colors.danger,
 ) {
     Box(

@@ -167,4 +167,36 @@ class TranslateTest {
     assertTrue(sentSystem.contains("- Spice → Especiaria"))
     assertTrue(sentSystem.contains("Tom épico."))
   }
+
+  @Test fun previewRanksExamplePairsWithSeriesRagAndCapsAtFive() {
+    val sample = Chunk(listOf(block(0, 0, "The navigator adjusted the brass astrolabe and checked the starlight compass.")))
+    val client = FakeClient(rejectEffort = false)
+    val pairs = listOf(
+      GlossaryTerm("bakery sourdough loaf", "pão de fermentação natural"),
+      GlossaryTerm("velvet opera balcony", "camarote de veludo da ópera"),
+      GlossaryTerm("copper distillery coil", "serpentina de cobre da destilaria"),
+      GlossaryTerm("limestone quarry cart", "carroça da pedreira de calcário"),
+      GlossaryTerm("orchard cider press", "prensa de cidra do pomar"),
+      GlossaryTerm("brass astrolabe dial", "mostrador do astrolábio de latão"),
+      GlossaryTerm("starlight compass needle", "agulha da bússola estelar"),
+      GlossaryTerm("granite harbor breakwater", "quebra-mar de granito do porto"),
+    )
+
+    preview(
+      client = client,
+      model = "m",
+      effort = null,
+      sample = sample,
+      examplePairs = pairs,
+    )
+
+    val sentSystem = client.systems.single()
+    val pairLines = sentSystem.substringAfter("Exemplos de estilo EN↔PT:\n")
+      .lines()
+      .filter { it.startsWith("- \"") }
+    assertEquals(5, pairLines.size)
+    assertTrue(pairLines.take(2).any { it.contains("brass astrolabe dial") })
+    assertTrue(pairLines.take(2).any { it.contains("starlight compass needle") })
+    assertEquals(5, pairs.count { sentSystem.contains(it.source) })
+  }
 }

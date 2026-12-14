@@ -26,12 +26,10 @@ import androidx.compose.material3.ButtonColors
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CheckboxColors
-import androidx.compose.material3.CheckboxDefaults
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface as M3Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchColors
-import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
@@ -51,6 +49,8 @@ import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.playertwo1.bookconverter.ui.theme.BookconverterTheme
+import io.github.playertwo1.bookconverter.ui.theme.bookconverterCheckboxColors
+import io.github.playertwo1.bookconverter.ui.theme.bookconverterSwitchColors
 
 object AdaptiveControlsDefaults {
     val MinTouchTargetHeight: Dp = 48.dp
@@ -418,11 +418,7 @@ fun AdaptiveCheckboxRow(
     enabled: Boolean = true,
     contentPadding: PaddingValues = PaddingValues(0.dp),
     spacing: Dp = 8.dp,
-    checkboxColors: CheckboxColors = CheckboxDefaults.colors(
-        checkedColor = BookconverterTheme.colors.accent,
-        uncheckedColor = BookconverterTheme.colors.textSecondary,
-        checkmarkColor = BookconverterTheme.colors.textPrimary,
-    ),
+    checkboxColors: CheckboxColors = bookconverterCheckboxColors(),
     content: @Composable RowScope.() -> Unit,
 ) {
     Row(
@@ -462,15 +458,7 @@ fun AdaptiveSwitchRow(
     enabled: Boolean = true,
     contentPadding: PaddingValues = PaddingValues(0.dp),
     spacing: Dp = 12.dp,
-    switchColors: SwitchColors = SwitchDefaults.colors(
-        checkedThumbColor = BookconverterTheme.colors.textPrimary,
-        checkedTrackColor = BookconverterTheme.colors.accent,
-        uncheckedThumbColor = BookconverterTheme.colors.textSecondary,
-        uncheckedTrackColor = BookconverterTheme.colors.field,
-        disabledCheckedTrackColor = BookconverterTheme.colors.accent.copy(alpha = 0.5f),
-        disabledUncheckedTrackColor = BookconverterTheme.colors.field.copy(alpha = 0.5f),
-        disabledUncheckedThumbColor = BookconverterTheme.colors.textTertiary,
-    ),
+    switchColors: SwitchColors = bookconverterSwitchColors(),
     content: @Composable RowScope.() -> Unit,
 ) {
     Row(

@@ -1231,9 +1231,9 @@ private fun SeriesDetailScreen(
                                                 )
                                             }
                                             val (statusBg, statusColor) = when (entry.status) {
-                                                MemoryStatus.APPROVED -> Color(0x2E35B77B) to BookconverterTheme.colors.positive
-                                                MemoryStatus.REJECTED -> Color(0x2EF36D7A) to BookconverterTheme.colors.danger
-                                                else -> Color(0x2EF59E0B) to Color(0xFFF59E0B)
+                                                MemoryStatus.APPROVED -> BookconverterTheme.colors.positiveSoft to BookconverterTheme.colors.positive
+                                                MemoryStatus.REJECTED -> BookconverterTheme.colors.dangerSoft to BookconverterTheme.colors.danger
+                                                else -> BookconverterTheme.colors.warningSoft to BookconverterTheme.colors.warning
                                             }
                                             Box(
                                                 modifier = Modifier
