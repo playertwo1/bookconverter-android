@@ -6,7 +6,6 @@ import android.app.Service
 import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.os.IBinder
-import android.os.PowerManager
 import android.util.Log
 import androidx.work.ExistingWorkPolicy
 import kotlinx.coroutines.CancellationException
@@ -18,7 +17,6 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import kotlinx.coroutines.withTimeoutOrNull
 
 /**
  * Keeps translating with the screen locked. A plain foreground service (not a WorkManager job) because, since
@@ -49,60 +47,24 @@ class TranslationService : Service() {
             stopSelf(startId)
             return START_NOT_STICKY
         }
+        QueueManager.cancelWork(this)
         wake.trySend(Unit)
         if (loop?.isActive != true) loop = scope.launch { drive() }
         return START_NOT_STICKY
     }
 
     private suspend fun drive() {
-        var attempt = 0
-        var keepNotification = false
-        while (true) {
-            wake.tryReceive()
-            val runner = TranslationRunner(applicationContext)
-            val result = try {
-                withContext(Dispatchers.IO) { runner.run() }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                Log.w(TAG, "Queue stopped: ${e.javaClass.simpleName}")
-                RunResult.WAIT_BATCH
-            }
-            if (runner.progressed) attempt = 0
-            when (result) {
-                RunResult.DONE -> if (wake.tryReceive().isFailure) break
-                // The recovery worker is running the queue; take over when it stops.
-                RunResult.BUSY -> pause(BUSY_POLL_MS)
-                RunResult.WAIT_NETWORK -> {
-                    notify("Aguardando rede ou o limite do provedor…")
-                    if (attempt >= RETRY_DELAYS_MS.size) {
-                        handOff()
-                        keepNotification = true
-                        break
-                    }
-                    pause(RETRY_DELAYS_MS[attempt++])
-                }
-                RunResult.WAIT_BATCH -> {
-                    handOff()
-                    keepNotification = true
-                    break
-                }
-            }
-        }
+        val keepNotification = runDriveLoop(
+            runOnce = { withContext(Dispatchers.IO) { TranslationRunner(applicationContext).run() } },
+            tryConsumeWake = { wake.tryReceive().isSuccess },
+            awaitIdle = { TranslationRunner.awaitIdle() },
+            notifyWaiting = { notify("Aguardando rede ou o limite do provedor…") },
+            handOff = { handOff() },
+            cancelWork = { QueueManager.cancelWork(this) },
+            onError = { e -> Log.w(TAG, "Queue stopped: ${e.javaClass.simpleName}") },
+        )
         stopForeground(if (keepNotification) STOP_FOREGROUND_DETACH else STOP_FOREGROUND_REMOVE)
         stopSelf(lastStartId)
-    }
-
-    /** Waits with the CPU awake; a new start request ends the wait early. */
-    private suspend fun pause(millis: Long) {
-        val wakeLock = (getSystemService(POWER_SERVICE) as PowerManager)
-            .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "bookconverter:translation-wait")
-        wakeLock.acquire(millis + 10_000L)
-        try {
-            withTimeoutOrNull(millis) { wake.receive() }
-        } finally {
-            if (wakeLock.isHeld) wakeLock.release()
-        }
     }
 
     private fun handOff() {
@@ -133,10 +95,51 @@ class TranslationService : Service() {
             .notify(TranslationRunner.NOTIFICATION_ID, notification(text))
     }
 
-    private companion object {
+    internal companion object {
         const val TAG = "TranslationService"
-        const val BUSY_POLL_MS = 5_000L
         const val HANDOFF_DELAY_SECONDS = 30L
-        val RETRY_DELAYS_MS = longArrayOf(15_000L, 30_000L, 60_000L, 120_000L, 300_000L)
+
+        internal suspend fun runDriveLoop(
+            runOnce: suspend () -> RunResult,
+            tryConsumeWake: () -> Boolean,
+            awaitIdle: suspend () -> Unit,
+            notifyWaiting: () -> Unit,
+            handOff: () -> Unit,
+            cancelWork: () -> Unit,
+            onError: (Exception) -> Unit = {},
+        ): Boolean {
+            var keepNotification = false
+            while (true) {
+                tryConsumeWake()
+                val result = try {
+                    runOnce()
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    onError(e)
+                    RunResult.WAIT_BATCH
+                }
+                when (result) {
+                    RunResult.DONE -> if (!tryConsumeWake()) {
+                        cancelWork()
+                        break
+                    }
+                    // The recovery worker is running the queue; wait without a wake lock until it releases the lock.
+                    RunResult.BUSY -> awaitIdle()
+                    RunResult.WAIT_NETWORK -> {
+                        notifyWaiting()
+                        handOff()
+                        keepNotification = true
+                        break
+                    }
+                    RunResult.WAIT_BATCH -> {
+                        handOff()
+                        keepNotification = true
+                        break
+                    }
+                }
+            }
+            return keepNotification
+        }
     }
 }

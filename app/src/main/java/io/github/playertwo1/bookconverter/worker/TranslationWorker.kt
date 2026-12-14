@@ -67,27 +67,29 @@ class TranslationRunner(private val applicationContext: Context) {
     var progressed = false
         private set
 
-    suspend fun run(): RunResult {
-        if (!lock.tryLock()) return RunResult.BUSY
-        // Keeps the CPU awake with the screen off. The timeout is renewed per block, so a hung run cannot hold it.
-        val wakeLock = (applicationContext.getSystemService(Context.POWER_SERVICE) as PowerManager)
-            .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "bookconverter:translation")
-            .apply { setReferenceCounted(false) }
-        var currentJobId: Long? = null
-        try {
-            return runQueue(wakeLock) { currentJobId = it }
-        } catch (ce: CancellationException) {
-            // Stopped by the system: show the job as waiting instead of RUNNING without an executor.
-            withContext(NonCancellable) {
-                currentJobId?.let {
-                    AppDatabase.get(applicationContext).translations()
-                        .updateStatusIfRunning(it, JobStatus.QUEUED, INTERRUPTED_REASON, System.currentTimeMillis())
+    suspend fun run(): RunResult = runExclusive()
+
+    internal suspend fun runExclusive(onLockAcquired: (suspend () -> Unit)? = null): RunResult {
+        return runWithLock(onLockAcquired = onLockAcquired) {
+            // Keeps the CPU awake with the screen off. The timeout is renewed per block, so a hung run cannot hold it.
+            val wakeLock = (applicationContext.getSystemService(Context.POWER_SERVICE) as PowerManager)
+                .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "bookconverter:translation")
+                .apply { setReferenceCounted(false) }
+            var currentJobId: Long? = null
+            try {
+                runQueue(wakeLock) { currentJobId = it }
+            } catch (ce: CancellationException) {
+                // Stopped by the system: show the job as waiting instead of RUNNING without an executor.
+                withContext(NonCancellable) {
+                    currentJobId?.let {
+                        AppDatabase.get(applicationContext).translations()
+                            .updateStatusIfRunning(it, JobStatus.QUEUED, INTERRUPTED_REASON, System.currentTimeMillis())
+                    }
                 }
+                throw ce
+            } finally {
+                if (wakeLock.isHeld) wakeLock.release()
             }
-            throw ce
-        } finally {
-            if (wakeLock.isHeld) wakeLock.release()
-            lock.unlock()
         }
     }
 
@@ -729,7 +731,24 @@ class TranslationRunner(private val applicationContext: Context) {
         private const val TAG = "TranslationRunner"
         private const val WAKE_LOCK_TIMEOUT_MS = 10 * 60 * 1000L
         private const val INTERRUPTED_REASON = "Interrompida pelo sistema. Retoma do último bloco salvo."
-        private val lock = Mutex()
+        internal val lock = Mutex()
+
+        internal suspend fun awaitIdle() {
+            lock.withLock { }
+        }
+
+        internal suspend fun runWithLock(
+            onLockAcquired: (suspend () -> Unit)? = null,
+            block: suspend () -> RunResult,
+        ): RunResult {
+            if (!lock.tryLock()) return RunResult.BUSY
+            try {
+                onLockAcquired?.invoke()
+                return block()
+            } finally {
+                lock.unlock()
+            }
+        }
 
         /** Fake translator for instrumented tests; always null in the app. */
         @Volatile
@@ -745,23 +764,31 @@ class TranslationWorker(
 
     override suspend fun doWork(): Result {
         val db = AppDatabase.get(applicationContext)
-        val job = db.translations().nextRunnableJob() ?: return Result.success()
+        if (db.translations().nextRunnableJob() == null) return Result.success()
         val runner = TranslationRunner(applicationContext)
-        try {
-            val title = db.books().byId(job.bookId)?.title ?: "Livro"
-            setForeground(runner.createForegroundInfo(title, job.blockDone, job.blockTotal, job.id))
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            // Refused in background: keep going as a regular job; checkpoints cover the job time limit.
-            Log.w("TranslationWorker", "Foreground not available: ${e.javaClass.simpleName}")
-        }
-        return if (runner.run() == RunResult.DONE) Result.success() else Result.retry()
+        val result = runner.runExclusive(onLockAcquired = {
+            val job = db.translations().nextRunnableJob() ?: return@runExclusive
+            try {
+                val title = db.books().byId(job.bookId)?.title ?: "Livro"
+                setForeground(runner.createForegroundInfo(title, job.blockDone, job.blockTotal, job.id))
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                // Refused in background: keep going as a regular job; checkpoints cover the job time limit.
+                Log.w("TranslationWorker", "Foreground not available: ${e.javaClass.simpleName}")
+            }
+        })
+        return resultFor(result)
     }
 
     companion object {
         const val BATCH_CEILING_REASON =
             "O modo econômico (Batch) não aplica teto de tokens. Continue sem teto ou cancele e crie de novo no modo normal para manter o teto."
+
+        internal fun resultFor(runResult: RunResult): Result = when (runResult) {
+            RunResult.DONE, RunResult.BUSY -> Result.success()
+            RunResult.WAIT_NETWORK, RunResult.WAIT_BATCH -> Result.retry()
+        }
 
         /** A new Batch (no remote id yet) with a positive ceiling would send the whole book unchecked. */
         fun batchCeilingBlocks(job: TranslationJob): Boolean =
