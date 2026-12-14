@@ -44,6 +44,9 @@ class GoogleDriveSettings(
         get() = prefs.getString(KEY_CLIENT_ID, "") ?: ""
         set(v) = prefs.edit().putString(KEY_CLIENT_ID, v.trim()).apply()
 
+    val hasClientSecret: Boolean
+        get() = !prefs.getString(KEY_CLIENT_SECRET, null).isNullOrBlank()
+
     var clientSecret: String
         get() = decrypt(KEY_CLIENT_SECRET) ?: prefs.getString(KEY_CLIENT_SECRET, "") ?: ""
         set(v) {

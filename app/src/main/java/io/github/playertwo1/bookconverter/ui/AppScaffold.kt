@@ -44,6 +44,7 @@ import io.github.playertwo1.bookconverter.ui.quicktranslate.QuickTranslateScreen
 import io.github.playertwo1.bookconverter.ui.review.ReviewExportScreen
 import io.github.playertwo1.bookconverter.ui.series.SeriesScreen
 import io.github.playertwo1.bookconverter.ui.settings.ProvidersScreen
+import io.github.playertwo1.bookconverter.ui.settings.SettingsScreen
 import io.github.playertwo1.bookconverter.ui.translate.NewTranslationScreen
 import io.github.playertwo1.bookconverter.ui.verify.VerificationScreen
 import io.github.playertwo1.bookconverter.ui.theme.BookconverterTheme

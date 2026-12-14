@@ -43,11 +43,15 @@ class DestructiveConfirmDialogContractTest {
 
     @Test
     fun settingsScreenGuardsHardcoverAndDriveRemovals() {
-        val src = resolveSource("io/github/playertwo1/bookconverter/ui/Placeholders.kt")
+        val src = resolveSource("io/github/playertwo1/bookconverter/ui/settings/SettingsScreen.kt")
         val dialogCount = Regex("""DestructiveConfirmDialog\s*\(""").findAll(src).count()
-        assertEquals("Placeholders.kt must use DestructiveConfirmDialog for Hardcover and Drive", 2, dialogCount)
-        assertTrue("Hardcover removal must still call providerSettings.setHardcoverToken(null)", src.contains("providerSettings.setHardcoverToken(null)"))
-        assertTrue("Drive disconnect must still call driveSettings.clearAuth()", src.contains("driveSettings.clearAuth()"))
+        assertEquals("SettingsScreen.kt must use DestructiveConfirmDialog for Hardcover and Drive", 2, dialogCount)
+        assertFalse("Hardcover removal button must not call vm::removeHardcoverToken directly", src.contains("onClick = vm::removeHardcoverToken"))
+        assertFalse("Drive disconnect button must not call vm::disconnectDrive directly", src.contains("onClick = vm::disconnectDrive"))
+        assertTrue("Hardcover removal must invoke vm.removeHardcoverToken() on confirm", src.contains("vm.removeHardcoverToken()"))
+        assertTrue("Drive disconnect must invoke vm.disconnectDrive() on confirm", src.contains("vm.disconnectDrive()"))
+        assertFalse("driveClientSecret must never use rememberSaveable", Regex("""driveClientSecret\s+by\s+rememberSaveable""").containsMatchIn(src))
+        assertFalse("hardcoverTokenInput must never use rememberSaveable", Regex("""hardcoverTokenInput\s+by\s+rememberSaveable""").containsMatchIn(src))
     }
 
     @Test
