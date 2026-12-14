@@ -8,6 +8,7 @@ import android.text.Layout
 import android.text.StaticLayout
 import android.text.TextPaint
 import java.io.ByteArrayOutputStream
+import java.io.OutputStream
 
 /**
  * Native Android PDF exporter for translated text and quick translations.
@@ -31,8 +32,20 @@ object PdfExporter {
      * @return The raw PDF bytes.
      */
     fun toPdfBytes(text: String, title: String? = null): ByteArray {
-        val document = PdfDocument()
         val outputStream = ByteArrayOutputStream()
+        writeTo(text, outputStream, title)
+        return outputStream.toByteArray()
+    }
+
+    /**
+     * Streams the given [text] as an A4 PDF (595 x 842 pt) directly into [outputStream].
+     *
+     * @param text The body text to format and export into PDF.
+     * @param outputStream Destination stream to receive the PDF bytes.
+     * @param title Optional title rendered in bold 16pt at the top of the first page.
+     */
+    fun writeTo(text: String, outputStream: OutputStream, title: String? = null) {
+        val document = PdfDocument()
 
         try {
             val contentWidth = (PAGE_WIDTH - 2 * MARGIN).toInt().coerceAtLeast(1)
@@ -76,7 +89,7 @@ object PdfExporter {
 
                 document.finishPage(page)
                 document.writeTo(outputStream)
-                return outputStream.toByteArray()
+                return
             }
 
             val bodyLayout = StaticLayout.Builder.obtain(text, 0, text.length, bodyPaint, contentWidth)
@@ -146,7 +159,6 @@ object PdfExporter {
             }
 
             document.writeTo(outputStream)
-            return outputStream.toByteArray()
         } finally {
             document.close()
         }

@@ -18,6 +18,7 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Test
+import java.io.File
 import java.net.Socket
 import java.security.MessageDigest
 import java.util.Base64
@@ -315,6 +316,153 @@ class GoogleDriveClientTest {
     val body = req.body.readUtf8()
     assertTrue(body.contains(""""name":"Relatorio.pdf""""))
     assertFalse(body.contains("parents"))
+  }
+
+  @Test
+  fun uploadFileFromFileUsesMultipartUnderLimit() {
+    json(200, """{"id":"file_small","name":"Pequeno.epub","webViewLink":"https://drive.google.com/file/d/file_small/view"}""")
+
+    val tempFile = File.createTempFile("drive-small-", ".epub")
+    try {
+      tempFile.writeText("small-file-epub-payload")
+
+      val uploaded = api.uploadFile(
+        accessToken = "token_test",
+        folderId = "folder_books",
+        fileName = "Pequeno.epub",
+        mimeType = "application/epub+zip",
+        file = tempFile,
+      )
+
+      assertEquals(
+        DriveUploadedFile("file_small", "Pequeno.epub", "https://drive.google.com/file/d/file_small/view"),
+        uploaded,
+      )
+
+      val req = server.takeRequest()
+      assertEquals("POST", req.method)
+      val url = req.requestUrl!!
+      assertEquals("/upload/drive/v3/files", url.encodedPath)
+      assertEquals("multipart", url.queryParameter("uploadType"))
+      assertEquals("id,name,webViewLink", url.queryParameter("fields"))
+      assertEquals("Bearer token_test", req.getHeader("Authorization"))
+      assertTrue(req.getHeader("Content-Type").orEmpty().startsWith("multipart/related; boundary="))
+
+      val body = req.body.readUtf8()
+      assertTrue(body.contains(""""name":"Pequeno.epub""""))
+      assertTrue(body.contains(""""parents":["folder_books"]"""))
+      assertTrue(body.contains("Content-Type: application/epub+zip"))
+      assertTrue(body.contains("small-file-epub-payload"))
+    } finally {
+      tempFile.delete()
+    }
+  }
+
+  @Test
+  fun uploadFileFromFileUsesResumableOverLimit() {
+    val sessionPath = "/upload/drive/v3/files?uploadType=resumable&upload_id=session_abc"
+    server.enqueue(
+      MockResponse()
+        .setResponseCode(200)
+        .setHeader("Location", "$baseUrl$sessionPath"),
+    )
+    json(200, """{"id":"file_large","name":"Grande.epub","webViewLink":"https://drive.google.com/file/d/file_large/view"}""")
+
+    val payloadSize = GoogleDriveApi.MULTIPART_UPLOAD_LIMIT_BYTES.toInt() + 1024
+    val tempFile = File.createTempFile("drive-large-", ".epub")
+    try {
+      tempFile.outputStream().use { out ->
+        val block = ByteArray(64 * 1024) { 0x42 }
+        var remaining = payloadSize
+        while (remaining > 0) {
+          val toWrite = minOf(remaining, block.size)
+          out.write(block, 0, toWrite)
+          remaining -= toWrite
+        }
+      }
+
+      val uploaded = api.uploadFile(
+        accessToken = "token_test",
+        folderId = "folder_books",
+        fileName = "Grande.epub",
+        mimeType = "application/epub+zip",
+        file = tempFile,
+      )
+
+      assertEquals(
+        DriveUploadedFile("file_large", "Grande.epub", "https://drive.google.com/file/d/file_large/view"),
+        uploaded,
+      )
+
+      val initReq = server.takeRequest()
+      assertEquals("POST", initReq.method)
+      val initUrl = initReq.requestUrl!!
+      assertEquals("/upload/drive/v3/files", initUrl.encodedPath)
+      assertEquals("resumable", initUrl.queryParameter("uploadType"))
+      assertEquals("id,name,webViewLink", initUrl.queryParameter("fields"))
+      assertEquals("Bearer token_test", initReq.getHeader("Authorization"))
+      assertEquals("application/epub+zip", initReq.getHeader("X-Upload-Content-Type"))
+      assertEquals(payloadSize.toString(), initReq.getHeader("X-Upload-Content-Length"))
+      val initBody = initReq.body.readUtf8()
+      assertTrue(initBody.contains(""""name":"Grande.epub""""))
+      assertTrue(initBody.contains(""""parents":["folder_books"]"""))
+
+      val putReq = server.takeRequest()
+      assertEquals("PUT", putReq.method)
+      assertEquals(sessionPath, putReq.path)
+      assertEquals("application/epub+zip", putReq.getHeader("Content-Type"))
+      assertEquals(payloadSize.toLong(), putReq.bodySize)
+    } finally {
+      tempFile.delete()
+    }
+  }
+
+  @Test
+  fun uploadFileResumableThrowsWhenLocationHeaderMissing() {
+    server.enqueue(MockResponse().setResponseCode(200))
+
+    val payloadSize = GoogleDriveApi.MULTIPART_UPLOAD_LIMIT_BYTES.toInt() + 1
+    val tempFile = File.createTempFile("drive-noloc-", ".epub")
+    try {
+      tempFile.writeBytes(ByteArray(payloadSize))
+
+      assertEquals(ErrorKind.BAD_OUTPUT, kindOf {
+        api.uploadFile(
+          accessToken = "token_test",
+          folderId = null,
+          fileName = "SemLocation.epub",
+          mimeType = "application/epub+zip",
+          file = tempFile,
+        )
+      })
+      assertEquals(1, server.requestCount)
+    } finally {
+      tempFile.delete()
+    }
+  }
+
+  @Test
+  fun uploadFileResumableThrowsOnInitHttpError() {
+    json(401, """{"error":{"code":401,"message":"Invalid Credentials"}}""")
+
+    val payloadSize = GoogleDriveApi.MULTIPART_UPLOAD_LIMIT_BYTES.toInt() + 1
+    val tempFile = File.createTempFile("drive-err-", ".epub")
+    try {
+      tempFile.writeBytes(ByteArray(payloadSize))
+
+      assertEquals(ErrorKind.SIGNED_OUT, kindOf {
+        api.uploadFile(
+          accessToken = "bad_token",
+          folderId = null,
+          fileName = "ErroInit.epub",
+          mimeType = "application/epub+zip",
+          file = tempFile,
+        )
+      })
+      assertEquals(1, server.requestCount)
+    } finally {
+      tempFile.delete()
+    }
   }
 
   @Test

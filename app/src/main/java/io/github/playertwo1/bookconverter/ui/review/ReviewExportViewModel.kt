@@ -470,9 +470,8 @@ class ReviewExportViewModel(private val app: Application) : AndroidViewModel(app
             try {
                 withContext(Dispatchers.IO) {
                     val (fullText, bookTitle) = getFullBookTextAndTitle()
-                    val pdfBytes = PdfExporter.toPdfBytes(fullText, bookTitle)
                     app.contentResolver.openOutputStream(uri)?.use { outStream ->
-                        outStream.write(pdfBytes)
+                        PdfExporter.writeTo(fullText, outStream, bookTitle)
                     } ?: error("Falha ao abrir URI para gravação do PDF")
                 }
 
@@ -536,9 +535,8 @@ class ReviewExportViewModel(private val app: Application) : AndroidViewModel(app
                                 if (!rep.valid) {
                                     error("EPUB não aprovado na validação: ${rep.issues.joinToString("; ")}")
                                 }
-                                val bytes = tempOut.readBytes()
                                 val fileName = "$safeTitle-pt-BR.epub"
-                                driveSettings.uploadToConfiguredFolder(fileName, "application/epub+zip", bytes)
+                                driveSettings.uploadToConfiguredFolder(fileName, "application/epub+zip", tempOut)
                             } finally {
                                 tempOut.delete()
                             }
@@ -555,9 +553,17 @@ class ReviewExportViewModel(private val app: Application) : AndroidViewModel(app
                         }
                         "PDF" -> {
                             val (fullText, bookTitle) = getFullBookTextAndTitle()
-                            val bytes = PdfExporter.toPdfBytes(fullText, bookTitle)
-                            val fileName = "$safeTitle-pt-BR.pdf"
-                            driveSettings.uploadToConfiguredFolder(fileName, "application/pdf", bytes)
+                            val exportsDir = File(app.cacheDir, "exports").apply { mkdirs() }
+                            val tempOut = File.createTempFile("tmp_drive_", ".pdf", exportsDir)
+                            try {
+                                tempOut.outputStream().use { outStream ->
+                                    PdfExporter.writeTo(fullText, outStream, bookTitle)
+                                }
+                                val fileName = "$safeTitle-pt-BR.pdf"
+                                driveSettings.uploadToConfiguredFolder(fileName, "application/pdf", tempOut)
+                            } finally {
+                                tempOut.delete()
+                            }
                         }
                         else -> error("Formato não suportado para Google Drive: $format")
                     }

@@ -58,7 +58,9 @@ object PdfEditableExporter {
         output.parentFile?.let { parent -> if (!parent.exists() && !parent.mkdirs()) throw IOException("Não foi possível criar a pasta de saída") }
         val staged = File.createTempFile(".editable-pdf-", ".pdf", output.absoluteFile.parentFile)
         try {
-            staged.writeBytes(PdfExporter.toPdfBytes(text, title.trim()))
+            staged.outputStream().use { outStream ->
+                PdfExporter.writeTo(text, outStream, title.trim())
+            }
             verifyTextLayer(staged, pages.flatMap { listOf(it.text, it.unreadableMarker.orEmpty()) }.filter { it.isNotBlank() })
             if (!staged.renameTo(output)) throw IOException("Não foi possível finalizar o PDF editável validado")
             return EditablePdfReport(output, pages.size, totalBytes, extractedTextVerified = true)
