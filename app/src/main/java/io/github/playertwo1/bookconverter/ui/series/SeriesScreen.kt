@@ -24,12 +24,12 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -74,14 +74,15 @@ import io.github.playertwo1.bookconverter.data.formatNamedItemOrigin
 import io.github.playertwo1.bookconverter.data.formatSourceAttribution
 import io.github.playertwo1.bookconverter.data.hasLinkedMetadata
 import io.github.playertwo1.bookconverter.data.suggestSeriesName
+import io.github.playertwo1.bookconverter.ui.components.AdaptiveCheckboxRow
 import io.github.playertwo1.bookconverter.ui.components.AdaptiveInsetContainer
+import io.github.playertwo1.bookconverter.ui.components.AdaptiveSelectablePill
 import io.github.playertwo1.bookconverter.ui.sizeLabel
 import io.github.playertwo1.bookconverter.ui.theme.BookconverterTheme
 import io.github.playertwo1.bookconverter.ui.theme.DangerButton
 import io.github.playertwo1.bookconverter.ui.theme.DestructiveConfirmDialog
 import io.github.playertwo1.bookconverter.ui.theme.PrimaryButton
 import io.github.playertwo1.bookconverter.ui.theme.Serif
-import io.github.playertwo1.bookconverter.ui.theme.bookconverterCheckboxColors
 
 @Composable
 fun SeriesScreen(
@@ -1155,7 +1156,9 @@ private fun SeriesDetailScreen(
 
                     // Filters
                     Row(
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .selectableGroup(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         val filterOptions = listOf(
@@ -1164,36 +1167,18 @@ private fun SeriesDetailScreen(
                             "ALL" to "Todos ($allCount)",
                         )
                         filterOptions.forEach { (key, label) ->
-                            val selected = memoryFilter == key
-                            Box(
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .defaultMinSize(minHeight = 48.dp)
-                                    .clip(RoundedCornerShape(12.dp))
-                                    .background(if (selected) BookconverterTheme.colors.accentSoft else BookconverterTheme.colors.field)
-                                    .border(
-                                        width = 1.dp,
-                                        color = if (selected) BookconverterTheme.colors.accent else BookconverterTheme.colors.stroke,
-                                        shape = RoundedCornerShape(12.dp),
-                                    )
-                                    .clickable(
-                                        role = Role.RadioButton,
-                                        onClickLabel = "Filtrar por $label",
-                                        onClick = { memoryFilter = key },
-                                    )
-                                    .semantics { contentDescription = "Filtro $label" },
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Text(
-                                    text = label,
-                                    color = if (selected) BookconverterTheme.colors.accent else BookconverterTheme.colors.textSecondary,
-                                    fontSize = 11.sp,
-                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.padding(horizontal = 4.dp),
-                                )
-                            }
+                            AdaptiveSelectablePill(
+                                label = label,
+                                selected = memoryFilter == key,
+                                onClick = { memoryFilter = key },
+                                modifier = Modifier.weight(1f),
+                                contentDescription = "Filtro $label",
+                                fontSize = 11.sp,
+                                maxLines = 1,
+                                selectedTextColor = BookconverterTheme.colors.accent,
+                                selectedFontWeight = FontWeight.Bold,
+                                contentPadding = PaddingValues(horizontal = 4.dp, vertical = 10.dp),
+                            )
                         }
                     }
 
@@ -2046,22 +2031,15 @@ private fun LinkBooksDialog(
                         items(allBooks, key = { it.id }) { book ->
                             val isLinked = book.seriesId == series.id
                             val isLinkedOther = book.seriesId != null && book.seriesId != series.id
-                            Row(
+                            AdaptiveCheckboxRow(
+                                checked = isLinked,
+                                onCheckedChange = { onToggleBook(book) },
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .defaultMinSize(minHeight = 48.dp)
                                     .padding(vertical = 4.dp)
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .clickable { onToggleBook(book) }
-                                    .padding(8.dp),
-                                verticalAlignment = Alignment.CenterVertically,
+                                    .clip(RoundedCornerShape(8.dp)),
+                                contentPadding = PaddingValues(8.dp),
                             ) {
-                                Checkbox(
-                                    checked = isLinked,
-                                    onCheckedChange = { onToggleBook(book) },
-                                    colors = bookconverterCheckboxColors(),
-                                )
-                                Spacer(Modifier.width(8.dp))
                                 Column(Modifier.weight(1f)) {
                                     Text(
                                         text = book.title,

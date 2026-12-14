@@ -1,29 +1,56 @@
 package io.github.playertwo1.bookconverter.ui.components
 
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.FlowRowScope
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.ButtonColors
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CheckboxColors
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface as M3Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchColors
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.playertwo1.bookconverter.ui.theme.BookconverterTheme
+import io.github.playertwo1.bookconverter.ui.theme.bookconverterCheckboxColors
 
 object AdaptiveControlsDefaults {
     val MinTouchTargetHeight: Dp = 48.dp
@@ -67,8 +94,8 @@ fun AdaptiveOutlinedButton(
 }
 
 /**
- * Pill-shaped filter chip with a guaranteed 48dp minimum touch target height
- * that scales cleanly with system font sizes.
+ * Pill-shaped filter tab with selectable semantics and a guaranteed 48dp minimum
+ * touch target height that scales cleanly with system font sizes.
  */
 @Composable
 fun AdaptiveFilterPill(
@@ -76,24 +103,35 @@ fun AdaptiveFilterPill(
     selected: Boolean,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    shape: Shape = RoundedCornerShape(50),
+    unselectedContainerColor: Color = BookconverterTheme.colors.surface,
+    selectedContentColor: Color = BookconverterTheme.colors.accent,
+    unselectedContentColor: Color = BookconverterTheme.colors.textSecondary,
+    contentPadding: PaddingValues = AdaptiveControlsDefaults.FilterPillContentPadding,
 ) {
     val themeColors = BookconverterTheme.colors
-    val bgColor = if (selected) themeColors.accentSoft else themeColors.surface
+    val bgColor = if (selected) themeColors.accentSoft else unselectedContainerColor
     val borderColor = if (selected) themeColors.accent else themeColors.stroke
-    val textColor = if (selected) themeColors.accent else themeColors.textSecondary
+    val textColor = if (selected) selectedContentColor else unselectedContentColor
     M3Surface(
         modifier = modifier
             .defaultMinSize(minHeight = AdaptiveControlsDefaults.MinTouchTargetHeight)
-            .clip(RoundedCornerShape(50))
-            .clickable(role = Role.Tab, onClick = onClick),
+            .clip(shape)
+            .selectable(
+                selected = selected,
+                enabled = enabled,
+                role = Role.Tab,
+                onClick = onClick,
+            ),
         color = bgColor,
-        shape = RoundedCornerShape(50),
+        shape = shape,
         border = BorderStroke(1.dp, borderColor),
     ) {
         Box(
             modifier = Modifier
                 .defaultMinSize(minHeight = AdaptiveControlsDefaults.MinTouchTargetHeight)
-                .padding(AdaptiveControlsDefaults.FilterPillContentPadding),
+                .padding(contentPadding),
             contentAlignment = Alignment.Center,
         ) {
             Text(
@@ -103,5 +141,355 @@ fun AdaptiveFilterPill(
                 fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
             )
         }
+    }
+}
+
+/**
+ * Mutually exclusive option row with radio-button selectable semantics and a
+ * guaranteed 48dp minimum touch target height. Place inside a container with
+ * [Modifier.selectableGroup].
+ */
+@Composable
+fun AdaptiveSelectableOptionRow(
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    role: Role = Role.RadioButton,
+    trailingContent: (@Composable RowScope.() -> Unit)? = {
+        if (selected) {
+            Text(
+                text = "✓",
+                color = BookconverterTheme.colors.accent,
+                fontSize = 16.sp,
+                fontWeight = FontWeight.Bold,
+                modifier = Modifier.clearAndSetSemantics {},
+            )
+        }
+    },
+) {
+    val themeColors = BookconverterTheme.colors
+    val shape = RoundedCornerShape(12.dp)
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .defaultMinSize(minHeight = AdaptiveControlsDefaults.MinTouchTargetHeight)
+            .clip(shape)
+            .background(if (selected) themeColors.accentSoft else themeColors.field)
+            .border(
+                width = 1.dp,
+                color = if (selected) themeColors.accent else themeColors.stroke,
+                shape = shape,
+            )
+            .selectable(
+                selected = selected,
+                enabled = enabled,
+                role = role,
+                onClick = onClick,
+            )
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
+    ) {
+        Text(
+            text = label,
+            color = if (selected) themeColors.textPrimary else themeColors.textSecondary,
+            fontSize = 15.sp,
+            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+        )
+        trailingContent?.invoke(this)
+    }
+}
+
+/**
+ * Wrapping flow container that groups mutually exclusive [AdaptiveSelectablePill]
+ * controls with [Modifier.selectableGroup].
+ */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun AdaptiveSelectablePillGroup(
+    modifier: Modifier = Modifier,
+    horizontalArrangement: Arrangement.Horizontal = Arrangement.spacedBy(8.dp),
+    verticalArrangement: Arrangement.Vertical = Arrangement.spacedBy(8.dp),
+    content: @Composable FlowRowScope.() -> Unit,
+) {
+    FlowRow(
+        modifier = modifier.selectableGroup(),
+        horizontalArrangement = horizontalArrangement,
+        verticalArrangement = verticalArrangement,
+        content = content,
+    )
+}
+
+/**
+ * Mutually exclusive selectable pill with radio-button semantics and a guaranteed
+ * 48dp minimum touch target height.
+ */
+@Composable
+fun AdaptiveSelectablePill(
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    role: Role = Role.RadioButton,
+    contentDescription: String? = null,
+    fontSize: TextUnit = 12.sp,
+    maxLines: Int = 2,
+    selectedTextColor: Color = BookconverterTheme.colors.textPrimary,
+    unselectedTextColor: Color = BookconverterTheme.colors.textSecondary,
+    selectedFontWeight: FontWeight = FontWeight.SemiBold,
+    contentPadding: PaddingValues = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+) {
+    val themeColors = BookconverterTheme.colors
+    val shape = RoundedCornerShape(12.dp)
+    Box(
+        modifier = modifier
+            .defaultMinSize(minHeight = AdaptiveControlsDefaults.MinTouchTargetHeight)
+            .clip(shape)
+            .background(if (selected) themeColors.accentSoft else themeColors.field)
+            .border(
+                width = 1.dp,
+                color = if (selected) themeColors.accent else themeColors.stroke,
+                shape = shape,
+            )
+            .selectable(
+                selected = selected,
+                enabled = enabled,
+                role = role,
+                onClick = onClick,
+            )
+            .then(
+                if (contentDescription != null) {
+                    Modifier.semantics { this.contentDescription = contentDescription }
+                } else {
+                    Modifier
+                },
+            )
+            .padding(contentPadding),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text = label,
+            color = if (selected) selectedTextColor else unselectedTextColor,
+            fontSize = fontSize,
+            fontWeight = if (selected) selectedFontWeight else FontWeight.Normal,
+            maxLines = maxLines,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
+/**
+ * Status-aware chip for mutually exclusive selection (e.g. model or active review page)
+ * exposing [Modifier.selectable] and optional [stateDescription].
+ */
+@Composable
+fun AdaptiveSelectableChip(
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    role: Role = Role.RadioButton,
+    statusDotColor: Color? = null,
+    statusDescription: String? = null,
+) {
+    val themeColors = BookconverterTheme.colors
+    val shape = RoundedCornerShape(12.dp)
+    Box(
+        modifier = modifier
+            .defaultMinSize(minHeight = AdaptiveControlsDefaults.MinTouchTargetHeight)
+            .clip(shape)
+            .background(if (selected) themeColors.accentSoft else themeColors.field)
+            .border(
+                width = 1.dp,
+                color = if (selected) themeColors.accent else themeColors.stroke,
+                shape = shape,
+            )
+            .selectable(
+                selected = selected,
+                enabled = enabled,
+                role = role,
+                onClick = onClick,
+            )
+            .then(
+                if (statusDescription != null) {
+                    Modifier.semantics { stateDescription = statusDescription }
+                } else {
+                    Modifier
+                },
+            )
+            .padding(horizontal = 12.dp, vertical = 8.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        AdaptiveChipContent(
+            label = label,
+            active = selected,
+            statusDotColor = statusDotColor,
+        )
+    }
+}
+
+/**
+ * Status-aware chip for multi-select toggles (e.g. selecting pages to transcribe)
+ * exposing [Modifier.toggleable] and optional [stateDescription].
+ */
+@Composable
+fun AdaptiveToggleChip(
+    label: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    role: Role = Role.Checkbox,
+    statusDotColor: Color? = null,
+    statusDescription: String? = null,
+) {
+    val themeColors = BookconverterTheme.colors
+    val shape = RoundedCornerShape(12.dp)
+    Box(
+        modifier = modifier
+            .defaultMinSize(minHeight = AdaptiveControlsDefaults.MinTouchTargetHeight)
+            .clip(shape)
+            .background(if (checked) themeColors.accentSoft else themeColors.field)
+            .border(
+                width = 1.dp,
+                color = if (checked) themeColors.accent else themeColors.stroke,
+                shape = shape,
+            )
+            .toggleable(
+                value = checked,
+                enabled = enabled,
+                role = role,
+                onValueChange = onCheckedChange,
+            )
+            .then(
+                if (statusDescription != null) {
+                    Modifier.semantics { stateDescription = statusDescription }
+                } else {
+                    Modifier
+                },
+            )
+            .padding(horizontal = 12.dp, vertical = 8.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        AdaptiveChipContent(
+            label = label,
+            active = checked,
+            statusDotColor = statusDotColor,
+        )
+    }
+}
+
+@Composable
+private fun AdaptiveChipContent(
+    label: String,
+    active: Boolean,
+    statusDotColor: Color?,
+) {
+    val themeColors = BookconverterTheme.colors
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        if (statusDotColor != null) {
+            Box(Modifier.size(8.dp).clip(CircleShape).background(statusDotColor))
+            Spacer(Modifier.width(6.dp))
+        }
+        Text(
+            text = label,
+            color = if (active) themeColors.textPrimary else themeColors.textSecondary,
+            fontSize = 15.sp,
+            fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
+/**
+ * Single-focus-target checkbox row with [Modifier.toggleable] and a non-interactive
+ * child [Checkbox] (`onCheckedChange = null`) so TalkBack announces one merged node.
+ */
+@Composable
+fun AdaptiveCheckboxRow(
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    contentPadding: PaddingValues = PaddingValues(0.dp),
+    spacing: Dp = 8.dp,
+    checkboxColors: CheckboxColors = bookconverterCheckboxColors(),
+    content: @Composable RowScope.() -> Unit,
+) {
+    Row(
+        modifier = modifier
+            .defaultMinSize(minHeight = AdaptiveControlsDefaults.MinTouchTargetHeight)
+            .toggleable(
+                value = checked,
+                enabled = enabled,
+                role = Role.Checkbox,
+                onValueChange = onCheckedChange,
+            )
+            .padding(contentPadding),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Checkbox(
+            checked = checked,
+            onCheckedChange = null,
+            enabled = enabled,
+            colors = checkboxColors,
+        )
+        if (spacing > 0.dp) {
+            Spacer(Modifier.width(spacing))
+        }
+        content()
+    }
+}
+
+/**
+ * Single-focus-target switch row with [Modifier.toggleable] and a non-interactive
+ * child [Switch] (`onCheckedChange = null`) so TalkBack announces one merged node.
+ */
+@Composable
+fun AdaptiveSwitchRow(
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    contentPadding: PaddingValues = PaddingValues(0.dp),
+    spacing: Dp = 12.dp,
+    switchColors: SwitchColors = SwitchDefaults.colors(
+        checkedThumbColor = BookconverterTheme.colors.textPrimary,
+        checkedTrackColor = BookconverterTheme.colors.accent,
+        uncheckedThumbColor = BookconverterTheme.colors.textSecondary,
+        uncheckedTrackColor = BookconverterTheme.colors.field,
+        disabledCheckedTrackColor = BookconverterTheme.colors.accent.copy(alpha = 0.5f),
+        disabledUncheckedTrackColor = BookconverterTheme.colors.field.copy(alpha = 0.5f),
+        disabledUncheckedThumbColor = BookconverterTheme.colors.textTertiary,
+    ),
+    content: @Composable RowScope.() -> Unit,
+) {
+    Row(
+        modifier = modifier
+            .defaultMinSize(minHeight = AdaptiveControlsDefaults.MinTouchTargetHeight)
+            .toggleable(
+                value = checked,
+                enabled = enabled,
+                role = Role.Switch,
+                onValueChange = onCheckedChange,
+            )
+            .padding(contentPadding),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        content()
+        if (spacing > 0.dp) {
+            Spacer(Modifier.width(spacing))
+        }
+        Switch(
+            checked = checked,
+            onCheckedChange = null,
+            enabled = enabled,
+            colors = switchColors,
+        )
     }
 }
