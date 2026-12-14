@@ -35,7 +35,6 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface as M3Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -82,6 +81,7 @@ import io.github.playertwo1.bookconverter.ui.theme.DangerButton
 import io.github.playertwo1.bookconverter.ui.theme.DestructiveConfirmDialog
 import io.github.playertwo1.bookconverter.ui.theme.PrimaryButton
 import io.github.playertwo1.bookconverter.ui.theme.Serif
+import io.github.playertwo1.bookconverter.ui.theme.bookconverterTextFieldColors
 
 @Composable
 fun SeriesScreen(
@@ -673,7 +673,7 @@ private fun SeriesDetailScreen(
                         },
                         minLines = 3,
                         maxLines = 8,
-                        colors = seriesFieldColors(),
+                        colors = bookconverterTextFieldColors(containerColor = BookconverterTheme.colors.field),
                         modifier = Modifier.fillMaxWidth(),
                     )
                     Spacer(Modifier.height(12.dp))
@@ -1783,7 +1783,7 @@ private fun CreateSeriesDialog(
                     label = { Text("Nome da série") },
                     placeholder = { Text("Ex: O Senhor dos Anéis") },
                     singleLine = true,
-                    colors = seriesFieldColors(),
+                    colors = bookconverterTextFieldColors(containerColor = BookconverterTheme.colors.field),
                     modifier = Modifier.fillMaxWidth(),
                     isError = showError && name.isBlank(),
                 )
@@ -1794,7 +1794,7 @@ private fun CreateSeriesDialog(
                     label = { Text("Autor (opcional)") },
                     placeholder = { Text("Ex: J.R.R. Tolkien") },
                     singleLine = true,
-                    colors = seriesFieldColors(),
+                    colors = bookconverterTextFieldColors(containerColor = BookconverterTheme.colors.field),
                     modifier = Modifier.fillMaxWidth(),
                 )
                 Spacer(Modifier.height(8.dp))
@@ -1805,7 +1805,7 @@ private fun CreateSeriesDialog(
                     placeholder = { Text("Resumo curto sobre a saga...") },
                     minLines = 2,
                     maxLines = 4,
-                    colors = seriesFieldColors(),
+                    colors = bookconverterTextFieldColors(containerColor = BookconverterTheme.colors.field),
                     modifier = Modifier.fillMaxWidth(),
                 )
                 Spacer(Modifier.height(8.dp))
@@ -1816,7 +1816,7 @@ private fun CreateSeriesDialog(
                     placeholder = { Text("Ex: Tom épico e arcaico...") },
                     minLines = 2,
                     maxLines = 4,
-                    colors = seriesFieldColors(),
+                    colors = bookconverterTextFieldColors(containerColor = BookconverterTheme.colors.field),
                     modifier = Modifier.fillMaxWidth(),
                 )
                 if (showError) {
@@ -1942,7 +1942,7 @@ private fun EditSeriesDialog(
                     },
                     label = { Text("Nome da série") },
                     singleLine = true,
-                    colors = seriesFieldColors(),
+                    colors = bookconverterTextFieldColors(containerColor = BookconverterTheme.colors.field),
                     modifier = Modifier.fillMaxWidth(),
                     isError = showError && name.isBlank(),
                 )
@@ -1953,7 +1953,7 @@ private fun EditSeriesDialog(
                     label = { Text("Autor (opcional)") },
                     placeholder = { Text("Ex: J.R.R. Tolkien") },
                     singleLine = true,
-                    colors = seriesFieldColors(),
+                    colors = bookconverterTextFieldColors(containerColor = BookconverterTheme.colors.field),
                     modifier = Modifier.fillMaxWidth(),
                 )
                 Spacer(Modifier.height(8.dp))
@@ -1963,7 +1963,7 @@ private fun EditSeriesDialog(
                     label = { Text("Resumo breve da série (opcional)") },
                     minLines = 2,
                     maxLines = 4,
-                    colors = seriesFieldColors(),
+                    colors = bookconverterTextFieldColors(containerColor = BookconverterTheme.colors.field),
                     modifier = Modifier.fillMaxWidth(),
                 )
                 if (showError) {
@@ -2138,7 +2138,7 @@ private fun AddEditTermDialog(
                     label = { Text("Termo original (source)") },
                     placeholder = { Text("Ex: Golden Snitch") },
                     singleLine = true,
-                    colors = seriesFieldColors(),
+                    colors = bookconverterTextFieldColors(containerColor = BookconverterTheme.colors.field),
                     modifier = Modifier.fillMaxWidth(),
                     isError = showError && source.isBlank(),
                 )
@@ -2152,7 +2152,7 @@ private fun AddEditTermDialog(
                     label = { Text("Tradução (target)") },
                     placeholder = { Text("Ex: Pomo de Ouro") },
                     singleLine = true,
-                    colors = seriesFieldColors(),
+                    colors = bookconverterTextFieldColors(containerColor = BookconverterTheme.colors.field),
                     modifier = Modifier.fillMaxWidth(),
                     isError = showError && target.isBlank(),
                 )
@@ -2163,7 +2163,7 @@ private fun AddEditTermDialog(
                     label = { Text("Notas / Contexto (opcional)") },
                     placeholder = { Text("Ex: Objeto de Quadribol") },
                     singleLine = true,
-                    colors = seriesFieldColors(),
+                    colors = bookconverterTextFieldColors(containerColor = BookconverterTheme.colors.field),
                     modifier = Modifier.fillMaxWidth(),
                 )
                 if (showError) {
@@ -2406,7 +2406,7 @@ private fun EditMemoryProposalDialog(
                     },
                     label = { Text("Tradução (pt-BR)") },
                     singleLine = true,
-                    colors = seriesFieldColors(),
+                    colors = bookconverterTextFieldColors(containerColor = BookconverterTheme.colors.field),
                     modifier = Modifier.fillMaxWidth(),
                     isError = showError && target.isBlank(),
                 )
@@ -2506,21 +2506,6 @@ private fun memoryStatusLabel(status: String): String = when (status) {
     MemoryStatus.REJECTED -> "Rejeitado"
     else -> status
 }
-
-@Composable
-private fun seriesFieldColors() = OutlinedTextFieldDefaults.colors(
-    focusedBorderColor = BookconverterTheme.colors.accent,
-    unfocusedBorderColor = BookconverterTheme.colors.stroke,
-    focusedTextColor = BookconverterTheme.colors.textPrimary,
-    unfocusedTextColor = BookconverterTheme.colors.textPrimary,
-    focusedLabelColor = BookconverterTheme.colors.textSecondary,
-    unfocusedLabelColor = BookconverterTheme.colors.textSecondary,
-    focusedPlaceholderColor = BookconverterTheme.colors.textSecondary,
-    unfocusedPlaceholderColor = BookconverterTheme.colors.textSecondary,
-    focusedContainerColor = BookconverterTheme.colors.field,
-    unfocusedContainerColor = BookconverterTheme.colors.field,
-    cursorColor = BookconverterTheme.colors.accent,
-)
 
 @Composable
 private fun SavedNamedItemsBlock(

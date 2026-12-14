@@ -41,7 +41,6 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
@@ -86,6 +85,7 @@ import io.github.playertwo1.bookconverter.ui.series.BookMetadataLookupDialog
 import io.github.playertwo1.bookconverter.ui.theme.BookconverterTheme
 import io.github.playertwo1.bookconverter.ui.theme.PrimaryButton
 import io.github.playertwo1.bookconverter.ui.theme.Serif
+import io.github.playertwo1.bookconverter.ui.theme.bookconverterTextFieldColors
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -927,7 +927,7 @@ private fun PreviewDone(
         },
         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
         singleLine = true,
-        colors = fieldColors(),
+        colors = bookconverterTextFieldColors(),
         modifier = Modifier.fillMaxWidth().padding(top = 16.dp),
     )
     if (overBudget) {
@@ -1007,20 +1007,6 @@ private fun AppButton(
         Text(label, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
     }
 }
-
-@Composable
-private fun fieldColors() = OutlinedTextFieldDefaults.colors(
-    focusedBorderColor = BookconverterTheme.colors.accent,
-    unfocusedBorderColor = BookconverterTheme.colors.stroke,
-    focusedTextColor = BookconverterTheme.colors.textPrimary,
-    unfocusedTextColor = BookconverterTheme.colors.textPrimary,
-    focusedLabelColor = BookconverterTheme.colors.textSecondary,
-    unfocusedLabelColor = BookconverterTheme.colors.textSecondary,
-    focusedPlaceholderColor = BookconverterTheme.colors.textSecondary,
-    unfocusedPlaceholderColor = BookconverterTheme.colors.textSecondary,
-    focusedContainerColor = Color.Transparent,
-    unfocusedContainerColor = Color.Transparent,
-)
 
 @Composable
 private fun Card(

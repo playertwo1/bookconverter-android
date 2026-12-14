@@ -22,8 +22,10 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonColors
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.TextFieldColors
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -206,4 +208,27 @@ fun WarningBanner(
             )
         }
     }
+}
+
+@Composable
+fun bookconverterTextFieldColors(
+    containerColor: Color = Color.Transparent,
+    placeholderColor: Color = BookconverterTheme.colors.textSecondary,
+    labelColor: Color = BookconverterTheme.colors.textSecondary,
+    cursorColor: Color = BookconverterTheme.colors.accent,
+): TextFieldColors {
+    val colors = BookconverterTheme.colors
+    return OutlinedTextFieldDefaults.colors(
+        focusedBorderColor = colors.accent,
+        unfocusedBorderColor = colors.stroke,
+        focusedTextColor = colors.textPrimary,
+        unfocusedTextColor = colors.textPrimary,
+        focusedLabelColor = labelColor,
+        unfocusedLabelColor = labelColor,
+        focusedPlaceholderColor = placeholderColor,
+        unfocusedPlaceholderColor = placeholderColor,
+        focusedContainerColor = containerColor,
+        unfocusedContainerColor = containerColor,
+        cursorColor = cursorColor,
+    )
 }
