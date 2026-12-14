@@ -28,7 +28,6 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.Surface as M3Surface
@@ -56,6 +55,7 @@ import io.github.playertwo1.bookconverter.ui.components.AdaptiveToggleChip
 import io.github.playertwo1.bookconverter.ui.theme.BookconverterColors
 import io.github.playertwo1.bookconverter.ui.theme.BookconverterTheme
 import io.github.playertwo1.bookconverter.ui.theme.PrimaryButton
+import io.github.playertwo1.bookconverter.ui.theme.bookconverterTextFieldColors
 
 /**
  * Tela stateless do fluxo "PDF escaneado → PDF editável".
@@ -173,7 +173,7 @@ private fun ConfigureStep(uiState: ScannedPdfUiState, onEvent: (ScannedPdfEvent)
             label = { Text("Título do PDF") },
             singleLine = true,
             enabled = !uiState.isBusy,
-            colors = scannedFieldColors(),
+            colors = bookconverterTextFieldColors(),
             modifier = Modifier.fillMaxWidth(),
         )
     }
@@ -559,7 +559,7 @@ private fun ReviewTextFields(
             label = { Text("Texto reconstruído") },
             enabled = page != null,
             minLines = 10,
-            colors = scannedFieldColors(),
+            colors = bookconverterTextFieldColors(),
             modifier = Modifier.fillMaxWidth(),
         )
         OutlinedTextField(
@@ -569,7 +569,7 @@ private fun ReviewTextFields(
             placeholder = { Text("ex.: [ilegível]") },
             singleLine = true,
             enabled = page != null,
-            colors = scannedFieldColors(),
+            colors = bookconverterTextFieldColors(),
             modifier = Modifier.fillMaxWidth(),
         )
         page?.error?.let { error ->
@@ -768,20 +768,6 @@ private fun ConsentRow(checked: Boolean, text: String, onChange: (Boolean) -> Un
         Text(text, color = BookconverterTheme.colors.textPrimary, fontSize = 14.sp, modifier = Modifier.weight(1f))
     }
 }
-
-@Composable
-private fun scannedFieldColors() = OutlinedTextFieldDefaults.colors(
-    focusedBorderColor = BookconverterTheme.colors.accent,
-    unfocusedBorderColor = BookconverterTheme.colors.stroke,
-    focusedTextColor = BookconverterTheme.colors.textPrimary,
-    unfocusedTextColor = BookconverterTheme.colors.textPrimary,
-    focusedLabelColor = BookconverterTheme.colors.textSecondary,
-    unfocusedLabelColor = BookconverterTheme.colors.textSecondary,
-    focusedPlaceholderColor = BookconverterTheme.colors.textSecondary,
-    unfocusedPlaceholderColor = BookconverterTheme.colors.textSecondary,
-    focusedContainerColor = Color.Transparent,
-    unfocusedContainerColor = Color.Transparent,
-)
 
 private fun statusLabel(status: ScannedPageStatus?): String = when (status) {
     null, ScannedPageStatus.PENDING -> "Pendente"

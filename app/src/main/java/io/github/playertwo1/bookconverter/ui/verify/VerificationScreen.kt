@@ -26,7 +26,6 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.Surface as M3Surface
@@ -61,6 +60,7 @@ import io.github.playertwo1.bookconverter.ui.sizeLabel
 import io.github.playertwo1.bookconverter.ui.theme.BookconverterTheme
 import io.github.playertwo1.bookconverter.ui.theme.PrimaryButton
 import io.github.playertwo1.bookconverter.ui.theme.Serif
+import io.github.playertwo1.bookconverter.ui.theme.bookconverterTextFieldColors
 
 @Composable
 fun VerificationScreen(bookId: Long, onBack: () -> Unit, onStartTranslation: (Long) -> Unit) {
@@ -222,17 +222,7 @@ private fun CreateBookSeriesDialog(
     var author by rememberSaveable(initialAuthor) { mutableStateOf(initialAuthor) }
     var showError by rememberSaveable { mutableStateOf(false) }
 
-    val fieldColors = OutlinedTextFieldDefaults.colors(
-        focusedBorderColor = BookconverterTheme.colors.accent,
-        unfocusedBorderColor = BookconverterTheme.colors.stroke,
-        focusedTextColor = BookconverterTheme.colors.textPrimary,
-        unfocusedTextColor = BookconverterTheme.colors.textPrimary,
-        focusedLabelColor = BookconverterTheme.colors.textSecondary,
-        unfocusedLabelColor = BookconverterTheme.colors.textSecondary,
-        focusedContainerColor = BookconverterTheme.colors.field,
-        unfocusedContainerColor = BookconverterTheme.colors.field,
-        cursorColor = BookconverterTheme.colors.accent,
-    )
+    val fieldColors = bookconverterTextFieldColors(containerColor = BookconverterTheme.colors.field)
 
     AlertDialog(
         onDismissRequest = onDismiss,

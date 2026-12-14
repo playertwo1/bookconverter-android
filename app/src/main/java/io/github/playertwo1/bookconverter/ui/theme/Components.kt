@@ -26,8 +26,10 @@ import androidx.compose.material3.CheckboxColors
 import androidx.compose.material3.CheckboxDefaults
 import androidx.compose.material3.SwitchColors
 import androidx.compose.material3.SwitchDefaults
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.TextFieldColors
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -247,5 +249,28 @@ fun bookconverterSwitchColors(): SwitchColors {
         disabledUncheckedThumbColor = colors.textTertiary,
         disabledUncheckedTrackColor = colors.field.copy(alpha = 0.5f),
         disabledUncheckedBorderColor = colors.textTertiary.copy(alpha = 0.5f),
+    )
+}
+
+@Composable
+fun bookconverterTextFieldColors(
+    containerColor: Color = Color.Transparent,
+    placeholderColor: Color = BookconverterTheme.colors.textSecondary,
+    labelColor: Color = BookconverterTheme.colors.textSecondary,
+    cursorColor: Color = BookconverterTheme.colors.accent,
+): TextFieldColors {
+    val colors = BookconverterTheme.colors
+    return OutlinedTextFieldDefaults.colors(
+        focusedBorderColor = colors.accent,
+        unfocusedBorderColor = colors.stroke,
+        focusedTextColor = colors.textPrimary,
+        unfocusedTextColor = colors.textPrimary,
+        focusedLabelColor = labelColor,
+        unfocusedLabelColor = labelColor,
+        focusedPlaceholderColor = placeholderColor,
+        unfocusedPlaceholderColor = placeholderColor,
+        focusedContainerColor = containerColor,
+        unfocusedContainerColor = containerColor,
+        cursorColor = cursorColor,
     )
 }
