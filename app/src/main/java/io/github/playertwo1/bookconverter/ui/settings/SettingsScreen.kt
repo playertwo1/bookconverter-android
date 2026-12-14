@@ -1,0 +1,1198 @@
+package io.github.playertwo1.bookconverter.ui.settings
+
+import android.app.Application
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.net.toUri
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.compose.viewModel
+import io.github.playertwo1.bookconverter.core.provider.DriveFolder
+import io.github.playertwo1.bookconverter.core.update.UpdateCheckResult
+import io.github.playertwo1.bookconverter.ui.components.AdaptiveInsetContainer
+import io.github.playertwo1.bookconverter.ui.theme.AppThemeMode
+import io.github.playertwo1.bookconverter.ui.theme.BookconverterTheme
+import io.github.playertwo1.bookconverter.ui.theme.DangerButton
+import io.github.playertwo1.bookconverter.ui.theme.DestructiveConfirmDialog
+import io.github.playertwo1.bookconverter.ui.theme.PrimaryButton
+import io.github.playertwo1.bookconverter.ui.theme.ThemePreferences
+
+@Composable
+fun SettingsScreen(onOpenProviders: () -> Unit) {
+    val app = LocalContext.current.applicationContext as Application
+    val vm: SettingsViewModel = viewModel { SettingsViewModel(app) }
+    val state by vm.uiState.collectAsStateWithLifecycle()
+    val currentThemeMode by ThemePreferences.themeMode.collectAsStateWithLifecycle()
+
+    var pendingRestoreUriString by rememberSaveable { mutableStateOf<String?>(null) }
+    var showRemoveHardcoverTokenDialog by rememberSaveable { mutableStateOf(false) }
+    var showDisconnectDriveDialog by rememberSaveable { mutableStateOf(false) }
+
+    val exportLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/zip"),
+    ) { uri: Uri? ->
+        if (uri != null) {
+            vm.exportBackup(uri)
+        }
+    }
+
+    val restoreLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument(),
+    ) { uri: Uri? ->
+        if (uri != null) {
+            pendingRestoreUriString = uri.toString()
+        }
+    }
+
+    AdaptiveInsetContainer {
+        Column(
+            Modifier
+                .fillMaxSize()
+                .verticalScroll(rememberScrollState())
+                .padding(24.dp),
+        ) {
+            Text(
+                "Ajustes",
+                style = MaterialTheme.typography.displaySmall,
+                color = BookconverterTheme.colors.textPrimary,
+            )
+
+            ProvidersEntryCard(onOpenProviders = onOpenProviders)
+
+            HardcoverSettingsCard(
+                hasHardcoverToken = state.hasHardcoverToken,
+                statusMessage = state.hardcoverStatusMessage,
+                onSaveToken = vm::saveHardcoverToken,
+                onClearStatus = vm::clearHardcoverStatus,
+                onRequestRemoveToken = { showRemoveHardcoverTokenDialog = true },
+            )
+
+            AppearanceSettingsCard(
+                currentThemeMode = currentThemeMode,
+                onSelectTheme = vm::setThemeMode,
+            )
+
+            GoogleDriveSettingsCard(
+                state = state,
+                onClientIdChange = vm::updateDriveClientId,
+                onConnect = vm::connectGoogleDrive,
+                onCancelSignIn = vm::cancelDriveSignIn,
+                onOpenFolderPicker = vm::openFolderPicker,
+                onRequestDisconnect = { showDisconnectDriveDialog = true },
+                onAutoUploadChange = vm::setDriveAutoUpload,
+            )
+
+            BackupSettingsCard(
+                isLoading = state.isBackupLoading,
+                loadingMessage = state.backupLoadingMessage,
+                statusMessage = state.backupStatusMessage,
+                errorMessage = state.backupErrorMessage,
+                onExportClick = {
+                    vm.clearBackupMessages()
+                    exportLauncher.launch("bookconverter-backup.zip")
+                },
+                onRestoreClick = {
+                    vm.clearBackupMessages()
+                    restoreLauncher.launch(arrayOf("application/zip", "application/octet-stream", "*/*"))
+                },
+            )
+
+            UpdatesSettingsCard(
+                version = state.appVersion,
+                isCheckingUpdate = state.isCheckingUpdate,
+                updateResult = state.updateResult,
+                onCheckForUpdate = vm::checkForUpdate,
+                onOpenExternalUrl = vm::openExternalUrl,
+            )
+
+            Text(
+                "Bookconverter ${state.appVersion}",
+                color = BookconverterTheme.colors.textTertiary,
+                fontSize = 13.sp,
+                modifier = Modifier.padding(top = 24.dp),
+            )
+            Spacer(Modifier.height(80.dp))
+        }
+    }
+
+    if (showRemoveHardcoverTokenDialog && state.hasHardcoverToken) {
+        DestructiveConfirmDialog(
+            title = "Remover token da Hardcover?",
+            message = "Deseja remover o token da API Hardcover salvo neste aparelho?",
+            secondaryMessage = "A busca de metadados na Hardcover será desativada até que você salve um novo token.",
+            confirmLabel = "Remover",
+            onConfirm = {
+                showRemoveHardcoverTokenDialog = false
+                vm.removeHardcoverToken()
+            },
+            onDismiss = { showRemoveHardcoverTokenDialog = false },
+        )
+    }
+
+    if (showDisconnectDriveDialog && state.isDriveConnected) {
+        val accountLabel = state.driveEmail.takeIf { it.isNotBlank() && it != "Conectado" }
+        DestructiveConfirmDialog(
+            title = "Desconectar Google Drive?",
+            message = if (accountLabel != null) {
+                "Deseja desconectar a conta \"$accountLabel\" do Google Drive?"
+            } else {
+                "Deseja desconectar sua conta do Google Drive?"
+            },
+            secondaryMessage = "O envio automático para a nuvem será interrompido até que você faça login novamente.",
+            confirmLabel = "Desconectar",
+            onConfirm = {
+                showDisconnectDriveDialog = false
+                vm.disconnectDrive()
+            },
+            onDismiss = { showDisconnectDriveDialog = false },
+        )
+    }
+
+    pendingRestoreUriString?.let { uriStr ->
+        RestoreBackupConfirmDialog(
+            isLoading = state.isBackupLoading,
+            onConfirm = {
+                pendingRestoreUriString = null
+                vm.restoreBackup(uriStr.toUri())
+            },
+            onDismiss = {
+                if (!state.isBackupLoading) pendingRestoreUriString = null
+            },
+        )
+    }
+
+    if (state.showFolderDialog) {
+        DriveFolderPickerDialog(
+            currentBrowseId = state.currentBrowseId,
+            currentBrowseName = state.currentBrowseName,
+            isFoldersLoading = state.isFoldersLoading,
+            isCreatingFolder = state.isCreatingFolder,
+            foldersError = state.foldersError,
+            foldersList = state.foldersList,
+            onNavigateBack = vm::navigateFolderBack,
+            onNavigateRoot = vm::navigateFolderToRoot,
+            onOpenFolder = vm::navigateToFolder,
+            onRetryLoad = vm::retryLoadFolders,
+            onCreateFolder = vm::createDriveFolder,
+            onConfirmFolder = vm::confirmSelectedFolder,
+            onDismiss = vm::dismissFolderPicker,
+        )
+    }
+}
+
+@Composable
+private fun ProvidersEntryCard(onOpenProviders: () -> Unit) {
+    Row(
+        Modifier
+            .padding(top = 24.dp)
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
+            .background(BookconverterTheme.colors.surface)
+            .border(1.dp, BookconverterTheme.colors.stroke, RoundedCornerShape(16.dp))
+            .clickable(role = Role.Button, onClick = onOpenProviders)
+            .defaultMinSize(minHeight = 64.dp)
+            .padding(16.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text(
+                "Provedores de IA",
+                color = BookconverterTheme.colors.textPrimary,
+                fontSize = 17.sp,
+                fontWeight = FontWeight.SemiBold,
+            )
+            Text(
+                "Chaves, URL base e conexão",
+                color = BookconverterTheme.colors.textSecondary,
+                fontSize = 13.sp,
+            )
+        }
+        Text("›", color = BookconverterTheme.colors.textSecondary, fontSize = 17.sp)
+    }
+}
+
+@Composable
+private fun HardcoverSettingsCard(
+    hasHardcoverToken: Boolean,
+    statusMessage: String?,
+    onSaveToken: (String) -> Boolean,
+    onClearStatus: () -> Unit,
+    onRequestRemoveToken: () -> Unit,
+) {
+    // Plain remember (never rememberSaveable) so typed tokens never enter savedInstanceState.
+    var hardcoverTokenInput by remember { mutableStateOf("") }
+
+    Column(
+        Modifier
+            .padding(top = 16.dp)
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
+            .background(BookconverterTheme.colors.surface)
+            .border(1.dp, BookconverterTheme.colors.stroke, RoundedCornerShape(16.dp))
+            .padding(16.dp),
+    ) {
+        Text(
+            "Fontes de livros (Hardcover)",
+            color = BookconverterTheme.colors.textPrimary,
+            fontSize = 17.sp,
+            fontWeight = FontWeight.SemiBold,
+        )
+        Text(
+            "Open Library e Wikidata funcionam sem chave. Para usar a Hardcover, crie um token só de leitura do catálogo e escolha uma expiração curta.",
+            color = BookconverterTheme.colors.textSecondary,
+            fontSize = 13.sp,
+            modifier = Modifier.padding(top = 4.dp, bottom = 12.dp),
+        )
+        Text(
+            text = if (hasHardcoverToken) {
+                "Status: token salvo com proteção no aparelho."
+            } else {
+                "Status: sem token configurado (Hardcover pulada na busca)."
+            },
+            color = if (hasHardcoverToken) BookconverterTheme.colors.positive else BookconverterTheme.colors.textTertiary,
+            fontSize = 12.sp,
+            modifier = Modifier.padding(bottom = 10.dp),
+        )
+        OutlinedTextField(
+            value = hardcoverTokenInput,
+            onValueChange = {
+                hardcoverTokenInput = it
+                onClearStatus()
+            },
+            label = { Text("Token da API Hardcover (opcional)") },
+            placeholder = { Text("Cole o token de hardcover.app/account/api") },
+            visualTransformation = PasswordVisualTransformation(),
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false),
+            singleLine = true,
+            colors = settingsFieldColors(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .defaultMinSize(minHeight = 48.dp),
+        )
+        Spacer(Modifier.height(10.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            PrimaryButton(
+                onClick = {
+                    if (onSaveToken(hardcoverTokenInput)) {
+                        hardcoverTokenInput = ""
+                    }
+                },
+                enabled = hardcoverTokenInput.isNotBlank(),
+                modifier = Modifier.weight(1f),
+            ) {
+                Text("Salvar token", fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+            }
+            if (hasHardcoverToken) {
+                Button(
+                    onClick = onRequestRemoveToken,
+                    modifier = Modifier
+                        .weight(1f)
+                        .defaultMinSize(minHeight = 48.dp),
+                    shape = RoundedCornerShape(12.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = BookconverterTheme.colors.field,
+                        contentColor = BookconverterTheme.colors.danger,
+                    ),
+                ) {
+                    Text("Remover", fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                }
+            }
+        }
+        statusMessage?.let { msg ->
+            Spacer(Modifier.height(10.dp))
+            Text(msg, color = BookconverterTheme.colors.positive, fontSize = 12.sp)
+        }
+    }
+}
+
+@Composable
+private fun AppearanceSettingsCard(
+    currentThemeMode: AppThemeMode,
+    onSelectTheme: (AppThemeMode) -> Unit,
+) {
+    Column(
+        Modifier
+            .padding(top = 16.dp)
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
+            .background(BookconverterTheme.colors.surface)
+            .border(1.dp, BookconverterTheme.colors.stroke, RoundedCornerShape(16.dp))
+            .padding(16.dp),
+    ) {
+        Text(
+            "Aparência (D5)",
+            color = BookconverterTheme.colors.textPrimary,
+            fontSize = 17.sp,
+            fontWeight = FontWeight.SemiBold,
+        )
+        Text(
+            "Escolha o tema visual do aplicativo.",
+            color = BookconverterTheme.colors.textSecondary,
+            fontSize = 13.sp,
+            modifier = Modifier.padding(top = 4.dp, bottom = 16.dp),
+        )
+
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            AppThemeMode.entries.forEach { mode ->
+                val isSelected = currentThemeMode == mode
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .defaultMinSize(minHeight = 48.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(if (isSelected) BookconverterTheme.colors.accentSoft else BookconverterTheme.colors.field)
+                        .border(
+                            1.dp,
+                            if (isSelected) BookconverterTheme.colors.accent else BookconverterTheme.colors.stroke,
+                            RoundedCornerShape(12.dp),
+                        )
+                        .clickable(role = Role.RadioButton) {
+                            onSelectTheme(mode)
+                        }
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text(
+                        text = mode.label,
+                        color = if (isSelected) BookconverterTheme.colors.textPrimary else BookconverterTheme.colors.textSecondary,
+                        fontSize = 15.sp,
+                        fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
+                    )
+                    if (isSelected) {
+                        Text(
+                            text = "✓",
+                            color = BookconverterTheme.colors.accent,
+                            fontSize = 16.sp,
+                            fontWeight = FontWeight.Bold,
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun GoogleDriveSettingsCard(
+    state: SettingsUiState,
+    onClientIdChange: (String) -> Unit,
+    onConnect: (String) -> Unit,
+    onCancelSignIn: () -> Unit,
+    onOpenFolderPicker: () -> Unit,
+    onRequestDisconnect: () -> Unit,
+    onAutoUploadChange: (Boolean) -> Unit,
+) {
+    // Plain remember (never rememberSaveable) so typed secrets stay out of savedInstanceState.
+    var driveClientSecret by remember { mutableStateOf("") }
+
+    Column(
+        Modifier
+            .padding(top = 16.dp)
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
+            .background(BookconverterTheme.colors.surface)
+            .border(1.dp, BookconverterTheme.colors.stroke, RoundedCornerShape(16.dp))
+            .padding(16.dp),
+    ) {
+        Text(
+            "Google Drive (Upload automático)",
+            color = BookconverterTheme.colors.textPrimary,
+            fontSize = 17.sp,
+            fontWeight = FontWeight.SemiBold,
+        )
+        Text(
+            "Envie livros traduzidos automaticamente para a nuvem.",
+            color = BookconverterTheme.colors.textSecondary,
+            fontSize = 13.sp,
+            modifier = Modifier.padding(top = 4.dp, bottom = 16.dp),
+        )
+
+        if (!state.isDriveConnected) {
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                OutlinedTextField(
+                    value = state.driveClientId,
+                    onValueChange = onClientIdChange,
+                    label = { Text("Client ID") },
+                    placeholder = { Text("xxxxxx.apps.googleusercontent.com") },
+                    singleLine = true,
+                    colors = settingsFieldColors(),
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Ascii, autoCorrectEnabled = false),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .defaultMinSize(minHeight = 48.dp),
+                )
+
+                OutlinedTextField(
+                    value = driveClientSecret,
+                    onValueChange = { driveClientSecret = it },
+                    label = { Text("Client Secret (opcional)") },
+                    placeholder = {
+                        Text(
+                            if (state.hasDriveClientSecret) {
+                                "Salvo — deixe em branco para manter"
+                            } else {
+                                "Opcional"
+                            },
+                        )
+                    },
+                    visualTransformation = PasswordVisualTransformation(),
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false),
+                    singleLine = true,
+                    colors = settingsFieldColors(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .defaultMinSize(minHeight = 48.dp),
+                )
+
+                Text(
+                    "Configure o URI de redirecionamento http://127.0.0.1:1455/auth/callback no Google Cloud Console.",
+                    color = BookconverterTheme.colors.textTertiary,
+                    fontSize = 12.sp,
+                )
+
+                if (state.isDriveLoading) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .defaultMinSize(minHeight = 48.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(BookconverterTheme.colors.field)
+                            .padding(horizontal = 16.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(18.dp),
+                                color = BookconverterTheme.colors.accent,
+                                strokeWidth = 2.dp,
+                            )
+                            Text(
+                                "Aguardando login no navegador...",
+                                color = BookconverterTheme.colors.textSecondary,
+                                fontSize = 13.sp,
+                            )
+                        }
+                        TextButton(
+                            onClick = onCancelSignIn,
+                            modifier = Modifier.defaultMinSize(minHeight = 48.dp),
+                        ) {
+                            Text(
+                                "Cancelar",
+                                color = BookconverterTheme.colors.danger,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                        }
+                    }
+                } else {
+                    PrimaryButton(
+                        onClick = {
+                            val secretToUse = driveClientSecret
+                            if (state.driveClientId.isNotBlank()) {
+                                driveClientSecret = ""
+                            }
+                            onConnect(secretToUse)
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text("Conectar Google Drive", fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                    }
+                }
+            }
+        } else {
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .defaultMinSize(minHeight = 48.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(BookconverterTheme.colors.field)
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Conta conectada", color = BookconverterTheme.colors.textTertiary, fontSize = 12.sp)
+                        Text(
+                            state.driveEmail.ifBlank { "Conectado" },
+                            color = BookconverterTheme.colors.textPrimary,
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    }
+                    Text("✓", color = BookconverterTheme.colors.positive, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                }
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .defaultMinSize(minHeight = 48.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(BookconverterTheme.colors.field)
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Pasta selecionada", color = BookconverterTheme.colors.textTertiary, fontSize = 12.sp)
+                        Text(
+                            state.driveFolderName,
+                            color = BookconverterTheme.colors.textPrimary,
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    }
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    PrimaryButton(
+                        onClick = onOpenFolderPicker,
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Text("Escolher pasta", fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                    }
+
+                    Button(
+                        onClick = onRequestDisconnect,
+                        modifier = Modifier
+                            .weight(1f)
+                            .defaultMinSize(minHeight = 48.dp),
+                        shape = RoundedCornerShape(12.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = BookconverterTheme.colors.field,
+                            contentColor = BookconverterTheme.colors.danger,
+                        ),
+                    ) {
+                        Text("Desconectar", fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                    }
+                }
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .defaultMinSize(minHeight = 48.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(BookconverterTheme.colors.field)
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                        Text(
+                            "Enviar automaticamente ao concluir tradução",
+                            color = BookconverterTheme.colors.textPrimary,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Medium,
+                        )
+                        Text(
+                            "Upload direto para o Drive assim que o arquivo finalizar.",
+                            color = BookconverterTheme.colors.textSecondary,
+                            fontSize = 12.sp,
+                        )
+                    }
+                    Switch(
+                        checked = state.driveAutoUpload,
+                        onCheckedChange = onAutoUploadChange,
+                        colors = SwitchDefaults.colors(
+                            checkedThumbColor = BookconverterTheme.colors.textPrimary,
+                            checkedTrackColor = BookconverterTheme.colors.accent,
+                            uncheckedThumbColor = BookconverterTheme.colors.textSecondary,
+                            uncheckedTrackColor = BookconverterTheme.colors.stroke,
+                        ),
+                        modifier = Modifier
+                            .defaultMinSize(minHeight = 48.dp)
+                            .semantics {
+                                contentDescription = "Enviar automaticamente ao concluir tradução"
+                            },
+                    )
+                }
+            }
+        }
+
+        state.driveStatusMessage?.let { msg ->
+            Spacer(Modifier.height(14.dp))
+            StatusBanner(text = msg, color = BookconverterTheme.colors.positive)
+        }
+
+        state.driveErrorMessage?.let { err ->
+            Spacer(Modifier.height(14.dp))
+            StatusBanner(text = err, color = BookconverterTheme.colors.danger)
+        }
+    }
+}
+
+@Composable
+private fun BackupSettingsCard(
+    isLoading: Boolean,
+    loadingMessage: String,
+    statusMessage: String?,
+    errorMessage: String?,
+    onExportClick: () -> Unit,
+    onRestoreClick: () -> Unit,
+) {
+    Column(
+        Modifier
+            .padding(top = 16.dp)
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
+            .background(BookconverterTheme.colors.surface)
+            .border(1.dp, BookconverterTheme.colors.stroke, RoundedCornerShape(16.dp))
+            .padding(16.dp),
+    ) {
+        Text(
+            "Backup e restauração (AC16)",
+            color = BookconverterTheme.colors.textPrimary,
+            fontSize = 17.sp,
+            fontWeight = FontWeight.SemiBold,
+        )
+        Text(
+            "Exporta biblioteca, séries, glossários e checkpoints em .zip (chaves de API não são incluídas).",
+            color = BookconverterTheme.colors.textSecondary,
+            fontSize = 13.sp,
+            modifier = Modifier.padding(top = 4.dp, bottom = 16.dp),
+        )
+
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            PrimaryButton(
+                onClick = onExportClick,
+                enabled = !isLoading,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text("Exportar backup (.zip)", fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+            }
+
+            Button(
+                onClick = onRestoreClick,
+                enabled = !isLoading,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .defaultMinSize(minHeight = 48.dp),
+                shape = RoundedCornerShape(12.dp),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = BookconverterTheme.colors.field,
+                    contentColor = BookconverterTheme.colors.textPrimary,
+                    disabledContainerColor = BookconverterTheme.colors.field,
+                    disabledContentColor = BookconverterTheme.colors.textTertiary,
+                ),
+            ) {
+                Text("Restaurar backup (.zip)", fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+            }
+        }
+
+        if (isLoading) {
+            Spacer(Modifier.height(14.dp))
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(18.dp),
+                    color = BookconverterTheme.colors.accent,
+                    strokeWidth = 2.dp,
+                )
+                Text(loadingMessage, color = BookconverterTheme.colors.textSecondary, fontSize = 13.sp)
+            }
+        }
+
+        statusMessage?.let { msg ->
+            Spacer(Modifier.height(14.dp))
+            StatusBanner(text = msg, color = BookconverterTheme.colors.positive)
+        }
+
+        errorMessage?.let { err ->
+            Spacer(Modifier.height(14.dp))
+            StatusBanner(text = err, color = BookconverterTheme.colors.danger)
+        }
+    }
+}
+
+@Composable
+private fun UpdatesSettingsCard(
+    version: String,
+    isCheckingUpdate: Boolean,
+    updateResult: UpdateCheckResult?,
+    onCheckForUpdate: () -> Unit,
+    onOpenExternalUrl: (String) -> Unit,
+) {
+    Column(
+        Modifier
+            .padding(top = 16.dp)
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
+            .background(BookconverterTheme.colors.surface)
+            .border(1.dp, BookconverterTheme.colors.stroke, RoundedCornerShape(16.dp))
+            .padding(16.dp),
+    ) {
+        Text(
+            "Atualizações",
+            color = BookconverterTheme.colors.textPrimary,
+            fontSize = 17.sp,
+            fontWeight = FontWeight.SemiBold,
+        )
+        Text(
+            "Versão instalada: ${version.ifBlank { "desconhecida" }} · GitHub",
+            color = BookconverterTheme.colors.textSecondary,
+            fontSize = 13.sp,
+            modifier = Modifier.padding(top = 4.dp, bottom = 16.dp),
+        )
+
+        PrimaryButton(
+            onClick = onCheckForUpdate,
+            enabled = !isCheckingUpdate,
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            if (isCheckingUpdate) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(16.dp),
+                        color = BookconverterTheme.colors.textSecondary,
+                        strokeWidth = 2.dp,
+                    )
+                    Text("Verificando no GitHub...", fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                }
+            } else {
+                Text("Procurar atualização no GitHub", fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+            }
+        }
+
+        when (updateResult) {
+            is UpdateCheckResult.UpToDate -> {
+                Spacer(Modifier.height(14.dp))
+                StatusBanner(
+                    text = "Você já está na versão mais recente (${updateResult.latestVersion}).",
+                    color = BookconverterTheme.colors.positive,
+                )
+            }
+            is UpdateCheckResult.UpdateAvailable -> {
+                Spacer(Modifier.height(14.dp))
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(BookconverterTheme.colors.accentSoft)
+                        .border(1.dp, BookconverterTheme.colors.accent, RoundedCornerShape(12.dp))
+                        .padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Text(
+                        "Nova versão disponível: ${updateResult.release.tagName}",
+                        color = BookconverterTheme.colors.textPrimary,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    if (updateResult.release.releaseNotes.isNotBlank()) {
+                        Text(
+                            updateResult.release.releaseNotes,
+                            color = BookconverterTheme.colors.textSecondary,
+                            fontSize = 12.sp,
+                            maxLines = 6,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    val apkUrl = updateResult.release.apkDownloadUrl
+                    if (apkUrl != null) {
+                        PrimaryButton(
+                            onClick = { onOpenExternalUrl(apkUrl) },
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text(
+                                "Baixar APK (${updateResult.release.tagName})",
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                        }
+                        Button(
+                            onClick = { onOpenExternalUrl(updateResult.release.htmlUrl) },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .defaultMinSize(minHeight = 48.dp),
+                            shape = RoundedCornerShape(12.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = BookconverterTheme.colors.field,
+                                contentColor = BookconverterTheme.colors.textPrimary,
+                            ),
+                        ) {
+                            Text("Ver no GitHub", fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                        }
+                    } else {
+                        PrimaryButton(
+                            onClick = { onOpenExternalUrl(updateResult.release.htmlUrl) },
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text("Abrir release no GitHub", fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                        }
+                    }
+                }
+            }
+            is UpdateCheckResult.Failed -> {
+                Spacer(Modifier.height(14.dp))
+                StatusBanner(text = updateResult.message, color = BookconverterTheme.colors.danger)
+            }
+            null -> Unit
+        }
+    }
+}
+
+@Composable
+private fun RestoreBackupConfirmDialog(
+    isLoading: Boolean,
+    onConfirm: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = BookconverterTheme.colors.surface,
+        titleContentColor = BookconverterTheme.colors.textPrimary,
+        textContentColor = BookconverterTheme.colors.textSecondary,
+        shape = RoundedCornerShape(16.dp),
+        title = {
+            Text(
+                "Substituir dados atuais pelo backup?",
+                fontWeight = FontWeight.SemiBold,
+                fontSize = 18.sp,
+            )
+        },
+        text = {
+            Column {
+                Text(
+                    "Esta ação substituirá a biblioteca, séries, glossários e checkpoints atuais pelos dados do arquivo de backup.",
+                    color = BookconverterTheme.colors.textSecondary,
+                    fontSize = 14.sp,
+                )
+                Spacer(Modifier.height(10.dp))
+                Text(
+                    "As chaves de API e configurações de provedores serão mantidas intactas neste aparelho. Jobs de tradução interrompidos serão reconciliados automaticamente.",
+                    color = BookconverterTheme.colors.textTertiary,
+                    fontSize = 13.sp,
+                )
+            }
+        },
+        confirmButton = {
+            DangerButton(
+                onClick = onConfirm,
+                enabled = !isLoading,
+            ) {
+                Text("Substituir e restaurar", fontWeight = FontWeight.SemiBold)
+            }
+        },
+        dismissButton = {
+            TextButton(
+                onClick = onDismiss,
+                modifier = Modifier.defaultMinSize(minHeight = 48.dp),
+            ) {
+                Text("Cancelar", color = BookconverterTheme.colors.textSecondary)
+            }
+        },
+    )
+}
+
+@Composable
+private fun DriveFolderPickerDialog(
+    currentBrowseId: String,
+    currentBrowseName: String,
+    isFoldersLoading: Boolean,
+    isCreatingFolder: Boolean,
+    foldersError: String?,
+    foldersList: List<DriveFolder>,
+    onNavigateBack: () -> Unit,
+    onNavigateRoot: () -> Unit,
+    onOpenFolder: (DriveFolder) -> Unit,
+    onRetryLoad: () -> Unit,
+    onCreateFolder: (String, () -> Unit) -> Unit,
+    onConfirmFolder: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    var newFolderNameInput by rememberSaveable { mutableStateOf("") }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = BookconverterTheme.colors.surface,
+        titleContentColor = BookconverterTheme.colors.textPrimary,
+        textContentColor = BookconverterTheme.colors.textSecondary,
+        shape = RoundedCornerShape(16.dp),
+        title = {
+            Column {
+                Text(
+                    "Escolher pasta no Drive",
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 18.sp,
+                    color = BookconverterTheme.colors.textPrimary,
+                )
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    "Pasta atual: $currentBrowseName",
+                    color = BookconverterTheme.colors.accent,
+                    fontSize = 13.sp,
+                )
+            }
+        },
+        text = {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 380.dp)
+                    .verticalScroll(rememberScrollState()),
+            ) {
+                if (currentBrowseId != DRIVE_ROOT_FOLDER_ID) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .defaultMinSize(minHeight = 48.dp)
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(BookconverterTheme.colors.field)
+                            .clickable(onClick = onNavigateBack)
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            "← Voltar",
+                            color = BookconverterTheme.colors.accent,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        Spacer(Modifier.weight(1f))
+                        TextButton(
+                            onClick = onNavigateRoot,
+                            modifier = Modifier.defaultMinSize(minHeight = 48.dp),
+                        ) {
+                            Text("Ir para raiz", color = BookconverterTheme.colors.textTertiary, fontSize = 12.sp)
+                        }
+                    }
+                    Spacer(Modifier.height(10.dp))
+                }
+
+                if (isFoldersLoading) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 24.dp),
+                        horizontalArrangement = Arrangement.Center,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(20.dp),
+                            color = BookconverterTheme.colors.accent,
+                            strokeWidth = 2.dp,
+                        )
+                        Spacer(Modifier.width(10.dp))
+                        Text("Carregando pastas...", color = BookconverterTheme.colors.textSecondary, fontSize = 13.sp)
+                    }
+                } else if (foldersError != null) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(BookconverterTheme.colors.danger.copy(alpha = 0.15f))
+                            .padding(12.dp),
+                    ) {
+                        Text(foldersError, color = BookconverterTheme.colors.danger, fontSize = 13.sp)
+                        Spacer(Modifier.height(8.dp))
+                        TextButton(
+                            onClick = onRetryLoad,
+                            modifier = Modifier.defaultMinSize(minHeight = 48.dp),
+                        ) {
+                            Text("Tentar novamente", color = BookconverterTheme.colors.accent, fontSize = 13.sp)
+                        }
+                    }
+                } else if (foldersList.isEmpty()) {
+                    Text(
+                        "Nenhuma subpasta encontrada.",
+                        color = BookconverterTheme.colors.textTertiary,
+                        fontSize = 13.sp,
+                        modifier = Modifier.padding(vertical = 12.dp),
+                    )
+                } else {
+                    Text(
+                        "Subpastas (toque para abrir):",
+                        color = BookconverterTheme.colors.textSecondary,
+                        fontSize = 12.sp,
+                        modifier = Modifier.padding(bottom = 6.dp),
+                    )
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        foldersList.forEach { folder ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .defaultMinSize(minHeight = 48.dp)
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(BookconverterTheme.colors.field)
+                                    .clickable { onOpenFolder(folder) }
+                                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text("📁", fontSize = 16.sp)
+                                Spacer(Modifier.width(8.dp))
+                                Text(
+                                    folder.name,
+                                    color = BookconverterTheme.colors.textPrimary,
+                                    fontSize = 14.sp,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                Text("›", color = BookconverterTheme.colors.textSecondary, fontSize = 16.sp)
+                            }
+                        }
+                    }
+                }
+
+                Spacer(Modifier.height(16.dp))
+
+                Text("Criar nova subpasta:", color = BookconverterTheme.colors.textSecondary, fontSize = 12.sp)
+                Spacer(Modifier.height(6.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    OutlinedTextField(
+                        value = newFolderNameInput,
+                        onValueChange = { newFolderNameInput = it },
+                        placeholder = { Text("Nome da pasta", fontSize = 13.sp) },
+                        singleLine = true,
+                        colors = settingsFieldColors(),
+                        modifier = Modifier
+                            .weight(1f)
+                            .defaultMinSize(minHeight = 48.dp),
+                    )
+                    PrimaryButton(
+                        onClick = {
+                            onCreateFolder(newFolderNameInput) {
+                                newFolderNameInput = ""
+                            }
+                        },
+                        enabled = newFolderNameInput.isNotBlank() && !isCreatingFolder,
+                    ) {
+                        if (isCreatingFolder) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(16.dp),
+                                color = BookconverterTheme.colors.textTertiary,
+                                strokeWidth = 2.dp,
+                            )
+                        } else {
+                            Text("+ Criar", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            PrimaryButton(onClick = onConfirmFolder) {
+                Text("Selecionar esta pasta", fontWeight = FontWeight.SemiBold)
+            }
+        },
+        dismissButton = {
+            TextButton(
+                onClick = onDismiss,
+                modifier = Modifier.defaultMinSize(minHeight = 48.dp),
+            ) {
+                Text("Cancelar", color = BookconverterTheme.colors.textSecondary)
+            }
+        },
+    )
+}
+
+@Composable
+private fun StatusBanner(text: String, color: Color) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(8.dp))
+            .background(color.copy(alpha = 0.15f))
+            .border(1.dp, color.copy(alpha = 0.3f), RoundedCornerShape(8.dp))
+            .padding(12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(text, color = color, fontSize = 13.sp)
+    }
+}
+
+@Composable
+private fun settingsFieldColors() = OutlinedTextFieldDefaults.colors(
+    focusedBorderColor = BookconverterTheme.colors.accent,
+    unfocusedBorderColor = BookconverterTheme.colors.stroke,
+    focusedTextColor = BookconverterTheme.colors.textPrimary,
+    unfocusedTextColor = BookconverterTheme.colors.textPrimary,
+    focusedLabelColor = BookconverterTheme.colors.textSecondary,
+    unfocusedLabelColor = BookconverterTheme.colors.textSecondary,
+    focusedPlaceholderColor = BookconverterTheme.colors.textSecondary,
+    unfocusedPlaceholderColor = BookconverterTheme.colors.textSecondary,
+    focusedContainerColor = Color.Transparent,
+    unfocusedContainerColor = Color.Transparent,
+)

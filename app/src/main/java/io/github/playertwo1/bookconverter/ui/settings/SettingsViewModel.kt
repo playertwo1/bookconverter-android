@@ -1,0 +1,675 @@
+package io.github.playertwo1.bookconverter.ui.settings
+
+import android.app.Application
+import android.content.Intent
+import android.net.Uri
+import androidx.core.net.toUri
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.ProcessLifecycleOwner
+import androidx.lifecycle.viewModelScope
+import androidx.lifecycle.withStateAtLeast
+import io.github.playertwo1.bookconverter.core.provider.DriveFolder
+import io.github.playertwo1.bookconverter.core.provider.GoogleDriveAuth
+import io.github.playertwo1.bookconverter.core.provider.GoogleDriveTokens
+import io.github.playertwo1.bookconverter.core.provider.PendingGoogleSignIn
+import io.github.playertwo1.bookconverter.core.provider.ProviderError
+import io.github.playertwo1.bookconverter.core.update.GitHubUpdateChecker
+import io.github.playertwo1.bookconverter.core.update.UpdateCheckResult
+import io.github.playertwo1.bookconverter.data.BackupManager
+import io.github.playertwo1.bookconverter.data.BackupSummary
+import io.github.playertwo1.bookconverter.data.GoogleDriveSettings
+import io.github.playertwo1.bookconverter.data.ProviderSettings
+import io.github.playertwo1.bookconverter.data.RestoreResult
+import io.github.playertwo1.bookconverter.ui.theme.AppThemeMode
+import io.github.playertwo1.bookconverter.ui.theme.ThemePreferences
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.net.ServerSocket
+import java.net.SocketException
+import java.net.SocketTimeoutException
+
+const val DRIVE_ROOT_FOLDER_ID = "root"
+const val DRIVE_ROOT_FOLDER_NAME = "Meu Drive (raiz)"
+
+/**
+ * Immutable UI state for [SettingsScreen].
+ * Never holds plaintext secrets or tokens — only boolean presence flags and non-secret metadata.
+ */
+data class SettingsUiState(
+    val appVersion: String = "",
+    val hasHardcoverToken: Boolean = false,
+    val hardcoverStatusMessage: String? = null,
+    val isDriveConnected: Boolean = false,
+    val driveEmail: String = "",
+    val driveFolderName: String = DRIVE_ROOT_FOLDER_NAME,
+    val driveFolderId: String = DRIVE_ROOT_FOLDER_ID,
+    val driveAutoUpload: Boolean = false,
+    val driveClientId: String = "",
+    val hasDriveClientSecret: Boolean = false,
+    val isDriveLoading: Boolean = false,
+    val driveStatusMessage: String? = null,
+    val driveErrorMessage: String? = null,
+    val showFolderDialog: Boolean = false,
+    val currentBrowseId: String = DRIVE_ROOT_FOLDER_ID,
+    val currentBrowseName: String = DRIVE_ROOT_FOLDER_NAME,
+    val folderNavStack: List<Pair<String, String>> = emptyList(),
+    val isFoldersLoading: Boolean = false,
+    val isCreatingFolder: Boolean = false,
+    val foldersError: String? = null,
+    val foldersList: List<DriveFolder> = emptyList(),
+    val isBackupLoading: Boolean = false,
+    val backupLoadingMessage: String = "",
+    val backupStatusMessage: String? = null,
+    val backupErrorMessage: String? = null,
+    val isCheckingUpdate: Boolean = false,
+    val updateResult: UpdateCheckResult? = null,
+)
+
+internal interface DriveSettingsGateway {
+    val isConnected: Boolean
+    val accountEmail: String?
+    val selectedFolderName: String
+    val selectedFolderId: String
+    var autoUploadOnComplete: Boolean
+    var clientId: String
+    val hasClientSecret: Boolean
+    fun readClientSecret(): String
+    fun writeClientSecret(secret: String)
+    fun saveTokens(tokens: GoogleDriveTokens)
+    fun setFolder(id: String, name: String)
+    fun clearAuth()
+    suspend fun listFolders(parentId: String): List<DriveFolder>
+    suspend fun createFolder(name: String, parentId: String): DriveFolder
+}
+
+internal interface HardcoverTokenGateway {
+    fun hasToken(): Boolean
+    fun setToken(token: String?)
+}
+
+internal interface DriveOAuthGateway {
+    fun listen(): ServerSocket
+    fun start(port: Int, clientId: String, clientSecret: String?): PendingGoogleSignIn
+    fun openBrowser(url: String)
+    fun awaitCallback(server: ServerSocket): Map<String, String>
+    suspend fun awaitForeground()
+    fun finish(pending: PendingGoogleSignIn, callback: Map<String, String>): GoogleDriveTokens
+}
+
+internal interface BackupGateway {
+    suspend fun exportBackup(uriString: String): BackupSummary
+    suspend fun restoreBackup(uriString: String): RestoreResult
+}
+
+internal interface UpdateGateway {
+    fun checkForUpdate(currentVersion: String): UpdateCheckResult
+}
+
+internal class SettingsController(
+    private val scope: CoroutineScope,
+    private val appVersion: String,
+    private val driveStore: DriveSettingsGateway,
+    private val hardcoverStore: HardcoverTokenGateway,
+    private val driveOAuth: DriveOAuthGateway,
+    private val backupGateway: BackupGateway,
+    private val updateGateway: UpdateGateway,
+    private val openExternalBrowser: (String) -> Unit,
+    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+    private val mainDispatcher: CoroutineDispatcher = Dispatchers.Main,
+) {
+    private val _uiState = MutableStateFlow(
+        SettingsUiState(
+            appVersion = appVersion,
+            hasHardcoverToken = hardcoverStore.hasToken(),
+            isDriveConnected = driveStore.isConnected,
+            driveEmail = if (driveStore.isConnected) driveStore.accountEmail ?: "Conectado" else "",
+            driveFolderName = driveStore.selectedFolderName,
+            driveFolderId = driveStore.selectedFolderId,
+            driveAutoUpload = driveStore.autoUploadOnComplete,
+            driveClientId = driveStore.clientId,
+            hasDriveClientSecret = driveStore.hasClientSecret,
+        ),
+    )
+    val uiState: StateFlow<SettingsUiState> = _uiState.asStateFlow()
+
+    @Volatile
+    private var driveServerListener: ServerSocket? = null
+    private var driveSignInJob: Job? = null
+    private var folderLoadJob: Job? = null
+    private var folderLoadSeq: Long = 0L
+
+    fun saveHardcoverToken(rawToken: String): Boolean {
+        val trimmed = rawToken.trim()
+        if (trimmed.isEmpty()) return false
+        hardcoverStore.setToken(trimmed)
+        _uiState.update {
+            it.copy(
+                hasHardcoverToken = true,
+                hardcoverStatusMessage = "Token da Hardcover salvo.",
+            )
+        }
+        return true
+    }
+
+    fun clearHardcoverStatus() {
+        _uiState.update { it.copy(hardcoverStatusMessage = null) }
+    }
+
+    fun removeHardcoverToken() {
+        hardcoverStore.setToken(null)
+        _uiState.update {
+            it.copy(
+                hasHardcoverToken = false,
+                hardcoverStatusMessage = "Token da Hardcover removido.",
+            )
+        }
+    }
+
+    fun updateDriveClientId(value: String) {
+        driveStore.clientId = value.trim()
+        _uiState.update { it.copy(driveClientId = value) }
+    }
+
+    fun connectGoogleDrive(typedClientSecret: String) {
+        if (driveSignInJob?.isActive == true) return
+        val trimmedId = _uiState.value.driveClientId.trim()
+        if (trimmedId.isEmpty()) {
+            _uiState.update {
+                it.copy(driveErrorMessage = "Informe o Client ID do Google Cloud Console.")
+            }
+            return
+        }
+
+        val trimmedSecret = typedClientSecret.trim()
+        driveStore.clientId = trimmedId
+        if (trimmedSecret.isNotEmpty()) {
+            driveStore.writeClientSecret(trimmedSecret)
+        }
+
+        _uiState.update {
+            it.copy(
+                driveClientId = trimmedId,
+                hasDriveClientSecret = driveStore.hasClientSecret,
+                driveErrorMessage = null,
+                driveStatusMessage = null,
+                isDriveLoading = true,
+            )
+        }
+
+        driveSignInJob = scope.launch {
+            var server: ServerSocket? = null
+            try {
+                server = withContext(ioDispatcher) { driveOAuth.listen() }
+                driveServerListener = server
+
+                val effectiveSecret = withContext(ioDispatcher) {
+                    trimmedSecret.ifEmpty { driveStore.readClientSecret().trim() }.ifEmpty { null }
+                }
+
+                val pending = driveOAuth.start(server.localPort, trimmedId, effectiveSecret)
+                driveOAuth.openBrowser(pending.url)
+
+                val callback = withContext(ioDispatcher) {
+                    server.use { driveOAuth.awaitCallback(it) }
+                }
+                withContext(mainDispatcher) {
+                    driveOAuth.awaitForeground()
+                }
+                val tokens = withContext(ioDispatcher) {
+                    driveOAuth.finish(pending, callback)
+                }
+
+                driveStore.saveTokens(tokens)
+                _uiState.update {
+                    it.copy(
+                        isDriveConnected = true,
+                        driveEmail = tokens.email ?: "Conectado",
+                        driveFolderName = driveStore.selectedFolderName,
+                        driveFolderId = driveStore.selectedFolderId,
+                        hasDriveClientSecret = driveStore.hasClientSecret,
+                        driveStatusMessage = "Google Drive conectado com sucesso!",
+                        driveErrorMessage = null,
+                    )
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: SocketTimeoutException) {
+                _uiState.update {
+                    it.copy(driveErrorMessage = "Tempo limite esgotado para o login. Tente novamente.")
+                }
+            } catch (e: ProviderError) {
+                _uiState.update {
+                    it.copy(driveErrorMessage = e.userMessage)
+                }
+            } catch (_: SocketException) {
+                // Login cancelado pelo usuário
+            } catch (e: Exception) {
+                _uiState.update {
+                    it.copy(driveErrorMessage = "Falha ao conectar: " + (e.message ?: e.javaClass.simpleName))
+                }
+            } finally {
+                runCatching { server?.close() }
+                if (driveServerListener === server) {
+                    driveServerListener = null
+                }
+                _uiState.update { it.copy(isDriveLoading = false) }
+            }
+        }
+    }
+
+    fun cancelDriveSignIn() {
+        runCatching { driveServerListener?.close() }
+        driveServerListener = null
+        driveSignInJob?.cancel()
+        driveSignInJob = null
+        _uiState.update { it.copy(isDriveLoading = false) }
+    }
+
+    fun disconnectDrive() {
+        folderLoadJob?.cancel()
+        folderLoadJob = null
+        driveStore.clearAuth()
+        _uiState.update {
+            it.copy(
+                isDriveConnected = false,
+                driveEmail = "",
+                driveStatusMessage = "Google Drive desconectado.",
+                driveErrorMessage = null,
+                showFolderDialog = false,
+                isFoldersLoading = false,
+            )
+        }
+    }
+
+    fun setDriveAutoUpload(enabled: Boolean) {
+        driveStore.autoUploadOnComplete = enabled
+        _uiState.update { it.copy(driveAutoUpload = enabled) }
+    }
+
+    fun openFolderPicker() {
+        _uiState.update {
+            it.copy(
+                showFolderDialog = true,
+                currentBrowseId = DRIVE_ROOT_FOLDER_ID,
+                currentBrowseName = DRIVE_ROOT_FOLDER_NAME,
+                folderNavStack = emptyList(),
+                foldersError = null,
+                foldersList = emptyList(),
+            )
+        }
+        loadFolders(DRIVE_ROOT_FOLDER_ID)
+    }
+
+    fun dismissFolderPicker() {
+        if (_uiState.value.isCreatingFolder) return
+        folderLoadJob?.cancel()
+        folderLoadJob = null
+        _uiState.update {
+            it.copy(
+                showFolderDialog = false,
+                isFoldersLoading = false,
+                foldersError = null,
+            )
+        }
+    }
+
+    fun navigateToFolder(folder: DriveFolder) {
+        val current = _uiState.value
+        _uiState.update {
+            it.copy(
+                folderNavStack = current.folderNavStack + (current.currentBrowseId to current.currentBrowseName),
+                currentBrowseId = folder.id,
+                currentBrowseName = folder.name,
+            )
+        }
+        loadFolders(folder.id)
+    }
+
+    fun navigateFolderBack() {
+        val stack = _uiState.value.folderNavStack
+        val (targetId, targetName, newStack) = if (stack.isNotEmpty()) {
+            val prev = stack.last()
+            Triple(prev.first, prev.second, stack.dropLast(1))
+        } else {
+            Triple(DRIVE_ROOT_FOLDER_ID, DRIVE_ROOT_FOLDER_NAME, emptyList())
+        }
+        _uiState.update {
+            it.copy(
+                folderNavStack = newStack,
+                currentBrowseId = targetId,
+                currentBrowseName = targetName,
+            )
+        }
+        loadFolders(targetId)
+    }
+
+    fun navigateFolderToRoot() {
+        _uiState.update {
+            it.copy(
+                folderNavStack = emptyList(),
+                currentBrowseId = DRIVE_ROOT_FOLDER_ID,
+                currentBrowseName = DRIVE_ROOT_FOLDER_NAME,
+            )
+        }
+        loadFolders(DRIVE_ROOT_FOLDER_ID)
+    }
+
+    fun retryLoadFolders() {
+        loadFolders(_uiState.value.currentBrowseId)
+    }
+
+    private fun loadFolders(folderId: String) {
+        folderLoadJob?.cancel()
+        val seq = ++folderLoadSeq
+        folderLoadJob = scope.launch {
+            _uiState.update {
+                it.copy(
+                    isFoldersLoading = true,
+                    foldersError = null,
+                )
+            }
+            try {
+                val folders = driveStore.listFolders(folderId)
+                _uiState.update { it.copy(foldersList = folders) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _uiState.update {
+                    it.copy(foldersError = e.message ?: "Erro ao carregar pastas")
+                }
+            } finally {
+                if (folderLoadSeq == seq) {
+                    _uiState.update { it.copy(isFoldersLoading = false) }
+                }
+            }
+        }
+    }
+
+    fun createDriveFolder(rawName: String, onCreated: () -> Unit = {}) {
+        val name = rawName.trim()
+        if (name.isEmpty() || _uiState.value.isCreatingFolder) return
+        val parentId = _uiState.value.currentBrowseId
+        scope.launch {
+            _uiState.update {
+                it.copy(
+                    isCreatingFolder = true,
+                    foldersError = null,
+                )
+            }
+            try {
+                val created = driveStore.createFolder(name, parentId)
+                driveStore.setFolder(created.id, created.name)
+                _uiState.update {
+                    it.copy(
+                        driveFolderName = created.name,
+                        driveFolderId = created.id,
+                        showFolderDialog = false,
+                    )
+                }
+                onCreated()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _uiState.update {
+                    it.copy(foldersError = e.message ?: "Falha ao criar pasta")
+                }
+            } finally {
+                _uiState.update { it.copy(isCreatingFolder = false) }
+            }
+        }
+    }
+
+    fun confirmSelectedFolder() {
+        val current = _uiState.value
+        driveStore.setFolder(current.currentBrowseId, current.currentBrowseName)
+        folderLoadJob?.cancel()
+        folderLoadJob = null
+        _uiState.update {
+            it.copy(
+                driveFolderName = current.currentBrowseName,
+                driveFolderId = current.currentBrowseId,
+                showFolderDialog = false,
+                isFoldersLoading = false,
+            )
+        }
+    }
+
+    fun clearBackupMessages() {
+        _uiState.update {
+            it.copy(
+                backupStatusMessage = null,
+                backupErrorMessage = null,
+            )
+        }
+    }
+
+    fun exportBackup(uriString: String) {
+        scope.launch {
+            _uiState.update {
+                it.copy(
+                    isBackupLoading = true,
+                    backupLoadingMessage = "Exportando backup...",
+                    backupStatusMessage = null,
+                    backupErrorMessage = null,
+                )
+            }
+            try {
+                val summary = backupGateway.exportBackup(uriString)
+                _uiState.update {
+                    it.copy(
+                        backupStatusMessage = "Backup salvo: ${summary.booksCount} livros, ${summary.seriesCount} séries, ${summary.jobsCount} traduções",
+                    )
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _uiState.update {
+                    it.copy(backupErrorMessage = e.message ?: "Falha ao exportar backup.")
+                }
+            } finally {
+                _uiState.update { it.copy(isBackupLoading = false) }
+            }
+        }
+    }
+
+    fun restoreBackup(uriString: String) {
+        scope.launch {
+            _uiState.update {
+                it.copy(
+                    isBackupLoading = true,
+                    backupLoadingMessage = "Restaurando backup...",
+                    backupStatusMessage = null,
+                    backupErrorMessage = null,
+                )
+            }
+            try {
+                val result = backupGateway.restoreBackup(uriString)
+                _uiState.update {
+                    it.copy(
+                        backupStatusMessage = "Restaurado: ${result.restoredBooks} livros e banco de dados.",
+                    )
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _uiState.update {
+                    it.copy(backupErrorMessage = e.message ?: "Falha ao restaurar backup.")
+                }
+            } finally {
+                _uiState.update { it.copy(isBackupLoading = false) }
+            }
+        }
+    }
+
+    fun checkForUpdate() {
+        if (_uiState.value.isCheckingUpdate) return
+        scope.launch {
+            _uiState.update {
+                it.copy(
+                    isCheckingUpdate = true,
+                    updateResult = null,
+                )
+            }
+            try {
+                val result = withContext(ioDispatcher) {
+                    updateGateway.checkForUpdate(appVersion)
+                }
+                _uiState.update { it.copy(updateResult = result) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _uiState.update {
+                    it.copy(updateResult = UpdateCheckResult.Failed(e.message ?: "Falha ao verificar atualização."))
+                }
+            } finally {
+                _uiState.update { it.copy(isCheckingUpdate = false) }
+            }
+        }
+    }
+
+    fun openExternalUrl(url: String) {
+        try {
+            openExternalBrowser(url)
+        } catch (_: Exception) {
+            _uiState.update {
+                it.copy(updateResult = UpdateCheckResult.Failed("Não foi possível abrir o navegador."))
+            }
+        }
+    }
+
+    fun clear() {
+        runCatching { driveServerListener?.close() }
+        driveServerListener = null
+        driveSignInJob?.cancel()
+        driveSignInJob = null
+        folderLoadJob?.cancel()
+        folderLoadJob = null
+    }
+}
+
+class SettingsViewModel(private val app: Application) : AndroidViewModel(app) {
+    private val driveSettings = GoogleDriveSettings(app)
+    private val providerSettings = ProviderSettings(app)
+    private val updateChecker = GitHubUpdateChecker()
+    private val appVersion: String = runCatching {
+        app.packageManager.getPackageInfo(app.packageName, 0).versionName.orEmpty()
+    }.getOrDefault("")
+
+    private val controller = SettingsController(
+        scope = viewModelScope,
+        appVersion = appVersion,
+        driveStore = object : DriveSettingsGateway {
+            override val isConnected: Boolean get() = driveSettings.isConnected
+            override val accountEmail: String? get() = driveSettings.tokens?.email
+            override val selectedFolderName: String get() = driveSettings.selectedFolderName
+            override val selectedFolderId: String get() = driveSettings.selectedFolderId
+            override var autoUploadOnComplete: Boolean
+                get() = driveSettings.autoUploadOnComplete
+                set(value) {
+                    driveSettings.autoUploadOnComplete = value
+                }
+            override var clientId: String
+                get() = driveSettings.clientId
+                set(value) {
+                    driveSettings.clientId = value
+                }
+            override val hasClientSecret: Boolean get() = driveSettings.hasClientSecret
+            override fun readClientSecret(): String = driveSettings.clientSecret
+            override fun writeClientSecret(secret: String) {
+                driveSettings.clientSecret = secret
+            }
+            override fun saveTokens(tokens: GoogleDriveTokens) {
+                driveSettings.tokens = tokens
+            }
+            override fun setFolder(id: String, name: String) = driveSettings.setFolder(id, name)
+            override fun clearAuth() = driveSettings.clearAuth()
+            override suspend fun listFolders(parentId: String): List<DriveFolder> = driveSettings.listFolders(parentId)
+            override suspend fun createFolder(name: String, parentId: String): DriveFolder =
+                driveSettings.createFolder(name, parentId)
+        },
+        hardcoverStore = object : HardcoverTokenGateway {
+            override fun hasToken(): Boolean = providerSettings.hasHardcoverToken()
+            override fun setToken(token: String?) = providerSettings.setHardcoverToken(token)
+        },
+        driveOAuth = object : DriveOAuthGateway {
+            private val auth = GoogleDriveAuth()
+            override fun listen(): ServerSocket = GoogleDriveAuth.listen()
+            override fun start(port: Int, clientId: String, clientSecret: String?): PendingGoogleSignIn =
+                auth.start(port, clientId, clientSecret)
+            override fun openBrowser(url: String) {
+                val browserIntent = Intent(Intent.ACTION_VIEW, url.toUri())
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                app.startActivity(browserIntent)
+            }
+            override fun awaitCallback(server: ServerSocket): Map<String, String> =
+                GoogleDriveAuth.awaitCallback(server)
+            override suspend fun awaitForeground() {
+                ProcessLifecycleOwner.get().lifecycle.withStateAtLeast(Lifecycle.State.STARTED) {}
+            }
+            override fun finish(pending: PendingGoogleSignIn, callback: Map<String, String>): GoogleDriveTokens =
+                auth.finish(pending, callback)
+        },
+        backupGateway = object : BackupGateway {
+            override suspend fun exportBackup(uriString: String): BackupSummary =
+                BackupManager.exportBackup(app, uriString.toUri())
+            override suspend fun restoreBackup(uriString: String): RestoreResult =
+                BackupManager.restoreBackup(app, uriString.toUri())
+        },
+        updateGateway = object : UpdateGateway {
+            override fun checkForUpdate(currentVersion: String): UpdateCheckResult =
+                updateChecker.checkForUpdate(currentVersion)
+        },
+        openExternalBrowser = { url ->
+            app.startActivity(
+                Intent(Intent.ACTION_VIEW, url.toUri()).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+            )
+        },
+    )
+
+    val uiState: StateFlow<SettingsUiState> = controller.uiState
+
+    fun saveHardcoverToken(rawToken: String): Boolean = controller.saveHardcoverToken(rawToken)
+    fun clearHardcoverStatus() = controller.clearHardcoverStatus()
+    fun removeHardcoverToken() = controller.removeHardcoverToken()
+
+    fun setThemeMode(mode: AppThemeMode) {
+        ThemePreferences.setMode(app, mode)
+    }
+
+    fun updateDriveClientId(value: String) = controller.updateDriveClientId(value)
+    fun connectGoogleDrive(typedClientSecret: String) = controller.connectGoogleDrive(typedClientSecret)
+    fun cancelDriveSignIn() = controller.cancelDriveSignIn()
+    fun disconnectDrive() = controller.disconnectDrive()
+    fun setDriveAutoUpload(enabled: Boolean) = controller.setDriveAutoUpload(enabled)
+
+    fun openFolderPicker() = controller.openFolderPicker()
+    fun dismissFolderPicker() = controller.dismissFolderPicker()
+    fun navigateToFolder(folder: DriveFolder) = controller.navigateToFolder(folder)
+    fun navigateFolderBack() = controller.navigateFolderBack()
+    fun navigateFolderToRoot() = controller.navigateFolderToRoot()
+    fun retryLoadFolders() = controller.retryLoadFolders()
+    fun createDriveFolder(rawName: String, onCreated: () -> Unit = {}) =
+        controller.createDriveFolder(rawName, onCreated)
+    fun confirmSelectedFolder() = controller.confirmSelectedFolder()
+
+    fun clearBackupMessages() = controller.clearBackupMessages()
+    fun exportBackup(uri: Uri) = controller.exportBackup(uri.toString())
+    fun restoreBackup(uri: Uri) = controller.restoreBackup(uri.toString())
+
+    fun checkForUpdate() = controller.checkForUpdate()
+    fun openExternalUrl(url: String) = controller.openExternalUrl(url)
+
+    override fun onCleared() {
+        controller.clear()
+    }
+}
