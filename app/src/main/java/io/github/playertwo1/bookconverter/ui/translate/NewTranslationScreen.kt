@@ -34,7 +34,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -77,6 +76,8 @@ import io.github.playertwo1.bookconverter.data.formatSourceAttribution
 import io.github.playertwo1.bookconverter.data.label
 import io.github.playertwo1.bookconverter.data.privacyUrl
 import io.github.playertwo1.bookconverter.data.shortLabel
+import io.github.playertwo1.bookconverter.ui.components.AdaptiveControlsDefaults
+import io.github.playertwo1.bookconverter.ui.components.AdaptiveFormDialog
 import io.github.playertwo1.bookconverter.ui.components.AdaptiveInsetContainer
 import io.github.playertwo1.bookconverter.ui.components.AdaptiveSwitchRow
 import io.github.playertwo1.bookconverter.ui.count
@@ -444,45 +445,43 @@ fun NewTranslationScreen(
             if (state.askConsent && provider != null) {
                 val sample = state.sample
                 if (sample != null) {
-                    AlertDialog(
+                    AdaptiveFormDialog(
+                        title = "Enviar texto para ${provider.label}?",
                         onDismissRequest = vm::dismissConsent,
-                        containerColor = BookconverterTheme.colors.surface,
-                        titleContentColor = BookconverterTheme.colors.textPrimary,
-                        textContentColor = BookconverterTheme.colors.textSecondary,
-                        title = { Text("Enviar texto para ${provider.label}?") },
-                        text = {
-                            Column {
-                                Text(
-                                    "Para gerar a prévia, o app envia um trecho do livro (${count(sample.htmlChars)} caracteres) " +
-                                        "ao provedor ${provider.label} usando a sua " +
-                                        (if (provider == Provider.CHATGPT) "conta do ChatGPT" else "chave") +
-                                        ". A tradução completa enviaria o livro todo " +
-                                        "(≈ ${count(state.bookChars)} caracteres). O provedor processa e pode reter o texto conforme a política dele:",
-                                    fontSize = 13.sp,
-                                )
-                                Text(
-                                    provider.privacyUrl,
-                                    color = BookconverterTheme.colors.accent,
-                                    fontSize = 13.sp,
-                                    textDecoration = TextDecoration.Underline,
-                                    modifier = Modifier.padding(top = 8.dp).clickable { uriHandler.openUri(provider.privacyUrl) },
-                                )
-                                if (provider == Provider.GEMINI) {
-                                    Text(
-                                        "No nível gratuito da API Gemini, o Google pode usar o conteúdo para melhorar os produtos.",
-                                        fontSize = 13.sp,
-                                        modifier = Modifier.padding(top = 8.dp),
-                                    )
-                                }
+                        confirmButton = {
+                            TextButton(
+                                onClick = vm::acceptConsent,
+                                modifier = Modifier.defaultMinSize(
+                                    minHeight = AdaptiveControlsDefaults.MinTouchTargetHeight,
+                                ),
+                            ) {
+                                Text("Enviar", color = BookconverterTheme.colors.accent)
                             }
                         },
-                        confirmButton = {
-                            TextButton(onClick = vm::acceptConsent) { Text("Enviar", color = BookconverterTheme.colors.accent) }
-                        },
-                        dismissButton = {
-                            TextButton(onClick = vm::dismissConsent) { Text("Cancelar", color = BookconverterTheme.colors.textSecondary) }
-                        },
-                    )
+                    ) {
+                        Text(
+                            "Para gerar a prévia, o app envia um trecho do livro (${count(sample.htmlChars)} caracteres) " +
+                                "ao provedor ${provider.label} usando a sua " +
+                                (if (provider == Provider.CHATGPT) "conta do ChatGPT" else "chave") +
+                                ". A tradução completa enviaria o livro todo " +
+                                "(≈ ${count(state.bookChars)} caracteres). O provedor processa e pode reter o texto conforme a política dele:",
+                            fontSize = 13.sp,
+                        )
+                        Text(
+                            provider.privacyUrl,
+                            color = BookconverterTheme.colors.accent,
+                            fontSize = 13.sp,
+                            textDecoration = TextDecoration.Underline,
+                            modifier = Modifier.padding(top = 8.dp).clickable { uriHandler.openUri(provider.privacyUrl) },
+                        )
+                        if (provider == Provider.GEMINI) {
+                            Text(
+                                "No nível gratuito da API Gemini, o Google pode usar o conteúdo para melhorar os produtos.",
+                                fontSize = 13.sp,
+                                modifier = Modifier.padding(top = 8.dp),
+                            )
+                        }
+                    }
                 }
             }
         }

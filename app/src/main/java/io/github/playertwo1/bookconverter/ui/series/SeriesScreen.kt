@@ -74,6 +74,7 @@ import io.github.playertwo1.bookconverter.data.formatSourceAttribution
 import io.github.playertwo1.bookconverter.data.hasLinkedMetadata
 import io.github.playertwo1.bookconverter.data.suggestSeriesName
 import io.github.playertwo1.bookconverter.ui.components.AdaptiveCheckboxRow
+import io.github.playertwo1.bookconverter.ui.components.AdaptiveFormDialog
 import io.github.playertwo1.bookconverter.ui.components.AdaptiveInsetContainer
 import io.github.playertwo1.bookconverter.ui.components.AdaptiveSelectablePill
 import io.github.playertwo1.bookconverter.ui.sizeLabel
@@ -1709,113 +1710,11 @@ private fun CreateSeriesDialog(
     var pendingTargetBookId by rememberSaveable(initialBook?.id) { mutableStateOf(initialBook?.id) }
     var pendingSelection by remember { mutableStateOf<BookMetadataReviewSelection?>(null) }
 
-    AlertDialog(
+    AdaptiveFormDialog(
+        title = "Nova série",
         onDismissRequest = onDismiss,
-        containerColor = BookconverterTheme.colors.surface,
-        title = {
-            Text(
-                text = "Nova série",
-                fontFamily = Serif,
-                fontWeight = FontWeight.Bold,
-                color = BookconverterTheme.colors.textPrimary,
-            )
-        },
-        text = {
-            Column(Modifier.fillMaxWidth()) {
-                OutlinedButton(
-                    onClick = {
-                        onClearBookMetadataSearch()
-                        showLookup = true
-                    },
-                    border = BorderStroke(1.dp, BookconverterTheme.colors.accent),
-                    shape = RoundedCornerShape(12.dp),
-                    colors = ButtonDefaults.outlinedButtonColors(contentColor = BookconverterTheme.colors.accent),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .defaultMinSize(minHeight = 48.dp),
-                ) {
-                    Text("Buscar informações do livro", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-                }
-                if (pendingSelection != null) {
-                    val sel = pendingSelection!!
-                    val sourcesLine = sel.allContributingSources.joinToString(", ") { it.displayName }
-                    val extras = listOfNotNull(
-                        sel.characters.size.takeIf { it > 0 }?.let { "$it pers." },
-                        sel.locations.size.takeIf { it > 0 }?.let { "$it locais" },
-                    ).joinToString(", ")
-                    val suffix = listOfNotNull(
-                        sourcesLine.takeIf { it.isNotEmpty() },
-                        extras.takeIf { it.isNotEmpty() },
-                    ).joinToString(" · ")
-                    Text(
-                        text = if (suffix.isNotEmpty()) {
-                            "Dados prontos para aplicar ao criar ($suffix)."
-                        } else {
-                            "Dados prontos para aplicar ao criar."
-                        },
-                        color = BookconverterTheme.colors.positive,
-                        fontSize = 11.sp,
-                        modifier = Modifier.padding(top = 6.dp),
-                    )
-                }
-                Spacer(Modifier.height(10.dp))
-                OutlinedTextField(
-                    value = name,
-                    onValueChange = {
-                        name = it
-                        showError = false
-                    },
-                    label = { Text("Nome da série") },
-                    placeholder = { Text("Ex: O Senhor dos Anéis") },
-                    singleLine = true,
-                    colors = bookconverterTextFieldColors(containerColor = BookconverterTheme.colors.field),
-                    modifier = Modifier.fillMaxWidth(),
-                    isError = showError && name.isBlank(),
-                )
-                Spacer(Modifier.height(8.dp))
-                OutlinedTextField(
-                    value = author,
-                    onValueChange = { author = it },
-                    label = { Text("Autor (opcional)") },
-                    placeholder = { Text("Ex: J.R.R. Tolkien") },
-                    singleLine = true,
-                    colors = bookconverterTextFieldColors(containerColor = BookconverterTheme.colors.field),
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                Spacer(Modifier.height(8.dp))
-                OutlinedTextField(
-                    value = summary,
-                    onValueChange = { summary = it },
-                    label = { Text("Resumo breve da série (opcional)") },
-                    placeholder = { Text("Resumo curto sobre a saga...") },
-                    minLines = 2,
-                    maxLines = 4,
-                    colors = bookconverterTextFieldColors(containerColor = BookconverterTheme.colors.field),
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                Spacer(Modifier.height(8.dp))
-                OutlinedTextField(
-                    value = styleNotes,
-                    onValueChange = { styleNotes = it },
-                    label = { Text("Notas de estilo (opcional)") },
-                    placeholder = { Text("Ex: Tom épico e arcaico...") },
-                    minLines = 2,
-                    maxLines = 4,
-                    colors = bookconverterTextFieldColors(containerColor = BookconverterTheme.colors.field),
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                if (showError) {
-                    Text(
-                        text = "O nome da série é obrigatório.",
-                        color = BookconverterTheme.colors.danger,
-                        fontSize = 12.sp,
-                        modifier = Modifier.padding(top = 8.dp),
-                    )
-                }
-            }
-        },
         confirmButton = {
-            Button(
+            PrimaryButton(
                 onClick = {
                     if (name.isNotBlank()) {
                         onConfirm(
@@ -1830,23 +1729,102 @@ private fun CreateSeriesDialog(
                         showError = true
                     }
                 },
-                colors = ButtonDefaults.buttonColors(containerColor = BookconverterTheme.colors.accent),
-                shape = RoundedCornerShape(12.dp),
-                modifier = Modifier.defaultMinSize(minHeight = 48.dp),
             ) {
                 Text("Criar")
             }
         },
-        dismissButton = {
-            TextButton(
-                onClick = onDismiss,
-                colors = ButtonDefaults.textButtonColors(contentColor = BookconverterTheme.colors.textSecondary),
-                modifier = Modifier.defaultMinSize(minHeight = 48.dp),
-            ) {
-                Text("Cancelar")
-            }
-        },
-    )
+    ) {
+        OutlinedButton(
+            onClick = {
+                onClearBookMetadataSearch()
+                showLookup = true
+            },
+            border = BorderStroke(1.dp, BookconverterTheme.colors.accent),
+            shape = RoundedCornerShape(12.dp),
+            colors = ButtonDefaults.outlinedButtonColors(contentColor = BookconverterTheme.colors.accent),
+            modifier = Modifier
+                .fillMaxWidth()
+                .defaultMinSize(minHeight = 48.dp),
+        ) {
+            Text("Buscar informações do livro", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+        }
+        if (pendingSelection != null) {
+            val sel = pendingSelection!!
+            val sourcesLine = sel.allContributingSources.joinToString(", ") { it.displayName }
+            val extras = listOfNotNull(
+                sel.characters.size.takeIf { it > 0 }?.let { "$it pers." },
+                sel.locations.size.takeIf { it > 0 }?.let { "$it locais" },
+            ).joinToString(", ")
+            val suffix = listOfNotNull(
+                sourcesLine.takeIf { it.isNotEmpty() },
+                extras.takeIf { it.isNotEmpty() },
+            ).joinToString(" · ")
+            Text(
+                text = if (suffix.isNotEmpty()) {
+                    "Dados prontos para aplicar ao criar ($suffix)."
+                } else {
+                    "Dados prontos para aplicar ao criar."
+                },
+                color = BookconverterTheme.colors.positive,
+                fontSize = 11.sp,
+                modifier = Modifier.padding(top = 6.dp),
+            )
+        }
+        Spacer(Modifier.height(10.dp))
+        OutlinedTextField(
+            value = name,
+            onValueChange = {
+                name = it
+                showError = false
+            },
+            label = { Text("Nome da série") },
+            placeholder = { Text("Ex: O Senhor dos Anéis") },
+            singleLine = true,
+            colors = bookconverterTextFieldColors(containerColor = BookconverterTheme.colors.field),
+            modifier = Modifier.fillMaxWidth(),
+            isError = showError && name.isBlank(),
+        )
+        Spacer(Modifier.height(8.dp))
+        OutlinedTextField(
+            value = author,
+            onValueChange = { author = it },
+            label = { Text("Autor (opcional)") },
+            placeholder = { Text("Ex: J.R.R. Tolkien") },
+            singleLine = true,
+            colors = bookconverterTextFieldColors(containerColor = BookconverterTheme.colors.field),
+            modifier = Modifier.fillMaxWidth(),
+        )
+        Spacer(Modifier.height(8.dp))
+        OutlinedTextField(
+            value = summary,
+            onValueChange = { summary = it },
+            label = { Text("Resumo breve da série (opcional)") },
+            placeholder = { Text("Resumo curto sobre a saga...") },
+            minLines = 2,
+            maxLines = 4,
+            colors = bookconverterTextFieldColors(containerColor = BookconverterTheme.colors.field),
+            modifier = Modifier.fillMaxWidth(),
+        )
+        Spacer(Modifier.height(8.dp))
+        OutlinedTextField(
+            value = styleNotes,
+            onValueChange = { styleNotes = it },
+            label = { Text("Notas de estilo (opcional)") },
+            placeholder = { Text("Ex: Tom épico e arcaico...") },
+            minLines = 2,
+            maxLines = 4,
+            colors = bookconverterTextFieldColors(containerColor = BookconverterTheme.colors.field),
+            modifier = Modifier.fillMaxWidth(),
+        )
+        if (showError) {
+            Text(
+                text = "O nome da série é obrigatório.",
+                color = BookconverterTheme.colors.danger,
+                fontSize = 12.sp,
+                modifier = Modifier.padding(top = 8.dp),
+            )
+        }
+    }
 
     if (showLookup) {
         val currentBook = remember(allBooks, pendingTargetBookId, initialBook) {
@@ -1894,75 +1872,11 @@ private fun EditSeriesDialog(
     var summary by rememberSaveable(currentSummary) { mutableStateOf(currentSummary) }
     var showError by rememberSaveable { mutableStateOf(false) }
 
-    AlertDialog(
+    AdaptiveFormDialog(
+        title = "Editar série",
         onDismissRequest = onDismiss,
-        containerColor = BookconverterTheme.colors.surface,
-        title = {
-            Text(
-                text = "Editar série",
-                fontFamily = Serif,
-                fontWeight = FontWeight.Bold,
-                color = BookconverterTheme.colors.textPrimary,
-            )
-        },
-        text = {
-            Column(Modifier.fillMaxWidth()) {
-                OutlinedButton(
-                    onClick = onOpenLookup,
-                    border = BorderStroke(1.dp, BookconverterTheme.colors.accent),
-                    shape = RoundedCornerShape(12.dp),
-                    colors = ButtonDefaults.outlinedButtonColors(contentColor = BookconverterTheme.colors.accent),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .defaultMinSize(minHeight = 48.dp),
-                ) {
-                    Text("Buscar informações do livro", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-                }
-                Spacer(Modifier.height(10.dp))
-                OutlinedTextField(
-                    value = name,
-                    onValueChange = {
-                        name = it
-                        showError = false
-                    },
-                    label = { Text("Nome da série") },
-                    singleLine = true,
-                    colors = bookconverterTextFieldColors(containerColor = BookconverterTheme.colors.field),
-                    modifier = Modifier.fillMaxWidth(),
-                    isError = showError && name.isBlank(),
-                )
-                Spacer(Modifier.height(8.dp))
-                OutlinedTextField(
-                    value = author,
-                    onValueChange = { author = it },
-                    label = { Text("Autor (opcional)") },
-                    placeholder = { Text("Ex: J.R.R. Tolkien") },
-                    singleLine = true,
-                    colors = bookconverterTextFieldColors(containerColor = BookconverterTheme.colors.field),
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                Spacer(Modifier.height(8.dp))
-                OutlinedTextField(
-                    value = summary,
-                    onValueChange = { summary = it },
-                    label = { Text("Resumo breve da série (opcional)") },
-                    minLines = 2,
-                    maxLines = 4,
-                    colors = bookconverterTextFieldColors(containerColor = BookconverterTheme.colors.field),
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                if (showError) {
-                    Text(
-                        text = "O nome da série não pode ser vazio.",
-                        color = BookconverterTheme.colors.danger,
-                        fontSize = 12.sp,
-                        modifier = Modifier.padding(top = 8.dp),
-                    )
-                }
-            }
-        },
         confirmButton = {
-            Button(
+            PrimaryButton(
                 onClick = {
                     if (name.isNotBlank()) {
                         onConfirm(
@@ -1974,23 +1888,64 @@ private fun EditSeriesDialog(
                         showError = true
                     }
                 },
-                colors = ButtonDefaults.buttonColors(containerColor = BookconverterTheme.colors.accent),
-                shape = RoundedCornerShape(12.dp),
-                modifier = Modifier.defaultMinSize(minHeight = 48.dp),
             ) {
                 Text("Salvar")
             }
         },
-        dismissButton = {
-            TextButton(
-                onClick = onDismiss,
-                colors = ButtonDefaults.textButtonColors(contentColor = BookconverterTheme.colors.textSecondary),
-                modifier = Modifier.defaultMinSize(minHeight = 48.dp),
-            ) {
-                Text("Cancelar")
-            }
-        },
-    )
+    ) {
+        OutlinedButton(
+            onClick = onOpenLookup,
+            border = BorderStroke(1.dp, BookconverterTheme.colors.accent),
+            shape = RoundedCornerShape(12.dp),
+            colors = ButtonDefaults.outlinedButtonColors(contentColor = BookconverterTheme.colors.accent),
+            modifier = Modifier
+                .fillMaxWidth()
+                .defaultMinSize(minHeight = 48.dp),
+        ) {
+            Text("Buscar informações do livro", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+        }
+        Spacer(Modifier.height(10.dp))
+        OutlinedTextField(
+            value = name,
+            onValueChange = {
+                name = it
+                showError = false
+            },
+            label = { Text("Nome da série") },
+            singleLine = true,
+            colors = bookconverterTextFieldColors(containerColor = BookconverterTheme.colors.field),
+            modifier = Modifier.fillMaxWidth(),
+            isError = showError && name.isBlank(),
+        )
+        Spacer(Modifier.height(8.dp))
+        OutlinedTextField(
+            value = author,
+            onValueChange = { author = it },
+            label = { Text("Autor (opcional)") },
+            placeholder = { Text("Ex: J.R.R. Tolkien") },
+            singleLine = true,
+            colors = bookconverterTextFieldColors(containerColor = BookconverterTheme.colors.field),
+            modifier = Modifier.fillMaxWidth(),
+        )
+        Spacer(Modifier.height(8.dp))
+        OutlinedTextField(
+            value = summary,
+            onValueChange = { summary = it },
+            label = { Text("Resumo breve da série (opcional)") },
+            minLines = 2,
+            maxLines = 4,
+            colors = bookconverterTextFieldColors(containerColor = BookconverterTheme.colors.field),
+            modifier = Modifier.fillMaxWidth(),
+        )
+        if (showError) {
+            Text(
+                text = "O nome da série não pode ser vazio.",
+                color = BookconverterTheme.colors.danger,
+                fontSize = 12.sp,
+                modifier = Modifier.padding(top = 8.dp),
+            )
+        }
+    }
 }
 
 @Composable
@@ -2090,68 +2045,11 @@ private fun AddEditTermDialog(
     var notes by remember(initialEntry) { mutableStateOf(initialEntry?.notes.orEmpty()) }
     var showError by rememberSaveable { mutableStateOf(false) }
 
-    AlertDialog(
+    AdaptiveFormDialog(
+        title = if (initialEntry == null) "Novo termo" else "Editar termo",
         onDismissRequest = onDismiss,
-        containerColor = BookconverterTheme.colors.surface,
-        title = {
-            Text(
-                text = if (initialEntry == null) "Novo termo" else "Editar termo",
-                fontFamily = Serif,
-                fontWeight = FontWeight.Bold,
-                color = BookconverterTheme.colors.textPrimary,
-            )
-        },
-        text = {
-            Column(Modifier.fillMaxWidth()) {
-                OutlinedTextField(
-                    value = source,
-                    onValueChange = {
-                        source = it
-                        showError = false
-                    },
-                    label = { Text("Termo original (source)") },
-                    placeholder = { Text("Ex: Golden Snitch") },
-                    singleLine = true,
-                    colors = bookconverterTextFieldColors(containerColor = BookconverterTheme.colors.field),
-                    modifier = Modifier.fillMaxWidth(),
-                    isError = showError && source.isBlank(),
-                )
-                Spacer(Modifier.height(8.dp))
-                OutlinedTextField(
-                    value = target,
-                    onValueChange = {
-                        target = it
-                        showError = false
-                    },
-                    label = { Text("Tradução (target)") },
-                    placeholder = { Text("Ex: Pomo de Ouro") },
-                    singleLine = true,
-                    colors = bookconverterTextFieldColors(containerColor = BookconverterTheme.colors.field),
-                    modifier = Modifier.fillMaxWidth(),
-                    isError = showError && target.isBlank(),
-                )
-                Spacer(Modifier.height(8.dp))
-                OutlinedTextField(
-                    value = notes,
-                    onValueChange = { notes = it },
-                    label = { Text("Notas / Contexto (opcional)") },
-                    placeholder = { Text("Ex: Objeto de Quadribol") },
-                    singleLine = true,
-                    colors = bookconverterTextFieldColors(containerColor = BookconverterTheme.colors.field),
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                if (showError) {
-                    Text(
-                        text = "Preencha o termo original e a tradução.",
-                        color = BookconverterTheme.colors.danger,
-                        fontSize = 12.sp,
-                        modifier = Modifier.padding(top = 8.dp),
-                    )
-                }
-            }
-        },
         confirmButton = {
-            Button(
+            PrimaryButton(
                 onClick = {
                     if (source.isNotBlank() && target.isNotBlank()) {
                         onSave(source.trim(), target.trim(), notes.trim().ifEmpty { null })
@@ -2159,23 +2057,57 @@ private fun AddEditTermDialog(
                         showError = true
                     }
                 },
-                colors = ButtonDefaults.buttonColors(containerColor = BookconverterTheme.colors.accent),
-                shape = RoundedCornerShape(12.dp),
-                modifier = Modifier.defaultMinSize(minHeight = 48.dp),
             ) {
                 Text("Salvar")
             }
         },
-        dismissButton = {
-            TextButton(
-                onClick = onDismiss,
-                colors = ButtonDefaults.textButtonColors(contentColor = BookconverterTheme.colors.textSecondary),
-                modifier = Modifier.defaultMinSize(minHeight = 48.dp),
-            ) {
-                Text("Cancelar")
-            }
-        },
-    )
+    ) {
+        OutlinedTextField(
+            value = source,
+            onValueChange = {
+                source = it
+                showError = false
+            },
+            label = { Text("Termo original (source)") },
+            placeholder = { Text("Ex: Golden Snitch") },
+            singleLine = true,
+            colors = bookconverterTextFieldColors(containerColor = BookconverterTheme.colors.field),
+            modifier = Modifier.fillMaxWidth(),
+            isError = showError && source.isBlank(),
+        )
+        Spacer(Modifier.height(8.dp))
+        OutlinedTextField(
+            value = target,
+            onValueChange = {
+                target = it
+                showError = false
+            },
+            label = { Text("Tradução (target)") },
+            placeholder = { Text("Ex: Pomo de Ouro") },
+            singleLine = true,
+            colors = bookconverterTextFieldColors(containerColor = BookconverterTheme.colors.field),
+            modifier = Modifier.fillMaxWidth(),
+            isError = showError && target.isBlank(),
+        )
+        Spacer(Modifier.height(8.dp))
+        OutlinedTextField(
+            value = notes,
+            onValueChange = { notes = it },
+            label = { Text("Notas / Contexto (opcional)") },
+            placeholder = { Text("Ex: Objeto de Quadribol") },
+            singleLine = true,
+            colors = bookconverterTextFieldColors(containerColor = BookconverterTheme.colors.field),
+            modifier = Modifier.fillMaxWidth(),
+        )
+        if (showError) {
+            Text(
+                text = "Preencha o termo original e a tradução.",
+                color = BookconverterTheme.colors.danger,
+                fontSize = 12.sp,
+                modifier = Modifier.padding(top = 8.dp),
+            )
+        }
+    }
 }
 
 @Composable
@@ -2326,102 +2258,12 @@ private fun EditMemoryProposalDialog(
     var target by rememberSaveable(entry.id) { mutableStateOf(entry.targetTerm) }
     var showError by rememberSaveable { mutableStateOf(false) }
 
-    AlertDialog(
+    AdaptiveFormDialog(
+        title = if (entry.status == MemoryStatus.PENDING) "Editar e aprovar proposta" else "Editar tradução",
         onDismissRequest = onDismiss,
-        containerColor = BookconverterTheme.colors.surface,
-        title = {
-            Text(
-                text = if (entry.status == MemoryStatus.PENDING) "Editar e aprovar proposta" else "Editar tradução",
-                fontFamily = Serif,
-                fontWeight = FontWeight.Bold,
-                color = BookconverterTheme.colors.textPrimary,
-            )
-        },
-        text = {
-            Column(Modifier.fillMaxWidth()) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(4.dp))
-                            .background(BookconverterTheme.colors.accentSoft)
-                            .padding(horizontal = 6.dp, vertical = 2.dp)
-                    ) {
-                        Text(
-                            text = memoryCategoryLabel(entry.category),
-                            color = BookconverterTheme.colors.accent,
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Bold,
-                        )
-                    }
-                    Text(
-                        text = entry.sourceBookTitle,
-                        color = BookconverterTheme.colors.textSecondary,
-                        fontSize = 12.sp,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-                Spacer(Modifier.height(8.dp))
-                Text(
-                    text = "Original: ${entry.sourceTerm}",
-                    color = BookconverterTheme.colors.textPrimary,
-                    fontWeight = FontWeight.SemiBold,
-                    fontSize = 14.sp,
-                )
-                Spacer(Modifier.height(8.dp))
-                OutlinedTextField(
-                    value = target,
-                    onValueChange = {
-                        target = it
-                        showError = false
-                    },
-                    label = { Text("Tradução (pt-BR)") },
-                    singleLine = true,
-                    colors = bookconverterTextFieldColors(containerColor = BookconverterTheme.colors.field),
-                    modifier = Modifier.fillMaxWidth(),
-                    isError = showError && target.isBlank(),
-                )
-                if (showError) {
-                    Text(
-                        text = "A tradução não pode ficar vazia.",
-                        color = BookconverterTheme.colors.danger,
-                        fontSize = 12.sp,
-                        modifier = Modifier.padding(top = 4.dp),
-                    )
-                }
-                Spacer(Modifier.height(12.dp))
-                M3Surface(
-                    color = BookconverterTheme.colors.field,
-                    shape = RoundedCornerShape(8.dp),
-                    border = BorderStroke(1.dp, BookconverterTheme.colors.stroke),
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Column(Modifier.padding(10.dp)) {
-                        Text(
-                            text = "Trecho original em \"${entry.sourceBookTitle}\":",
-                            color = BookconverterTheme.colors.textTertiary,
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Medium,
-                        )
-                        Spacer(Modifier.height(4.dp))
-                        Text(
-                            text = "“${entry.excerpt}”",
-                            color = BookconverterTheme.colors.textSecondary,
-                            fontSize = 12.sp,
-                            fontStyle = FontStyle.Italic,
-                            maxLines = 5,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                }
-            }
-        },
         confirmButton = {
             if (entry.status == MemoryStatus.PENDING) {
-                Button(
+                PrimaryButton(
                     onClick = {
                         if (target.isNotBlank()) {
                             onApproveWithEdit(entry.id, target.trim())
@@ -2433,13 +2275,11 @@ private fun EditMemoryProposalDialog(
                         containerColor = BookconverterTheme.colors.positive,
                         contentColor = BookconverterTheme.colors.onPositive,
                     ),
-                    shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier.defaultMinSize(minHeight = 48.dp),
                 ) {
                     Text("Aprovar", fontWeight = FontWeight.SemiBold)
                 }
             } else {
-                Button(
+                PrimaryButton(
                     onClick = {
                         if (target.isNotBlank()) {
                             onUpdateOnly(entry.id, target.trim())
@@ -2447,24 +2287,91 @@ private fun EditMemoryProposalDialog(
                             showError = true
                         }
                     },
-                    colors = ButtonDefaults.buttonColors(containerColor = BookconverterTheme.colors.accent),
-                    shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier.defaultMinSize(minHeight = 48.dp),
                 ) {
                     Text("Salvar")
                 }
             }
         },
-        dismissButton = {
-            TextButton(
-                onClick = onDismiss,
-                colors = ButtonDefaults.textButtonColors(contentColor = BookconverterTheme.colors.textSecondary),
-                modifier = Modifier.defaultMinSize(minHeight = 48.dp),
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(4.dp))
+                    .background(BookconverterTheme.colors.accentSoft)
+                    .padding(horizontal = 6.dp, vertical = 2.dp)
             ) {
-                Text("Cancelar")
+                Text(
+                    text = memoryCategoryLabel(entry.category),
+                    color = BookconverterTheme.colors.accent,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Bold,
+                )
             }
-        },
-    )
+            Text(
+                text = entry.sourceBookTitle,
+                color = BookconverterTheme.colors.textSecondary,
+                fontSize = 12.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        Spacer(Modifier.height(8.dp))
+        Text(
+            text = "Original: ${entry.sourceTerm}",
+            color = BookconverterTheme.colors.textPrimary,
+            fontWeight = FontWeight.SemiBold,
+            fontSize = 14.sp,
+        )
+        Spacer(Modifier.height(8.dp))
+        OutlinedTextField(
+            value = target,
+            onValueChange = {
+                target = it
+                showError = false
+            },
+            label = { Text("Tradução (pt-BR)") },
+            singleLine = true,
+            colors = bookconverterTextFieldColors(containerColor = BookconverterTheme.colors.field),
+            modifier = Modifier.fillMaxWidth(),
+            isError = showError && target.isBlank(),
+        )
+        if (showError) {
+            Text(
+                text = "A tradução não pode ficar vazia.",
+                color = BookconverterTheme.colors.danger,
+                fontSize = 12.sp,
+                modifier = Modifier.padding(top = 4.dp),
+            )
+        }
+        Spacer(Modifier.height(12.dp))
+        M3Surface(
+            color = BookconverterTheme.colors.field,
+            shape = RoundedCornerShape(8.dp),
+            border = BorderStroke(1.dp, BookconverterTheme.colors.stroke),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Column(Modifier.padding(10.dp)) {
+                Text(
+                    text = "Trecho original em \"${entry.sourceBookTitle}\":",
+                    color = BookconverterTheme.colors.textTertiary,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Medium,
+                )
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    text = "“${entry.excerpt}”",
+                    color = BookconverterTheme.colors.textSecondary,
+                    fontSize = 12.sp,
+                    fontStyle = FontStyle.Italic,
+                    maxLines = 5,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+    }
 }
 
 private fun memoryCategoryLabel(category: String): String = when (category) {
