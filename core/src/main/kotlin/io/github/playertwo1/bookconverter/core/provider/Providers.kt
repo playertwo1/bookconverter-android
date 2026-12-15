@@ -4,6 +4,8 @@ import io.github.playertwo1.bookconverter.core.http.SharedHttpClient
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArrayBuilder
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.add
+import kotlinx.serialization.json.addJsonObject
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
@@ -14,8 +16,6 @@ import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonArray
 import kotlinx.serialization.json.putJsonObject
-import kotlinx.serialization.json.add
-import kotlinx.serialization.json.addJsonObject
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -88,7 +88,7 @@ interface ProviderClient {
 /**
  * Base URLs are optional, for gateways such as Cloudflare AI Gateway.
  * OpenAI and Gemini bases include the API version (".../v1", ".../v1beta");
- * the Anthropic base does not, because the SDK appends "/v1/...".
+ * the Anthropic base does not, because [AnthropicClient] appends "/v1/..." directly.
  */
 fun providerClient(provider: Provider, apiKey: String, baseUrl: String? = null): ProviderClient = when (provider) {
   Provider.OPENAI -> OpenAiClient(apiKey, baseUrl ?: "https://api.openai.com/v1")
@@ -306,11 +306,11 @@ class AnthropicClient(
         if (afterId != null) addQueryParameter("after_id", afterId)
       }.build()
       val r = callWithClient(clientHttp, req(url).get().build())
-      r["data"]?.jsonArray?.forEach { elem ->
-        elem.jsonObject["id"]?.jsonPrimitive?.contentOrNull?.let { models += it }
-      }
+      val pageIds = r["data"]?.jsonArray.orEmpty().mapNotNull { it.jsonObject["id"]?.jsonPrimitive?.contentOrNull }
+      models += pageIds
       val hasMore = r["has_more"]?.jsonPrimitive?.booleanOrNull == true
-      val lastId = r["last_id"]?.jsonPrimitive?.contentOrNull
+      val lastId = r["last_id"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotEmpty() }
+        ?: pageIds.lastOrNull()
       if (!hasMore || lastId.isNullOrBlank() || !seenCursors.add(lastId)) break
       afterId = lastId
     }
@@ -335,12 +335,13 @@ class AnthropicClient(
       }
     }
     val r = callWithClient(clientHttp, req("/v1/messages").post(body.toString().toRequestBody(JSON_TYPE)).build())
-    val stopReason = r["stop_reason"]?.jsonPrimitive?.contentOrNull
-    if (stopReason == "refusal") throw ProviderError(200, "Modelo recusou o trecho (refusal)", ErrorKind.REFUSED)
-    val out = r["content"]?.jsonArray?.map { it.jsonObject }
-      ?.filter { it["type"]?.jsonPrimitive?.contentOrNull == "text" }
-      ?.joinToString("") { it["text"]?.jsonPrimitive?.contentOrNull.orEmpty() }
-      .orEmpty()
+    if (r["stop_reason"]?.jsonPrimitive?.contentOrNull == "refusal") {
+      throw ProviderError(200, "Modelo recusou o trecho (refusal)", ErrorKind.REFUSED)
+    }
+    val out = r["content"]?.jsonArray.orEmpty()
+      .map { it.jsonObject }
+      .filter { it["type"]?.jsonPrimitive?.contentOrNull == "text" }
+      .joinToString("") { it["text"]?.jsonPrimitive?.contentOrNull.orEmpty() }
     val usage = r["usage"]?.jsonObject
     return Translation(
       text = out,
