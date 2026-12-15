@@ -357,6 +357,40 @@ class SettingsViewModelTest {
     }
 
     @Test
+    fun unexpectedSocketExceptionOnOpenListenerOrFinishSetsDriveErrorMessage() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        try {
+            val driveStore = FakeDriveStore(clientId = "client-1.apps.googleusercontent.com")
+            val openListenerOAuth = FakeDriveOAuth(
+                awaitCallbackBlock = { server ->
+                    assertFalse("ServerSocket should still be open for unexpected error", server.isClosed)
+                    throw SocketException("Broken pipe")
+                },
+            )
+            val controller1 = createController(scope, driveStore = driveStore, driveOAuth = openListenerOAuth)
+
+            controller1.connectGoogleDrive("")
+            waitUntil { !controller1.uiState.value.isDriveLoading && controller1.uiState.value.driveErrorMessage != null }
+
+            assertEquals("Falha ao conectar: Broken pipe", controller1.uiState.value.driveErrorMessage)
+            assertFalse(controller1.uiState.value.isDriveConnected)
+
+            val finishSocketErrorOAuth = FakeDriveOAuth(
+                finishBlock = { _, _ -> throw SocketException("Connection reset") },
+            )
+            val controller2 = createController(scope, driveStore = driveStore, driveOAuth = finishSocketErrorOAuth)
+
+            controller2.connectGoogleDrive("")
+            waitUntil { !controller2.uiState.value.isDriveLoading && controller2.uiState.value.driveErrorMessage != null }
+
+            assertEquals("Falha ao conectar: Connection reset", controller2.uiState.value.driveErrorMessage)
+            assertFalse(controller2.uiState.value.isDriveConnected)
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test
     fun cancellationExceptionPropagatesWithoutSettingErrorInFolderLoading() = runBlocking {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
         try {

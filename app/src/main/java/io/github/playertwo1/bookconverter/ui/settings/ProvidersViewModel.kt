@@ -109,7 +109,14 @@ class ProvidersViewModel(private val app: Application) : AndroidViewModel(app) {
                     val old = settings.chatGptTokens()
                     val pending = auth.start(server.localPort, settings.hostId, "Bookconverter", settings.chatGptClientId, old?.idToken, old?.email)
                     app.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(pending.url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-                    val callback = server.use { ChatGptAuth.awaitCallback(it) }
+                    val callback = server.use {
+                        try {
+                            ChatGptAuth.awaitCallback(it)
+                        } catch (e: java.net.SocketException) {
+                            if (it.isClosed) return@withContext Check.Idle // cancelled: the listener was closed
+                            throw e
+                        }
+                    }
                     // The callback lands while the browser is in front, and Android 15+ blocks network for
                     // background apps: hold the code until the user is back in the app, then exchange it.
                     withContext(Dispatchers.Main) {
@@ -126,8 +133,6 @@ class ProvidersViewModel(private val app: Application) : AndroidViewModel(app) {
                     Check.Failed("O login não voltou a tempo. Tente de novo.")
                 } catch (e: ProviderError) {
                     Check.Failed(e.userMessage)
-                } catch (e: java.net.SocketException) {
-                    Check.Idle // cancelled: the listener was closed
                 } catch (e: Exception) {
                     Check.Failed("Falha no login: " + (e.message ?: e.javaClass.simpleName))
                 } finally {
