@@ -25,9 +25,14 @@ import io.github.playertwo1.bookconverter.data.TranslationJob
 import io.github.playertwo1.bookconverter.data.label
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.conflate
+import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -87,58 +92,30 @@ class ReviewExportViewModel(private val app: Application) : AndroidViewModel(app
             val initialBook = initialJob?.let { bookDao.byId(it.bookId) }
             _uiState.update { it.copy(job = initialJob, book = initialBook) }
 
-            dao.observeChunksForJob(jobId).collect { chunks ->
-                val blockItems = mutableListOf<ReviewBlockItem>()
-                var globalIdx = 1
-                var translatedCount = 0
+            val chunkMapper = ReviewChunkBlockMapper()
 
-                for (chunk in chunks) {
-                    val sourceBlocks = EpubExporter.decodeChunkBlocks(chunk.sourceText, chunk.blockCount)
-                    val translatedBlocks = EpubExporter.decodeChunkBlocks(chunk.translatedText, chunk.blockCount)
-                    val count = maxOf(1, chunk.blockCount)
+            dao.observeChunksForJob(jobId)
+                .conflate()
+                .map { chunks ->
+                    val context = currentCoroutineContext()
+                    chunkMapper.map(chunks) { context.ensureActive() }
+                }
+                .flowOn(Dispatchers.Default)
+                .collect { snapshot ->
+                    val currentJob = dao.jobById(jobId) ?: initialJob
+                    val currentBook = currentJob?.let { bookDao.byId(it.bookId) } ?: initialBook
 
-                    for (blockIndex in 0 until count) {
-                        val original = sourceBlocks?.getOrNull(blockIndex) ?: chunk.sourceText
-                        val translated = translatedBlocks?.getOrNull(blockIndex)
-                        val isBlockTranslated = !translated.isNullOrBlank()
-                        if (isBlockTranslated) {
-                            translatedCount++
-                        }
-
-                        val blockStatus = if (isBlockTranslated) {
-                            ChunkStatus.COMPLETED
-                        } else {
-                            chunk.status
-                        }
-
-                        blockItems.add(
-                            ReviewBlockItem(
-                                chunkId = chunk.id,
-                                chunkIndex = chunk.chunkIndex,
-                                blockInChunkIndex = blockIndex,
-                                globalIndex = globalIdx++,
-                                originalText = original,
-                                translatedText = translated,
-                                status = blockStatus,
-                            )
+                    _uiState.update {
+                        it.copy(
+                            isLoading = false,
+                            job = currentJob,
+                            book = currentBook,
+                            blocks = snapshot.blocks,
+                            totalBlocksCount = snapshot.totalBlocksCount,
+                            translatedBlocksCount = snapshot.translatedBlocksCount,
                         )
                     }
                 }
-
-                val currentJob = dao.jobById(jobId) ?: initialJob
-                val currentBook = currentJob?.let { bookDao.byId(it.bookId) } ?: initialBook
-
-                _uiState.update {
-                    it.copy(
-                        isLoading = false,
-                        job = currentJob,
-                        book = currentBook,
-                        blocks = blockItems,
-                        totalBlocksCount = blockItems.size,
-                        translatedBlocksCount = translatedCount,
-                    )
-                }
-            }
         }
     }
 
