@@ -73,7 +73,7 @@ class ProviderAdapterTest {
     assertEquals(ErrorKind.REFUSED, kindOf { c.translate("m", "s", "t", null) })
   }
 
-  @Test fun anthropicThroughTheSdk() {
+  @Test fun anthropicDirectRest() {
     reply(200, """{"id":"msg_1","type":"message","role":"assistant","model":"claude-x-2026","content":[{"type":"text","text":"⟦1⟧ Olá"}],"stop_reason":"end_turn","stop_sequence":null,"usage":{"input_tokens":100,"output_tokens":40}}""")
     val c = providerClient(Provider.ANTHROPIC, "k", base)
     val t = c.translate("claude-x", "sys", "⟦1⟧ Hi", "low")
@@ -81,8 +81,8 @@ class ProviderAdapterTest {
     assertEquals(100L, t.inputTokens)
     val sent = server.takeRequest()
     assertEquals("/v1/messages", sent.path)
-    // SDK 3.x sends the API key as a bearer token (StaticAuthHeaders), not x-api-key.
-    assertEquals("Bearer k", sent.getHeader("Authorization"))
+    assertEquals("k", sent.getHeader("x-api-key"))
+    assertEquals("2023-06-01", sent.getHeader("anthropic-version"))
     assertTrue(sent.body.readUtf8().contains(""""effort":"low""""))
 
     reply(401, """{"type":"error","error":{"type":"authentication_error","message":"invalid x-api-key"}}""")

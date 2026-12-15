@@ -1,5 +1,6 @@
 package io.github.playertwo1.bookconverter.core.update
 
+import io.github.playertwo1.bookconverter.core.http.SharedHttpClient
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonArray
@@ -8,7 +9,6 @@ import kotlinx.serialization.json.jsonPrimitive
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.IOException
-import java.util.concurrent.TimeUnit
 
 data class GitHubRelease(
   val tagName: String,
@@ -92,10 +92,7 @@ class GitHubUpdateChecker(
   companion object {
     const val DEFAULT_REPO = "playertwo1/bookconverter-android"
 
-    private fun defaultClient(): OkHttpClient = OkHttpClient.Builder()
-      .connectTimeout(15, TimeUnit.SECONDS)
-      .readTimeout(15, TimeUnit.SECONDS)
-      .build()
+    private fun defaultClient(): OkHttpClient = SharedHttpClient.shortTimeout
 
     private data class ParsedVersion(val parts: List<Int>, val isPreRelease: Boolean)
 

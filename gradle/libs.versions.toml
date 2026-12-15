@@ -12,7 +12,6 @@ coroutines = "1.10.2"
 jsoup = "1.18.3"
 okhttp = "4.12.0"
 serializationJson = "1.9.0"
-anthropic = "3.3.0"
 junit = "4.13.2"
 testExtJunit = "1.2.1"
 testRunner = "1.6.2"
@@ -42,7 +41,6 @@ kotlinx-serialization-json = { group = "org.jetbrains.kotlinx", name = "kotlinx-
 jsoup = { group = "org.jsoup", name = "jsoup", version.ref = "jsoup" }
 okhttp = { group = "com.squareup.okhttp3", name = "okhttp", version.ref = "okhttp" }
 okhttp-mockwebserver = { group = "com.squareup.okhttp3", name = "mockwebserver", version.ref = "okhttp" }
-anthropic-java = { group = "com.anthropic", name = "anthropic-java", version.ref = "anthropic" }
 junit = { group = "junit", name = "junit", version.ref = "junit" }
 epubcheck = { group = "org.w3c", name = "epubcheck", version.ref = "epubcheck" }
 

@@ -1,5 +1,6 @@
 package io.github.playertwo1.bookconverter.core.provider
 
+import io.github.playertwo1.bookconverter.core.http.SharedHttpClient
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.add
 import kotlinx.serialization.json.buildJsonObject
@@ -23,7 +24,7 @@ import java.io.File
 import java.net.ServerSocket
 import java.net.SocketTimeoutException
 
-internal fun defaultHttp(): OkHttpClient = http
+internal fun defaultHttp(): OkHttpClient = SharedHttpClient.longTimeout
 private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
 
 /** Kept after Google Drive OAuth2 login. Secret: stored encrypted, never logged. */

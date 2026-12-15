@@ -1,5 +1,6 @@
 package io.github.playertwo1.bookconverter.core.provider
 
+import io.github.playertwo1.bookconverter.core.http.SharedHttpClient
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
@@ -24,7 +25,6 @@ import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
 import java.io.IOException
-import java.util.concurrent.TimeUnit
 
 data class BatchRequestItem(val customId: String, val systemPrompt: String, val userText: String)
 
@@ -52,12 +52,7 @@ interface BatchProviderClient {
   suspend fun fetchResults(batchId: String): List<BatchItemResult>
 }
 
-val defaultBatchHttp: OkHttpClient by lazy {
-  OkHttpClient.Builder()
-    .readTimeout(10, TimeUnit.MINUTES)
-    .callTimeout(15, TimeUnit.MINUTES)
-    .build()
-}
+val defaultBatchHttp: OkHttpClient get() = SharedHttpClient.longTimeout
 
 private val BATCH_JSON = Json { ignoreUnknownKeys = true }
 private val MEDIA_TYPE_JSON = "application/json".toMediaType()

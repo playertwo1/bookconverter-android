@@ -10,7 +10,6 @@ dependencies {
   implementation(libs.okhttp)
   implementation(libs.kotlinx.serialization.json)
   implementation(libs.kotlinx.coroutines.core)
-  implementation(libs.anthropic.java)
   testImplementation(libs.junit)
   testImplementation(libs.epubcheck) // validates exported EPUBs; test classpath only
   testImplementation(libs.okhttp.mockwebserver)

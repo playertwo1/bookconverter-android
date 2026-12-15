@@ -1,12 +1,12 @@
 package io.github.playertwo1.bookconverter.core.provider
 
-import com.anthropic.client.okhttp.AnthropicOkHttpClient
-import com.anthropic.models.messages.MessageCreateParams
-import com.anthropic.models.messages.OutputConfig
+import io.github.playertwo1.bookconverter.core.http.SharedHttpClient
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArrayBuilder
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -16,11 +16,11 @@ import kotlinx.serialization.json.putJsonArray
 import kotlinx.serialization.json.putJsonObject
 import kotlinx.serialization.json.add
 import kotlinx.serialization.json.addJsonObject
+import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
-import java.util.concurrent.TimeUnit
 
 /** CHATGPT = OpenAI's Responses API paid by the user's ChatGPT plan through "Sign in with ChatGPT" (no API key). */
 enum class Provider(val label: String, val defaultBaseUrl: String) {
@@ -99,7 +99,7 @@ fun providerClient(provider: Provider, apiKey: String, baseUrl: String? = null):
   Provider.OPENROUTER -> OpenRouterClient(apiKey, baseUrl)
 }
 
-internal val http = OkHttpClient.Builder().readTimeout(10, TimeUnit.MINUTES).callTimeout(15, TimeUnit.MINUTES).build()
+internal val http: OkHttpClient get() = SharedHttpClient.longTimeout
 internal val json = Json { ignoreUnknownKeys = true }
 private val JSON_TYPE = "application/json".toMediaType()
 
@@ -277,30 +277,81 @@ private class GeminiClient(private val key: String, private val base: String) : 
   }
 }
 
-private class AnthropicClient(key: String, base: String?) : ProviderClient {
-  private val client = AnthropicOkHttpClient.builder().apiKey(key).apply { if (base != null) baseUrl(base) }.build()
+class AnthropicClient(
+  private val apiKey: String,
+  baseUrl: String? = null,
+  private val clientHttp: OkHttpClient = http,
+) : ProviderClient {
+  private val base = (baseUrl?.trim()?.takeIf { it.isNotEmpty() } ?: Provider.ANTHROPIC.defaultBaseUrl)
+    .trimEnd('/')
+    .removeSuffix("/v1")
+    .trimEnd('/')
 
-  override fun listModels() = sdk { client.models().list().autoPager().map { it.id() }.sorted() }
+  private fun req(url: okhttp3.HttpUrl) = Request.Builder()
+    .url(url)
+    .header("x-api-key", apiKey)
+    .header("anthropic-version", ANTHROPIC_VERSION)
 
-  override fun translate(model: String, system: String, text: String, effort: String?): Translation {
-    val params = MessageCreateParams.builder()
-      .model(model)
-      .maxTokens(16000L)
-      .system(system)
-      .addUserMessage(text)
-      .apply { if (effort != null) outputConfig(OutputConfig.builder().effort(OutputConfig.Effort.of(effort)).build()) }
-      .build()
-    val msg = sdk { client.messages().create(params) }
-    if (msg.stopReason().map { it.toString() }.orElse("") == "refusal") throw ProviderError(200, "Modelo recusou o trecho (refusal)", ErrorKind.REFUSED)
-    val out = msg.content().flatMap { b -> b.text().map { listOf(it.text()) }.orElse(emptyList()) }.joinToString("")
-    return Translation(out, msg.model().toString(), msg.usage().inputTokens(), msg.usage().outputTokens())
+  private fun req(path: String) = Request.Builder()
+    .url("$base$path")
+    .header("x-api-key", apiKey)
+    .header("anthropic-version", ANTHROPIC_VERSION)
+
+  override fun listModels(): List<String> {
+    val models = ArrayList<String>()
+    val seenCursors = HashSet<String>()
+    var afterId: String? = null
+    while (true) {
+      val url = "$base/v1/models".toHttpUrl().newBuilder().apply {
+        if (afterId != null) addQueryParameter("after_id", afterId)
+      }.build()
+      val r = callWithClient(clientHttp, req(url).get().build())
+      r["data"]?.jsonArray?.forEach { elem ->
+        elem.jsonObject["id"]?.jsonPrimitive?.contentOrNull?.let { models += it }
+      }
+      val hasMore = r["has_more"]?.jsonPrimitive?.booleanOrNull == true
+      val lastId = r["last_id"]?.jsonPrimitive?.contentOrNull
+      if (!hasMore || lastId.isNullOrBlank() || !seenCursors.add(lastId)) break
+      afterId = lastId
+    }
+    return models.sorted()
   }
 
-  /** The SDK throws its own types; turn them into ProviderError so callers handle one kind of failure. */
-  private fun <T> sdk(block: () -> T): T = try { block() } catch (e: com.anthropic.errors.AnthropicServiceException) {
-    throw ProviderError(e.statusCode(), e.message ?: "erro da API")
-  } catch (e: com.anthropic.errors.AnthropicIoException) {
-    throw ProviderError(null, "Falha de rede: ${e.message}")
+  override fun translate(model: String, system: String, text: String, effort: String?): Translation {
+    val body = buildJsonObject {
+      put("model", model)
+      put("max_tokens", 16000L)
+      put("system", system)
+      putJsonArray("messages") {
+        addJsonObject {
+          put("role", "user")
+          put("content", text)
+        }
+      }
+      if (effort != null) {
+        putJsonObject("output_config") {
+          put("effort", effort)
+        }
+      }
+    }
+    val r = callWithClient(clientHttp, req("/v1/messages").post(body.toString().toRequestBody(JSON_TYPE)).build())
+    val stopReason = r["stop_reason"]?.jsonPrimitive?.contentOrNull
+    if (stopReason == "refusal") throw ProviderError(200, "Modelo recusou o trecho (refusal)", ErrorKind.REFUSED)
+    val out = r["content"]?.jsonArray?.map { it.jsonObject }
+      ?.filter { it["type"]?.jsonPrimitive?.contentOrNull == "text" }
+      ?.joinToString("") { it["text"]?.jsonPrimitive?.contentOrNull.orEmpty() }
+      .orEmpty()
+    val usage = r["usage"]?.jsonObject
+    return Translation(
+      text = out,
+      model = r["model"]?.jsonPrimitive?.contentOrNull ?: model,
+      inputTokens = usage?.get("input_tokens")?.jsonPrimitive?.longOrNull,
+      outputTokens = usage?.get("output_tokens")?.jsonPrimitive?.longOrNull,
+    )
+  }
+
+  private companion object {
+    const val ANTHROPIC_VERSION = "2023-06-01"
   }
 }
 
