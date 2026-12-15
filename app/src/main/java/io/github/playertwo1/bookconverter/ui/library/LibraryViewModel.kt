@@ -36,18 +36,6 @@ data class LibraryBookItem(
     val hasCompletedTranslation: Boolean,
 )
 
-private val ACTIVE_STATUSES = setOf(
-    JobStatus.RUNNING,
-    JobStatus.WAITING_BATCH,
-    JobStatus.WAITING_NETWORK,
-    JobStatus.WAITING_RATE_LIMIT,
-)
-
-private val PAUSED_STATUSES = setOf(
-    JobStatus.PAUSED,
-    JobStatus.PAUSED_BUDGET,
-)
-
 private fun progressPercent(blockDone: Int, blockTotal: Int): Int {
     if (blockTotal <= 0) return 0
     return ((blockDone.toLong() * 100L) / blockTotal.toLong()).toInt().coerceIn(0, 100)
@@ -61,7 +49,7 @@ fun resolveBookTranslationStatus(
     val ordered = jobs.sortedByDescending { it.updatedAt }
     val hasCompleted = ordered.any { it.status == JobStatus.COMPLETED }
 
-    ordered.firstOrNull { it.status in ACTIVE_STATUSES }?.let { active ->
+    ordered.firstOrNull { it.status in JobStatus.IN_PROGRESS_STATUSES }?.let { active ->
         return BookTranslationStatus.InProgress(
             jobId = active.jobId,
             percent = progressPercent(active.blockDone, active.blockTotal),
@@ -76,7 +64,7 @@ fun resolveBookTranslationStatus(
         return BookTranslationStatus.Translated(jobId = completed.jobId) to true
     }
 
-    ordered.firstOrNull { it.status in PAUSED_STATUSES }?.let { paused ->
+    ordered.firstOrNull { it.status in JobStatus.PAUSED_STATUSES }?.let { paused ->
         return BookTranslationStatus.Paused(
             jobId = paused.jobId,
             percent = progressPercent(paused.blockDone, paused.blockTotal),

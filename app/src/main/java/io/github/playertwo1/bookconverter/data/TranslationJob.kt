@@ -6,6 +6,12 @@ import androidx.room.ForeignKey
 import androidx.room.Index
 import androidx.room.PrimaryKey
 
+enum class JobStatusBucket {
+    ACTIVE,
+    QUEUED,
+    HISTORY,
+}
+
 object JobStatus {
     const val QUEUED = "QUEUED"
     const val RUNNING = "RUNNING"
@@ -17,6 +23,37 @@ object JobStatus {
     const val COMPLETED = "COMPLETED"
     const val FAILED = "FAILED"
     const val CANCELLED = "CANCELLED"
+
+    val IN_PROGRESS_STATUSES: Set<String> = setOf(
+        RUNNING,
+        WAITING_BATCH,
+        WAITING_NETWORK,
+        WAITING_RATE_LIMIT,
+    )
+
+    val PAUSED_STATUSES: Set<String> = setOf(
+        PAUSED,
+        PAUSED_BUDGET,
+    )
+
+    val ACTIVE_STATUSES: Set<String> = IN_PROGRESS_STATUSES + PAUSED_STATUSES
+
+    val RUNNABLE_STATUSES: Set<String> = IN_PROGRESS_STATUSES + QUEUED
+
+    val HISTORY_STATUSES: Set<String> = setOf(
+        COMPLETED,
+        FAILED,
+        CANCELLED,
+    )
+
+    val ALL: Set<String> = ACTIVE_STATUSES + QUEUED + HISTORY_STATUSES
+
+    fun bucketOf(status: String): JobStatusBucket = when (status) {
+        in ACTIVE_STATUSES -> JobStatusBucket.ACTIVE
+        QUEUED -> JobStatusBucket.QUEUED
+        in HISTORY_STATUSES -> JobStatusBucket.HISTORY
+        else -> JobStatusBucket.HISTORY
+    }
 }
 
 object TranslationProvider {
