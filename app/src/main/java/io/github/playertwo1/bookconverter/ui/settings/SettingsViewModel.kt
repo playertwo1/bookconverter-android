@@ -226,7 +226,14 @@ internal class SettingsController(
                 driveOAuth.openBrowser(pending.url)
 
                 val callback = withContext(ioDispatcher) {
-                    server.use { driveOAuth.awaitCallback(it) }
+                    server.use {
+                        try {
+                            driveOAuth.awaitCallback(it)
+                        } catch (e: SocketException) {
+                            if (it.isClosed) throw CancellationException("Login cancelado pelo usuário", e)
+                            throw e
+                        }
+                    }
                 }
                 withContext(mainDispatcher) {
                     driveOAuth.awaitForeground()
@@ -257,8 +264,6 @@ internal class SettingsController(
                 _uiState.update {
                     it.copy(driveErrorMessage = e.userMessage)
                 }
-            } catch (_: SocketException) {
-                // Login cancelado pelo usuário
             } catch (e: Exception) {
                 _uiState.update {
                     it.copy(driveErrorMessage = "Falha ao conectar: " + (e.message ?: e.javaClass.simpleName))

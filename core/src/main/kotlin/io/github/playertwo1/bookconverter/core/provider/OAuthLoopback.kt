@@ -56,23 +56,31 @@ internal object OAuthLoopback {
     while (true) {
       server.soTimeout = (deadline - System.currentTimeMillis()).coerceAtLeast(1).toInt()
       server.accept().use { s ->
-        // Browsers open speculative connections that never send a request: a short read timeout, and a
-        // failure on one connection only skips it instead of aborting the sign-in.
-        s.soTimeout = 2_000
+        // Browsers open speculative connections that never send a request or close early: a short read timeout,
+        // and any per-connection I/O failure only skips that socket instead of aborting the sign-in.
         val target = try {
+          s.soTimeout = 2_000
           val reader = s.getInputStream().bufferedReader(Charsets.US_ASCII)
-          reader.readLine()?.split(' ')?.getOrNull(1).orEmpty().also { while (!reader.readLine().isNullOrEmpty()) Unit }
-        } catch (e: IOException) {
+          val requestTarget = reader.readLine()?.split(' ')?.getOrNull(1)?.takeIf { it.isNotEmpty() }
+          if (requestTarget != null) {
+            while (!reader.readLine().isNullOrEmpty()) Unit
+          }
+          requestTarget
+        } catch (_: IOException) {
           null
         } ?: return@use
         val (path, query) = target.substringBefore('?') to target.substringAfter('?', "")
         val ok = path == "/auth/callback"
         val html = if (ok) page else "Not found"
         val body = html.toByteArray(Charsets.UTF_8)
-        s.getOutputStream().apply {
-          write(("HTTP/1.1 ${if (ok) "200 OK" else "404 Not Found"}\r\nContent-Type: text/html; charset=utf-8\r\n" +
-            "Content-Length: ${body.size}\r\nConnection: close\r\nCache-Control: no-store\r\n\r\n").toByteArray(Charsets.US_ASCII))
-          write(body); flush()
+        try {
+          s.getOutputStream().apply {
+            write(("HTTP/1.1 ${if (ok) "200 OK" else "404 Not Found"}\r\nContent-Type: text/html; charset=utf-8\r\n" +
+              "Content-Length: ${body.size}\r\nConnection: close\r\nCache-Control: no-store\r\n\r\n").toByteArray(Charsets.US_ASCII))
+            write(body); flush()
+          }
+        } catch (_: IOException) {
+          // Peer closed before receiving the response; continue waiting for non-callback paths or still return /auth/callback.
         }
         if (ok) return query.split('&').filter { '=' in it }.associate {
           URLDecoder.decode(it.substringBefore('='), "UTF-8") to URLDecoder.decode(it.substringAfter('='), "UTF-8")
