@@ -48,8 +48,7 @@ interface BatchProviderClient {
   suspend fun fetchResults(batchId: String): List<BatchItemResult>
 }
 
-val defaultBatchHttp: OkHttpClient
-  get() = http
+val defaultBatchHttp: OkHttpClient get() = http
 
 private val MEDIA_TYPE_JSONL = "application/jsonl".toMediaType()
 
@@ -90,7 +89,7 @@ class OpenAiBatchClient(
         .post(multipart)
         .build()
 
-      val uploadResp = callWithClient(http, uploadReq)
+      val uploadResp = executeJson(http, uploadReq)
       val fileId = uploadResp["id"]?.jsonPrimitive?.content
         ?: throw ProviderError(null, "OpenAI não retornou id do arquivo")
 
@@ -106,7 +105,7 @@ class OpenAiBatchClient(
         .post(batchBody.toString().toRequestBody(JSON_TYPE))
         .build()
 
-      val batchResp = callWithClient(http, batchReq)
+      val batchResp = executeJson(http, batchReq)
       batchResp["id"]?.jsonPrimitive?.content
         ?: throw ProviderError(null, "OpenAI não retornou id do batch")
     }
@@ -118,7 +117,7 @@ class OpenAiBatchClient(
       .get()
       .build()
 
-    val resp = callWithClient(http, req)
+    val resp = executeJson(http, req)
     val status = resp["status"]?.jsonPrimitive?.content
     val state = when (status) {
       "validating", "in_progress", "finalizing" -> BatchJobState.IN_PROGRESS
@@ -152,7 +151,7 @@ class OpenAiBatchClient(
       .get()
       .build()
 
-    val batchInfo = callWithClient(http, pollReq)
+    val batchInfo = executeJson(http, pollReq)
     val outputFileId = batchInfo["output_file_id"]?.jsonPrimitive?.contentOrNull
     val errorFileId = batchInfo["error_file_id"]?.jsonPrimitive?.contentOrNull
 
@@ -164,7 +163,7 @@ class OpenAiBatchClient(
         .header("Authorization", "Bearer $apiKey")
         .get()
         .build()
-      val content = callTextWithClient(http, contentReq)
+      val content = executeText(http, contentReq)
       parseOpenAiJsonl(content, results)
     }
 
@@ -174,7 +173,7 @@ class OpenAiBatchClient(
         .header("Authorization", "Bearer $apiKey")
         .get()
         .build()
-      val errContent = callTextWithClient(http, errReq)
+      val errContent = executeText(http, errReq)
       parseOpenAiJsonl(errContent, results)
     }
 
@@ -184,7 +183,7 @@ class OpenAiBatchClient(
   private fun parseOpenAiJsonl(content: String, out: MutableList<BatchItemResult>) {
     content.lineSequence().forEach { line ->
       if (line.isBlank()) return@forEach
-      val obj = json.parseToJsonElement(line).jsonObject
+      val obj = parseJsonObject(line, status = 200)
       val customId = obj["custom_id"]?.jsonPrimitive?.contentOrNull.orEmpty()
       val errorObj = obj["error"] as? JsonObject
       val responseObj = obj["response"] as? JsonObject
@@ -267,7 +266,7 @@ class AnthropicBatchClient(
         .post(body.toString().toRequestBody(JSON_TYPE))
         .build()
 
-      val resp = callWithClient(http, req)
+      val resp = executeJson(http, req)
       resp["id"]?.jsonPrimitive?.content
         ?: throw ProviderError(null, "Anthropic não retornou id do batch")
     }
@@ -281,7 +280,7 @@ class AnthropicBatchClient(
       .get()
       .build()
 
-    val resp = callWithClient(http, req)
+    val resp = executeJson(http, req)
     val processingStatus = resp["processing_status"]?.jsonPrimitive?.content
     val state = when (processingStatus) {
       "in_progress" -> BatchJobState.IN_PROGRESS
@@ -319,12 +318,12 @@ class AnthropicBatchClient(
       .get()
       .build()
 
-    val content = callTextWithClient(http, req)
+    val content = executeText(http, req)
     val results = mutableListOf<BatchItemResult>()
 
     content.lineSequence().forEach { line ->
       if (line.isBlank()) return@forEach
-      val obj = json.parseToJsonElement(line).jsonObject
+      val obj = parseJsonObject(line, status = 200)
       val customId = obj["custom_id"]?.jsonPrimitive?.content.orEmpty()
       val resultObj = obj["result"]?.jsonObject
       val type = resultObj?.get("type")?.jsonPrimitive?.content
@@ -416,7 +415,7 @@ class GeminiBatchClient(
         .post(body.toString().toRequestBody(JSON_TYPE))
         .build()
 
-      val resp = callWithClient(http, req)
+      val resp = executeJson(http, req)
       val name = resp["name"]?.jsonPrimitive?.content
         ?: resp["batch"]?.jsonObject?.get("name")?.jsonPrimitive?.content
         ?: throw ProviderError(null, "Gemini não retornou o nome do batch")
@@ -431,7 +430,7 @@ class GeminiBatchClient(
       .get()
       .build()
 
-    val resp = callWithClient(http, req)
+    val resp = executeJson(http, req)
     val rawState = resp["state"]?.jsonPrimitive?.content
       ?: resp["metadata"]?.jsonObject?.get("state")?.jsonPrimitive?.content
     val done = resp["done"]?.jsonPrimitive?.booleanOrNull ?: false
@@ -479,7 +478,7 @@ class GeminiBatchClient(
       .get()
       .build()
 
-    val resp = callWithClient(http, req)
+    val resp = executeJson(http, req)
     val inlinedList = resp["response"]?.jsonObject?.get("inlinedResponses")?.jsonObject?.get("inlinedResponses")?.jsonArray
       ?: resp["output"]?.jsonObject?.get("inlinedResponses")?.jsonObject?.get("inlinedResponses")?.jsonArray
       ?: resp["inlinedResponses"]?.jsonObject?.get("inlinedResponses")?.jsonArray

@@ -120,7 +120,7 @@ class GoogleDriveAuth(
     }
 
     val tokenReq = Request.Builder().url(tokenEndpoint).post(formBuilder.build()).build()
-    val tokenRes = callWithClient(http, tokenReq, classifyError = ::classifyAuthError)
+    val tokenRes = executeJson(http, tokenReq, classifyError = ::classifyAuthError)
 
     val accessToken = tokenRes["access_token"]?.jsonPrimitive?.content
       ?: throw ProviderError(null, "Resposta sem access_token", ErrorKind.SIGNED_OUT)
@@ -132,7 +132,7 @@ class GoogleDriveAuth(
     val email = if (userInfoEndpoint.isNotBlank()) {
       try {
         val userReq = Request.Builder().url(userInfoEndpoint).header("Authorization", "Bearer $accessToken").get().build()
-        val userRes = callWithClient(http, userReq, classifyError = ::classifyAuthError)
+        val userRes = executeJson(http, userReq, classifyError = ::classifyAuthError)
         userRes["email"]?.jsonPrimitive?.content
       } catch (_: Exception) {
         null
@@ -159,7 +159,7 @@ class GoogleDriveAuth(
     }
 
     val req = Request.Builder().url(tokenEndpoint).post(formBuilder.build()).build()
-    val res = callWithClient(http, req, classifyError = ::classifyAuthError)
+    val res = executeJson(http, req, classifyError = ::classifyAuthError)
 
     val accessToken = res["access_token"]?.jsonPrimitive?.content
       ?: throw ProviderError(null, "Resposta sem access_token", ErrorKind.SIGNED_OUT)
@@ -179,8 +179,8 @@ class GoogleDriveAuth(
     try { http.newCall(req).execute().close() } catch (_: Exception) {}
   }
 
-  private fun classifyAuthError(code: Int, body: String): ErrorKind =
-    if (code in 400..499) ErrorKind.SIGNED_OUT else classify(code, body)
+  private fun classifyAuthError(status: Int, body: String): ErrorKind =
+    if (status in 400..499) ErrorKind.SIGNED_OUT else classify(status, body)
 
   companion object {
     const val SCOPE_DRIVE = "https://www.googleapis.com/auth/drive"
@@ -222,7 +222,7 @@ class GoogleDriveApi(
       .header("Authorization", "Bearer $accessToken")
       .get()
       .build()
-    val res = callWithClient(http, req, classifyError = ::classifyApiError)
+    val res = executeJson(http, req, classifyError = ::classifyApiError)
     val files = res["files"]?.jsonArray.orEmpty()
     return files.map {
       val o = it.jsonObject
@@ -245,7 +245,7 @@ class GoogleDriveApi(
       .header("Authorization", "Bearer $accessToken")
       .post(body.toString().toRequestBody(JSON_TYPE))
       .build()
-    val res = callWithClient(http, req, classifyError = ::classifyApiError)
+    val res = executeJson(http, req, classifyError = ::classifyApiError)
     return DriveFolder(
       id = res["id"]!!.jsonPrimitive.content,
       name = res["name"]?.jsonPrimitive?.content ?: name,
@@ -312,7 +312,7 @@ class GoogleDriveApi(
       .post(multipart)
       .build()
 
-    return parseUploadedFile(callWithClient(http, req, classifyError = ::classifyApiError), fileName)
+    return parseUploadedFile(executeJson(http, req, classifyError = ::classifyApiError), fileName)
   }
 
   private fun uploadResumable(
@@ -339,13 +339,7 @@ class GoogleDriveApi(
       .post(metadataBody)
       .build()
 
-    val initResponse = executeRequest(http, initReq)
-
-    val sessionUrl = initResponse.use {
-      val body = it.body?.string().orEmpty()
-      if (!it.isSuccessful) {
-        throw ProviderError(it.code, body.take(500), classifyApiError(it.code, body))
-      }
+    val sessionUrl = executeRaw(http, initReq, classifyError = ::classifyApiError).use {
       val location = it.header("Location")?.takeIf { loc -> loc.isNotBlank() }
         ?: throw ProviderError(it.code, "Resposta sem cabeçalho Location para upload resumable", ErrorKind.BAD_OUTPUT)
       initUrl.resolve(location)
@@ -357,7 +351,7 @@ class GoogleDriveApi(
       .put(file.asRequestBody(mediaType))
       .build()
 
-    return parseUploadedFile(callWithClient(http, putReq, classifyError = ::classifyApiError), fileName)
+    return parseUploadedFile(executeJson(http, putReq, classifyError = ::classifyApiError), fileName)
   }
 
   private fun parseUploadedFile(res: JsonObject, fallbackName: String): DriveUploadedFile = DriveUploadedFile(
@@ -366,8 +360,8 @@ class GoogleDriveApi(
     webViewLink = res["webViewLink"]?.jsonPrimitive?.content,
   )
 
-  private fun classifyApiError(code: Int, body: String): ErrorKind =
-    if (code == 401) ErrorKind.SIGNED_OUT else classify(code, body)
+  private fun classifyApiError(status: Int, body: String): ErrorKind =
+    if (status == 401) ErrorKind.SIGNED_OUT else classify(status, body)
 
   companion object {
     const val MULTIPART_UPLOAD_LIMIT_BYTES = 5L * 1024L * 1024L
