@@ -25,8 +25,63 @@ open class EpubException(message: String) : Exception(message)
 class DrmProtected(message: String) : EpubException(message)
 
 /** One translatable unit: a leaf block element of a spine document. */
-data class Block(val spineIndex: Int, val index: Int, val html: String, val text: String, val sha256: String) {
+class Block(
+  val spineIndex: Int,
+  val index: Int,
+  val html: String,
+  val text: String,
+  sha256: String? = null,
+) {
+  private val providedSha256: String? = sha256
+
+  @Volatile
+  private var cachedSha256: String? = sha256
+
+  val sha256: String
+    get() = cachedSha256 ?: Epub.sha256(text).also { cachedSha256 = it }
+
   val id: String get() = "$spineIndex:$index"
+
+  operator fun component1(): Int = spineIndex
+  operator fun component2(): Int = index
+  operator fun component3(): String = html
+  operator fun component4(): String = text
+  operator fun component5(): String = sha256
+
+  fun copy(
+    spineIndex: Int = this.spineIndex,
+    index: Int = this.index,
+    html: String = this.html,
+    text: String = this.text,
+    sha256: String? = null,
+  ): Block = Block(
+    spineIndex = spineIndex,
+    index = index,
+    html = html,
+    text = text,
+    sha256 = sha256 ?: if (text == this.text) this.providedSha256 else null,
+  )
+
+  override fun equals(other: Any?): Boolean {
+    if (this === other) return true
+    if (other !is Block) return false
+    if (spineIndex != other.spineIndex || index != other.index || html != other.html || text != other.text) {
+      return false
+    }
+    if (providedSha256 == null && other.providedSha256 == null) return true
+    return sha256 == other.sha256
+  }
+
+  override fun hashCode(): Int {
+    var result = spineIndex
+    result = 31 * result + index
+    result = 31 * result + html.hashCode()
+    result = 31 * result + text.hashCode()
+    return result
+  }
+
+  override fun toString(): String =
+    "Block(spineIndex=$spineIndex, index=$index, html=$html, text=$text, sha256=$sha256)"
 }
 
 /** One table-of-contents link; [path] is the ZIP entry it points to, without the #fragment. */
@@ -47,6 +102,14 @@ data class DeclaredSpineItem(
 
 data class EpubRewriteResult(val bytes: ByteArray, val warnings: List<String>)
 data class EpubFileRewriteResult(val warnings: List<String>)
+
+internal class RewritePassStats(
+  val warnings: List<String>,
+  val blockCountsBySpine: IntArray,
+  val totalBlocks: Int,
+  val replacedBlocks: Int,
+  val modifiedSpineIndices: BooleanArray,
+)
 
 /** What the Verification screen shows; computed in one pass over the spine. */
 data class Verification(
@@ -221,12 +284,16 @@ class Epub private constructor(
     var body = 0L
     var inBlocks = 0L
     var count = 0
-    spine.forEachIndexed { i, path ->
+    spine.forEachIndexed { _, path ->
       val doc = parse(path)
-      body += bodyOf(doc)?.text()?.length ?: 0
-      val blocks = blocksOf(i, doc)
-      count += blocks.size
-      inBlocks += blocks.sumOf { it.first.text.length }
+      val bodyEl = bodyOf(doc)
+      body += bodyEl?.text()?.length ?: 0
+      if (bodyEl != null) {
+        forEachLeafBlock(bodyEl) { _, text ->
+          count++
+          inBlocks += text.length
+        }
+      }
     }
     return Verification(
       version = version,
@@ -239,6 +306,16 @@ class Epub private constructor(
       obfuscatedFonts = obfuscatedFonts,
     )
   }
+
+  internal fun countBlocksInSpine(spineIndex: Int): Int {
+    val bodyEl = bodyOf(parse(spine[spineIndex])) ?: return 0
+    var count = 0
+    forEachLeafBlock(bodyEl) { _, _ -> count++ }
+    return count
+  }
+
+  internal fun countBlocksBySpine(): IntArray =
+    IntArray(spine.size) { i -> countBlocksInSpine(i) }
 
   /**
    * Returns a new EPUB. [replace] gets each block and returns the new inner HTML, or null to keep it.
@@ -267,6 +344,58 @@ class Epub private constructor(
     return EpubFileRewriteResult(warnings)
   }
 
+  /**
+   * Single-pass streaming rewrite that counts original blocks, applies replacements by
+   * `(spineIndex, blockIndex)`, tracks which spine entries were modified, and writes the
+   * resulting EPUB directly to [outputFile] while holding at most one parsed [Document] in memory.
+   */
+  internal fun rewriteToFileWithStats(
+    outputFile: File,
+    replaceByIndex: (spineIndex: Int, blockIndex: Int) -> String?,
+  ): RewritePassStats {
+    val overrides = LinkedHashMap<String, ByteArray>()
+    val blockCountsBySpine = IntArray(spine.size)
+    var totalBlocks = 0
+    var replacedBlocks = 0
+
+    spine.forEachIndexed { i, path ->
+      val doc = parse(path)
+      val bodyEl = bodyOf(doc)
+      var blockIdx = 0
+      var changed = false
+      if (bodyEl != null) {
+        forEachLeafBlock(bodyEl) { el, _ ->
+          val replacement = replaceByIndex(i, blockIdx)
+          if (replacement != null) {
+            el.html(replacement)
+            changed = true
+            replacedBlocks++
+          }
+          blockIdx++
+        }
+      }
+      blockCountsBySpine[i] = blockIdx
+      totalBlocks += blockIdx
+      if (changed) overrides[path] = serialize(doc)
+    }
+
+    val overlay = OverlayEpubArchive(archive, overrides)
+    val warnings = (tocWarnings + writeGeneratedToc(this, overlay, overrides)).distinct()
+    val modifiedSpineIndices = BooleanArray(spine.size) { i -> spine[i] in overrides }
+
+    FileOutputStream(outputFile).buffered().use { out ->
+      writeStreaming(archive, overrides, out)
+    }
+
+    return RewritePassStats(
+      warnings = warnings,
+      blockCountsBySpine = blockCountsBySpine,
+      totalBlocks = totalBlocks,
+      replacedBlocks = replacedBlocks,
+      modifiedSpineIndices = modifiedSpineIndices,
+    )
+  }
+
   private fun computeRewriteOverrides(replace: (Block) -> String?): Pair<LinkedHashMap<String, ByteArray>, List<String>> {
     val overrides = LinkedHashMap<String, ByteArray>()
     spine.forEachIndexed { i, path ->
@@ -288,8 +417,10 @@ class Epub private constructor(
   }
 
   // shortcut: assumes UTF-8 XHTML (EPUB allows UTF-16 too); detect the BOM/declaration if a real book needs it.
-  private fun parse(path: String): Document =
-    Jsoup.parse(String(archive.readBytes(path), Charsets.UTF_8), "", Parser.xmlParser())
+  private fun parse(path: String): Document {
+    spineParseHook?.invoke(path)
+    return Jsoup.parse(String(archive.readBytes(path), Charsets.UTF_8), "", Parser.xmlParser())
+  }
 
   companion object {
     private const val MAX_ENTRIES = 10_000
@@ -302,6 +433,12 @@ class Epub private constructor(
 
     @Volatile
     internal var anchorParseHook: ((String) -> Unit)? = null
+
+    @Volatile
+    internal var spineParseHook: ((String) -> Unit)? = null
+
+    @Volatile
+    internal var sha256Hook: (() -> Unit)? = null
 
     fun read(bytes: ByteArray): Epub = read(ByteArrayInputStream(bytes))
 
@@ -757,7 +894,19 @@ class Epub private constructor(
     // OPF/container tags may carry a namespace prefix (opf:item, dc:title), so match on the local name.
     private fun byLocal(doc: Element, local: String) = doc.allElements.filter { it.tagName().substringAfter(':') == local }
 
-    private fun bodyOf(doc: Document) = doc.allElements.firstOrNull { it.normalName().substringAfter(':') == "body" }
+    private fun bodyOf(doc: Document): Element? {
+      val stack = ArrayDeque<Element>()
+      stack.addLast(doc)
+      while (stack.isNotEmpty()) {
+        val el = stack.removeLast()
+        if (el.normalName().substringAfter(':') == "body") return el
+        for (i in el.childNodeSize() - 1 downTo 0) {
+          val child = el.childNode(i)
+          if (child is Element) stack.addLast(child)
+        }
+      }
+      return null
+    }
 
     private fun resolve(dir: String, href: String): String {
       val path = URLDecoder.decode(href.substringBefore('#'), "UTF-8")
@@ -770,15 +919,72 @@ class Epub private constructor(
       return parts.joinToString("/")
     }
 
+    /**
+     * Single-pass iterative post-order DFS over [body] collecting leaf [BLOCK_TAGS] elements
+     * in exact document order while calling `el.text()` once per candidate leaf block.
+     */
+    private fun forEachLeafBlock(body: Element, onLeaf: (Element, String) -> Unit) {
+      val nodeStack = ArrayList<Element>(64)
+      var childIdxStack = IntArray(64)
+      var hasBlockDescStack = BooleanArray(64)
+
+      nodeStack.add(body)
+      childIdxStack[0] = 0
+      hasBlockDescStack[0] = false
+      var depth = 0
+
+      while (depth >= 0) {
+        val el = nodeStack[depth]
+        var childIdx = childIdxStack[depth]
+        val nodeCount = el.childNodeSize()
+        var pushedChild = false
+        while (childIdx < nodeCount) {
+          val node = el.childNode(childIdx++)
+          if (node is Element) {
+            childIdxStack[depth] = childIdx
+            val nextDepth = depth + 1
+            if (nextDepth == childIdxStack.size) {
+              childIdxStack = childIdxStack.copyOf(childIdxStack.size * 2)
+              hasBlockDescStack = hasBlockDescStack.copyOf(hasBlockDescStack.size * 2)
+            }
+            if (nextDepth < nodeStack.size) {
+              nodeStack[nextDepth] = node
+            } else {
+              nodeStack.add(node)
+            }
+            childIdxStack[nextDepth] = 0
+            hasBlockDescStack[nextDepth] = false
+            depth = nextDepth
+            pushedChild = true
+            break
+          }
+        }
+        if (pushedChild) continue
+
+        val hasBlockDesc = hasBlockDescStack[depth]
+        val isBlockTag = el.normalName() in BLOCK_TAGS
+        if (isBlockTag && !hasBlockDesc) {
+          val text = el.text()
+          if (text.isNotBlank()) {
+            onLeaf(el, text)
+          }
+        }
+        val containsBlock = isBlockTag || hasBlockDesc
+        depth--
+        if (depth >= 0 && containsBlock) {
+          hasBlockDescStack[depth] = true
+        }
+      }
+    }
+
     private fun blocksOf(spineIndex: Int, doc: Document): List<Pair<Block, Element>> {
       val body = bodyOf(doc) ?: return emptyList()
-      return body.allElements
-        .filter { el ->
-          el.normalName() in BLOCK_TAGS &&
-            el.allElements.drop(1).none { it.normalName() in BLOCK_TAGS } &&
-            el.text().isNotBlank()
-        }
-        .mapIndexed { i, el -> Block(spineIndex, i, el.html(), el.text(), sha256(el.text())) to el }
+      val result = ArrayList<Pair<Block, Element>>()
+      var index = 0
+      forEachLeafBlock(body) { el, text ->
+        result.add(Block(spineIndex, index++, el.html(), text) to el)
+      }
+      return result
     }
 
     private fun serialize(doc: Document): ByteArray {
@@ -857,7 +1063,9 @@ class Epub private constructor(
     internal fun ensureExportToc(book: Epub, entries: LinkedHashMap<String, ByteArray>): List<String> =
       writeGeneratedToc(book, MemoryEpubArchive(entries), entries)
 
-    fun sha256(text: String): String =
-      MessageDigest.getInstance("SHA-256").digest(text.toByteArray(Charsets.UTF_8)).joinToString("") { "%02x".format(it) }
+    fun sha256(text: String): String {
+      sha256Hook?.invoke()
+      return MessageDigest.getInstance("SHA-256").digest(text.toByteArray(Charsets.UTF_8)).joinToString("") { "%02x".format(it) }
+    }
   }
 }

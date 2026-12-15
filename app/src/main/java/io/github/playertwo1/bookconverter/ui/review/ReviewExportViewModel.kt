@@ -308,12 +308,11 @@ class ReviewExportViewModel(private val app: Application) : AndroidViewModel(app
                         )
                     }
 
-                    val blockMap = EpubExporter.buildBlockMapFromChunks(originalFile, chunkInputs)
                     val exportsDir = File(app.cacheDir, "exports").apply { mkdirs() }
                     val tempOut = File(exportsDir, "tmp_export_${System.currentTimeMillis()}.epub")
 
                     try {
-                        val rep = EpubExporter.exportPtBr(originalFile, tempOut, blockMap)
+                        val rep = EpubExporter.exportPtBrFromChunks(originalFile, tempOut, chunkInputs)
                         if (!rep.valid) {
                             _uiState.update { it.copy(exportReport = rep) }
                             error("EPUB não aprovado na validação: ${rep.issues.joinToString("; ")}")
@@ -375,7 +374,6 @@ class ReviewExportViewModel(private val app: Application) : AndroidViewModel(app
                     )
                 }
 
-                val blockMap = EpubExporter.buildBlockMapFromChunks(originalFile, chunkInputs)
                 val safeTitle = book.title
                     .replace(Regex("[^a-zA-Z0-9._-]"), "_")
                     .trim('_')
@@ -385,7 +383,7 @@ class ReviewExportViewModel(private val app: Application) : AndroidViewModel(app
                 val exportsDir = File(app.cacheDir, "exports").apply { mkdirs() }
                 val outFile = File(exportsDir, "$safeTitle-pt-BR.epub")
 
-                val report = EpubExporter.exportPtBr(originalFile, outFile, blockMap)
+                val report = EpubExporter.exportPtBrFromChunks(originalFile, outFile, chunkInputs)
                 if (!report.valid) {
                     outFile.delete()
                     return@withContext Pair<Uri?, ExportValidationReport>(null, report)
@@ -527,11 +525,10 @@ class ReviewExportViewModel(private val app: Application) : AndroidViewModel(app
                                     translatedText = c.translatedText,
                                 )
                             }
-                            val blockMap = EpubExporter.buildBlockMapFromChunks(originalFile, chunkInputs)
                             val exportsDir = File(app.cacheDir, "exports").apply { mkdirs() }
                             val tempOut = File(exportsDir, "tmp_drive_${System.currentTimeMillis()}.epub")
                             try {
-                                val rep = EpubExporter.exportPtBr(originalFile, tempOut, blockMap)
+                                val rep = EpubExporter.exportPtBrFromChunks(originalFile, tempOut, chunkInputs)
                                 if (!rep.valid) {
                                     error("EPUB não aprovado na validação: ${rep.issues.joinToString("; ")}")
                                 }

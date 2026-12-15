@@ -711,11 +711,10 @@ class TranslationRunner(private val applicationContext: Context) {
                     translatedText = c.translatedText,
                 )
             }
-            val blockMap = EpubExporter.buildBlockMapFromChunks(originalFile, chunkInputs)
             val exportsDir = File(applicationContext.cacheDir, "exports").apply { mkdirs() }
             val tempOut = File(exportsDir, "tmp_drive_${job.id}_${System.currentTimeMillis()}.epub")
             try {
-                val rep = EpubExporter.exportPtBr(originalFile, tempOut, blockMap)
+                val rep = EpubExporter.exportPtBrFromChunks(originalFile, tempOut, chunkInputs)
                 if (!rep.valid) {
                     error("EPUB não aprovado na validação: ${rep.issues.joinToString("; ")}")
                 }
