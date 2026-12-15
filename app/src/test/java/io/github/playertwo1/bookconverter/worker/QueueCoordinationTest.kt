@@ -199,4 +199,109 @@ class QueueCoordinationTest {
         assertEquals(1, awaitIdleCalls)
         assertEquals(1, cancelCalls)
     }
+
+    @Test
+    fun withMaintenanceLockWaitsForActiveRunAndBlocksNewRuns() = runBlocking {
+        val lockAcquired = CompletableDeferred<Unit>()
+        val releaseLock = CompletableDeferred<Unit>()
+
+        val activeRun = async {
+            TranslationRunner.runWithLock(
+                block = {
+                    lockAcquired.complete(Unit)
+                    releaseLock.await()
+                    RunResult.DONE
+                },
+            )
+        }
+        lockAcquired.await()
+
+        val maintenanceStarted = CompletableDeferred<Unit>()
+        val releaseMaintenance = CompletableDeferred<Unit>()
+        val maintenance = async {
+            TranslationRunner.withMaintenanceLock {
+                maintenanceStarted.complete(Unit)
+                val nestedRun = TranslationRunner.runWithLock(block = { RunResult.DONE })
+                assertEquals(RunResult.BUSY, nestedRun)
+                releaseMaintenance.await()
+                "restored"
+            }
+        }
+
+        yield()
+        assertFalse(maintenanceStarted.isCompleted)
+
+        releaseLock.complete(Unit)
+        assertEquals(RunResult.DONE, activeRun.await())
+
+        maintenanceStarted.await()
+        assertTrue(TranslationRunner.lock.isLocked)
+
+        releaseMaintenance.complete(Unit)
+        assertEquals("restored", maintenance.await())
+        assertFalse(TranslationRunner.lock.isLocked)
+    }
+
+    @Test
+    fun withQuiescedWorkersSuppressesEnqueueAndReleasesOnError() = runBlocking {
+        var cancelCalls = 0
+        var stopCalls = 0
+        var enqueueCalls = 0
+
+        try {
+            QueueManager.withQuiescedWorkers(
+                cancelWork = { cancelCalls++ },
+                stopService = { stopCalls++ },
+                withMaintenanceLock = { inner -> TranslationRunner.withMaintenanceLock(inner) },
+                block = {
+                    assertTrue(QueueManager.isQuiesced())
+                    QueueManager.enqueueWith(
+                        startService = { enqueueCalls++ },
+                        scheduleFallback = { enqueueCalls++ },
+                    )
+                    throw IllegalStateException("boom")
+                },
+            )
+        } catch (_: IllegalStateException) {
+            // expected
+        }
+
+        assertEquals(1, cancelCalls)
+        assertEquals(1, stopCalls)
+        assertEquals(0, enqueueCalls)
+        assertFalse(QueueManager.isQuiesced())
+        assertFalse(TranslationRunner.lock.isLocked)
+
+        QueueManager.enqueueWith(
+            startService = { enqueueCalls++ },
+            scheduleFallback = { enqueueCalls++ },
+        )
+        assertEquals(1, enqueueCalls)
+    }
+
+    @Test
+    fun driveLoopExitsWithoutHandOffWhenQuiesced() = runBlocking {
+        var handOffCalls = 0
+        var notifyCalls = 0
+        var awaitIdleCalls = 0
+        var quiesced = false
+
+        val keepNotification = TranslationService.runDriveLoop(
+            runOnce = {
+                quiesced = true
+                RunResult.WAIT_NETWORK
+            },
+            tryConsumeWake = { false },
+            awaitIdle = { awaitIdleCalls++ },
+            notifyWaiting = { notifyCalls++ },
+            handOff = { handOffCalls++ },
+            cancelWork = {},
+            isQuiesced = { quiesced },
+        )
+
+        assertFalse(keepNotification)
+        assertEquals(0, handOffCalls)
+        assertEquals(0, notifyCalls)
+        assertEquals(0, awaitIdleCalls)
+    }
 }

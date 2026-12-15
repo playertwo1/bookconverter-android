@@ -747,6 +747,17 @@ class TranslationRunner(private val applicationContext: Context) {
             lock.withLock { }
         }
 
+        /**
+         * Acquires [lock] exclusively for maintenance operations (such as backup restore) that
+         * close and replace [AppDatabase]. Waits for any active run to finish and blocks new runs
+         * until [block] completes.
+         */
+        internal suspend fun <T> withMaintenanceLock(block: suspend () -> T): T {
+            return lock.withLock {
+                block()
+            }
+        }
+
         internal suspend fun runWithLock(
             onLockAcquired: (suspend () -> Unit)? = null,
             block: suspend () -> RunResult,
@@ -834,6 +845,7 @@ class TranslationWorker(
 ) : CoroutineWorker(appContext, params) {
 
     override suspend fun doWork(): Result {
+        if (QueueManager.isQuiesced()) return Result.success()
         val db = AppDatabase.get(applicationContext)
         if (db.translations().nextRunnableJob() == null) return Result.success()
         val runner = TranslationRunner(applicationContext)

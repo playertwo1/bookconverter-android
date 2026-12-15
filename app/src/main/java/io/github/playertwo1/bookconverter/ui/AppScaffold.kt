@@ -62,7 +62,10 @@ enum class Tab(val label: String) {
 }
 
 @Composable
-fun AppScaffold() {
+fun AppScaffold(
+    initialRestoreMessage: String? = null,
+    onRestoreCompleted: (String) -> Unit = {},
+) {
     val screenStores: ScreenStoreRegistry = viewModel()
     var tab by rememberSaveable { mutableStateOf(Tab.Biblioteca) }
     var openBookId by rememberSaveable { mutableStateOf<Long?>(null) }
@@ -72,6 +75,7 @@ fun AppScaffold() {
     var showQuickTranslate by rememberSaveable { mutableStateOf(false) }
     var showPdfConversion by rememberSaveable { mutableStateOf(false) }
     var showScannedPdf by rememberSaveable { mutableStateOf(false) }
+    var restoreBannerMessage by rememberSaveable { mutableStateOf(initialRestoreMessage) }
     val activeStoreKeys = remember(openBookId, translateBookId, reviewJobId) {
         buildSet {
             openBookId?.let { add(ScreenStoreKeys.verify(it)) }
@@ -159,10 +163,25 @@ fun AppScaffold() {
                         onOpenQuickTranslate = { showQuickTranslate = true },
                         onConvertPdf = { showPdfConversion = true },
                         onOpenScannedPdf = { showScannedPdf = true },
+                        restoreBannerMessage = restoreBannerMessage,
+                        onDismissRestoreBanner = { restoreBannerMessage = null },
                     )
                     Tab.Series -> SeriesScreen()
                     Tab.Atividade -> ActivityScreen(onReviewExport = { reviewJobId = it })
-                    Tab.Ajustes -> SettingsScreen(onOpenProviders = { showProviders = true })
+                    Tab.Ajustes -> SettingsScreen(
+                        onOpenProviders = { showProviders = true },
+                        onRestoreCompleted = { message ->
+                            openBookId = null
+                            translateBookId = null
+                            reviewJobId = null
+                            showProviders = false
+                            showQuickTranslate = false
+                            showPdfConversion = false
+                            showScannedPdf = false
+                            tab = Tab.Biblioteca
+                            onRestoreCompleted(message)
+                        },
+                    )
                 }
                 FloatingNav(selected = tab, onSelect = { tab = it }, modifier = Modifier.align(Alignment.BottomCenter))
             }

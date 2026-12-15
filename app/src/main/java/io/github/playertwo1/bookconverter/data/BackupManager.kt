@@ -4,10 +4,12 @@ import android.content.Context
 import android.net.Uri
 import io.github.playertwo1.bookconverter.core.translate.Glossary
 import io.github.playertwo1.bookconverter.core.translate.GlossaryTerm
+import io.github.playertwo1.bookconverter.worker.QueueManager
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.IOException
+import java.io.InputStream
 import java.io.OutputStream
 import java.util.UUID
 import java.util.zip.ZipEntry
@@ -162,15 +164,40 @@ object BackupManager {
 
     /**
      * Restores a manual backup from [sourceUri]. Validates Zip-Slip and size limits,
-     * checks database validity and SQLite header, closes active database, replaces
-     * database file and cleans WAL/SHM, restores book files, and reconciles pending chunks.
+     * checks database validity and SQLite header, quiesces background translation workers
+     * under the exclusive maintenance lock, closes active database, replaces database file
+     * and cleans WAL/SHM, restores book files, and reconciles pending chunks.
      */
     suspend fun restoreBackup(
         context: Context,
         sourceUri: Uri,
+    ): RestoreResult = restoreBackupInternal(
+        openInputStream = {
+            context.contentResolver.openInputStream(sourceUri)
+                ?: throw IOException("Não foi possível abrir o arquivo de backup: $sourceUri")
+        },
+        cacheDir = context.cacheDir,
+        liveDbFile = context.getDatabasePath(AppDatabase.NAME),
+        liveBooksDir = File(context.filesDir, "books"),
+        quiesceAndLock = { block -> QueueManager.withQuiescedWorkers(context, block) },
+        closeDatabase = { AppDatabase.closeInstance() },
+        reopenAndReconcile = { now ->
+            val newDb = AppDatabase.get(context)
+            newDb.translations().reconcileAllInProgress(now)
+        },
+    )
+
+    internal suspend fun restoreBackupInternal(
+        openInputStream: () -> InputStream,
+        cacheDir: File,
+        liveDbFile: File,
+        liveBooksDir: File,
+        quiesceAndLock: suspend (suspend () -> RestoreResult) -> RestoreResult,
+        closeDatabase: () -> Unit,
+        reopenAndReconcile: suspend (Long) -> Unit,
     ): RestoreResult = withContext(Dispatchers.IO) {
         val tempDir = File(
-            context.cacheDir,
+            cacheDir,
             "restore_${System.currentTimeMillis()}_${UUID.randomUUID().toString().take(8)}"
         )
         if (!tempDir.mkdirs()) {
@@ -178,8 +205,7 @@ object BackupManager {
         }
 
         try {
-            val inStream = context.contentResolver.openInputStream(sourceUri)
-                ?: throw IOException("Não foi possível abrir o arquivo de backup: $sourceUri")
+            val inStream = openInputStream()
 
             var totalExtractedBytes = 0L
 
@@ -236,47 +262,46 @@ object BackupManager {
                 throw IOException("Arquivo de banco de dados corrompido ou com cabeçalho inválido (não é SQLite)")
             }
 
-            // Close existing database instance before swapping files
-            AppDatabase.closeInstance()
+            // Validation succeeded: quiesce background workers and hold the maintenance lock across
+            // database closure, WAL/SHM cleanup, file copy, reopen, and in-progress reconciliation.
+            quiesceAndLock {
+                closeDatabase()
 
-            // Replace context.getDatabasePath(AppDatabase.NAME) and clean old -wal and -shm files
-            val liveDbFile = context.getDatabasePath(AppDatabase.NAME)
-            val walFile = File(liveDbFile.parentFile, "${AppDatabase.NAME}-wal")
-            val shmFile = File(liveDbFile.parentFile, "${AppDatabase.NAME}-shm")
+                val walFile = File(liveDbFile.parentFile, "${liveDbFile.name}-wal")
+                val shmFile = File(liveDbFile.parentFile, "${liveDbFile.name}-shm")
 
-            if (walFile.exists()) {
-                walFile.delete()
-            }
-            if (shmFile.exists()) {
-                shmFile.delete()
-            }
-
-            liveDbFile.parentFile?.mkdirs()
-            extractedDbFile.copyTo(liveDbFile, overwrite = true)
-
-            // Restore books/* to File(context.filesDir, "books")
-            val extractedBooksDir = File(tempDir, "books")
-            val liveBooksDir = File(context.filesDir, "books")
-            liveBooksDir.mkdirs()
-
-            var restoredBooksCount = 0
-            if (extractedBooksDir.exists() && extractedBooksDir.isDirectory) {
-                val extractedFiles = extractedBooksDir.listFiles()?.filter { it.isFile } ?: emptyList()
-                for (bookFile in extractedFiles) {
-                    val destFile = File(liveBooksDir, bookFile.name)
-                    bookFile.copyTo(destFile, overwrite = true)
-                    restoredBooksCount++
+                if (walFile.exists()) {
+                    walFile.delete()
                 }
+                if (shmFile.exists()) {
+                    shmFile.delete()
+                }
+
+                liveDbFile.parentFile?.mkdirs()
+                extractedDbFile.copyTo(liveDbFile, overwrite = true)
+
+                // Restore books/* to liveBooksDir
+                val extractedBooksDir = File(tempDir, "books")
+                liveBooksDir.mkdirs()
+
+                var restoredBooksCount = 0
+                if (extractedBooksDir.exists() && extractedBooksDir.isDirectory) {
+                    val extractedFiles = extractedBooksDir.listFiles()?.filter { it.isFile } ?: emptyList()
+                    for (bookFile in extractedFiles) {
+                        val destFile = File(liveBooksDir, bookFile.name)
+                        bookFile.copyTo(destFile, overwrite = true)
+                        restoredBooksCount++
+                    }
+                }
+
+                // Reopen database and reconcile in-progress chunks
+                reopenAndReconcile(System.currentTimeMillis())
+
+                RestoreResult(
+                    restoredBooks = restoredBooksCount,
+                    dbRestored = true,
+                )
             }
-
-            // Reopen database and reconcile in-progress chunks
-            val newDb = AppDatabase.get(context)
-            newDb.translations().reconcileAllInProgress(System.currentTimeMillis())
-
-            RestoreResult(
-                restoredBooks = restoredBooksCount,
-                dbRestored = true,
-            )
         } finally {
             tempDir.deleteRecursively()
         }
