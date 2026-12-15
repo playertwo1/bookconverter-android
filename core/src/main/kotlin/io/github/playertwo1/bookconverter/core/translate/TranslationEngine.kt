@@ -203,6 +203,11 @@ class TranslationEngine(
     val progressMutex = Mutex()
     val rateLimitGate = SharedRateLimitGate(delayFn)
     val stopping = AtomicBoolean(false)
+    val examplePairIndex = if (examplePairs.isNotEmpty()) {
+      SeriesRag.buildIndex(examplePairs)
+    } else {
+      null
+    }
 
     // AC08: Reconcile chunks stranded IN_PROGRESS from previous crashed/killed runs
     storeMutex.withLock {
@@ -294,6 +299,7 @@ class TranslationEngine(
       }
 
       try {
+        val rankedPairs = examplePairIndex?.rankRelevantPairs(chunk.sourceText, topK = 5).orEmpty()
         chunkLoop@ while (true) {
           currentCoroutineContext().ensureActive()
 
@@ -324,11 +330,6 @@ class TranslationEngine(
 
           val matchedGlossary = Glossary.matchTerms(chunk.sourceText, glossary)
           val matchedCharacters = Glossary.matchTerms(chunk.sourceText, characters)
-          val rankedPairs = if (examplePairs.isNotEmpty()) {
-            SeriesRag.rankRelevantPairs(chunk.sourceText, examplePairs, topK = 5)
-          } else {
-            emptyList()
-          }
           val promptToSend = Prompt.systemPrompt(
             glossary = matchedGlossary,
             styleNotes = styleNotes,
