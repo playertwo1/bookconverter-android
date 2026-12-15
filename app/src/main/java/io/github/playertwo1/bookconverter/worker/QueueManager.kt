@@ -81,11 +81,18 @@ object QueueManager {
     suspend fun resumeJob(context: Context, jobId: Long, clearBudget: Boolean = false) {
         val dao = AppDatabase.get(context).translations()
         val now = System.currentTimeMillis()
-        if (clearBudget) {
-            dao.updateJobBudget(jobId, null, now)
-        }
-        dao.updateJobStatus(jobId, JobStatus.QUEUED, null, now)
-        enqueue(context)
+        resumeJobWith(
+            resumeInStore = { dao.resumeJob(jobId, clearBudget, now) },
+            enqueue = { enqueue(context) },
+        )
+    }
+
+    internal suspend fun resumeJobWith(
+        resumeInStore: suspend () -> Unit,
+        enqueue: () -> Unit,
+    ) {
+        resumeInStore()
+        enqueue()
     }
 
     suspend fun cancelJob(context: Context, jobId: Long) {

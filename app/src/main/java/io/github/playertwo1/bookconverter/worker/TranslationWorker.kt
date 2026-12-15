@@ -36,6 +36,7 @@ import io.github.playertwo1.bookconverter.core.translate.StoredChunk
 import io.github.playertwo1.bookconverter.core.translate.TranslationEngine
 import io.github.playertwo1.bookconverter.core.translate.TranslationStore
 import io.github.playertwo1.bookconverter.data.AppDatabase
+import io.github.playertwo1.bookconverter.data.BatchApplySummary
 import io.github.playertwo1.bookconverter.data.BatchChunkCompletion
 import io.github.playertwo1.bookconverter.data.BatchChunkFailure
 import io.github.playertwo1.bookconverter.data.BatchChunkMeta
@@ -45,6 +46,7 @@ import io.github.playertwo1.bookconverter.data.GoogleDriveSettings
 import io.github.playertwo1.bookconverter.data.JobStatus
 import io.github.playertwo1.bookconverter.data.MemoryCategory
 import io.github.playertwo1.bookconverter.data.ProviderSettings
+import io.github.playertwo1.bookconverter.data.TranslationChunk
 import io.github.playertwo1.bookconverter.data.TranslationDao
 import io.github.playertwo1.bookconverter.data.TranslationJob
 import kotlinx.coroutines.CancellationException
@@ -57,6 +59,11 @@ import kotlinx.coroutines.withContext
 import java.io.File
 
 enum class RunResult { DONE, BUSY, WAIT_NETWORK, WAIT_BATCH }
+
+internal enum class BatchRunResult {
+    DONE,
+    RETRY,
+}
 
 /**
  * Runs the translation queue from the persisted checkpoints. Hosted by [TranslationService] (normal path) or
@@ -250,6 +257,10 @@ class TranslationRunner(private val applicationContext: Context) {
                             errorMessage = errorMessage,
                             updatedAt = System.currentTimeMillis()
                         )
+                    }
+
+                    override suspend fun failedChunkCount(jobId: Long): Int {
+                        return dao.countChunksByStatus(jobId, ChunkStatus.FAILED)
                     }
 
                     override suspend fun currentProgress(jobId: Long): JobProgress {
@@ -457,130 +468,70 @@ class TranslationRunner(private val applicationContext: Context) {
             .map { GlossaryTerm(it.sourceTerm, it.targetTerm, it.notes) }
         val styleNotes = job.styleNotesSnapshot
 
-        if (job.remoteBatchId == null) {
-            val pending = dao.pendingChunksForJob(job.id)
-            if (pending.isEmpty()) {
-                dao.updateJobStatus(job.id, JobStatus.COMPLETED, null, now)
-                maybeAutoUploadToDrive(job.id, db)
-                return BatchRunResult.DONE
-            }
-
-            val items = pending.map { chunk ->
-                val matchedGlossary = Glossary.matchTerms(chunk.sourceText, glossary)
-                val matchedChars = Glossary.matchTerms(chunk.sourceText, characters)
-                val rankedPairs = if (examplePairs.isNotEmpty()) {
-                    SeriesRag.rankRelevantPairs(chunk.sourceText, examplePairs, topK = 5)
-                } else {
-                    emptyList()
-                }
-                val systemPrompt = Prompt.systemPrompt(
-                    glossary = matchedGlossary,
-                    styleNotes = styleNotes,
-                    characters = matchedChars,
-                    examplePairs = rankedPairs,
-                    bookContext = bookContext,
-                )
-                BatchRequestItem(
-                    customId = chunk.id.toString(),
-                    systemPrompt = systemPrompt,
-                    userText = chunk.sourceText,
-                )
-            }
-
-            try {
-                withContext(NonCancellable) {
-                    val batchId = batchClient.submitBatch(job.modelId, job.effort, items)
-                    dao.updateJobBatchId(job.id, batchId, JobStatus.WAITING_BATCH, System.currentTimeMillis())
-                }
-            } catch (ce: CancellationException) {
-                throw ce
-            } catch (pe: ProviderError) {
-                return handleBatchProviderError(job.id, dao, pe)
-            } catch (e: Exception) {
-                dao.updateJobStatus(job.id, JobStatus.FAILED, e.message ?: "Erro ao submeter lote Batch", System.currentTimeMillis())
-                return BatchRunResult.DONE
-            }
-
-            val notif = buildNotification(bookTitle, "Lote Batch enviado (${items.size} blocos)", 0, items.size, job.id, ongoing = false)
-            notificationManager.notify(NOTIFICATION_ID, notif)
-            return BatchRunResult.RETRY
-        } else {
-            val batchId = job.remoteBatchId
-            val status = try {
-                batchClient.pollBatch(batchId)
-            } catch (ce: CancellationException) {
-                throw ce
-            } catch (pe: ProviderError) {
-                return handleBatchProviderError(job.id, dao, pe)
-            } catch (e: Exception) {
-                dao.updateJobStatus(job.id, JobStatus.FAILED, e.message ?: "Erro ao consultar status do lote Batch", System.currentTimeMillis())
-                return BatchRunResult.DONE
-            }
-
-            when (status.state) {
-                BatchJobState.SUBMITTED,
-                BatchJobState.IN_PROGRESS -> {
-                    val notifText = "Lote Batch em processamento (${status.doneCount}/${status.totalCount})"
-                    val notif = buildNotification(bookTitle, notifText, status.doneCount, status.totalCount, job.id, ongoing = false)
-                    notificationManager.notify(NOTIFICATION_ID, notif)
-                    return BatchRunResult.RETRY
-                }
-
-                BatchJobState.COMPLETED -> {
-                    val results = try {
-                        batchClient.fetchResults(batchId)
-                    } catch (ce: CancellationException) {
-                        throw ce
-                    } catch (pe: ProviderError) {
-                        return handleBatchProviderError(job.id, dao, pe)
-                    } catch (e: Exception) {
-                        dao.updateJobStatus(job.id, JobStatus.FAILED, e.message ?: "Erro ao obter resultados do lote Batch", System.currentTimeMillis())
-                        return BatchRunResult.DONE
-                    }
-
-                    val chunksById = dao.batchChunkMetaForJob(job.id).associateBy { it.id }
-                    val commitTime = System.currentTimeMillis()
-                    val prepared = prepareBatchChunkUpdates(
-                        results = results,
-                        chunksById = chunksById,
-                        updatedAt = commitTime,
-                    )
-                    val summary = dao.applyBatchResultsAndSyncJob(
-                        jobId = job.id,
-                        completed = prepared.completed,
-                        failed = prepared.failed,
-                        updatedAt = commitTime,
-                    )
-                    val finishTime = System.currentTimeMillis()
-
-                    if (summary.pendingChunks == 0 && summary.failedChunks == 0) {
-                        dao.updateJobStatus(job.id, JobStatus.COMPLETED, null, finishTime)
-                        val doneNotif = buildNotification(bookTitle, summary.totalChunks, summary.totalChunks, job.id, ongoing = false)
-                        notificationManager.notify(NOTIFICATION_ID, doneNotif)
-                        maybeAutoUploadToDrive(job.id, db)
+        return executeBatchJobStep(
+            job = job,
+            batchClient = batchClient,
+            pendingChunks = { dao.pendingChunksForJob(job.id) },
+            failedChunkCount = { dao.countChunksByStatus(job.id, ChunkStatus.FAILED) },
+            totalChunkCount = { dao.countChunksForJob(job.id) },
+            buildRequestItems = { pending ->
+                pending.map { chunk ->
+                    val matchedGlossary = Glossary.matchTerms(chunk.sourceText, glossary)
+                    val matchedChars = Glossary.matchTerms(chunk.sourceText, characters)
+                    val rankedPairs = if (examplePairs.isNotEmpty()) {
+                        SeriesRag.rankRelevantPairs(chunk.sourceText, examplePairs, topK = 5)
                     } else {
-                        val failedCount = summary.failedChunks + summary.pendingChunks
-                        val reason = "Lote Batch finalizado com falhas: $failedCount de ${summary.totalChunks} blocos não traduzidos."
-                        dao.updateJobStatus(job.id, JobStatus.FAILED, reason, finishTime)
+                        emptyList()
                     }
-                    return BatchRunResult.DONE
+                    val systemPrompt = Prompt.systemPrompt(
+                        glossary = matchedGlossary,
+                        styleNotes = styleNotes,
+                        characters = matchedChars,
+                        examplePairs = rankedPairs,
+                        bookContext = bookContext,
+                    )
+                    BatchRequestItem(
+                        customId = chunk.id.toString(),
+                        systemPrompt = systemPrompt,
+                        userText = chunk.sourceText,
+                    )
                 }
-
-                BatchJobState.FAILED,
-                BatchJobState.EXPIRED,
-                BatchJobState.CANCELLED -> {
-                    val finishTime = System.currentTimeMillis()
-                    val errorMsg = status.errorMessage
-                        ?: when (status.state) {
-                            BatchJobState.EXPIRED -> "Lote Batch expirado pelo provedor (janela de 24h excedida)."
-                            BatchJobState.CANCELLED -> "Lote Batch cancelado."
-                            else -> "Lote Batch falhou no provedor."
-                        }
-                    dao.updateJobStatus(job.id, JobStatus.FAILED, errorMsg, finishTime)
-                    return BatchRunResult.DONE
-                }
-            }
-        }
+            },
+            batchChunkMeta = { dao.batchChunkMetaForJob(job.id).associateBy { it.id } },
+            applyBatchResults = { completed, failed, commitTime ->
+                dao.applyBatchResultsAndSyncJob(
+                    jobId = job.id,
+                    completed = completed,
+                    failed = failed,
+                    updatedAt = commitTime,
+                )
+            },
+            updateJobStatus = { status, reason, timestamp ->
+                dao.updateJobStatus(job.id, status, reason, timestamp)
+            },
+            updateJobBatchId = { batchId, status, timestamp ->
+                dao.updateJobBatchId(job.id, batchId, status, timestamp)
+            },
+            clearJobBatchIdAndUpdateStatus = { status, reason, timestamp ->
+                dao.clearJobBatchIdAndUpdateStatus(job.id, status, reason, timestamp)
+            },
+            onBatchSubmitted = { itemCount ->
+                val notif = buildNotification(bookTitle, "Lote Batch enviado ($itemCount blocos)", 0, itemCount, job.id, ongoing = false)
+                notificationManager.notify(NOTIFICATION_ID, notif)
+            },
+            onBatchProgress = { doneCount, totalCount ->
+                val notifText = "Lote Batch em processamento ($doneCount/$totalCount)"
+                val notif = buildNotification(bookTitle, notifText, doneCount, totalCount, job.id, ongoing = false)
+                notificationManager.notify(NOTIFICATION_ID, notif)
+            },
+            onBatchCompleted = { totalChunks ->
+                val doneNotif = buildNotification(bookTitle, totalChunks, totalChunks, job.id, ongoing = false)
+                notificationManager.notify(NOTIFICATION_ID, doneNotif)
+            },
+            onAutoUpload = {
+                maybeAutoUploadToDrive(job.id, db)
+            },
+        )
     }
 
     private suspend fun handleBatchProviderError(
@@ -588,26 +539,13 @@ class TranslationRunner(private val applicationContext: Context) {
         dao: TranslationDao,
         error: ProviderError,
         now: Long = System.currentTimeMillis(),
-    ): BatchRunResult {
-        return when (error.kind) {
-            ErrorKind.NETWORK -> {
-                dao.updateJobStatus(jobId, JobStatus.WAITING_NETWORK, error.userMessage, now)
-                BatchRunResult.RETRY
-            }
-            ErrorKind.RATE_LIMIT -> {
-                dao.updateJobStatus(jobId, JobStatus.WAITING_RATE_LIMIT, error.userMessage, now)
-                BatchRunResult.RETRY
-            }
-            ErrorKind.INVALID_KEY -> {
-                dao.updateJobStatus(jobId, JobStatus.FAILED, error.userMessage, now)
-                BatchRunResult.DONE
-            }
-            else -> {
-                dao.updateJobStatus(jobId, JobStatus.FAILED, error.userMessage, now)
-                BatchRunResult.DONE
-            }
-        }
-    }
+    ): BatchRunResult = Companion.handleBatchProviderError(
+        error = error,
+        updateJobStatus = { status, reason, timestamp ->
+            dao.updateJobStatus(jobId, status, reason, timestamp)
+        },
+        now = now,
+    )
 
     fun createNotificationChannel() {
         val channel = NotificationChannel(
@@ -682,11 +620,6 @@ class TranslationRunner(private val applicationContext: Context) {
         )
     }
 
-    private enum class BatchRunResult {
-        DONE,
-        RETRY,
-    }
-
     private suspend fun maybeAutoUploadToDrive(jobId: Long, db: AppDatabase) {
         try {
             val driveSettings = GoogleDriveSettings(applicationContext)
@@ -757,6 +690,157 @@ class TranslationRunner(private val applicationContext: Context) {
                 return block()
             } finally {
                 lock.unlock()
+            }
+        }
+
+        internal suspend fun handleBatchProviderError(
+            error: ProviderError,
+            updateJobStatus: suspend (String, String?, Long) -> Unit,
+            now: Long = System.currentTimeMillis(),
+        ): BatchRunResult {
+            return when (error.kind) {
+                ErrorKind.NETWORK -> {
+                    updateJobStatus(JobStatus.WAITING_NETWORK, error.userMessage, now)
+                    BatchRunResult.RETRY
+                }
+                ErrorKind.RATE_LIMIT -> {
+                    updateJobStatus(JobStatus.WAITING_RATE_LIMIT, error.userMessage, now)
+                    BatchRunResult.RETRY
+                }
+                ErrorKind.INVALID_KEY -> {
+                    updateJobStatus(JobStatus.FAILED, error.userMessage, now)
+                    BatchRunResult.DONE
+                }
+                else -> {
+                    updateJobStatus(JobStatus.FAILED, error.userMessage, now)
+                    BatchRunResult.DONE
+                }
+            }
+        }
+
+        internal suspend fun executeBatchJobStep(
+            job: TranslationJob,
+            batchClient: BatchProviderClient,
+            pendingChunks: suspend () -> List<TranslationChunk>,
+            failedChunkCount: suspend () -> Int,
+            totalChunkCount: suspend () -> Int,
+            buildRequestItems: (List<TranslationChunk>) -> List<BatchRequestItem>,
+            batchChunkMeta: suspend () -> Map<Long, BatchChunkMeta>,
+            applyBatchResults: suspend (List<BatchChunkCompletion>, List<BatchChunkFailure>, Long) -> BatchApplySummary,
+            updateJobStatus: suspend (String, String?, Long) -> Unit,
+            updateJobBatchId: suspend (String?, String, Long) -> Unit,
+            clearJobBatchIdAndUpdateStatus: suspend (String, String?, Long) -> Unit,
+            onBatchSubmitted: (Int) -> Unit = {},
+            onBatchProgress: (Int, Int) -> Unit = { _, _ -> },
+            onBatchCompleted: suspend (Int) -> Unit = {},
+            onAutoUpload: suspend () -> Unit = {},
+            nowProvider: () -> Long = { System.currentTimeMillis() },
+        ): BatchRunResult {
+            if (job.remoteBatchId == null) {
+                val pending = pendingChunks()
+                if (pending.isEmpty()) {
+                    val failedCount = failedChunkCount()
+                    if (failedCount > 0) {
+                        val total = totalChunkCount()
+                        val reason = "Lote Batch incompleto: $failedCount de $total blocos com falha."
+                        updateJobStatus(JobStatus.FAILED, reason, nowProvider())
+                    } else {
+                        updateJobStatus(JobStatus.COMPLETED, null, nowProvider())
+                        onAutoUpload()
+                    }
+                    return BatchRunResult.DONE
+                }
+
+                val items = buildRequestItems(pending)
+
+                try {
+                    withContext(NonCancellable) {
+                        val batchId = batchClient.submitBatch(job.modelId, job.effort, items)
+                        updateJobBatchId(batchId, JobStatus.WAITING_BATCH, nowProvider())
+                    }
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (pe: ProviderError) {
+                    return handleBatchProviderError(pe, updateJobStatus, nowProvider())
+                } catch (e: Exception) {
+                    updateJobStatus(JobStatus.FAILED, e.message ?: "Erro ao submeter lote Batch", nowProvider())
+                    return BatchRunResult.DONE
+                }
+
+                onBatchSubmitted(items.size)
+                return BatchRunResult.RETRY
+            } else {
+                val batchId = job.remoteBatchId
+                val status = try {
+                    batchClient.pollBatch(batchId)
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (pe: ProviderError) {
+                    return handleBatchProviderError(pe, updateJobStatus, nowProvider())
+                } catch (e: Exception) {
+                    updateJobStatus(JobStatus.FAILED, e.message ?: "Erro ao consultar status do lote Batch", nowProvider())
+                    return BatchRunResult.DONE
+                }
+
+                when (status.state) {
+                    BatchJobState.SUBMITTED,
+                    BatchJobState.IN_PROGRESS -> {
+                        onBatchProgress(status.doneCount, status.totalCount)
+                        return BatchRunResult.RETRY
+                    }
+
+                    BatchJobState.COMPLETED -> {
+                        val results = try {
+                            batchClient.fetchResults(batchId)
+                        } catch (ce: CancellationException) {
+                            throw ce
+                        } catch (pe: ProviderError) {
+                            return handleBatchProviderError(pe, updateJobStatus, nowProvider())
+                        } catch (e: Exception) {
+                            updateJobStatus(JobStatus.FAILED, e.message ?: "Erro ao obter resultados do lote Batch", nowProvider())
+                            return BatchRunResult.DONE
+                        }
+
+                        val chunksById = batchChunkMeta()
+                        val commitTime = nowProvider()
+                        val prepared = prepareBatchChunkUpdates(
+                            results = results,
+                            chunksById = chunksById,
+                            updatedAt = commitTime,
+                        )
+                        val summary = applyBatchResults(
+                            prepared.completed,
+                            prepared.failed,
+                            commitTime,
+                        )
+                        val finishTime = nowProvider()
+
+                        if (summary.pendingChunks == 0 && summary.failedChunks == 0) {
+                            updateJobStatus(JobStatus.COMPLETED, null, finishTime)
+                            onBatchCompleted(summary.totalChunks)
+                            onAutoUpload()
+                        } else {
+                            val failedCount = summary.failedChunks + summary.pendingChunks
+                            val reason = "Lote Batch finalizado com falhas: $failedCount de ${summary.totalChunks} blocos não traduzidos."
+                            clearJobBatchIdAndUpdateStatus(JobStatus.FAILED, reason, finishTime)
+                        }
+                        return BatchRunResult.DONE
+                    }
+
+                    BatchJobState.FAILED,
+                    BatchJobState.EXPIRED,
+                    BatchJobState.CANCELLED -> {
+                        val finishTime = nowProvider()
+                        val errorMsg = status.errorMessage
+                            ?: when (status.state) {
+                                BatchJobState.EXPIRED -> "Lote Batch expirado pelo provedor (janela de 24h excedida)."
+                                BatchJobState.CANCELLED -> "Lote Batch cancelado."
+                                else -> "Lote Batch falhou no provedor."
+                            }
+                        clearJobBatchIdAndUpdateStatus(JobStatus.FAILED, errorMsg, finishTime)
+                        return BatchRunResult.DONE
+                    }
+                }
             }
         }
 

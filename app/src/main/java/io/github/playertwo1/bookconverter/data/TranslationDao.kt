@@ -145,6 +145,9 @@ interface TranslationDao {
     @Query("UPDATE TranslationJob SET remoteBatchId = :remoteBatchId, status = :status, updatedAt = :updatedAt WHERE id = :jobId")
     suspend fun updateJobBatchId(jobId: Long, remoteBatchId: String?, status: String, updatedAt: Long)
 
+    @Query("UPDATE TranslationJob SET remoteBatchId = NULL, status = :status, failureReason = :failureReason, updatedAt = :updatedAt WHERE id = :jobId")
+    suspend fun clearJobBatchIdAndUpdateStatus(jobId: Long, status: String, failureReason: String?, updatedAt: Long)
+
     @Query("UPDATE TranslationJob SET effort = :effort, updatedAt = :updatedAt WHERE id = :jobId")
     suspend fun updateJobEffort(jobId: Long, effort: String?, updatedAt: Long)
 
@@ -177,6 +180,18 @@ interface TranslationDao {
 
     @Query("UPDATE TranslationChunk SET status = 'FAILED', attemptCount = :attemptCount, errorMessage = :errorMessage, updatedAt = :updatedAt WHERE id = :chunkId")
     suspend fun markChunkFailed(chunkId: Long, attemptCount: Int, errorMessage: String?, updatedAt: Long)
+
+    @Query("UPDATE TranslationChunk SET status = 'PENDING', errorMessage = NULL, updatedAt = :updatedAt WHERE jobId = :jobId AND status = 'FAILED'")
+    suspend fun resetFailedChunksToPending(jobId: Long, updatedAt: Long)
+
+    @Transaction
+    suspend fun resumeJob(jobId: Long, clearBudget: Boolean, updatedAt: Long) {
+        resetFailedChunksToPending(jobId, updatedAt)
+        if (clearBudget) {
+            updateJobBudget(jobId, null, updatedAt)
+        }
+        updateJobStatus(jobId, JobStatus.QUEUED, null, updatedAt)
+    }
 
     @Query("""
         UPDATE TranslationChunk 
