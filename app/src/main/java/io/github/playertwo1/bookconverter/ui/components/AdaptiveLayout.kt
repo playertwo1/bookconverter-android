@@ -1,23 +1,39 @@
 package io.github.playertwo1.bookconverter.ui.components
 
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.consumeWindowInsets
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.displayCutoutPadding
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.DialogProperties
 import io.github.playertwo1.bookconverter.ui.theme.BookconverterTheme
+import io.github.playertwo1.bookconverter.ui.theme.Serif
 
 /**
  * Shared edge-to-edge inset modifier applying status bar, display cutout,
@@ -80,5 +96,69 @@ fun AdaptiveInsetContainer(
                 includeIme = includeIme,
             ),
         content = content,
+    )
+}
+
+/**
+ * Shared themed form dialog wrapping Material 3 [AlertDialog] with a vertically
+ * scrollable content [Column] so multi-field forms and validation messages stay
+ * reachable when the soft keyboard is open, in landscape mode, or at large font
+ * scales, while keeping the title and action buttons pinned.
+ *
+ * Do not nest a scrollable [androidx.compose.foundation.lazy.LazyColumn] inside
+ * [content]; list-picker dialogs should keep their own bounded list layout.
+ */
+@Composable
+fun AdaptiveFormDialog(
+    title: String,
+    onDismissRequest: () -> Unit,
+    confirmButton: @Composable () -> Unit,
+    modifier: Modifier = Modifier,
+    dismissLabel: String = "Cancelar",
+    dismissButton: (@Composable () -> Unit)? = {
+        TextButton(
+            onClick = onDismissRequest,
+            colors = ButtonDefaults.textButtonColors(
+                contentColor = BookconverterTheme.colors.textSecondary,
+            ),
+            modifier = Modifier.defaultMinSize(
+                minHeight = AdaptiveControlsDefaults.MinTouchTargetHeight,
+            ),
+        ) {
+            Text(dismissLabel)
+        }
+    },
+    scrollState: ScrollState = rememberScrollState(),
+    contentModifier: Modifier = Modifier,
+    properties: DialogProperties = DialogProperties(),
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    val colors = BookconverterTheme.colors
+    AlertDialog(
+        onDismissRequest = onDismissRequest,
+        modifier = modifier,
+        containerColor = colors.surface,
+        titleContentColor = colors.textPrimary,
+        textContentColor = colors.textSecondary,
+        shape = RoundedCornerShape(16.dp),
+        properties = properties,
+        title = {
+            Text(
+                text = title,
+                fontFamily = Serif,
+                fontWeight = FontWeight.Bold,
+                color = colors.textPrimary,
+            )
+        },
+        text = {
+            Column(
+                modifier = contentModifier
+                    .fillMaxWidth()
+                    .verticalScroll(scrollState),
+                content = content,
+            )
+        },
+        confirmButton = confirmButton,
+        dismissButton = dismissButton,
     )
 }
