@@ -465,14 +465,16 @@ class TranslationRunner(private val applicationContext: Context) {
                 return BatchRunResult.DONE
             }
 
+            val examplePairIndex = if (examplePairs.isNotEmpty()) {
+                SeriesRag.buildIndex(examplePairs)
+            } else {
+                null
+            }
+
             val items = pending.map { chunk ->
                 val matchedGlossary = Glossary.matchTerms(chunk.sourceText, glossary)
                 val matchedChars = Glossary.matchTerms(chunk.sourceText, characters)
-                val rankedPairs = if (examplePairs.isNotEmpty()) {
-                    SeriesRag.rankRelevantPairs(chunk.sourceText, examplePairs, topK = 5)
-                } else {
-                    emptyList()
-                }
+                val rankedPairs = examplePairIndex?.rankRelevantPairs(chunk.sourceText, topK = 5).orEmpty()
                 val systemPrompt = Prompt.systemPrompt(
                     glossary = matchedGlossary,
                     styleNotes = styleNotes,

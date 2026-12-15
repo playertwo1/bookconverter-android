@@ -17,6 +17,9 @@ import io.github.playertwo1.bookconverter.core.translate.SeriesRag
 import io.github.playertwo1.bookconverter.core.translate.StoredChunk
 import io.github.playertwo1.bookconverter.core.translate.TranslationEngine
 import io.github.playertwo1.bookconverter.core.translate.TranslationStore
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.runBlocking
 import okhttp3.OkHttpClient
 import okhttp3.mockwebserver.MockResponse
@@ -315,6 +318,108 @@ class D5OpenRouterAndRagTest {
     assertEquals(listOf(candidates[0]), SeriesRag.rankRelevantPairs("", candidates, topK = 1))
     assertEquals(candidates, SeriesRag.rankRelevantPairs("   ", candidates, topK = 5))
     assertEquals(emptyList<GlossaryTerm>(), SeriesRag.rankRelevantPairs("text", candidates, topK = 0))
+  }
+
+  @Test
+  fun seriesRagIndexMatchesRankRelevantPairsParity() {
+    val candidates = listOf(
+      GlossaryTerm(source = "fire fire dragon breath", target = "sopro de fogo do dragão", notes = "fire magic"),
+      GlossaryTerm(source = "ancient wizard wand spell", target = "feitiço de varinha do mago ancestral", notes = "high fantasy arcana"),
+      GlossaryTerm(source = "gripped swords", target = "empunhou espadas"),
+      GlossaryTerm(source = "enchanted magical talisman", target = "talismã mágico encantado", notes = "   "),
+      GlossaryTerm(source = "Alpha", target = "Alfa"),
+      GlossaryTerm(source = "Beta", target = "Beta"),
+      GlossaryTerm(source = "!!!", target = "exclamação"),
+      GlossaryTerm(source = "spaceship hyperdrive engine", target = "motor de dobra hiperespacial", notes = "sci-fi tech")
+    )
+    val index = SeriesRag.buildIndex(candidates)
+
+    val queries = listOf(
+      "The wizard raised his ancient wand while dragon fire burned bright.",
+      "He stood in silence, firmly gripping his ancient sword.",
+      "Completely unrelated text with zero overlap.",
+      "hyperdrive engine failure in the sci-fi spaceship",
+      "fire",
+      "   ",
+      ""
+    )
+
+    for (query in queries) {
+      for (topK in listOf(-1, 0, 1, 3, 5, 10)) {
+        assertEquals(
+          "Mismatch for query='$query' topK=$topK",
+          SeriesRag.rankRelevantPairs(query, candidates, topK),
+          index.rankRelevantPairs(query, topK)
+        )
+      }
+    }
+  }
+
+  @Test
+  fun seriesRagIndexDefensivelyCopiesCandidateList() {
+    val mutableCandidates = mutableListOf(
+      GlossaryTerm(source = "ancient wizard wand spell", target = "feitiço de varinha"),
+      GlossaryTerm(source = "spaceship hyperdrive engine", target = "motor hiperespacial")
+    )
+
+    val index = SeriesRag.buildIndex(mutableCandidates)
+    val expectedBefore = index.rankRelevantPairs("ancient wizard spell", topK = 2)
+    val expectedBlankBefore = index.rankRelevantPairs("   ", topK = 2)
+
+    mutableCandidates.clear()
+    mutableCandidates.add(GlossaryTerm(source = "mutated entry", target = "entrada mutada"))
+
+    assertEquals(expectedBefore, index.rankRelevantPairs("ancient wizard spell", topK = 2))
+    assertEquals(expectedBlankBefore, index.rankRelevantPairs("   ", topK = 2))
+  }
+
+  @Test
+  fun seriesRagIndexHandlesEmptyAndBlankInputs() {
+    val emptyIndex = SeriesRag.buildIndex(emptyList())
+    assertEquals(emptyList<GlossaryTerm>(), emptyIndex.rankRelevantPairs("any query", topK = 5))
+    assertEquals(emptyList<GlossaryTerm>(), emptyIndex.rankRelevantPairs("", topK = 5))
+
+    val candidates = listOf(
+      GlossaryTerm(source = "term1", target = "trad1"),
+      GlossaryTerm(source = "term2", target = "trad2")
+    )
+    val index = SeriesRag.buildIndex(candidates)
+    assertEquals(listOf(candidates[0]), index.rankRelevantPairs("", topK = 1))
+    assertEquals(candidates, index.rankRelevantPairs("   ", topK = 5))
+    assertEquals(emptyList<GlossaryTerm>(), index.rankRelevantPairs("term1", topK = 0))
+    assertEquals(emptyList<GlossaryTerm>(), index.rankRelevantPairs("term1", topK = -3))
+  }
+
+  @Test
+  fun seriesRagIndexSupportsConcurrentMultiQueryReads(): Unit = runBlocking {
+    val candidates = listOf(
+      GlossaryTerm(source = "spaceship hyperdrive engine", target = "motor de dobra hiperespacial", notes = "sci-fi tech"),
+      GlossaryTerm(source = "healing potion herb brew", target = "poção de ervas curativas", notes = "consumable medicine"),
+      GlossaryTerm(source = "ancient wizard wand spell", target = "feitiço de varinha do mago ancestral", notes = "high fantasy arcana"),
+      GlossaryTerm(source = "gripped swords", target = "empunhou espadas"),
+      GlossaryTerm(source = "enchanted magical talisman", target = "talismã mágico encantado", notes = "arcane jewelry"),
+      GlossaryTerm(source = "dragon fire breath", target = "sopro de fogo do dragão")
+    )
+    val index = SeriesRag.buildIndex(candidates)
+    val queries = listOf(
+      "The wizard cast a spell with his enchanted talisman.",
+      "The spaceship hyperdrive engine overheated.",
+      "He drank a healing herb potion before gripping his sword.",
+      "The dragon unleashed a torrent of fire breath.",
+      "   ",
+      "unrelated sentence"
+    )
+    val expected = queries.map { q -> SeriesRag.rankRelevantPairs(q, candidates, topK = 3) }
+
+    val tasks = (0 until 64).map { iteration ->
+      async(Dispatchers.Default) {
+        val queryIdx = iteration % queries.size
+        val actual = index.rankRelevantPairs(queries[queryIdx], topK = 3)
+        assertEquals(expected[queryIdx], actual)
+      }
+    }
+    tasks.awaitAll()
+    Unit
   }
 
   @Test
