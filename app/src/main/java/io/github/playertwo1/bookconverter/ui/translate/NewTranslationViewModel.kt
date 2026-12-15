@@ -45,9 +45,16 @@ import io.github.playertwo1.bookconverter.worker.QueueManager
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.onEach
+import kotlinx.coroutines.flow.onStart
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -162,7 +169,38 @@ class NewTranslationViewModel internal constructor(
         )
     }
     private val _state = MutableStateFlow(NewTranslationState())
-    val state: StateFlow<NewTranslationState> = _state.asStateFlow()
+    private val bookExistsFlow: Flow<Boolean> = db.books()
+        .observeById(bookId)
+        .map { it != null }
+        .distinctUntilChanged()
+        .onEach { exists ->
+            if (!exists) onBookRemoved()
+        }
+        .onStart { emit(true) }
+    private val seriesSummariesFlow: Flow<List<SeriesSummary>> = db.series()
+        .observeAllSummaries()
+        .distinctUntilChanged()
+        .onStart { emit(emptyList()) }
+    val state: StateFlow<NewTranslationState> = combine(
+        _state,
+        seriesSummariesFlow,
+        bookExistsFlow,
+    ) { st, summaries, _ ->
+        val selectedId = if (!st.seriesSelectionInitialized && st.book != null) {
+            st.book.seriesId
+        } else {
+            st.selectedSeriesId
+        }
+        st.copy(
+            seriesList = summaries,
+            selectedSeriesId = selectedId,
+            seriesSelectionInitialized = st.seriesSelectionInitialized || (st.book != null),
+        )
+    }.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5_000),
+        initialValue = NewTranslationState(),
+    )
     private var modelsJob: Job? = null
     private var autoMetadataJob: Job? = null
     private var manualMetadataJob: Job? = null
@@ -201,29 +239,6 @@ class NewTranslationViewModel internal constructor(
                 }
             }.onFailure { e ->
                 _state.update { it.copy(loadError = "Falha ao ler o livro: " + (e.message ?: e.javaClass.simpleName)) }
-            }
-        }
-
-        viewModelScope.launch {
-            db.books().observeById(bookId).collect { book ->
-                if (book == null) onBookRemoved()
-            }
-        }
-
-        viewModelScope.launch {
-            db.series().observeAllSummaries().collect { summaries ->
-                _state.update { st ->
-                    val selectedId = if (!st.seriesSelectionInitialized && st.book != null) {
-                        st.book.seriesId
-                    } else {
-                        st.selectedSeriesId
-                    }
-                    st.copy(
-                        seriesList = summaries,
-                        selectedSeriesId = selectedId,
-                        seriesSelectionInitialized = st.seriesSelectionInitialized || (st.book != null),
-                    )
-                }
             }
         }
 
@@ -598,7 +613,7 @@ class NewTranslationViewModel internal constructor(
     fun dismissConsent() = _state.update { it.copy(askConsent = false) }
 
     private fun runPreview() {
-        val s = _state.value
+        val s = state.value
         val p = s.provider ?: return
         val model = s.model ?: return
         val sample = s.sample ?: return
