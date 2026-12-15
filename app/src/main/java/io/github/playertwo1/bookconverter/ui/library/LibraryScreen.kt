@@ -316,10 +316,10 @@ private fun TranslationStatusBadge(
             } else {
                 "Traduzindo ${status.percent}%"
             }
-            Triple(label, BookconverterTheme.colors.accentSoft, BookconverterTheme.colors.accent)
+            Triple(label, BookconverterTheme.colors.accentSoft, BookconverterTheme.colors.accentText)
         }
         is BookTranslationStatus.Queued ->
-            Triple("Na fila", BookconverterTheme.colors.accentSoft, BookconverterTheme.colors.accent)
+            Triple("Na fila", BookconverterTheme.colors.accentSoft, BookconverterTheme.colors.accentText)
         is BookTranslationStatus.Paused ->
             Triple("Pausado ${status.percent}%", BookconverterTheme.colors.warningSoft, BookconverterTheme.colors.warning)
         BookTranslationStatus.NotTranslated -> return

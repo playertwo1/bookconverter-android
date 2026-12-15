@@ -47,6 +47,16 @@ class BookconverterThemeContrastTest {
         assertEquals(DarkBookconverterColors.onDanger, DarkColorScheme.onError)
     }
 
+    @Test
+    fun accentAndAccentTextTokens_matchApprovedHexValues() {
+        assertEquals(Color(0xFF5B5EE8), DarkBookconverterColors.accent)
+        assertEquals(Color(0xFFFFFFFF), DarkBookconverterColors.onAccent)
+        assertEquals(Color(0xFF8F96FF), DarkBookconverterColors.accentText)
+        assertEquals(Color(0xFF4F46E5), LightBookconverterColors.accent)
+        assertEquals(Color(0xFFFFFFFF), LightBookconverterColors.onAccent)
+        assertEquals(Color(0xFF4F46E5), LightBookconverterColors.accentText)
+    }
+
     private fun assertPaletteMeetsWcagAa(name: String, colors: BookconverterColors) {
         val minAa = 4.5
         val minUiControl = 3.0
@@ -54,6 +64,41 @@ class BookconverterThemeContrastTest {
         assertMinContrast("$name onAccent on accent", colors.onAccent, colors.accent, minAa)
         assertMinContrast("$name onDanger on danger", colors.onDanger, colors.danger, minAa)
         assertMinContrast("$name onPositive on positive", colors.onPositive, colors.positive, minAa)
+
+        // Foreground accent text over surfaces and soft tinted containers
+        assertMinContrast("$name accentText on background", colors.accentText, colors.background, minAa)
+        assertMinContrast("$name accentText on surface", colors.accentText, colors.surface, minAa)
+        assertMinContrast("$name accentText on field", colors.accentText, colors.field, minAa)
+        assertMinContrast(
+            "$name accentText on accentSoft (over background)",
+            colors.accentText,
+            compositeOver(colors.accentSoft, colors.background),
+            minAa,
+        )
+        assertMinContrast(
+            "$name accentText on accentSoft (over surface)",
+            colors.accentText,
+            compositeOver(colors.accentSoft, colors.surface),
+            minAa,
+        )
+        assertMinContrast(
+            "$name accentText on accentSoft (over field)",
+            colors.accentText,
+            compositeOver(colors.accentSoft, colors.field),
+            minAa,
+        )
+        assertMinContrast(
+            "$name accentText on dangerSoft (over surface)",
+            colors.accentText,
+            compositeOver(colors.dangerSoft, colors.surface),
+            minAa,
+        )
+        assertMinContrast(
+            "$name accentText on danger alpha 0.15 (over surface)",
+            colors.accentText,
+            compositeOver(colors.danger.copy(alpha = 0.15f), colors.surface),
+            minAa,
+        )
 
         // Status text over surface and field
         assertMinContrast("$name positive on surface", colors.positive, colors.surface, minAa)

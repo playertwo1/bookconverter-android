@@ -778,7 +778,7 @@ private fun statusLabel(status: ScannedPageStatus?): String = when (status) {
 
 private fun statusColor(status: ScannedPageStatus?, colors: BookconverterColors): Color = when (status) {
     null, ScannedPageStatus.PENDING -> colors.textTertiary
-    ScannedPageStatus.TRANSCRIBED -> colors.accent
+    ScannedPageStatus.TRANSCRIBED -> colors.accentText
     ScannedPageStatus.APPROVED -> colors.positive
     ScannedPageStatus.FAILED -> colors.danger
 }
