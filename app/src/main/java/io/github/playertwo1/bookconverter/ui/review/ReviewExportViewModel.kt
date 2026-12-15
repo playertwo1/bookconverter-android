@@ -27,6 +27,8 @@ import io.github.playertwo1.bookconverter.data.label
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -43,7 +45,6 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
-import java.util.concurrent.ConcurrentHashMap
 
 data class ReviewBlockItem(
     val chunkId: Long,
@@ -204,24 +205,33 @@ class ReviewExportViewModel(private val app: Application) : AndroidViewModel(app
 
     private val jobIdFlow = MutableStateFlow<Long?>(null)
     private val actionState = MutableStateFlow(ReviewActionState())
-    private val sourceBlocksCache = ConcurrentHashMap<Long, CachedSourceBlocks>()
 
     private val observedDataFlow: Flow<DecodedChunksSnapshot> = jobIdFlow.flatMapLatest { jobId ->
         if (jobId == null) {
             flowOf(DecodedChunksSnapshot(isLoading = true))
         } else {
-            observeDecodedReviewChunks(
-                chunksFlow = dao.observeChunksForJob(jobId),
-                sourceBlocksCache = sourceBlocksCache,
-                decodeDispatcher = Dispatchers.Default,
-                loadJobAndBook = {
-                    withContext(Dispatchers.IO) {
+            val chunkMapper = ReviewChunkBlockMapper()
+            dao.observeChunksForJob(jobId)
+                .distinctUntilChanged()
+                .conflate()
+                .mapLatest { chunks ->
+                    val context = currentCoroutineContext()
+                    val snapshot = chunkMapper.map(chunks) { context.ensureActive() }
+                    val (currentJob, currentBook) = withContext(Dispatchers.IO) {
                         val currentJob = dao.jobById(jobId)
                         val currentBook = currentJob?.let { bookDao.byId(it.bookId) }
                         currentJob to currentBook
                     }
-                },
-            )
+                    DecodedChunksSnapshot(
+                        isLoading = false,
+                        book = currentBook,
+                        job = currentJob,
+                        blocks = snapshot.blocks,
+                        totalBlocksCount = snapshot.totalBlocksCount,
+                        translatedBlocksCount = snapshot.translatedBlocksCount,
+                    )
+                }
+                .flowOn(Dispatchers.Default)
         }
     }
 
@@ -247,7 +257,6 @@ class ReviewExportViewModel(private val app: Application) : AndroidViewModel(app
 
     fun load(jobId: Long) {
         if (jobIdFlow.value == jobId) return
-        sourceBlocksCache.clear()
         actionState.update { it.copy(errorMessage = null) }
         jobIdFlow.value = jobId
     }
