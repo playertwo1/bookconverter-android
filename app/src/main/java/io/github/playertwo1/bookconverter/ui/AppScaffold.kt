@@ -22,10 +22,15 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.lifecycle.viewmodel.compose.LocalViewModelStoreOwner
+import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -58,6 +63,7 @@ enum class Tab(val label: String) {
 
 @Composable
 fun AppScaffold() {
+    val screenStores: ScreenStoreRegistry = viewModel()
     var tab by rememberSaveable { mutableStateOf(Tab.Biblioteca) }
     var openBookId by rememberSaveable { mutableStateOf<Long?>(null) }
     var translateBookId by rememberSaveable { mutableStateOf<Long?>(null) }
@@ -66,6 +72,16 @@ fun AppScaffold() {
     var showQuickTranslate by rememberSaveable { mutableStateOf(false) }
     var showPdfConversion by rememberSaveable { mutableStateOf(false) }
     var showScannedPdf by rememberSaveable { mutableStateOf(false) }
+    val activeStoreKeys = remember(openBookId, translateBookId, reviewJobId) {
+        buildSet {
+            openBookId?.let { add(ScreenStoreKeys.verify(it)) }
+            translateBookId?.let { add(ScreenStoreKeys.translate(it)) }
+            reviewJobId?.let { add(ScreenStoreKeys.review(it)) }
+        }
+    }
+    SideEffect {
+        screenStores.syncActiveKeys(activeStoreKeys)
+    }
     Box(Modifier.fillMaxSize().background(BookconverterTheme.colors.background)) {
         val verifying = openBookId
         val translating = translateBookId
@@ -97,32 +113,44 @@ fun AppScaffold() {
             }
             reviewing != null -> {
                 BackHandler { reviewJobId = null }
-                ReviewExportScreen(
-                    jobId = reviewing,
-                    onBack = { reviewJobId = null },
-                )
+                CompositionLocalProvider(
+                    LocalViewModelStoreOwner provides screenStores.ownerFor(ScreenStoreKeys.review(reviewing)),
+                ) {
+                    ReviewExportScreen(
+                        jobId = reviewing,
+                        onBack = { reviewJobId = null },
+                    )
+                }
             }
             translating != null -> {
                 BackHandler { translateBookId = null }
-                NewTranslationScreen(
-                    translating,
-                    onBack = { translateBookId = null },
-                    onOpenProviders = { showProviders = true },
-                    onStarted = {
-                        translateBookId = null
-                        openBookId = null
-                        tab = Tab.Atividade
-                    },
-                )
+                CompositionLocalProvider(
+                    LocalViewModelStoreOwner provides screenStores.ownerFor(ScreenStoreKeys.translate(translating)),
+                ) {
+                    NewTranslationScreen(
+                        translating,
+                        onBack = { translateBookId = null },
+                        onOpenProviders = { showProviders = true },
+                        onStarted = {
+                            translateBookId = null
+                            openBookId = null
+                            tab = Tab.Atividade
+                        },
+                    )
+                }
             }
             verifying != null -> {
                 // Back from the translation returns here, since openBookId is kept.
                 BackHandler { openBookId = null }
-                VerificationScreen(
-                    verifying,
-                    onBack = { openBookId = null },
-                    onStartTranslation = { translateBookId = it },
-                )
+                CompositionLocalProvider(
+                    LocalViewModelStoreOwner provides screenStores.ownerFor(ScreenStoreKeys.verify(verifying)),
+                ) {
+                    VerificationScreen(
+                        verifying,
+                        onBack = { openBookId = null },
+                        onStartTranslation = { translateBookId = it },
+                    )
+                }
             }
             else -> {
                 when (tab) {
