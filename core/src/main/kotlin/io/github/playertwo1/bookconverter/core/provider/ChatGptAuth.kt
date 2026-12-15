@@ -148,7 +148,7 @@ class ChatGptAuth(private val issuer: String = "https://auth.openai.com", privat
     val header = json.parseToJsonElement(String(b64dec(parts[0]))).jsonObject
     if (header["alg"]?.jsonPrimitive?.content != "RS256") throw bad("algoritmo")
     val kid = header["kid"]?.jsonPrimitive?.content
-    val keys = call(Request.Builder().url("$issuer/.well-known/jwks.json").get().build())["keys"]!!.jsonArray.map { it.jsonObject }
+    val keys = executeJson(http, Request.Builder().url("$issuer/.well-known/jwks.json").get().build(), allowBlank = false)["keys"]!!.jsonArray.map { it.jsonObject }
     val jwk = keys.firstOrNull { it["kid"]?.jsonPrimitive?.content == kid } ?: throw bad("chave desconhecida")
     val pub = KeyFactory.getInstance("RSA").generatePublic(RSAPublicKeySpec(
       BigInteger(1, b64dec(jwk["n"]!!.jsonPrimitive.content)), BigInteger(1, b64dec(jwk["e"]!!.jsonPrimitive.content))))
@@ -169,13 +169,16 @@ class ChatGptAuth(private val issuer: String = "https://auth.openai.com", privat
   private fun bad(what: String) = ProviderError(null, "ID token inválido ($what)", ErrorKind.SIGNED_OUT)
 
   private fun post(body: FormBody, url: String = tokenUrl, expectJson: Boolean = true): JsonObject {
-    val r = try {
-      call(Request.Builder().url(url).post(body).build(), expectJson)
-    } catch (e: ProviderError) {
-      // 4xx from the token endpoint (invalid_grant, refresh_token_reused...) means the session is gone: sign in again.
-      if (e.status != null && e.status in 400..499) throw ProviderError(e.status, e.message ?: "", ErrorKind.SIGNED_OUT) else throw e
+    val req = Request.Builder().url(url).post(body).build()
+    // 4xx from the token endpoint (invalid_grant, refresh_token_reused...) means the session is gone: sign in again.
+    val classifier: (Int, String) -> ErrorKind = { code, msg ->
+      if (code in 400..499) ErrorKind.SIGNED_OUT else classify(code, msg)
     }
-    return r
+    if (!expectJson) {
+      executeRaw(http, req, classifyError = classifier).close()
+      return JsonObject(emptyMap())
+    }
+    return executeJson(http, req, allowBlank = false, classifyError = classifier)
   }
 
   companion object {
