@@ -211,7 +211,7 @@ fun ReviewExportScreen(
                                 Text(
                                     text = "pt-BR",
                                     fontSize = 11.sp,
-                                    color = BookconverterTheme.colors.accent,
+                                    color = BookconverterTheme.colors.accentText,
                                     fontWeight = FontWeight.Bold,
                                 )
                             }
@@ -236,7 +236,7 @@ fun ReviewExportScreen(
                             Text(
                                 text = "$percentage%",
                                 fontSize = 13.sp,
-                                color = if (progressFraction >= 1f) BookconverterTheme.colors.positive else BookconverterTheme.colors.accent,
+                                color = if (progressFraction >= 1f) BookconverterTheme.colors.positive else BookconverterTheme.colors.accentText,
                                 fontWeight = FontWeight.SemiBold,
                             )
                         }

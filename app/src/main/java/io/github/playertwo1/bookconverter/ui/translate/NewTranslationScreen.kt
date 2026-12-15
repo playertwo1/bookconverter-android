@@ -275,7 +275,7 @@ fun NewTranslationScreen(
                     is Models.Failed -> {
                         Text(m.message, color = BookconverterTheme.colors.danger, fontSize = 13.sp, modifier = Modifier.padding(top = 8.dp))
                         TextButton(onClick = vm::retryModels) {
-                            Text("Tentar de novo", color = BookconverterTheme.colors.accent, fontSize = 13.sp)
+                            Text("Tentar de novo", color = BookconverterTheme.colors.accentText, fontSize = 13.sp)
                         }
                     }
                     is Models.Ready -> if (m.ids.isEmpty()) {
@@ -462,7 +462,7 @@ fun NewTranslationScreen(
                                 )
                                 Text(
                                     provider.privacyUrl,
-                                    color = BookconverterTheme.colors.accent,
+                                    color = BookconverterTheme.colors.accentText,
                                     fontSize = 13.sp,
                                     textDecoration = TextDecoration.Underline,
                                     modifier = Modifier.padding(top = 8.dp).clickable { uriHandler.openUri(provider.privacyUrl) },
@@ -477,7 +477,7 @@ fun NewTranslationScreen(
                             }
                         },
                         confirmButton = {
-                            TextButton(onClick = vm::acceptConsent) { Text("Enviar", color = BookconverterTheme.colors.accent) }
+                            TextButton(onClick = vm::acceptConsent) { Text("Enviar", color = BookconverterTheme.colors.accentText) }
                         },
                         dismissButton = {
                             TextButton(onClick = vm::dismissConsent) { Text("Cancelar", color = BookconverterTheme.colors.textSecondary) }
@@ -512,7 +512,7 @@ fun NewTranslationScreen(
                             fontSize = 15.sp,
                             modifier = Modifier.weight(1f),
                         )
-                        if (selected) Text("✓", color = BookconverterTheme.colors.accent, fontSize = 17.sp)
+                        if (selected) Text("✓", color = BookconverterTheme.colors.accentText, fontSize = 17.sp)
                     }
                 }
             }
@@ -548,7 +548,7 @@ fun NewTranslationScreen(
                                 fontSize = 12.sp,
                             )
                         }
-                        if (isNoneSelected) Text("✓", color = BookconverterTheme.colors.accent, fontSize = 17.sp)
+                        if (isNoneSelected) Text("✓", color = BookconverterTheme.colors.accentText, fontSize = 17.sp)
                     }
                 }
 
@@ -585,7 +585,7 @@ fun NewTranslationScreen(
                                 fontSize = 12.sp,
                             )
                         }
-                        if (selected) Text("✓", color = BookconverterTheme.colors.accent, fontSize = 17.sp)
+                        if (selected) Text("✓", color = BookconverterTheme.colors.accentText, fontSize = 17.sp)
                     }
                 }
             }
@@ -666,7 +666,7 @@ private fun BookMetadataCard(
                         onClick = onOpenManualLookup,
                         border = BorderStroke(1.dp, BookconverterTheme.colors.accent),
                         shape = RoundedCornerShape(12.dp),
-                        colors = ButtonDefaults.outlinedButtonColors(contentColor = BookconverterTheme.colors.accent),
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = BookconverterTheme.colors.accentText),
                         modifier = Modifier.defaultMinSize(minHeight = 48.dp),
                     ) {
                         Text("Revisar sugestões", fontSize = 13.sp)
@@ -734,7 +734,7 @@ private fun BookMetadataCard(
                     if (statsLine.isNotEmpty()) {
                         Text(
                             text = statsLine,
-                            color = BookconverterTheme.colors.accent,
+                            color = BookconverterTheme.colors.accentText,
                             fontSize = 12.sp,
                             fontWeight = FontWeight.Medium,
                         )
@@ -781,7 +781,7 @@ private fun BookMetadataCard(
                             onClick = onOpenManualLookup,
                             border = BorderStroke(1.dp, BookconverterTheme.colors.accent),
                             shape = RoundedCornerShape(12.dp),
-                            colors = ButtonDefaults.outlinedButtonColors(contentColor = BookconverterTheme.colors.accent),
+                            colors = ButtonDefaults.outlinedButtonColors(contentColor = BookconverterTheme.colors.accentText),
                             modifier = Modifier
                                 .weight(1f)
                                 .defaultMinSize(minHeight = 48.dp),

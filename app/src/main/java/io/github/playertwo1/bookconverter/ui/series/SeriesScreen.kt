@@ -347,7 +347,7 @@ private fun SeriesListScreen(
                             onClick = { onCreateFromBook(book) },
                             border = BorderStroke(1.dp, BookconverterTheme.colors.stroke),
                             shape = RoundedCornerShape(12.dp),
-                            colors = ButtonDefaults.outlinedButtonColors(contentColor = BookconverterTheme.colors.accent),
+                            colors = ButtonDefaults.outlinedButtonColors(contentColor = BookconverterTheme.colors.accentText),
                             modifier = Modifier.defaultMinSize(minHeight = 48.dp),
                         ) {
                             Text("Criar série", fontSize = 12.sp)
@@ -436,7 +436,7 @@ private fun SeriesCard(
                     ) {
                         Text(
                             text = "v${series.glossaryVersion}",
-                            color = BookconverterTheme.colors.accent,
+                            color = BookconverterTheme.colors.accentText,
                             fontSize = 11.sp,
                             fontWeight = FontWeight.Bold,
                         )
@@ -727,7 +727,7 @@ private fun SeriesDetailScreen(
                             onClick = { showLinkBooksDialog = true },
                             border = BorderStroke(1.dp, BookconverterTheme.colors.stroke),
                             shape = RoundedCornerShape(12.dp),
-                            colors = ButtonDefaults.outlinedButtonColors(contentColor = BookconverterTheme.colors.accent),
+                            colors = ButtonDefaults.outlinedButtonColors(contentColor = BookconverterTheme.colors.accentText),
                             modifier = Modifier.defaultMinSize(minHeight = 48.dp),
                         ) {
                             Text("+ Vincular", fontSize = 13.sp)
@@ -742,7 +742,7 @@ private fun SeriesDetailScreen(
                         },
                         border = BorderStroke(1.dp, BookconverterTheme.colors.accent),
                         shape = RoundedCornerShape(12.dp),
-                        colors = ButtonDefaults.outlinedButtonColors(contentColor = BookconverterTheme.colors.accent),
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = BookconverterTheme.colors.accentText),
                         modifier = Modifier
                             .fillMaxWidth()
                             .defaultMinSize(minHeight = 48.dp),
@@ -912,7 +912,7 @@ private fun SeriesDetailScreen(
                                 ) {
                                     Text(
                                         text = "v${series.glossaryVersion}",
-                                        color = BookconverterTheme.colors.accent,
+                                        color = BookconverterTheme.colors.accentText,
                                         fontSize = 11.sp,
                                         fontWeight = FontWeight.Bold,
                                     )
@@ -1001,7 +1001,7 @@ private fun SeriesDetailScreen(
                                             )
                                             Text(
                                                 text = " → ",
-                                                color = BookconverterTheme.colors.accent,
+                                                color = BookconverterTheme.colors.accentText,
                                                 fontSize = 14.sp,
                                                 fontWeight = FontWeight.Bold,
                                             )
@@ -1175,7 +1175,7 @@ private fun SeriesDetailScreen(
                                 contentDescription = "Filtro $label",
                                 fontSize = 11.sp,
                                 maxLines = 1,
-                                selectedTextColor = BookconverterTheme.colors.accent,
+                                selectedTextColor = BookconverterTheme.colors.accentText,
                                 selectedFontWeight = FontWeight.Bold,
                                 contentPadding = PaddingValues(horizontal = 4.dp, vertical = 10.dp),
                             )
@@ -1225,7 +1225,7 @@ private fun SeriesDetailScreen(
                                             ) {
                                                 Text(
                                                     text = memoryCategoryLabel(entry.category),
-                                                    color = BookconverterTheme.colors.accent,
+                                                    color = BookconverterTheme.colors.accentText,
                                                     fontSize = 11.sp,
                                                     fontWeight = FontWeight.Bold,
                                                 )
@@ -1271,7 +1271,7 @@ private fun SeriesDetailScreen(
                                             )
                                             Text(
                                                 text = " → ",
-                                                color = BookconverterTheme.colors.accent,
+                                                color = BookconverterTheme.colors.accentText,
                                                 fontSize = 15.sp,
                                                 fontWeight = FontWeight.Bold,
                                             )
@@ -1729,7 +1729,7 @@ private fun CreateSeriesDialog(
                     },
                     border = BorderStroke(1.dp, BookconverterTheme.colors.accent),
                     shape = RoundedCornerShape(12.dp),
-                    colors = ButtonDefaults.outlinedButtonColors(contentColor = BookconverterTheme.colors.accent),
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = BookconverterTheme.colors.accentText),
                     modifier = Modifier
                         .fillMaxWidth()
                         .defaultMinSize(minHeight = 48.dp),
@@ -1911,7 +1911,7 @@ private fun EditSeriesDialog(
                     onClick = onOpenLookup,
                     border = BorderStroke(1.dp, BookconverterTheme.colors.accent),
                     shape = RoundedCornerShape(12.dp),
-                    colors = ButtonDefaults.outlinedButtonColors(contentColor = BookconverterTheme.colors.accent),
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = BookconverterTheme.colors.accentText),
                     modifier = Modifier
                         .fillMaxWidth()
                         .defaultMinSize(minHeight = 48.dp),
@@ -2056,7 +2056,7 @@ private fun LinkBooksDialog(
                                     }
                                     Text(
                                         text = statusNote,
-                                        color = if (isLinked) BookconverterTheme.colors.accent else BookconverterTheme.colors.textTertiary,
+                                        color = if (isLinked) BookconverterTheme.colors.accentText else BookconverterTheme.colors.textTertiary,
                                         fontSize = 11.sp,
                                     )
                                 }
@@ -2295,7 +2295,7 @@ private fun PickBookForExtractionDialog(
                                         )
                                     }
                                     Spacer(Modifier.width(8.dp))
-                                    Text("›", color = BookconverterTheme.colors.accent, fontSize = 20.sp)
+                                    Text("›", color = BookconverterTheme.colors.accentText, fontSize = 20.sp)
                                 }
                             }
                         }
@@ -2351,7 +2351,7 @@ private fun EditMemoryProposalDialog(
                     ) {
                         Text(
                             text = memoryCategoryLabel(entry.category),
-                            color = BookconverterTheme.colors.accent,
+                            color = BookconverterTheme.colors.accentText,
                             fontSize = 11.sp,
                             fontWeight = FontWeight.Bold,
                         )

@@ -966,7 +966,7 @@ private fun DriveFolderPickerDialog(
                 Spacer(Modifier.height(4.dp))
                 Text(
                     "Pasta atual: $currentBrowseName",
-                    color = BookconverterTheme.colors.accent,
+                    color = BookconverterTheme.colors.accentText,
                     fontSize = 13.sp,
                 )
             }
@@ -991,7 +991,7 @@ private fun DriveFolderPickerDialog(
                     ) {
                         Text(
                             "← Voltar",
-                            color = BookconverterTheme.colors.accent,
+                            color = BookconverterTheme.colors.accentText,
                             fontSize = 14.sp,
                             fontWeight = FontWeight.SemiBold,
                         )
@@ -1036,7 +1036,7 @@ private fun DriveFolderPickerDialog(
                             onClick = onRetryLoad,
                             modifier = Modifier.defaultMinSize(minHeight = 48.dp),
                         ) {
-                            Text("Tentar novamente", color = BookconverterTheme.colors.accent, fontSize = 13.sp)
+                            Text("Tentar novamente", color = BookconverterTheme.colors.accentText, fontSize = 13.sp)
                         }
                     }
                 } else if (foldersList.isEmpty()) {

@@ -473,7 +473,7 @@ private fun CandidateCard(
             if (seriesLine.isNotEmpty()) {
                 Text(
                     text = seriesLine,
-                    color = BookconverterTheme.colors.accent,
+                    color = BookconverterTheme.colors.accentText,
                     fontSize = 12.sp,
                     fontWeight = FontWeight.Medium,
                 )
@@ -988,7 +988,7 @@ private fun ReviewNamedItemCard(
                     Column(Modifier.weight(1f)) {
                         Text(
                             text = "Origem: $originLabel",
-                            color = if (item.fromFreeText) BookconverterTheme.colors.accent else BookconverterTheme.colors.textSecondary,
+                            color = if (item.fromFreeText) BookconverterTheme.colors.accentText else BookconverterTheme.colors.textSecondary,
                             fontSize = 11.sp,
                             fontWeight = FontWeight.Medium,
                         )
@@ -1144,7 +1144,7 @@ private fun ReviewFieldCard(
             if (proposal != null && proposal.hasConflict) {
                 Text(
                     text = "Conflito entre fontes. Escolha uma opção:",
-                    color = BookconverterTheme.colors.accent,
+                    color = BookconverterTheme.colors.accentText,
                     fontSize = 12.sp,
                     fontWeight = FontWeight.SemiBold,
                 )

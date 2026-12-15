@@ -106,7 +106,7 @@ fun AdaptiveFilterPill(
     enabled: Boolean = true,
     shape: Shape = RoundedCornerShape(50),
     unselectedContainerColor: Color = BookconverterTheme.colors.surface,
-    selectedContentColor: Color = BookconverterTheme.colors.accent,
+    selectedContentColor: Color = BookconverterTheme.colors.accentText,
     unselectedContentColor: Color = BookconverterTheme.colors.textSecondary,
     contentPadding: PaddingValues = AdaptiveControlsDefaults.FilterPillContentPadding,
 ) {
@@ -161,7 +161,7 @@ fun AdaptiveSelectableOptionRow(
         if (selected) {
             Text(
                 text = "✓",
-                color = BookconverterTheme.colors.accent,
+                color = BookconverterTheme.colors.accentText,
                 fontSize = 16.sp,
                 fontWeight = FontWeight.Bold,
                 modifier = Modifier.clearAndSetSemantics {},

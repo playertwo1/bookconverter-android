@@ -283,7 +283,7 @@ private fun ActiveJobCard(
                     AlertBanner(
                         message = "Lote enviado para processamento econômico na nuvem. Você pode fechar o app; a fila verifica automaticamente.",
                         containerColor = BookconverterTheme.colors.accentSoft,
-                        contentColor = BookconverterTheme.colors.accent,
+                        contentColor = BookconverterTheme.colors.accentText,
                     )
                 }
                 JobStatus.WAITING_NETWORK -> {
@@ -426,7 +426,7 @@ private fun QueuedJobCard(
             ) {
                 Text(
                     "#$position",
-                    color = BookconverterTheme.colors.accent,
+                    color = BookconverterTheme.colors.accentText,
                     fontSize = 13.sp,
                     fontWeight = FontWeight.Bold,
                 )
@@ -530,7 +530,7 @@ private fun HistoryJobCard(
                 JobStatus.WAITING_BATCH -> {
                     Text(
                         "Lote enviado para processamento econômico na nuvem. Você pode fechar o app; a fila verifica automaticamente.",
-                        color = BookconverterTheme.colors.accent,
+                        color = BookconverterTheme.colors.accentText,
                         fontSize = 12.sp,
                     )
                 }
@@ -596,7 +596,7 @@ private fun HistoryJobCard(
                         onClick = onResume,
                         modifier = Modifier.defaultMinSize(minHeight = 48.dp),
                     ) {
-                        Text("Retomar", color = BookconverterTheme.colors.accent, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                        Text("Retomar", color = BookconverterTheme.colors.accentText, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
                     }
                     Spacer(Modifier.width(8.dp))
                 }
@@ -614,8 +614,8 @@ private fun HistoryJobCard(
 @Composable
 private fun StatusBadge(status: String) {
     val (label, bg, fg) = when (status) {
-        JobStatus.RUNNING -> Triple("Traduzindo…", BookconverterTheme.colors.accentSoft, BookconverterTheme.colors.accent)
-        JobStatus.WAITING_BATCH -> Triple("Aguardando Batch", BookconverterTheme.colors.accentSoft, BookconverterTheme.colors.accent)
+        JobStatus.RUNNING -> Triple("Traduzindo…", BookconverterTheme.colors.accentSoft, BookconverterTheme.colors.accentText)
+        JobStatus.WAITING_BATCH -> Triple("Aguardando Batch", BookconverterTheme.colors.accentSoft, BookconverterTheme.colors.accentText)
         JobStatus.WAITING_NETWORK -> Triple("Sem conexão", BookconverterTheme.colors.warningSoft, BookconverterTheme.colors.warning)
         JobStatus.WAITING_RATE_LIMIT -> Triple("Aguardando API", BookconverterTheme.colors.warningSoft, BookconverterTheme.colors.warning)
         JobStatus.PAUSED -> Triple("Pausado", BookconverterTheme.colors.field, BookconverterTheme.colors.textSecondary)
@@ -654,7 +654,7 @@ private fun BatchPill() {
     ) {
         Text(
             text = "Batch",
-            color = BookconverterTheme.colors.accent,
+            color = BookconverterTheme.colors.accentText,
             fontSize = 11.sp,
             fontWeight = FontWeight.SemiBold,
         )
