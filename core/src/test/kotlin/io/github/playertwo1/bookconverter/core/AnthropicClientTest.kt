@@ -7,7 +7,6 @@ import io.github.playertwo1.bookconverter.core.provider.ErrorKind
 import io.github.playertwo1.bookconverter.core.provider.Provider
 import io.github.playertwo1.bookconverter.core.provider.ProviderError
 import io.github.playertwo1.bookconverter.core.provider.defaultBatchHttp
-import io.github.playertwo1.bookconverter.core.provider.defaultHttp
 import io.github.playertwo1.bookconverter.core.provider.http
 import io.github.playertwo1.bookconverter.core.provider.providerClient
 import kotlinx.serialization.json.Json
@@ -239,7 +238,6 @@ class AnthropicClientTest {
 
     assertSame(longClient, http)
     assertSame(longClient, defaultBatchHttp)
-    assertSame(longClient, defaultHttp())
     assertSame(shortClient, defaultMetadataHttpClient())
     assertSame(shortClient, defaultMetadataHttpClient(15L))
 

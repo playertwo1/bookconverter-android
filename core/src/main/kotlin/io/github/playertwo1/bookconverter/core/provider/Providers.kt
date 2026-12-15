@@ -21,6 +21,7 @@ import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.Response
 
 /** CHATGPT = OpenAI's Responses API paid by the user's ChatGPT plan through "Sign in with ChatGPT" (no API key). */
 enum class Provider(val label: String, val defaultBaseUrl: String) {
@@ -101,17 +102,34 @@ fun providerClient(provider: Provider, apiKey: String, baseUrl: String? = null):
 
 internal val http: OkHttpClient get() = SharedHttpClient.longTimeout
 internal val json = Json { ignoreUnknownKeys = true }
-private val JSON_TYPE = "application/json".toMediaType()
+internal val JSON_TYPE = "application/json".toMediaType()
+
+internal fun executeRequest(client: OkHttpClient, request: Request): Response = try {
+  client.newCall(request).execute()
+} catch (e: java.io.IOException) {
+  throw ProviderError(null, "Falha de rede: ${e.message}", ErrorKind.NETWORK)
+}
+
+internal fun callTextWithClient(
+  client: OkHttpClient,
+  request: Request,
+  classifyError: (Int, String) -> ErrorKind = ::classify,
+): String = executeRequest(client, request).use {
+  val body = it.body?.string().orEmpty()
+  if (!it.isSuccessful) throw ProviderError(it.code, body.take(500), classifyError(it.code, body))
+  body
+}
 
 internal fun call(request: Request, expectJson: Boolean = true): JsonObject = callWithClient(http, request, expectJson)
 
-internal fun callWithClient(client: OkHttpClient, request: Request, expectJson: Boolean = true): JsonObject {
-  val response = try { client.newCall(request).execute() } catch (e: java.io.IOException) { throw ProviderError(null, "Falha de rede: ${e.message}") }
-  response.use {
-    val body = it.body?.string().orEmpty()
-    if (!it.isSuccessful) throw ProviderError(it.code, body.take(500))
-    return if (expectJson) json.parseToJsonElement(body).jsonObject else JsonObject(emptyMap())
-  }
+internal fun callWithClient(
+  client: OkHttpClient,
+  request: Request,
+  expectJson: Boolean = true,
+  classifyError: (Int, String) -> ErrorKind = ::classify,
+): JsonObject {
+  val body = callTextWithClient(client, request, classifyError)
+  return if (expectJson && body.isNotBlank()) json.parseToJsonElement(body).jsonObject else JsonObject(emptyMap())
 }
 
 /**
@@ -385,24 +403,9 @@ class OpenRouterClient(
       .header("X-Title", "BookConverter")
   }
 
-  private fun executeCall(request: Request): JsonObject {
-    val response = try {
-      clientHttp.newCall(request).execute()
-    } catch (e: java.io.IOException) {
-      throw ProviderError(null, "Falha de rede: ${e.message}", ErrorKind.NETWORK)
-    }
-    response.use {
-      val body = it.body?.string().orEmpty()
-      if (!it.isSuccessful) {
-        throw ProviderError(it.code, body.take(500), classify(it.code, body))
-      }
-      return if (body.isNotBlank()) json.parseToJsonElement(body).jsonObject else JsonObject(emptyMap())
-    }
-  }
-
   fun fetchModels(): List<String> {
     val request = req(modelsUrl).get().build()
-    val r = executeCall(request)
+    val r = callWithClient(clientHttp, request)
     val data = r["data"]?.jsonArray ?: return emptyList()
     return data.mapNotNull { it.jsonObject["id"]?.jsonPrimitive?.content }.sorted()
   }
@@ -428,7 +431,7 @@ class OpenRouterClient(
     }
 
     val request = req(chatUrl).post(body.toString().toRequestBody(JSON_TYPE)).build()
-    val r = executeCall(request)
+    val r = callWithClient(clientHttp, request)
 
     val choices = r["choices"]?.jsonArray
     val firstChoice = choices?.firstOrNull()?.jsonObject

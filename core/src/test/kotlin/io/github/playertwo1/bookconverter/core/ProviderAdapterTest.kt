@@ -145,4 +145,26 @@ class ProviderAdapterTest {
     server.shutdown()
     assertEquals(ErrorKind.NETWORK, kindOf { providerClient(Provider.OPENAI, "k", base).listModels() })
   }
+
+  @Test fun longErrorPayloadClassifiesFullBodyWhileTruncatingMessage() {
+    val padding = "x".repeat(520)
+    reply(400, """{"details":"$padding","error":"reasoning.effort is not supported"}""")
+    try {
+      providerClient(Provider.OPENAI, "k", base).translate("m", "s", "t", "high")
+      fail("esperava ProviderError")
+    } catch (e: ProviderError) {
+      assertEquals(ErrorKind.EFFORT_REJECTED, e.kind)
+      assertEquals(500, e.message?.length)
+    }
+  }
+
+  @Test fun blankSuccessBodyReturnsEmptyJsonObject() {
+    reply(200, "   ")
+    val req = okhttp3.Request.Builder().url("$base/empty").get().build()
+    val res = io.github.playertwo1.bookconverter.core.provider.callWithClient(
+      io.github.playertwo1.bookconverter.core.provider.http,
+      req,
+    )
+    assertTrue(res.isEmpty())
+  }
 }
