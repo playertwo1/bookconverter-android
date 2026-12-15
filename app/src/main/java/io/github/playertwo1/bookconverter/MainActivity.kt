@@ -1,5 +1,7 @@
 package io.github.playertwo1.bookconverter
 
+import android.content.Context
+import android.content.Intent
 import android.graphics.Color
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -23,6 +25,13 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         ThemePreferences.init(applicationContext)
+        val initialRestoreMessage = if (savedInstanceState == null) {
+            intent?.getStringExtra(EXTRA_RESTORE_MESSAGE)?.also {
+                intent?.removeExtra(EXTRA_RESTORE_MESSAGE)
+            }
+        } else {
+            null
+        }
         setContent {
             val themeMode by ThemePreferences.themeMode.collectAsState()
             val isDark = resolveIsDark(themeMode, isSystemInDarkTheme())
@@ -42,7 +51,10 @@ class MainActivity : ComponentActivity() {
                 onDispose {}
             }
             BookconverterTheme(themeMode = themeMode) {
-                AppScaffold()
+                AppScaffold(
+                    initialRestoreMessage = initialRestoreMessage,
+                    onRestoreCompleted = ::relaunchAfterRestore,
+                )
             }
         }
     }
@@ -50,5 +62,20 @@ class MainActivity : ComponentActivity() {
     override fun onStart() {
         super.onStart()
         lifecycleScope.launch(Dispatchers.IO) { QueueManager.resumeIfPending(applicationContext) }
+    }
+
+    private fun relaunchAfterRestore(summaryMessage: String) {
+        startActivity(createPostRestoreIntent(this, summaryMessage))
+        finish()
+    }
+
+    companion object {
+        const val EXTRA_RESTORE_MESSAGE = "io.github.playertwo1.bookconverter.EXTRA_RESTORE_MESSAGE"
+
+        internal fun createPostRestoreIntent(context: Context, summaryMessage: String): Intent =
+            Intent(context, MainActivity::class.java).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
+                putExtra(EXTRA_RESTORE_MESSAGE, summaryMessage)
+            }
     }
 }
