@@ -527,13 +527,6 @@ private fun HistoryJobCard(
                         fontSize = 12.sp,
                     )
                 }
-                JobStatus.WAITING_BATCH -> {
-                    Text(
-                        "Lote enviado para processamento econômico na nuvem. Você pode fechar o app; a fila verifica automaticamente.",
-                        color = BookconverterTheme.colors.accent,
-                        fontSize = 12.sp,
-                    )
-                }
                 JobStatus.FAILED -> {
                     Text(
                         "${count(job.blockDone)} / ${count(job.blockTotal)} blocos processados",
