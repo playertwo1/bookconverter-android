@@ -114,6 +114,31 @@ class BatchProvidersTest {
   }
 
   @Test
+  fun openAiPollBatchHandlesExplicitJsonNullFields() = runBlocking {
+    val client = OpenAiBatchClient(apiKey = "sk-test", baseUrl = base, http = testHttp)
+
+    reply(
+      200,
+      """{"id":"batch-null","status":"in_progress","request_counts":null,"errors":null}"""
+    )
+    val status1 = client.pollBatch("batch-null")
+    assertEquals(BatchJobState.IN_PROGRESS, status1.state)
+    assertEquals(0, status1.doneCount)
+    assertEquals(0, status1.totalCount)
+    assertNull(status1.errorMessage)
+
+    reply(
+      200,
+      """{"id":"batch-null","status":"in_progress","request_counts":{"total":5,"completed":2,"failed":0},"errors":null}"""
+    )
+    val status2 = client.pollBatch("batch-null")
+    assertEquals(BatchJobState.IN_PROGRESS, status2.state)
+    assertEquals(2, status2.doneCount)
+    assertEquals(5, status2.totalCount)
+    assertNull(status2.errorMessage)
+  }
+
+  @Test
   fun openAiFetchResultsParsesOutputJsonl() = runBlocking {
     val client = OpenAiBatchClient(apiKey = "sk-test", baseUrl = base, http = testHttp)
 
@@ -330,6 +355,39 @@ class BatchProvidersTest {
     assertEquals("Cota excedida", results[1].errorMessage)
   }
 
+  @Test
+  fun anthropicBatchPollAndFetchResultsHandleExplicitJsonNullFields() = runBlocking {
+    val client = AnthropicBatchClient(apiKey = "ant-key", baseUrl = base, http = testHttp)
+
+    reply(
+      200,
+      """{"id":"msgbatch_null","processing_status":"in_progress","request_counts":null,"error":null}"""
+    )
+    val status = client.pollBatch("msgbatch_null")
+    assertEquals(BatchJobState.IN_PROGRESS, status.state)
+    assertEquals(0, status.doneCount)
+    assertEquals(0, status.totalCount)
+    assertNull(status.errorMessage)
+
+    val jsonl = """
+      {"custom_id":"c1","result":{"type":"succeeded","message":{"id":"msg_1","content":[{"type":"text","text":"Texto seguro"}],"usage":null},"error":null}}
+      {"custom_id":"c2","result":{"type":"errored","error":null}}
+    """.trimIndent()
+    reply(200, jsonl)
+
+    val results = client.fetchResults("msgbatch_null")
+    assertEquals(2, results.size)
+    assertEquals("c1", results[0].customId)
+    assertEquals("Texto seguro", results[0].text)
+    assertEquals(0L, results[0].inputTokens)
+    assertEquals(0L, results[0].outputTokens)
+    assertNull(results[0].errorMessage)
+
+    assertEquals("c2", results[1].customId)
+    assertNull(results[1].text)
+    assertEquals("Resultado: errored", results[1].errorMessage)
+  }
+
   // ==================== Gemini Tests ====================
 
   @Test
@@ -438,6 +496,70 @@ class BatchProvidersTest {
     assertEquals("g2", r2.customId)
     assertNull(r2.text)
     assertEquals("Filtro de segurança ativado", r2.errorMessage)
+  }
+
+  @Test
+  fun geminiBatchPollAndFetchResultsHandleExplicitJsonNullFields() = runBlocking {
+    val client = GeminiBatchClient(apiKey = "gem-key", baseUrl = base, http = testHttp)
+
+    reply(
+      200,
+      """{"name":"batches/gemini-null","state":"BATCH_STATE_RUNNING","done":false,"metadata":null,"error":null}"""
+    )
+    val status = client.pollBatch("batches/gemini-null")
+    assertEquals(BatchJobState.IN_PROGRESS, status.state)
+    assertEquals(0, status.doneCount)
+    assertEquals(0, status.totalCount)
+    assertNull(status.errorMessage)
+
+    val json = """
+      {
+        "name": "batches/gemini-null",
+        "error": null,
+        "response": {
+          "inlinedResponses": {
+            "inlinedResponses": [
+              {
+                "metadata": { "key": "g1" },
+                "error": null,
+                "response": {
+                  "candidates": [
+                    {
+                      "content": {
+                        "parts": [
+                          { "text": "Texto traduzido", "thought": null }
+                        ]
+                      },
+                      "finishReason": null
+                    }
+                  ],
+                  "usageMetadata": null
+                }
+              },
+              {
+                "metadata": { "key": "g2" },
+                "error": null,
+                "response": null
+              }
+            ]
+          }
+        }
+      }
+    """.trimIndent()
+    reply(200, json)
+
+    val results = client.fetchResults("batches/gemini-null")
+    assertEquals(2, results.size)
+
+    assertEquals("g1", results[0].customId)
+    assertEquals("Texto traduzido", results[0].text)
+    assertEquals(0L, results[0].inputTokens)
+    assertEquals(0L, results[0].outputTokens)
+    assertNull(results[0].errorMessage)
+
+    assertEquals("g2", results[1].customId)
+    assertNull(results[1].text)
+    assertEquals("Sem texto gerado", results[1].errorMessage)
   }
 
   // ==================== Factory & Error Classification ====================

@@ -3,10 +3,6 @@ package io.github.playertwo1.bookconverter.core.provider
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
-import kotlinx.serialization.json.jsonArray
-import kotlinx.serialization.json.jsonObject
-import kotlinx.serialization.json.jsonPrimitive
-import kotlinx.serialization.json.longOrNull
 import okhttp3.FormBody
 import okhttp3.Request
 import java.math.BigInteger
@@ -43,10 +39,21 @@ data class ChatGptTokens(
 
   companion object {
     fun fromJson(s: String): ChatGptTokens {
-      val o = json.parseToJsonElement(s).jsonObject
-      fun f(k: String) = o[k]!!.jsonPrimitive.content
-      return ChatGptTokens(f("clientId"), f("subject"), o["email"]?.jsonPrimitive?.content, f("idToken"), f("accessToken"),
-        f("refreshToken"), f("expiresAt").toLong(), f("scopes"))
+      val o = parseJsonObject(s, status = null)
+      fun requiredString(k: String) = o.stringOrNull(k)
+        ?: throw ProviderError(null, "Tokens do ChatGPT sem campo '$k'", ErrorKind.BAD_OUTPUT)
+      val expiresAt = o.longOrNull("expiresAt")
+        ?: throw ProviderError(null, "Tokens do ChatGPT sem campo 'expiresAt'", ErrorKind.BAD_OUTPUT)
+      return ChatGptTokens(
+        clientId = requiredString("clientId"),
+        subject = requiredString("subject"),
+        email = o.stringOrNull("email"),
+        idToken = requiredString("idToken"),
+        accessToken = requiredString("accessToken"),
+        refreshToken = requiredString("refreshToken"),
+        expiresAt = expiresAt,
+        scopes = requiredString("scopes"),
+      )
     }
   }
 }
@@ -122,21 +129,21 @@ class ChatGptAuth(private val issuer: String = "https://auth.openai.com", privat
   }
 
   private fun tokensFrom(r: JsonObject, clientId: String, nonce: String?, previous: ChatGptTokens?): ChatGptTokens {
-    fun s(k: String) = r[k]?.jsonPrimitive?.content
-    val scopes = s("scope") ?: previous?.scopes.orEmpty()
+    val scopes = r.stringOrNull("scope") ?: previous?.scopes.orEmpty()
     if ("chatgpt.tokens.use.direct" !in scopes.split(' ')) throw ProviderError(403, "Permissão de uso do plano não concedida", ErrorKind.PLAN_UNAVAILABLE)
-    val idToken = s("id_token") ?: previous?.idToken ?: throw ProviderError(null, "Resposta sem id_token", ErrorKind.SIGNED_OUT)
-    val claims = if (s("id_token") != null) verifyIdToken(idToken, clientId, nonce) else null
-    val subject = claims?.get("sub")?.jsonPrimitive?.content ?: previous!!.subject
+    val returnedIdToken = r.stringOrNull("id_token")
+    val idToken = returnedIdToken ?: previous?.idToken ?: throw ProviderError(null, "Resposta sem id_token", ErrorKind.SIGNED_OUT)
+    val claims = if (returnedIdToken != null) verifyIdToken(idToken, clientId, nonce) else null
+    val subject = claims?.stringOrNull("sub") ?: previous?.subject ?: throw ProviderError(null, "Resposta sem sub", ErrorKind.SIGNED_OUT)
     if (previous != null && subject != previous.subject) throw ProviderError(null, "A conta do token renovado é outra", ErrorKind.SIGNED_OUT)
     return ChatGptTokens(
       clientId = clientId,
       subject = subject,
-      email = claims?.get("email")?.jsonPrimitive?.content ?: previous?.email,
+      email = claims?.stringOrNull("email") ?: previous?.email,
       idToken = idToken,
-      accessToken = s("access_token") ?: throw ProviderError(null, "Resposta sem access_token", ErrorKind.SIGNED_OUT),
-      refreshToken = s("refresh_token") ?: previous?.refreshToken ?: throw ProviderError(null, "Resposta sem refresh_token", ErrorKind.SIGNED_OUT),
-      expiresAt = now() + (r["expires_in"]?.jsonPrimitive?.longOrNull ?: 3600),
+      accessToken = r.stringOrNull("access_token") ?: throw ProviderError(null, "Resposta sem access_token", ErrorKind.SIGNED_OUT),
+      refreshToken = r.stringOrNull("refresh_token") ?: previous?.refreshToken ?: throw ProviderError(null, "Resposta sem refresh_token", ErrorKind.SIGNED_OUT),
+      expiresAt = now() + (r.longOrNull("expires_in") ?: 3600),
       scopes = scopes,
     )
   }
@@ -145,24 +152,39 @@ class ChatGptAuth(private val issuer: String = "https://auth.openai.com", privat
   internal fun verifyIdToken(jwt: String, audience: String, nonce: String?): JsonObject {
     val parts = jwt.split('.')
     if (parts.size != 3) throw bad("formato")
-    val header = json.parseToJsonElement(String(b64dec(parts[0]))).jsonObject
-    if (header["alg"]?.jsonPrimitive?.content != "RS256") throw bad("algoritmo")
-    val kid = header["kid"]?.jsonPrimitive?.content
-    val keys = executeJson(http, Request.Builder().url("$issuer/.well-known/jwks.json").get().build(), allowBlank = false)["keys"]!!.jsonArray.map { it.jsonObject }
-    val jwk = keys.firstOrNull { it["kid"]?.jsonPrimitive?.content == kid } ?: throw bad("chave desconhecida")
+    val header = try {
+      parseJsonObject(String(b64dec(parts[0])), status = null)
+    } catch (_: Exception) {
+      throw bad("formato")
+    }
+    if (header.stringOrNull("alg") != "RS256") throw bad("algoritmo")
+    val kid = header.stringOrNull("kid")
+    val jwks = executeJson(http, Request.Builder().url("$issuer/.well-known/jwks.json").get().build(), allowBlank = false)
+    val keys = jwks.arrayOrNull("keys")?.mapNotNull { it.asJsonObjectOrNull() }
+      ?: throw bad("jwks")
+    val jwk = keys.firstOrNull { it.stringOrNull("kid") == kid } ?: throw bad("chave desconhecida")
+    val modulus = jwk.stringOrNull("n") ?: throw bad("chave inválida")
+    val exponent = jwk.stringOrNull("e") ?: throw bad("chave inválida")
     val pub = KeyFactory.getInstance("RSA").generatePublic(RSAPublicKeySpec(
-      BigInteger(1, b64dec(jwk["n"]!!.jsonPrimitive.content)), BigInteger(1, b64dec(jwk["e"]!!.jsonPrimitive.content))))
+      BigInteger(1, b64dec(modulus)), BigInteger(1, b64dec(exponent))))
     val ok = Signature.getInstance("SHA256withRSA").run {
       initVerify(pub); update("${parts[0]}.${parts[1]}".toByteArray(Charsets.US_ASCII)); verify(b64dec(parts[2]))
     }
     if (!ok) throw bad("assinatura")
-    val c = json.parseToJsonElement(String(b64dec(parts[1]))).jsonObject
-    if (c["iss"]?.jsonPrimitive?.content != issuer) throw bad("emissor")
-    val aud = c["aud"]?.let { a -> runCatching { a.jsonArray.map { it.jsonPrimitive.content } }.getOrElse { listOf(a.jsonPrimitive.content) } }.orEmpty()
+    val c = try {
+      parseJsonObject(String(b64dec(parts[1])), status = null)
+    } catch (_: Exception) {
+      throw bad("formato")
+    }
+    if (c.stringOrNull("iss") != issuer) throw bad("emissor")
+    val aud = c["aud"]?.let { a ->
+      a.asJsonArrayOrNull()?.mapNotNull { it.asStringOrNull() }
+        ?: a.asStringOrNull()?.let { listOf(it) }
+    }.orEmpty()
     if (audience !in aud) throw bad("audiência")
-    if ((c["exp"]?.jsonPrimitive?.longOrNull ?: 0) < now() - 60) throw bad("expirado")
-    if (nonce != null && c["nonce"]?.jsonPrimitive?.content != nonce) throw bad("nonce")
-    if (c["sub"]?.jsonPrimitive?.content.isNullOrBlank()) throw bad("sem sub")
+    if ((c.longOrNull("exp") ?: 0) < now() - 60) throw bad("expirado")
+    if (nonce != null && c.stringOrNull("nonce") != nonce) throw bad("nonce")
+    if (c.stringOrNull("sub").isNullOrBlank()) throw bad("sem sub")
     return c
   }
 

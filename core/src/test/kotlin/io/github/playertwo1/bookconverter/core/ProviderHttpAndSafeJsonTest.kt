@@ -11,12 +11,25 @@ import io.github.playertwo1.bookconverter.core.provider.OpenAiBatchClient
 import io.github.playertwo1.bookconverter.core.provider.OpenRouterClient
 import io.github.playertwo1.bookconverter.core.provider.Provider
 import io.github.playertwo1.bookconverter.core.provider.ProviderError
+import io.github.playertwo1.bookconverter.core.provider.arrayOrNull
+import io.github.playertwo1.bookconverter.core.provider.asBooleanOrNull
+import io.github.playertwo1.bookconverter.core.provider.asIntOrNull
+import io.github.playertwo1.bookconverter.core.provider.asJsonArrayOrNull
+import io.github.playertwo1.bookconverter.core.provider.asJsonObjectOrNull
+import io.github.playertwo1.bookconverter.core.provider.asLongOrNull
+import io.github.playertwo1.bookconverter.core.provider.asStringOrNull
+import io.github.playertwo1.bookconverter.core.provider.booleanOrNull
 import io.github.playertwo1.bookconverter.core.provider.defaultBatchHttp
 import io.github.playertwo1.bookconverter.core.provider.executeJson
 import io.github.playertwo1.bookconverter.core.provider.http
+import io.github.playertwo1.bookconverter.core.provider.intOrNull
+import io.github.playertwo1.bookconverter.core.provider.longOrNull
+import io.github.playertwo1.bookconverter.core.provider.objectOrNull
 import io.github.playertwo1.bookconverter.core.provider.parseJsonObject
 import io.github.playertwo1.bookconverter.core.provider.providerClient
+import io.github.playertwo1.bookconverter.core.provider.stringOrNull
 import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.JsonNull
 import okhttp3.Call
 import okhttp3.Callback
 import okhttp3.OkHttpClient
@@ -28,6 +41,7 @@ import okhttp3.mockwebserver.MockWebServer
 import okio.Timeout
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
@@ -272,5 +286,141 @@ class ProviderHttpAndSafeJsonTest {
 
     reply(500, """{"error":{"code":500,"message":"Backend Error"}}""")
     expectProviderError(ErrorKind.SERVER) { api.listFolders("tok") }
+  }
+
+  @Test
+  fun nullSafeJsonHelpersHandleJsonNullAndWrongTypesWithoutThrowing() {
+    val obj = parseJsonObject(
+      """
+      {
+        "str": "hello",
+        "nullField": null,
+        "num": 42,
+        "big": 9876543210,
+        "flag": true,
+        "nested": {"k": "v"},
+        "arr": [1, 2]
+      }
+      """.trimIndent(),
+    )
+
+    assertEquals("hello", obj.stringOrNull("str"))
+    assertNull(obj.stringOrNull("nullField"))
+    assertNull(obj.stringOrNull("nested"))
+    assertNull(obj.stringOrNull("arr"))
+    assertNull(obj.stringOrNull("missing"))
+
+    assertEquals(42, obj.intOrNull("num"))
+    assertNull(obj.intOrNull("nullField"))
+    assertNull(obj.intOrNull("str"))
+    assertNull(obj.intOrNull("nested"))
+
+    assertEquals(9876543210L, obj.longOrNull("big"))
+    assertNull(obj.longOrNull("nullField"))
+    assertNull(obj.longOrNull("arr"))
+
+    assertEquals(true, obj.booleanOrNull("flag"))
+    assertNull(obj.booleanOrNull("nullField"))
+    assertNull(obj.booleanOrNull("nested"))
+
+    assertEquals("v", obj.objectOrNull("nested")?.stringOrNull("k"))
+    assertNull(obj.objectOrNull("nullField"))
+    assertNull(obj.objectOrNull("arr"))
+    assertNull(obj.objectOrNull("str"))
+
+    assertEquals(2, obj.arrayOrNull("arr")?.size)
+    assertNull(obj.arrayOrNull("nullField"))
+    assertNull(obj.arrayOrNull("nested"))
+    assertNull(obj.arrayOrNull("str"))
+
+    assertNull(JsonNull.asStringOrNull())
+    assertNull(JsonNull.asIntOrNull())
+    assertNull(JsonNull.asLongOrNull())
+    assertNull(JsonNull.asBooleanOrNull())
+    assertNull(JsonNull.asJsonObjectOrNull())
+    assertNull(JsonNull.asJsonArrayOrNull())
+  }
+
+  @Test
+  fun geminiListModelsStopsCleanlyWhenNextPageTokenIsJsonNull() {
+    val client = providerClient(Provider.GEMINI, "k", base)
+
+    reply(
+      200,
+      """
+      {
+        "models": [
+          {"name": "models/gemini-2.5-pro", "supportedGenerationMethods": ["generateContent"]},
+          {"name": "models/gemini-2.5-flash", "supportedGenerationMethods": ["generateContent"]},
+          {"name": "models/text-embedding-004", "supportedGenerationMethods": ["embedContent"]}
+        ],
+        "nextPageToken": null
+      }
+      """.trimIndent(),
+    )
+
+    val models = client.listModels()
+    assertEquals(listOf("gemini-2.5-flash", "gemini-2.5-pro"), models)
+    assertEquals(1, server.requestCount)
+    val req = server.takeRequest()
+    assertEquals("/models?pageSize=1000", req.path)
+  }
+
+  @Test
+  fun geminiTranslateHandlesExplicitJsonNullFields() {
+    val client = providerClient(Provider.GEMINI, "k", base)
+
+    reply(
+      200,
+      """
+      {
+        "candidates": [
+          {
+            "content": {
+              "parts": [
+                {"text": "⟦1⟧ Olá", "thought": null}
+              ]
+            },
+            "finishReason": null
+          }
+        ],
+        "usageMetadata": null,
+        "modelVersion": null
+      }
+      """.trimIndent(),
+    )
+
+    val t = client.translate("gemini-2.5-flash", "sys", "⟦1⟧ Hi", null)
+    assertEquals("⟦1⟧ Olá", t.text)
+    assertEquals("gemini-2.5-flash", t.model)
+    assertNull(t.inputTokens)
+    assertNull(t.outputTokens)
+  }
+
+  @Test
+  fun missingRequiredResponseFieldsThrowBadOutputInsteadOfNpeOrIae(): Unit = runBlocking {
+    val openAi = providerClient(Provider.OPENAI, "k", base)
+    reply(200, """{"data": null}""")
+    expectProviderError(ErrorKind.BAD_OUTPUT) { openAi.listModels() }
+
+    val chatGpt = ChatGptClient({ "tok" }, base, testHttp)
+    reply(200, """{"models": null, "data": null}""")
+    expectProviderError(ErrorKind.BAD_OUTPUT) { chatGpt.listModels() }
+
+    val openAiBatch = OpenAiBatchClient(apiKey = "sk-test", baseUrl = base, http = testHttp)
+    reply(200, """{"id": null}""")
+    expectProviderError(ErrorKind.BAD_OUTPUT) {
+      runBlocking {
+        openAiBatch.submitBatch(
+          "gpt-5-mini",
+          null,
+          listOf(io.github.playertwo1.bookconverter.core.provider.BatchRequestItem("c1", "sys", "hi")),
+        )
+      }
+    }
+
+    val driveApi = GoogleDriveApi(baseUrl = base, http = testHttp)
+    reply(200, """{"id": null, "name": "Books"}""")
+    expectProviderError(ErrorKind.BAD_OUTPUT) { driveApi.createFolder("tok", "Books") }
   }
 }
