@@ -27,7 +27,6 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -62,7 +61,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import io.github.playertwo1.bookconverter.ui.components.AdaptiveControlsDefaults
 import io.github.playertwo1.bookconverter.ui.components.AdaptiveFilterPill
+import io.github.playertwo1.bookconverter.ui.components.AdaptiveFormDialog
 import io.github.playertwo1.bookconverter.ui.components.AdaptiveInsetContainer
 import io.github.playertwo1.bookconverter.ui.theme.BookconverterTheme
 import io.github.playertwo1.bookconverter.ui.theme.PrimaryButton
@@ -211,7 +212,7 @@ fun ReviewExportScreen(
                                 Text(
                                     text = "pt-BR",
                                     fontSize = 11.sp,
-                                    color = BookconverterTheme.colors.accent,
+                                    color = BookconverterTheme.colors.accentText,
                                     fontWeight = FontWeight.Bold,
                                 )
                             }
@@ -236,7 +237,7 @@ fun ReviewExportScreen(
                             Text(
                                 text = "$percentage%",
                                 fontSize = 13.sp,
-                                color = if (progressFraction >= 1f) BookconverterTheme.colors.positive else BookconverterTheme.colors.accent,
+                                color = if (progressFraction >= 1f) BookconverterTheme.colors.positive else BookconverterTheme.colors.accentText,
                                 fontWeight = FontWeight.SemiBold,
                             )
                         }
@@ -559,38 +560,9 @@ fun ReviewExportScreen(
 
         // Edit Dialog
         if (editingChunkId != null) {
-            AlertDialog(
+            AdaptiveFormDialog(
+                title = "Editar Bloco #$editingGlobalIndex",
                 onDismissRequest = { editingChunkId = null },
-                containerColor = BookconverterTheme.colors.surface,
-                titleContentColor = BookconverterTheme.colors.textPrimary,
-                textContentColor = BookconverterTheme.colors.textPrimary,
-                shape = RoundedCornerShape(16.dp),
-                title = {
-                    Text(
-                        text = "Editar Bloco #$editingGlobalIndex",
-                        style = MaterialTheme.typography.titleMedium,
-                        color = BookconverterTheme.colors.textPrimary,
-                    )
-                },
-                text = {
-                    Column(modifier = Modifier.fillMaxWidth()) {
-                        Text(
-                            text = "Ajuste o texto traduzido (pt-BR):",
-                            fontSize = 12.sp,
-                            color = BookconverterTheme.colors.textSecondary,
-                        )
-                        Spacer(Modifier.height(8.dp))
-                        OutlinedTextField(
-                            value = editingText,
-                            onValueChange = { editingText = it },
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .heightIn(min = 140.dp, max = 260.dp),
-                            colors = bookconverterTextFieldColors(containerColor = BookconverterTheme.colors.field),
-                            shape = RoundedCornerShape(10.dp),
-                        )
-                    }
-                },
                 confirmButton = {
                     PrimaryButton(
                         onClick = {
@@ -610,13 +582,29 @@ fun ReviewExportScreen(
                     TextButton(
                         onClick = { editingChunkId = null },
                         modifier = Modifier
-                            .defaultMinSize(minHeight = 48.dp)
+                            .defaultMinSize(minHeight = AdaptiveControlsDefaults.MinTouchTargetHeight)
                             .semantics { contentDescription = "Cancelar edição do bloco" },
                     ) {
                         Text("Cancelar", color = BookconverterTheme.colors.textSecondary)
                     }
                 },
-            )
+            ) {
+                Text(
+                    text = "Ajuste o texto traduzido (pt-BR):",
+                    fontSize = 12.sp,
+                    color = BookconverterTheme.colors.textSecondary,
+                )
+                Spacer(Modifier.height(8.dp))
+                OutlinedTextField(
+                    value = editingText,
+                    onValueChange = { editingText = it },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 140.dp, max = 260.dp),
+                    colors = bookconverterTextFieldColors(containerColor = BookconverterTheme.colors.field),
+                    shape = RoundedCornerShape(10.dp),
+                )
+            }
         }
     }
 }

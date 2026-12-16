@@ -71,6 +71,20 @@ import io.github.playertwo1.bookconverter.ui.theme.Serif
 import io.github.playertwo1.bookconverter.ui.theme.bookconverterCheckboxColors
 import io.github.playertwo1.bookconverter.ui.theme.bookconverterTextFieldColors
 
+internal fun handleBookMetadataLookupDismiss(
+    hasPickedCandidate: Boolean,
+    onClearPickedCandidate: () -> Unit,
+    onCancelSearch: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    if (hasPickedCandidate) {
+        onClearPickedCandidate()
+    } else {
+        onCancelSearch()
+        onDismiss()
+    }
+}
+
 /**
  * Full-screen dark-mode modal flow (412dp-friendly, 48dp touch targets, pt-BR without em-dashes):
  * 1) Search by ISBN, title, and/or author for a chosen library book (or series only).
@@ -108,10 +122,17 @@ internal fun BookMetadataLookupDialog(
 
     Dialog(
         onDismissRequest = {
-            onCancelSearch()
-            onDismiss()
+            handleBookMetadataLookupDismiss(
+                hasPickedCandidate = pickedCandidate != null,
+                onClearPickedCandidate = { pickedCandidate = null },
+                onCancelSearch = onCancelSearch,
+                onDismiss = onDismiss,
+            )
         },
-        properties = DialogProperties(usePlatformDefaultWidth = false),
+        properties = DialogProperties(
+            usePlatformDefaultWidth = false,
+            dismissOnClickOutside = false,
+        ),
     ) {
         AdaptiveInsetContainer {
             Column(modifier = Modifier.fillMaxSize()) {
@@ -473,7 +494,7 @@ private fun CandidateCard(
             if (seriesLine.isNotEmpty()) {
                 Text(
                     text = seriesLine,
-                    color = BookconverterTheme.colors.accent,
+                    color = BookconverterTheme.colors.accentText,
                     fontSize = 12.sp,
                     fontWeight = FontWeight.Medium,
                 )
@@ -988,7 +1009,7 @@ private fun ReviewNamedItemCard(
                     Column(Modifier.weight(1f)) {
                         Text(
                             text = "Origem: $originLabel",
-                            color = if (item.fromFreeText) BookconverterTheme.colors.accent else BookconverterTheme.colors.textSecondary,
+                            color = if (item.fromFreeText) BookconverterTheme.colors.accentText else BookconverterTheme.colors.textSecondary,
                             fontSize = 11.sp,
                             fontWeight = FontWeight.Medium,
                         )
@@ -1144,7 +1165,7 @@ private fun ReviewFieldCard(
             if (proposal != null && proposal.hasConflict) {
                 Text(
                     text = "Conflito entre fontes. Escolha uma opção:",
-                    color = BookconverterTheme.colors.accent,
+                    color = BookconverterTheme.colors.accentText,
                     fontSize = 12.sp,
                     fontWeight = FontWeight.SemiBold,
                 )

@@ -28,6 +28,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
@@ -58,6 +59,8 @@ fun LibraryScreen(
     onOpenQuickTranslate: () -> Unit = {},
     onConvertPdf: () -> Unit = {},
     onOpenScannedPdf: () -> Unit = {},
+    restoreBannerMessage: String? = null,
+    onDismissRestoreBanner: () -> Unit = {},
     vm: LibraryViewModel = viewModel(),
 ) {
     val bookItems by vm.bookItems.collectAsStateWithLifecycle()
@@ -85,6 +88,36 @@ fun LibraryScreen(
             item {
                 Text("Minha Biblioteca", style = MaterialTheme.typography.displaySmall, color = BookconverterTheme.colors.textPrimary)
                 Spacer(Modifier.height(24.dp))
+            }
+            restoreBannerMessage?.let { banner ->
+                item {
+                    M3Surface(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(bottom = 16.dp),
+                        color = BookconverterTheme.colors.surface,
+                        shape = RoundedCornerShape(16.dp),
+                        border = BorderStroke(1.dp, BookconverterTheme.colors.positive.copy(alpha = 0.5f)),
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(start = 16.dp, top = 10.dp, end = 8.dp, bottom = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = banner,
+                                color = BookconverterTheme.colors.positive,
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.Medium,
+                                modifier = Modifier.weight(1f),
+                            )
+                            TextButton(onClick = onDismissRestoreBanner) {
+                                Text("OK", color = BookconverterTheme.colors.textPrimary)
+                            }
+                        }
+                    }
+                }
             }
             item {
                 Row(
@@ -283,10 +316,10 @@ private fun TranslationStatusBadge(
             } else {
                 "Traduzindo ${status.percent}%"
             }
-            Triple(label, BookconverterTheme.colors.accentSoft, BookconverterTheme.colors.accent)
+            Triple(label, BookconverterTheme.colors.accentSoft, BookconverterTheme.colors.accentText)
         }
         is BookTranslationStatus.Queued ->
-            Triple("Na fila", BookconverterTheme.colors.accentSoft, BookconverterTheme.colors.accent)
+            Triple("Na fila", BookconverterTheme.colors.accentSoft, BookconverterTheme.colors.accentText)
         is BookTranslationStatus.Paused ->
             Triple("Pausado ${status.percent}%", BookconverterTheme.colors.warningSoft, BookconverterTheme.colors.warning)
         BookTranslationStatus.NotTranslated -> return

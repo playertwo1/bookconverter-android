@@ -16,6 +16,7 @@ import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -377,6 +378,96 @@ class BatchAndDeltaProgressTest {
                     normalized.contains("FROM TRANSLATIONCHUNK") && normalized.contains("WHERE JOBID"),
                 )
             }
+        } finally {
+            db.close()
+        }
+    }
+
+    @Test
+    fun resumeJobAtomicallyResetsFailedChunksPreservesCompletedAndAttemptCount() = runBlocking {
+        val db = openInMemoryDb()
+        try {
+            val dao = db.translations()
+            val jobId = createJob(db, chunkCount = 3)
+            val otherJobId = createJob(db, chunkCount = 1)
+            val chunks = dao.chunksForJob(jobId)
+            val otherChunks = dao.chunksForJob(otherJobId)
+
+            dao.markChunkCompletedAndSyncJob(jobId, chunks[0].id, "⟦1⟧\nT0", 100L, 120L, 1000L)
+            dao.markChunkFailed(chunks[1].id, attemptCount = 3, errorMessage = "Server 500", updatedAt = 1100L)
+            dao.markChunkCompletedAndSyncJob(jobId, chunks[2].id, "⟦1⟧\nT2", 80L, 90L, 1200L)
+            dao.markChunkFailed(otherChunks[0].id, attemptCount = 2, errorMessage = "Other job error", updatedAt = 1200L)
+
+            dao.updateJobBudget(jobId, 5000L, 1250L)
+            dao.updateJobBatchId(jobId, "batch_keep_me", JobStatus.WAITING_BATCH, 1260L)
+            dao.updateJobStatus(jobId, JobStatus.FAILED, "Falha no provedor", 1300L)
+
+            dao.resumeJob(jobId = jobId, clearBudget = false, updatedAt = 2000L)
+
+            val resumedJob = requireNotNull(dao.jobById(jobId))
+            assertEquals(JobStatus.QUEUED, resumedJob.status)
+            assertNull(resumedJob.failureReason)
+            assertEquals(5000L, resumedJob.tokenBudget)
+            assertEquals("batch_keep_me", resumedJob.remoteBatchId)
+
+            val chunk0 = requireNotNull(dao.chunkById(chunks[0].id))
+            val chunk1 = requireNotNull(dao.chunkById(chunks[1].id))
+            val chunk2 = requireNotNull(dao.chunkById(chunks[2].id))
+            assertEquals(ChunkStatus.COMPLETED, chunk0.status)
+            assertEquals("⟦1⟧\nT0", chunk0.translatedText)
+            assertEquals(100L, chunk0.inputTokens)
+            assertEquals(120L, chunk0.outputTokens)
+
+            assertEquals(ChunkStatus.PENDING, chunk1.status)
+            assertNull(chunk1.errorMessage)
+            assertEquals(3, chunk1.attemptCount)
+
+            assertEquals(ChunkStatus.COMPLETED, chunk2.status)
+            assertEquals("⟦1⟧\nT2", chunk2.translatedText)
+            assertEquals(80L, chunk2.inputTokens)
+            assertEquals(90L, chunk2.outputTokens)
+
+            assertMatchesSyncJobProgress(dao, jobId)
+            assertEquals(0, dao.countChunksByStatus(jobId, ChunkStatus.FAILED))
+
+            // Other job's failed chunk must remain untouched.
+            val otherChunk = requireNotNull(dao.chunkById(otherChunks[0].id))
+            assertEquals(ChunkStatus.FAILED, otherChunk.status)
+            assertEquals("Other job error", otherChunk.errorMessage)
+
+            // Resuming with clearBudget = true clears tokenBudget.
+            dao.updateJobStatus(jobId, JobStatus.PAUSED_BUDGET, "Teto atingido", 2500L)
+            dao.resumeJob(jobId = jobId, clearBudget = true, updatedAt = 3000L)
+            val clearedBudgetJob = requireNotNull(dao.jobById(jobId))
+            assertEquals(JobStatus.QUEUED, clearedBudgetJob.status)
+            assertNull(clearedBudgetJob.failureReason)
+            assertNull(clearedBudgetJob.tokenBudget)
+        } finally {
+            db.close()
+        }
+    }
+
+    @Test
+    fun clearJobBatchIdAndUpdateStatusAtomicallyClearsRemoteBatchId() = runBlocking {
+        val db = openInMemoryDb()
+        try {
+            val dao = db.translations()
+            val jobId = createJob(db, chunkCount = 2)
+
+            dao.updateJobBatchId(jobId, "batch_expired_123", JobStatus.WAITING_BATCH, 1000L)
+            assertEquals("batch_expired_123", dao.jobById(jobId)?.remoteBatchId)
+
+            dao.clearJobBatchIdAndUpdateStatus(
+                jobId = jobId,
+                status = JobStatus.FAILED,
+                failureReason = "Lote Batch expirado pelo provedor.",
+                updatedAt = 2000L,
+            )
+
+            val updated = requireNotNull(dao.jobById(jobId))
+            assertNull(updated.remoteBatchId)
+            assertEquals(JobStatus.FAILED, updated.status)
+            assertEquals("Lote Batch expirado pelo provedor.", updated.failureReason)
         } finally {
             db.close()
         }

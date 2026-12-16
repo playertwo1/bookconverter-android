@@ -11,8 +11,12 @@ import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Test
 import java.net.Socket
+import java.net.SocketException
 import java.security.MessageDigest
 import java.util.Base64
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.concurrent.thread
 
 class OAuthLoopbackTest {
@@ -54,6 +58,68 @@ class OAuthLoopbackTest {
     assertTrue(callbackResponse!!.contains("Cache-Control: no-store"))
     assertTrue(callbackResponse!!.contains("<h2>Login de teste</h2><p>Pode voltar ao Bookconverter.</p>"))
     assertFalse("confirmation page must never echo the auth code", callbackResponse!!.contains("c+1"))
+  }
+
+  @Test
+  fun loopbackIgnoresImmediateEofPeerSockets() {
+    val listener = OAuthLoopback.listen()
+    val port = listener.localPort
+    var callbackResponse: String? = null
+    val client = thread {
+      // Speculative connection closed immediately without sending any request bytes (EOF).
+      Socket("127.0.0.1", port).close()
+      callbackResponse = httpGet(port, "/auth/callback?code=eof-ok&state=s2")
+    }
+    val query = listener.use { OAuthLoopback.awaitCallback(it, "Login de teste", 15_000) }
+    client.join(5_000)
+
+    assertEquals(mapOf("code" to "eof-ok", "state" to "s2"), query)
+    assertTrue(callbackResponse!!.startsWith("HTTP/1.1 200 OK\r\n"))
+  }
+
+  @Test
+  fun loopbackContinuesAfterClosedSocketOn404WriteAndReturnsCallbackOnClosedWrite() {
+    val listener = OAuthLoopback.listen()
+    val port = listener.localPort
+    val client = thread {
+      // Send a non-callback request and immediately reset/close before reading the 404 response.
+      Socket("127.0.0.1", port).use { s ->
+        s.setSoLinger(true, 0)
+        s.getOutputStream().write("GET /favicon.ico HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n".toByteArray(Charsets.US_ASCII))
+        s.getOutputStream().flush()
+      }
+      // Send the real callback and immediately reset/close before reading the 200 confirmation page.
+      Socket("127.0.0.1", port).use { s ->
+        s.setSoLinger(true, 0)
+        s.getOutputStream().write("GET /auth/callback?code=write-ok&state=s3 HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n".toByteArray(Charsets.US_ASCII))
+        s.getOutputStream().flush()
+      }
+    }
+    val query = listener.use { OAuthLoopback.awaitCallback(it, "Login de teste", 15_000) }
+    client.join(5_000)
+
+    assertEquals(mapOf("code" to "write-ok", "state" to "s3"), query)
+  }
+
+  @Test
+  fun closingServerSocketPropagatesSocketExceptionOutOfAwaitCallback() {
+    val listener = OAuthLoopback.listen()
+    val started = CountDownLatch(1)
+    val failure = AtomicReference<Throwable?>(null)
+    val waiter = thread {
+      started.countDown()
+      try {
+        OAuthLoopback.awaitCallback(listener, "Login de teste", 15_000)
+      } catch (t: Throwable) {
+        failure.set(t)
+      }
+    }
+    assertTrue(started.await(3, TimeUnit.SECONDS))
+    Thread.sleep(50)
+    listener.close()
+    waiter.join(5_000)
+
+    assertTrue("Expected SocketException when ServerSocket is closed", failure.get() is SocketException)
   }
 
   @Test

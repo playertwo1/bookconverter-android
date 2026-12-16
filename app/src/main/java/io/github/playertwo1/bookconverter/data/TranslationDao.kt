@@ -91,26 +91,28 @@ interface TranslationDao {
         return jobId
     }
 
-    @Query("""
+    @Query(
+        """
         SELECT TranslationJob.*, Book.title AS bookTitle, Book.author AS bookAuthor 
         FROM TranslationJob 
         INNER JOIN Book ON TranslationJob.bookId = Book.id 
         ORDER BY 
             CASE TranslationJob.status
-                WHEN 'RUNNING' THEN 1
-                WHEN 'WAITING_BATCH' THEN 2
-                WHEN 'WAITING_NETWORK' THEN 3
-                WHEN 'WAITING_RATE_LIMIT' THEN 4
-                WHEN 'PAUSED_BUDGET' THEN 5
-                WHEN 'QUEUED' THEN 6
-                WHEN 'PAUSED' THEN 7
-                WHEN 'FAILED' THEN 8
-                WHEN 'CANCELLED' THEN 9
-                WHEN 'COMPLETED' THEN 10
+                WHEN '${JobStatus.RUNNING}' THEN 1
+                WHEN '${JobStatus.WAITING_BATCH}' THEN 2
+                WHEN '${JobStatus.WAITING_NETWORK}' THEN 3
+                WHEN '${JobStatus.WAITING_RATE_LIMIT}' THEN 4
+                WHEN '${JobStatus.PAUSED_BUDGET}' THEN 5
+                WHEN '${JobStatus.QUEUED}' THEN 6
+                WHEN '${JobStatus.PAUSED}' THEN 7
+                WHEN '${JobStatus.FAILED}' THEN 8
+                WHEN '${JobStatus.CANCELLED}' THEN 9
+                WHEN '${JobStatus.COMPLETED}' THEN 10
                 ELSE 11
             END,
             TranslationJob.createdAt ASC
-    """)
+        """
+    )
     fun observeAllJobsWithBook(): Flow<List<JobWithBook>>
 
     @Query("SELECT * FROM TranslationJob WHERE id = :jobId")
@@ -119,21 +121,29 @@ interface TranslationDao {
     @Query("SELECT * FROM TranslationJob WHERE id = :jobId")
     fun observeJobById(jobId: Long): Flow<TranslationJob?>
 
-    @Query("""
+    @Query(
+        """
         SELECT * FROM TranslationJob 
-        WHERE status IN ('RUNNING', 'WAITING_BATCH', 'WAITING_NETWORK', 'WAITING_RATE_LIMIT', 'QUEUED')
+        WHERE status IN (
+            '${JobStatus.RUNNING}',
+            '${JobStatus.WAITING_BATCH}',
+            '${JobStatus.WAITING_NETWORK}',
+            '${JobStatus.WAITING_RATE_LIMIT}',
+            '${JobStatus.QUEUED}'
+        )
         ORDER BY 
             CASE status
-                WHEN 'RUNNING' THEN 1
-                WHEN 'WAITING_BATCH' THEN 2
-                WHEN 'WAITING_NETWORK' THEN 3
-                WHEN 'WAITING_RATE_LIMIT' THEN 4
-                WHEN 'QUEUED' THEN 5
+                WHEN '${JobStatus.RUNNING}' THEN 1
+                WHEN '${JobStatus.WAITING_BATCH}' THEN 2
+                WHEN '${JobStatus.WAITING_NETWORK}' THEN 3
+                WHEN '${JobStatus.WAITING_RATE_LIMIT}' THEN 4
+                WHEN '${JobStatus.QUEUED}' THEN 5
                 ELSE 6
             END,
             createdAt ASC
         LIMIT 1
-    """)
+        """
+    )
     suspend fun nextRunnableJob(): TranslationJob?
 
     @Query("UPDATE TranslationJob SET status = :status, failureReason = :failureReason, updatedAt = :updatedAt WHERE id = :jobId")
@@ -144,6 +154,9 @@ interface TranslationDao {
 
     @Query("UPDATE TranslationJob SET remoteBatchId = :remoteBatchId, status = :status, updatedAt = :updatedAt WHERE id = :jobId")
     suspend fun updateJobBatchId(jobId: Long, remoteBatchId: String?, status: String, updatedAt: Long)
+
+    @Query("UPDATE TranslationJob SET remoteBatchId = NULL, status = :status, failureReason = :failureReason, updatedAt = :updatedAt WHERE id = :jobId")
+    suspend fun clearJobBatchIdAndUpdateStatus(jobId: Long, status: String, failureReason: String?, updatedAt: Long)
 
     @Query("UPDATE TranslationJob SET effort = :effort, updatedAt = :updatedAt WHERE id = :jobId")
     suspend fun updateJobEffort(jobId: Long, effort: String?, updatedAt: Long)
@@ -177,6 +190,18 @@ interface TranslationDao {
 
     @Query("UPDATE TranslationChunk SET status = 'FAILED', attemptCount = :attemptCount, errorMessage = :errorMessage, updatedAt = :updatedAt WHERE id = :chunkId")
     suspend fun markChunkFailed(chunkId: Long, attemptCount: Int, errorMessage: String?, updatedAt: Long)
+
+    @Query("UPDATE TranslationChunk SET status = 'PENDING', errorMessage = NULL, updatedAt = :updatedAt WHERE jobId = :jobId AND status = 'FAILED'")
+    suspend fun resetFailedChunksToPending(jobId: Long, updatedAt: Long)
+
+    @Transaction
+    suspend fun resumeJob(jobId: Long, clearBudget: Boolean, updatedAt: Long) {
+        resetFailedChunksToPending(jobId, updatedAt)
+        if (clearBudget) {
+            updateJobBudget(jobId, null, updatedAt)
+        }
+        updateJobStatus(jobId, JobStatus.QUEUED, null, updatedAt)
+    }
 
     @Query("""
         UPDATE TranslationChunk 

@@ -21,13 +21,26 @@ import io.github.playertwo1.bookconverter.data.ChunkStatus
 import io.github.playertwo1.bookconverter.data.GoogleDriveSettings
 import io.github.playertwo1.bookconverter.data.PdfExporter
 import io.github.playertwo1.bookconverter.data.ProviderSettings
+import io.github.playertwo1.bookconverter.data.TranslationChunk
 import io.github.playertwo1.bookconverter.data.TranslationJob
 import io.github.playertwo1.bookconverter.data.label
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.conflate
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.mapLatest
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -62,6 +75,127 @@ data class ReviewExportUiState(
     val errorMessage: String? = null,
 )
 
+internal data class CachedSourceBlocks(
+    val sourceText: String,
+    val blockCount: Int,
+    val blocks: List<String>?,
+)
+
+internal data class DecodedChunksSnapshot(
+    val isLoading: Boolean = true,
+    val book: Book? = null,
+    val job: TranslationJob? = null,
+    val blocks: List<ReviewBlockItem> = emptyList(),
+    val totalBlocksCount: Int = 0,
+    val translatedBlocksCount: Int = 0,
+)
+
+private data class ReviewActionState(
+    val isExporting: Boolean = false,
+    val retranslatingBlockKey: String? = null,
+    val exportReport: ExportValidationReport? = null,
+    val statusMessage: String? = null,
+    val errorMessage: String? = null,
+)
+
+internal data class DecodedReviewBlocks(
+    val blocks: List<ReviewBlockItem>,
+    val translatedCount: Int,
+)
+
+internal fun decodeReviewChunks(
+    chunks: List<TranslationChunk>,
+    sourceBlocksCache: MutableMap<Long, CachedSourceBlocks>,
+    decodeBlocks: (String?, Int) -> List<String>? = EpubExporter::decodeChunkBlocks,
+): DecodedReviewBlocks {
+    val blockItems = mutableListOf<ReviewBlockItem>()
+    var globalIdx = 1
+    var translatedCount = 0
+
+    for (chunk in chunks) {
+        val cachedSource = sourceBlocksCache[chunk.id]
+        val sourceBlocks = if (
+            cachedSource != null &&
+            cachedSource.sourceText == chunk.sourceText &&
+            cachedSource.blockCount == chunk.blockCount
+        ) {
+            cachedSource.blocks
+        } else {
+            decodeBlocks(chunk.sourceText, chunk.blockCount).also { decoded ->
+                sourceBlocksCache[chunk.id] = CachedSourceBlocks(
+                    sourceText = chunk.sourceText,
+                    blockCount = chunk.blockCount,
+                    blocks = decoded,
+                )
+            }
+        }
+        val translatedBlocks = decodeBlocks(chunk.translatedText, chunk.blockCount)
+        val count = maxOf(1, chunk.blockCount)
+
+        for (blockIndex in 0 until count) {
+            val original = sourceBlocks?.getOrNull(blockIndex) ?: chunk.sourceText
+            val translated = translatedBlocks?.getOrNull(blockIndex)
+            val isBlockTranslated = !translated.isNullOrBlank()
+            if (isBlockTranslated) {
+                translatedCount++
+            }
+
+            val blockStatus = if (isBlockTranslated) {
+                ChunkStatus.COMPLETED
+            } else {
+                chunk.status
+            }
+
+            blockItems.add(
+                ReviewBlockItem(
+                    chunkId = chunk.id,
+                    chunkIndex = chunk.chunkIndex,
+                    blockInChunkIndex = blockIndex,
+                    globalIndex = globalIdx++,
+                    originalText = original,
+                    translatedText = translated,
+                    status = blockStatus,
+                )
+            )
+        }
+    }
+
+    return DecodedReviewBlocks(
+        blocks = blockItems,
+        translatedCount = translatedCount,
+    )
+}
+
+@OptIn(ExperimentalCoroutinesApi::class)
+internal fun observeDecodedReviewChunks(
+    chunksFlow: Flow<List<TranslationChunk>>,
+    sourceBlocksCache: MutableMap<Long, CachedSourceBlocks>,
+    decodeDispatcher: CoroutineDispatcher = Dispatchers.Default,
+    decodeBlocks: (String?, Int) -> List<String>? = EpubExporter::decodeChunkBlocks,
+    loadJobAndBook: suspend () -> Pair<TranslationJob?, Book?>,
+): Flow<DecodedChunksSnapshot> =
+    chunksFlow
+        .distinctUntilChanged()
+        .conflate()
+        .mapLatest { chunks ->
+            val decoded = decodeReviewChunks(
+                chunks = chunks,
+                sourceBlocksCache = sourceBlocksCache,
+                decodeBlocks = decodeBlocks,
+            )
+            val (currentJob, currentBook) = loadJobAndBook()
+            DecodedChunksSnapshot(
+                isLoading = false,
+                book = currentBook,
+                job = currentJob,
+                blocks = decoded.blocks,
+                totalBlocksCount = decoded.blocks.size,
+                translatedBlocksCount = decoded.translatedCount,
+            )
+        }
+        .flowOn(decodeDispatcher)
+
+@OptIn(ExperimentalCoroutinesApi::class)
 class ReviewExportViewModel(private val app: Application) : AndroidViewModel(app) {
 
     private val database = AppDatabase.get(app)
@@ -69,77 +203,62 @@ class ReviewExportViewModel(private val app: Application) : AndroidViewModel(app
     private val bookDao = database.books()
     private val settings = ProviderSettings(app)
 
-    private val _uiState = MutableStateFlow(ReviewExportUiState())
-    val uiState: StateFlow<ReviewExportUiState> = _uiState.asStateFlow()
+    private val jobIdFlow = MutableStateFlow<Long?>(null)
+    private val actionState = MutableStateFlow(ReviewActionState())
 
-    private var currentJobId: Long? = null
-    private var chunksJob: Job? = null
-
-    fun load(jobId: Long) {
-        if (currentJobId == jobId && chunksJob?.isActive == true) return
-        currentJobId = jobId
-        chunksJob?.cancel()
-
-        _uiState.update { it.copy(isLoading = true, errorMessage = null) }
-
-        chunksJob = viewModelScope.launch {
-            val initialJob = dao.jobById(jobId)
-            val initialBook = initialJob?.let { bookDao.byId(it.bookId) }
-            _uiState.update { it.copy(job = initialJob, book = initialBook) }
-
-            dao.observeChunksForJob(jobId).collect { chunks ->
-                val blockItems = mutableListOf<ReviewBlockItem>()
-                var globalIdx = 1
-                var translatedCount = 0
-
-                for (chunk in chunks) {
-                    val sourceBlocks = EpubExporter.decodeChunkBlocks(chunk.sourceText, chunk.blockCount)
-                    val translatedBlocks = EpubExporter.decodeChunkBlocks(chunk.translatedText, chunk.blockCount)
-                    val count = maxOf(1, chunk.blockCount)
-
-                    for (blockIndex in 0 until count) {
-                        val original = sourceBlocks?.getOrNull(blockIndex) ?: chunk.sourceText
-                        val translated = translatedBlocks?.getOrNull(blockIndex)
-                        val isBlockTranslated = !translated.isNullOrBlank()
-                        if (isBlockTranslated) {
-                            translatedCount++
-                        }
-
-                        val blockStatus = if (isBlockTranslated) {
-                            ChunkStatus.COMPLETED
-                        } else {
-                            chunk.status
-                        }
-
-                        blockItems.add(
-                            ReviewBlockItem(
-                                chunkId = chunk.id,
-                                chunkIndex = chunk.chunkIndex,
-                                blockInChunkIndex = blockIndex,
-                                globalIndex = globalIdx++,
-                                originalText = original,
-                                translatedText = translated,
-                                status = blockStatus,
-                            )
-                        )
+    private val observedDataFlow: Flow<DecodedChunksSnapshot> = jobIdFlow.flatMapLatest { jobId ->
+        if (jobId == null) {
+            flowOf(DecodedChunksSnapshot(isLoading = true))
+        } else {
+            val chunkMapper = ReviewChunkBlockMapper()
+            dao.observeChunksForJob(jobId)
+                .distinctUntilChanged()
+                .conflate()
+                .mapLatest { chunks ->
+                    val context = currentCoroutineContext()
+                    val snapshot = chunkMapper.map(chunks) { context.ensureActive() }
+                    val (currentJob, currentBook) = withContext(Dispatchers.IO) {
+                        val currentJob = dao.jobById(jobId)
+                        val currentBook = currentJob?.let { bookDao.byId(it.bookId) }
+                        currentJob to currentBook
                     }
-                }
-
-                val currentJob = dao.jobById(jobId) ?: initialJob
-                val currentBook = currentJob?.let { bookDao.byId(it.bookId) } ?: initialBook
-
-                _uiState.update {
-                    it.copy(
+                    DecodedChunksSnapshot(
                         isLoading = false,
-                        job = currentJob,
                         book = currentBook,
-                        blocks = blockItems,
-                        totalBlocksCount = blockItems.size,
-                        translatedBlocksCount = translatedCount,
+                        job = currentJob,
+                        blocks = snapshot.blocks,
+                        totalBlocksCount = snapshot.totalBlocksCount,
+                        translatedBlocksCount = snapshot.translatedBlocksCount,
                     )
                 }
-            }
+                .flowOn(Dispatchers.Default)
         }
+    }
+
+    val uiState: StateFlow<ReviewExportUiState> = combine(observedDataFlow, actionState) { data, action ->
+        ReviewExportUiState(
+            isLoading = data.isLoading,
+            book = data.book,
+            job = data.job,
+            blocks = data.blocks,
+            totalBlocksCount = data.totalBlocksCount,
+            translatedBlocksCount = data.translatedBlocksCount,
+            isExporting = action.isExporting,
+            retranslatingBlockKey = action.retranslatingBlockKey,
+            exportReport = action.exportReport,
+            statusMessage = action.statusMessage,
+            errorMessage = action.errorMessage,
+        )
+    }.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5_000),
+        initialValue = ReviewExportUiState(),
+    )
+
+    fun load(jobId: Long) {
+        if (jobIdFlow.value == jobId) return
+        actionState.update { it.copy(errorMessage = null) }
+        jobIdFlow.value = jobId
     }
 
     fun saveEditedBlock(chunkId: Long, blockInChunkIndex: Int, newText: String) {
@@ -162,12 +281,12 @@ class ReviewExportViewModel(private val app: Application) : AndroidViewModel(app
 
                 val encoded = EpubExporter.encodeEditedBlocks(blocks)
                 val now = System.currentTimeMillis()
-                val targetJobId = _uiState.value.job?.id ?: chunk.jobId
+                val targetJobId = uiState.value.job?.id ?: chunk.jobId
                 dao.saveEditedChunkAndSyncJob(targetJobId, chunkId, encoded, now)
 
-                _uiState.update { it.copy(statusMessage = "Bloco atualizado com sucesso!") }
+                actionState.update { it.copy(statusMessage = "Bloco atualizado com sucesso!") }
             } catch (e: Exception) {
-                _uiState.update { it.copy(errorMessage = "Erro ao salvar alteração: ${e.message}") }
+                actionState.update { it.copy(errorMessage = "Erro ao salvar alteração: ${e.message}") }
             }
         }
     }
@@ -175,11 +294,11 @@ class ReviewExportViewModel(private val app: Application) : AndroidViewModel(app
     fun retranslateBlock(chunkId: Long, blockInChunkIndex: Int) {
         val blockKey = "$chunkId:$blockInChunkIndex"
         viewModelScope.launch {
-            _uiState.update { it.copy(retranslatingBlockKey = blockKey, errorMessage = null) }
+            actionState.update { it.copy(retranslatingBlockKey = blockKey, errorMessage = null) }
             try {
                 withContext(Dispatchers.IO) {
                     val chunk = dao.chunkById(chunkId) ?: error("Bloco não encontrado (chunk $chunkId)")
-                    val currentJob = _uiState.value.job ?: dao.jobById(chunk.jobId) ?: error("Tradução não encontrada")
+                    val currentJob = uiState.value.job ?: dao.jobById(chunk.jobId) ?: error("Tradução não encontrada")
 
                     val sourceBlocks = EpubExporter.decodeChunkBlocks(chunk.sourceText, chunk.blockCount)
                     val originalBlock = sourceBlocks?.getOrNull(blockInChunkIndex) ?: chunk.sourceText
@@ -261,21 +380,21 @@ class ReviewExportViewModel(private val app: Application) : AndroidViewModel(app
                     dao.saveEditedChunkAndSyncJob(currentJob.id, chunkId, encoded, now)
                 }
 
-                _uiState.update {
+                actionState.update {
                     it.copy(
                         retranslatingBlockKey = null,
                         statusMessage = "Bloco retraduzido com sucesso!",
                     )
                 }
             } catch (e: ProviderError) {
-                _uiState.update {
+                actionState.update {
                     it.copy(
                         retranslatingBlockKey = null,
                         errorMessage = e.userMessage,
                     )
                 }
             } catch (e: Exception) {
-                _uiState.update {
+                actionState.update {
                     it.copy(
                         retranslatingBlockKey = null,
                         errorMessage = "Falha ao retraduzir: ${e.message ?: e.javaClass.simpleName}",
@@ -287,11 +406,11 @@ class ReviewExportViewModel(private val app: Application) : AndroidViewModel(app
 
     fun exportToUri(uri: Uri) {
         viewModelScope.launch {
-            _uiState.update { it.copy(isExporting = true, errorMessage = null) }
+            actionState.update { it.copy(isExporting = true, errorMessage = null) }
             try {
                 val report = withContext(Dispatchers.IO) {
-                    val book = _uiState.value.book ?: error("Livro não carregado")
-                    val job = _uiState.value.job ?: error("Tradução não carregada")
+                    val book = uiState.value.book ?: error("Livro não carregado")
+                    val job = uiState.value.job ?: error("Tradução não carregada")
                     val chunks = dao.chunksForJob(job.id)
                     val originalFile = File(book.privatePath)
                     if (!originalFile.exists()) {
@@ -308,14 +427,13 @@ class ReviewExportViewModel(private val app: Application) : AndroidViewModel(app
                         )
                     }
 
-                    val blockMap = EpubExporter.buildBlockMapFromChunks(originalFile, chunkInputs)
                     val exportsDir = File(app.cacheDir, "exports").apply { mkdirs() }
                     val tempOut = File(exportsDir, "tmp_export_${System.currentTimeMillis()}.epub")
 
                     try {
-                        val rep = EpubExporter.exportPtBr(originalFile, tempOut, blockMap)
+                        val rep = EpubExporter.exportPtBrFromChunks(originalFile, tempOut, chunkInputs)
                         if (!rep.valid) {
-                            _uiState.update { it.copy(exportReport = rep) }
+                            actionState.update { it.copy(exportReport = rep) }
                             error("EPUB não aprovado na validação: ${rep.issues.joinToString("; ")}")
                         }
 
@@ -335,7 +453,7 @@ class ReviewExportViewModel(private val app: Application) : AndroidViewModel(app
                 } else {
                     "EPUB pt-BR exportado com sucesso!"
                 }
-                _uiState.update {
+                actionState.update {
                     it.copy(
                         isExporting = false,
                         exportReport = report,
@@ -343,7 +461,7 @@ class ReviewExportViewModel(private val app: Application) : AndroidViewModel(app
                     )
                 }
             } catch (e: Exception) {
-                _uiState.update {
+                actionState.update {
                     it.copy(
                         isExporting = false,
                         errorMessage = "Falha ao salvar EPUB: ${e.message ?: e.javaClass.simpleName}",
@@ -354,11 +472,11 @@ class ReviewExportViewModel(private val app: Application) : AndroidViewModel(app
     }
 
     suspend fun prepareShareExport(): Pair<Uri, ExportValidationReport>? {
-        _uiState.update { it.copy(isExporting = true, errorMessage = null) }
+        actionState.update { it.copy(isExporting = true, errorMessage = null) }
         return try {
             val result = withContext(Dispatchers.IO) {
-                val book = _uiState.value.book ?: error("Livro não carregado")
-                val job = _uiState.value.job ?: error("Tradução não carregada")
+                val book = uiState.value.book ?: error("Livro não carregado")
+                val job = uiState.value.job ?: error("Tradução não carregada")
                 val chunks = dao.chunksForJob(job.id)
                 val originalFile = File(book.privatePath)
                 if (!originalFile.exists()) {
@@ -375,7 +493,6 @@ class ReviewExportViewModel(private val app: Application) : AndroidViewModel(app
                     )
                 }
 
-                val blockMap = EpubExporter.buildBlockMapFromChunks(originalFile, chunkInputs)
                 val safeTitle = book.title
                     .replace(Regex("[^a-zA-Z0-9._-]"), "_")
                     .trim('_')
@@ -385,7 +502,7 @@ class ReviewExportViewModel(private val app: Application) : AndroidViewModel(app
                 val exportsDir = File(app.cacheDir, "exports").apply { mkdirs() }
                 val outFile = File(exportsDir, "$safeTitle-pt-BR.epub")
 
-                val report = EpubExporter.exportPtBr(originalFile, outFile, blockMap)
+                val report = EpubExporter.exportPtBrFromChunks(originalFile, outFile, chunkInputs)
                 if (!report.valid) {
                     outFile.delete()
                     return@withContext Pair<Uri?, ExportValidationReport>(null, report)
@@ -401,7 +518,7 @@ class ReviewExportViewModel(private val app: Application) : AndroidViewModel(app
             val shareUri = result.first
             val report = result.second
             if (shareUri == null || !report.valid) {
-                _uiState.update {
+                actionState.update {
                     it.copy(
                         isExporting = false,
                         exportReport = report,
@@ -416,7 +533,7 @@ class ReviewExportViewModel(private val app: Application) : AndroidViewModel(app
             } else {
                 "EPUB gerado e pronto para compartilhamento!"
             }
-            _uiState.update {
+            actionState.update {
                 it.copy(
                     isExporting = false,
                     exportReport = report,
@@ -425,7 +542,7 @@ class ReviewExportViewModel(private val app: Application) : AndroidViewModel(app
             }
             Pair(shareUri, report)
         } catch (e: Exception) {
-            _uiState.update {
+            actionState.update {
                 it.copy(
                     isExporting = false,
                     errorMessage = "Falha ao preparar EPUB para compartilhar: ${e.message ?: e.javaClass.simpleName}",
@@ -437,7 +554,7 @@ class ReviewExportViewModel(private val app: Application) : AndroidViewModel(app
 
     fun exportBookAsDocx(uri: Uri) {
         viewModelScope.launch {
-            _uiState.update { it.copy(isExporting = true, errorMessage = null) }
+            actionState.update { it.copy(isExporting = true, errorMessage = null) }
             try {
                 withContext(Dispatchers.IO) {
                     val (fullText, bookTitle) = getFullBookTextAndTitle()
@@ -447,14 +564,14 @@ class ReviewExportViewModel(private val app: Application) : AndroidViewModel(app
                     } ?: error("Falha ao abrir URI para gravação do DOCX")
                 }
 
-                _uiState.update {
+                actionState.update {
                     it.copy(
                         isExporting = false,
                         statusMessage = "Livro exportado em DOCX com sucesso!",
                     )
                 }
             } catch (e: Exception) {
-                _uiState.update {
+                actionState.update {
                     it.copy(
                         isExporting = false,
                         errorMessage = "Falha ao salvar DOCX: ${e.message ?: e.javaClass.simpleName}",
@@ -466,7 +583,7 @@ class ReviewExportViewModel(private val app: Application) : AndroidViewModel(app
 
     fun exportBookAsPdf(uri: Uri) {
         viewModelScope.launch {
-            _uiState.update { it.copy(isExporting = true, errorMessage = null) }
+            actionState.update { it.copy(isExporting = true, errorMessage = null) }
             try {
                 withContext(Dispatchers.IO) {
                     val (fullText, bookTitle) = getFullBookTextAndTitle()
@@ -475,14 +592,14 @@ class ReviewExportViewModel(private val app: Application) : AndroidViewModel(app
                     } ?: error("Falha ao abrir URI para gravação do PDF")
                 }
 
-                _uiState.update {
+                actionState.update {
                     it.copy(
                         isExporting = false,
                         statusMessage = "Livro exportado em PDF com sucesso!",
                     )
                 }
             } catch (e: Exception) {
-                _uiState.update {
+                actionState.update {
                     it.copy(
                         isExporting = false,
                         errorMessage = "Falha ao salvar PDF: ${e.message ?: e.javaClass.simpleName}",
@@ -495,16 +612,16 @@ class ReviewExportViewModel(private val app: Application) : AndroidViewModel(app
     fun uploadToDrive(format: String = "EPUB") {
         val driveSettings = GoogleDriveSettings(app)
         if (!driveSettings.isConnected) {
-            _uiState.update { it.copy(errorMessage = "Conecte o Google Drive em Ajustes primeiro.") }
+            actionState.update { it.copy(errorMessage = "Conecte o Google Drive em Ajustes primeiro.") }
             return
         }
 
         viewModelScope.launch {
-            _uiState.update { it.copy(isExporting = true, errorMessage = null) }
+            actionState.update { it.copy(isExporting = true, errorMessage = null) }
             try {
                 val uploaded = withContext(Dispatchers.IO) {
-                    val book = _uiState.value.book ?: error("Livro não carregado")
-                    val job = _uiState.value.job ?: error("Tradução não carregada")
+                    val book = uiState.value.book ?: error("Livro não carregado")
+                    val job = uiState.value.job ?: error("Tradução não carregada")
                     val safeTitle = book.title
                         .replace(Regex("[^a-zA-Z0-9._-]"), "_")
                         .trim('_')
@@ -527,11 +644,10 @@ class ReviewExportViewModel(private val app: Application) : AndroidViewModel(app
                                     translatedText = c.translatedText,
                                 )
                             }
-                            val blockMap = EpubExporter.buildBlockMapFromChunks(originalFile, chunkInputs)
                             val exportsDir = File(app.cacheDir, "exports").apply { mkdirs() }
                             val tempOut = File(exportsDir, "tmp_drive_${System.currentTimeMillis()}.epub")
                             try {
-                                val rep = EpubExporter.exportPtBr(originalFile, tempOut, blockMap)
+                                val rep = EpubExporter.exportPtBrFromChunks(originalFile, tempOut, chunkInputs)
                                 if (!rep.valid) {
                                     error("EPUB não aprovado na validação: ${rep.issues.joinToString("; ")}")
                                 }
@@ -570,14 +686,14 @@ class ReviewExportViewModel(private val app: Application) : AndroidViewModel(app
                 }
 
                 val folderName = driveSettings.selectedFolderName
-                _uiState.update {
+                actionState.update {
                     it.copy(
                         isExporting = false,
                         statusMessage = "Enviado para o Google Drive ($folderName): ${uploaded.name}",
                     )
                 }
             } catch (e: Exception) {
-                _uiState.update {
+                actionState.update {
                     it.copy(
                         isExporting = false,
                         errorMessage = "Falha ao enviar para o Google Drive: ${e.message ?: e.javaClass.simpleName}",
@@ -588,14 +704,14 @@ class ReviewExportViewModel(private val app: Application) : AndroidViewModel(app
     }
 
     private suspend fun getFullBookTextAndTitle(): Pair<String, String?> {
-        val book = _uiState.value.book ?: error("Livro não carregado")
-        val blocks = _uiState.value.blocks
+        val book = uiState.value.book ?: error("Livro não carregado")
+        val blocks = uiState.value.blocks
         val fullText = if (blocks.isNotEmpty()) {
             blocks.joinToString("\n\n") { item ->
                 (item.translatedText?.takeIf { it.isNotBlank() } ?: item.originalText).trim()
             }
         } else {
-            val job = _uiState.value.job ?: error("Tradução não carregada")
+            val job = uiState.value.job ?: error("Tradução não carregada")
             val chunks = dao.chunksForJob(job.id)
             val list = mutableListOf<String>()
             for (chunk in chunks) {
@@ -615,10 +731,10 @@ class ReviewExportViewModel(private val app: Application) : AndroidViewModel(app
     }
 
     fun clearStatusMessage() {
-        _uiState.update { it.copy(statusMessage = null) }
+        actionState.update { it.copy(statusMessage = null) }
     }
 
     fun clearErrorMessage() {
-        _uiState.update { it.copy(errorMessage = null) }
+        actionState.update { it.copy(errorMessage = null) }
     }
 }

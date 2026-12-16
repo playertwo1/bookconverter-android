@@ -34,6 +34,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import io.github.playertwo1.bookconverter.ui.theme.bookconverterTextFieldColors
 import io.github.playertwo1.bookconverter.ui.theme.bookconverterSwitchColors
 import io.github.playertwo1.bookconverter.ui.components.AdaptiveSelectableOptionRow
@@ -41,6 +42,7 @@ import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -70,11 +72,21 @@ import io.github.playertwo1.bookconverter.ui.theme.PrimaryButton
 import io.github.playertwo1.bookconverter.ui.theme.ThemePreferences
 
 @Composable
-fun SettingsScreen(onOpenProviders: () -> Unit) {
+fun SettingsScreen(
+    onOpenProviders: () -> Unit,
+    onRestoreCompleted: (String) -> Unit = {},
+) {
     val app = LocalContext.current.applicationContext as Application
     val vm: SettingsViewModel = viewModel { SettingsViewModel(app) }
     val state by vm.uiState.collectAsStateWithLifecycle()
     val currentThemeMode by ThemePreferences.themeMode.collectAsStateWithLifecycle()
+    val latestOnRestoreCompleted by rememberUpdatedState(onRestoreCompleted)
+
+    LaunchedEffect(vm) {
+        vm.restoreCompletedEvents.collect { summaryMessage ->
+            latestOnRestoreCompleted(summaryMessage)
+        }
+    }
 
     var pendingRestoreUriString by rememberSaveable { mutableStateOf<String?>(null) }
     var showRemoveHardcoverTokenDialog by rememberSaveable { mutableStateOf(false) }
@@ -966,7 +978,7 @@ private fun DriveFolderPickerDialog(
                 Spacer(Modifier.height(4.dp))
                 Text(
                     "Pasta atual: $currentBrowseName",
-                    color = BookconverterTheme.colors.accent,
+                    color = BookconverterTheme.colors.accentText,
                     fontSize = 13.sp,
                 )
             }
@@ -991,7 +1003,7 @@ private fun DriveFolderPickerDialog(
                     ) {
                         Text(
                             "← Voltar",
-                            color = BookconverterTheme.colors.accent,
+                            color = BookconverterTheme.colors.accentText,
                             fontSize = 14.sp,
                             fontWeight = FontWeight.SemiBold,
                         )
@@ -1036,7 +1048,7 @@ private fun DriveFolderPickerDialog(
                             onClick = onRetryLoad,
                             modifier = Modifier.defaultMinSize(minHeight = 48.dp),
                         ) {
-                            Text("Tentar novamente", color = BookconverterTheme.colors.accent, fontSize = 13.sp)
+                            Text("Tentar novamente", color = BookconverterTheme.colors.accentText, fontSize = 13.sp)
                         }
                     }
                 } else if (foldersList.isEmpty()) {

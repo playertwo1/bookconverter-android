@@ -23,9 +23,6 @@ import java.io.File
 import java.net.ServerSocket
 import java.net.SocketTimeoutException
 
-internal fun defaultHttp(): OkHttpClient = http
-private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
-
 /** Kept after Google Drive OAuth2 login. Secret: stored encrypted, never logged. */
 data class GoogleDriveTokens(
   val clientId: String,
@@ -83,7 +80,7 @@ class GoogleDriveAuth(
   private val authEndpoint: String = "https://accounts.google.com/o/oauth2/v2/auth",
   private val tokenEndpoint: String = "https://oauth2.googleapis.com/token",
   private val userInfoEndpoint: String = "https://www.googleapis.com/oauth2/v2/userinfo",
-  private val http: OkHttpClient = defaultHttp(),
+  private val http: OkHttpClient = io.github.playertwo1.bookconverter.core.provider.http,
   private val now: () -> Long = { System.currentTimeMillis() / 1000 },
 ) {
 
@@ -123,7 +120,7 @@ class GoogleDriveAuth(
     }
 
     val tokenReq = Request.Builder().url(tokenEndpoint).post(formBuilder.build()).build()
-    val tokenRes = executeCall(tokenReq)
+    val tokenRes = executeJson(http, tokenReq, classifyError = ::classifyAuthError)
 
     val accessToken = tokenRes["access_token"]?.jsonPrimitive?.content
       ?: throw ProviderError(null, "Resposta sem access_token", ErrorKind.SIGNED_OUT)
@@ -135,7 +132,7 @@ class GoogleDriveAuth(
     val email = if (userInfoEndpoint.isNotBlank()) {
       try {
         val userReq = Request.Builder().url(userInfoEndpoint).header("Authorization", "Bearer $accessToken").get().build()
-        val userRes = executeCall(userReq)
+        val userRes = executeJson(http, userReq, classifyError = ::classifyAuthError)
         userRes["email"]?.jsonPrimitive?.content
       } catch (_: Exception) {
         null
@@ -162,7 +159,7 @@ class GoogleDriveAuth(
     }
 
     val req = Request.Builder().url(tokenEndpoint).post(formBuilder.build()).build()
-    val res = executeCall(req)
+    val res = executeJson(http, req, classifyError = ::classifyAuthError)
 
     val accessToken = res["access_token"]?.jsonPrimitive?.content
       ?: throw ProviderError(null, "Resposta sem access_token", ErrorKind.SIGNED_OUT)
@@ -182,21 +179,8 @@ class GoogleDriveAuth(
     try { http.newCall(req).execute().close() } catch (_: Exception) {}
   }
 
-  private fun executeCall(request: Request): JsonObject {
-    val response = try {
-      http.newCall(request).execute()
-    } catch (e: java.io.IOException) {
-      throw ProviderError(null, "Falha de rede: ${e.message}", ErrorKind.NETWORK)
-    }
-    response.use {
-      val body = it.body?.string().orEmpty()
-      if (!it.isSuccessful) {
-        val kind = if (it.code in 400..499) ErrorKind.SIGNED_OUT else classify(it.code, body)
-        throw ProviderError(it.code, body.take(500), kind)
-      }
-      return if (body.isNotBlank()) json.parseToJsonElement(body).jsonObject else JsonObject(emptyMap())
-    }
-  }
+  private fun classifyAuthError(status: Int, body: String): ErrorKind =
+    if (status in 400..499) ErrorKind.SIGNED_OUT else classify(status, body)
 
   companion object {
     const val SCOPE_DRIVE = "https://www.googleapis.com/auth/drive"
@@ -223,7 +207,7 @@ data class DriveUploadedFile(val id: String, val name: String, val webViewLink: 
  */
 class GoogleDriveApi(
   private val baseUrl: String = "https://www.googleapis.com",
-  private val http: OkHttpClient = defaultHttp(),
+  private val http: OkHttpClient = io.github.playertwo1.bookconverter.core.provider.http,
 ) {
 
   fun listFolders(accessToken: String, parentId: String = "root"): List<DriveFolder> {
@@ -238,7 +222,7 @@ class GoogleDriveApi(
       .header("Authorization", "Bearer $accessToken")
       .get()
       .build()
-    val res = executeCall(req)
+    val res = executeJson(http, req, classifyError = ::classifyApiError)
     val files = res["files"]?.jsonArray.orEmpty()
     return files.map {
       val o = it.jsonObject
@@ -259,9 +243,9 @@ class GoogleDriveApi(
     val req = Request.Builder()
       .url("$base/drive/v3/files")
       .header("Authorization", "Bearer $accessToken")
-      .post(body.toString().toRequestBody(JSON_MEDIA_TYPE))
+      .post(body.toString().toRequestBody(JSON_TYPE))
       .build()
-    val res = executeCall(req)
+    val res = executeJson(http, req, classifyError = ::classifyApiError)
     return DriveFolder(
       id = res["id"]!!.jsonPrimitive.content,
       name = res["name"]?.jsonPrimitive?.content ?: name,
@@ -308,7 +292,7 @@ class GoogleDriveApi(
     fileBody: RequestBody,
   ): DriveUploadedFile {
     val metadata = buildUploadMetadata(fileName, folderId)
-    val metadataBody = metadata.toString().toRequestBody("application/json; charset=UTF-8".toMediaType())
+    val metadataBody = metadata.toString().toRequestBody(JSON_TYPE)
 
     val multipart = MultipartBody.Builder()
       .setType("multipart/related".toMediaType())
@@ -328,7 +312,7 @@ class GoogleDriveApi(
       .post(multipart)
       .build()
 
-    return parseUploadedFile(executeCall(req), fileName)
+    return parseUploadedFile(executeJson(http, req, classifyError = ::classifyApiError), fileName)
   }
 
   private fun uploadResumable(
@@ -339,7 +323,7 @@ class GoogleDriveApi(
     file: File,
   ): DriveUploadedFile {
     val metadata = buildUploadMetadata(fileName, folderId)
-    val metadataBody = metadata.toString().toRequestBody("application/json; charset=UTF-8".toMediaType())
+    val metadataBody = metadata.toString().toRequestBody(JSON_TYPE)
 
     val base = baseUrl.trimEnd('/')
     val initUrl = "$base/upload/drive/v3/files".toHttpUrl().newBuilder()
@@ -355,18 +339,7 @@ class GoogleDriveApi(
       .post(metadataBody)
       .build()
 
-    val initResponse = try {
-      http.newCall(initReq).execute()
-    } catch (e: java.io.IOException) {
-      throw ProviderError(null, "Falha de rede: ${e.message}", ErrorKind.NETWORK)
-    }
-
-    val sessionUrl = initResponse.use {
-      val body = it.body?.string().orEmpty()
-      if (!it.isSuccessful) {
-        val kind = if (it.code == 401) ErrorKind.SIGNED_OUT else classify(it.code, body)
-        throw ProviderError(it.code, body.take(500), kind)
-      }
+    val sessionUrl = executeRaw(http, initReq, classifyError = ::classifyApiError).use {
       val location = it.header("Location")?.takeIf { loc -> loc.isNotBlank() }
         ?: throw ProviderError(it.code, "Resposta sem cabeçalho Location para upload resumable", ErrorKind.BAD_OUTPUT)
       initUrl.resolve(location)
@@ -378,7 +351,7 @@ class GoogleDriveApi(
       .put(file.asRequestBody(mediaType))
       .build()
 
-    return parseUploadedFile(executeCall(putReq), fileName)
+    return parseUploadedFile(executeJson(http, putReq, classifyError = ::classifyApiError), fileName)
   }
 
   private fun parseUploadedFile(res: JsonObject, fallbackName: String): DriveUploadedFile = DriveUploadedFile(
@@ -387,21 +360,8 @@ class GoogleDriveApi(
     webViewLink = res["webViewLink"]?.jsonPrimitive?.content,
   )
 
-  private fun executeCall(request: Request): JsonObject {
-    val response = try {
-      http.newCall(request).execute()
-    } catch (e: java.io.IOException) {
-      throw ProviderError(null, "Falha de rede: ${e.message}", ErrorKind.NETWORK)
-    }
-    response.use {
-      val body = it.body?.string().orEmpty()
-      if (!it.isSuccessful) {
-        val kind = if (it.code == 401) ErrorKind.SIGNED_OUT else classify(it.code, body)
-        throw ProviderError(it.code, body.take(500), kind)
-      }
-      return if (body.isNotBlank()) json.parseToJsonElement(body).jsonObject else JsonObject(emptyMap())
-    }
-  }
+  private fun classifyApiError(status: Int, body: String): ErrorKind =
+    if (status == 401) ErrorKind.SIGNED_OUT else classify(status, body)
 
   companion object {
     const val MULTIPART_UPLOAD_LIMIT_BYTES = 5L * 1024L * 1024L

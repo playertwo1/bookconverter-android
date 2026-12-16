@@ -86,6 +86,7 @@ interface TranslationStore {
     return currentProgress(jobId)
   }
   suspend fun markChunkFailed(chunkId: Long, attemptCount: Int, errorMessage: String)
+  suspend fun failedChunkCount(jobId: Long): Int = 0
   suspend fun currentProgress(jobId: Long): JobProgress
   suspend fun stopSignal(jobId: Long): JobStatus?
   suspend fun onEffortDowngraded(jobId: Long, newEffort: Effort?)
@@ -203,6 +204,11 @@ class TranslationEngine(
     val progressMutex = Mutex()
     val rateLimitGate = SharedRateLimitGate(delayFn)
     val stopping = AtomicBoolean(false)
+    val examplePairIndex = if (examplePairs.isNotEmpty()) {
+      SeriesRag.buildIndex(examplePairs)
+    } else {
+      null
+    }
 
     // AC08: Reconcile chunks stranded IN_PROGRESS from previous crashed/killed runs
     storeMutex.withLock {
@@ -294,6 +300,7 @@ class TranslationEngine(
       }
 
       try {
+        val rankedPairs = examplePairIndex?.rankRelevantPairs(chunk.sourceText, topK = 5).orEmpty()
         chunkLoop@ while (true) {
           currentCoroutineContext().ensureActive()
 
@@ -324,11 +331,6 @@ class TranslationEngine(
 
           val matchedGlossary = Glossary.matchTerms(chunk.sourceText, glossary)
           val matchedCharacters = Glossary.matchTerms(chunk.sourceText, characters)
-          val rankedPairs = if (examplePairs.isNotEmpty()) {
-            SeriesRag.rankRelevantPairs(chunk.sourceText, examplePairs, topK = 5)
-          } else {
-            emptyList()
-          }
           val promptToSend = Prompt.systemPrompt(
             glossary = matchedGlossary,
             styleNotes = styleNotes,
@@ -600,6 +602,12 @@ class TranslationEngine(
 
         if (!dispatched) {
           if (activeJobs.isEmpty()) {
+            val failedCount = storeMutex.withLock { store.failedChunkCount(jobId) }
+            if (failedCount > 0) {
+              return@coroutineScope JobOutcome.Failed(
+                "Tradução incompleta: $failedCount bloco(s) com falha restante(s)."
+              )
+            }
             // No pending chunks left and no active workers -> job completed!
             return@coroutineScope JobOutcome.Completed
           }
@@ -626,7 +634,14 @@ class TranslationEngine(
           val finalProgress = storeMutex.withLock { store.currentProgress(jobId) }
           JobOutcome.PausedBudget(tokensUsed = finalProgress.tokensUsed, budget = outcome.budget)
         }
-        null -> JobOutcome.Completed
+        null -> {
+          val failedCount = storeMutex.withLock { store.failedChunkCount(jobId) }
+          if (failedCount > 0) {
+            JobOutcome.Failed("Tradução incompleta: $failedCount bloco(s) com falha restante(s).")
+          } else {
+            JobOutcome.Completed
+          }
+        }
         else -> outcome
       }
 

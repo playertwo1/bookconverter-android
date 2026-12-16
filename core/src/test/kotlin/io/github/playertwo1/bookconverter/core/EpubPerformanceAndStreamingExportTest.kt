@@ -1,0 +1,484 @@
+package io.github.playertwo1.bookconverter.core
+
+import io.github.playertwo1.bookconverter.core.epub.Block
+import io.github.playertwo1.bookconverter.core.epub.ChunkTranslationInput
+import io.github.playertwo1.bookconverter.core.epub.Epub
+import io.github.playertwo1.bookconverter.core.epub.EpubExporter
+import org.jsoup.Jsoup
+import org.jsoup.parser.Parser
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import java.io.File
+import java.util.zip.CRC32
+import java.util.zip.ZipEntry
+import java.util.zip.ZipOutputStream
+
+class EpubPerformanceAndStreamingExportTest {
+
+    @get:Rule
+    val tmp = TemporaryFolder()
+
+    private val blockTags = setOf(
+        "p", "div", "h1", "h2", "h3", "h4", "h5", "h6",
+        "li", "blockquote", "dt", "dd", "figcaption", "td", "th",
+    )
+
+    private fun buildSyntheticEpub(
+        file: File,
+        chapters: List<Pair<String, String>>,
+    ): File {
+        val manifestItems = chapters.mapIndexed { i, (relPath, _) ->
+            """<item id="c$i" href="$relPath" media-type="application/xhtml+xml"/>"""
+        }.joinToString("\n")
+        val spineRefs = chapters.indices.joinToString("\n") { i ->
+            """<itemref idref="c$i"/>"""
+        }
+        val navItems = chapters.mapIndexed { i, (relPath, _) ->
+            """<li><a href="$relPath">Chapter ${i + 1}</a></li>"""
+        }.joinToString("\n")
+
+        val opf = """
+            <package xmlns="http://www.idpf.org/2007/opf" version="3.0">
+                <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+                    <dc:title>Synthetic Nested Book</dc:title>
+                    <dc:language>en</dc:language>
+                </metadata>
+                <manifest>
+                    <item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>
+                    $manifestItems
+                </manifest>
+                <spine>
+                    $spineRefs
+                </spine>
+            </package>
+        """.trimIndent()
+
+        val nav = """
+            <html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops">
+                <body><nav epub:type="toc"><ol>$navItems</ol></nav></body>
+            </html>
+        """.trimIndent()
+
+        ZipOutputStream(file.outputStream()).use { z ->
+            fun put(name: String, bytes: ByteArray, stored: Boolean = false) {
+                val entry = ZipEntry(name)
+                if (stored) {
+                    entry.method = ZipEntry.STORED
+                    entry.size = bytes.size.toLong()
+                    entry.compressedSize = bytes.size.toLong()
+                    entry.crc = CRC32().apply { update(bytes) }.value
+                }
+                z.putNextEntry(entry)
+                z.write(bytes)
+                z.closeEntry()
+            }
+            put("mimetype", "application/epub+zip".toByteArray(), stored = true)
+            put(
+                "META-INF/container.xml",
+                """<container xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="OEBPS/content.opf"/></rootfiles></container>""".toByteArray(),
+            )
+            put("OEBPS/content.opf", opf.toByteArray())
+            put("OEBPS/nav.xhtml", nav.toByteArray())
+            for ((relPath, html) in chapters) {
+                put("OEBPS/$relPath", html.toByteArray())
+            }
+        }
+        return file
+    }
+
+    private fun nestedChapterHtml(chapterIndex: Int, depth: Int, leafBlocks: Int): String {
+        val sb = StringBuilder()
+        sb.append("""<html xmlns="http://www.w3.org/1999/xhtml"><body>""")
+        sb.append("<h1>Chapter ${chapterIndex + 1}</h1>")
+        for (i in 0 until leafBlocks) {
+            val wrappers = depth
+            for (d in 0 until wrappers) {
+                val tag = if (d % 3 == 0) "blockquote" else "div"
+                sb.append("<$tag class=\"d$d\">")
+            }
+            sb.append("<p>Chapter $chapterIndex paragraph $i with <em>inline</em> formatting and sample prose text.</p>")
+            for (d in wrappers - 1 downTo 0) {
+                val tag = if (d % 3 == 0) "blockquote" else "div"
+                sb.append("</$tag>")
+            }
+        }
+        sb.append("</body></html>")
+        return sb.toString()
+    }
+
+    @Test
+    fun exportParsesUnmodifiedChaptersOnceAndModifiedChaptersAtMostTwice() {
+        val chapters = (0 until 6).map { i ->
+            "text/ch$i.xhtml" to """
+                <html xmlns="http://www.w3.org/1999/xhtml"><body>
+                    <h1>Chapter $i</h1>
+                    <p>First paragraph of chapter $i.</p>
+                    <p>Second paragraph of chapter $i.</p>
+                </body></html>
+            """.trimIndent()
+        }
+        val original = buildSyntheticEpub(tmp.newFile("parse_budget_orig.epub"), chapters)
+        val outFromChunks = tmp.newFile("parse_budget_chunks.epub")
+        val outFromMap = tmp.newFile("parse_budget_map.epub")
+
+        // Modify only chapters 1 and 4; leave 0, 2, 3, 5 unmodified.
+        val chunks = listOf(
+            ChunkTranslationInput(
+                spineIndex = 1,
+                startBlockIndex = 0,
+                endBlockIndex = 2,
+                blockCount = 3,
+                translatedText = EpubExporter.encodeEditedBlocks(
+                    listOf("Capítulo 1", "Primeiro parágrafo 1.", "Segundo parágrafo 1."),
+                ),
+            ),
+            ChunkTranslationInput(
+                spineIndex = 4,
+                startBlockIndex = 1,
+                endBlockIndex = 1,
+                blockCount = 1,
+                translatedText = "Primeiro parágrafo 4.",
+            ),
+        )
+        val modifiedPaths = setOf("OEBPS/text/ch1.xhtml", "OEBPS/text/ch4.xhtml")
+
+        val parseCounts = mutableMapOf<String, Int>()
+        Epub.spineParseHook = { path -> parseCounts[path] = (parseCounts[path] ?: 0) + 1 }
+        try {
+            // 1. exportPtBrFromChunks
+            val chunkReport = EpubExporter.exportPtBrFromChunks(original, outFromChunks, chunks)
+            assertTrue("Exportação deve ser válida: ${chunkReport.issues}", chunkReport.valid)
+            assertEquals(18, chunkReport.totalBlocks)
+            assertEquals(4, chunkReport.translatedBlocks)
+            assertEquals(14, chunkReport.untranslatedBlocks)
+
+            for ((relPath, _) in chapters) {
+                val fullPath = "OEBPS/$relPath"
+                val count = parseCounts[fullPath] ?: 0
+                if (fullPath in modifiedPaths) {
+                    assertTrue("Modified chapter $fullPath parsed $count times (max 2)", count in 1..2)
+                } else {
+                    assertEquals("Unmodified chapter $fullPath must be parsed exactly once", 1, count)
+                }
+            }
+
+            // 2. exportPtBr (map overload)
+            parseCounts.clear()
+            val mapReport = EpubExporter.exportPtBr(
+                original,
+                outFromMap,
+                mapOf("1:0" to "Capítulo 1", "4:1" to "Primeiro parágrafo 4."),
+            )
+            assertTrue("Exportação por mapa deve ser válida: ${mapReport.issues}", mapReport.valid)
+            for ((relPath, _) in chapters) {
+                val fullPath = "OEBPS/$relPath"
+                val count = parseCounts[fullPath] ?: 0
+                if (fullPath in modifiedPaths) {
+                    assertTrue("Modified chapter $fullPath parsed $count times (max 2)", count in 1..2)
+                } else {
+                    assertEquals("Unmodified chapter $fullPath must be parsed exactly once", 1, count)
+                }
+            }
+        } finally {
+            Epub.spineParseHook = null
+        }
+    }
+
+    @Test
+    fun blocksVerifyAndExportDoNotComputeSha256UnlessExplicitlyRead() {
+        val chapters = listOf(
+            "text/c0.xhtml" to """<html xmlns="http://www.w3.org/1999/xhtml"><body><p>Alpha</p><p>Beta</p></body></html>""",
+            "text/c1.xhtml" to """<html xmlns="http://www.w3.org/1999/xhtml"><body><div>Gamma</div></body></html>""",
+        )
+        val original = buildSyntheticEpub(tmp.newFile("lazy_sha_orig.epub"), chapters)
+        val output = tmp.newFile("lazy_sha_out.epub")
+
+        var shaCalls = 0
+        Epub.sha256Hook = { shaCalls++ }
+        try {
+            val firstBlocks = Epub.open(original).use { book ->
+                val v = book.verify()
+                assertEquals(3, v.blocks)
+                book.blocks()
+            }
+            val secondBlocks = Epub.open(original).use { it.blocks() }
+            assertEquals(firstBlocks, secondBlocks)
+            assertEquals(firstBlocks.hashCode(), secondBlocks.hashCode())
+
+            val report = EpubExporter.exportPtBrFromChunks(
+                original,
+                output,
+                listOf(ChunkTranslationInput(0, 0, 0, 1, "Alfa")),
+            )
+            assertTrue(report.valid)
+            assertEquals("Production blocks/verify/export/equals must not invoke sha256", 0, shaCalls)
+
+            // Explicit access computes once and caches
+            val h1 = firstBlocks[0].sha256
+            val h2 = firstBlocks[0].sha256
+            assertEquals(h1, h2)
+            assertEquals("Explicit sha256 read should hash exactly once", 1, shaCalls)
+
+            // 5-arg constructor preserves custom sha256 without invoking Epub.sha256
+            val custom = Block(0, 0, "<p>Alpha</p>", "Alpha", "custom-hash")
+            assertEquals("custom-hash", custom.sha256)
+            assertEquals(1, shaCalls)
+            assertNotEquals(firstBlocks[0], custom)
+
+            // copy preserves explicit sha256 when text unchanged, and recomputes lazily when text changes
+            val copiedSameText = custom.copy(html = "<p class=\"x\">Alpha</p>")
+            assertEquals("custom-hash", copiedSameText.sha256)
+            assertEquals(1, shaCalls)
+
+            val copiedNewText = custom.copy(text = "Delta")
+            assertEquals(1, shaCalls) // still lazy before reading
+            val deltaHash = copiedNewText.sha256
+            assertEquals(2, shaCalls)
+            assertNotEquals("custom-hash", deltaHash)
+        } finally {
+            Epub.sha256Hook = null
+        }
+    }
+
+    @Test
+    fun linearDomScanMatchesLegacyLeafSelectionAndDocumentOrder() {
+        val trickyHtml = """
+            <html xmlns="http://www.w3.org/1999/xhtml">
+            <body>
+                <div>Direct leaf div text</div>
+                <div>Container with empty child <p>   </p> and stray text</div>
+                <blockquote>
+                    <div>
+                        <p>Nested <em>inline</em> paragraph</p>
+                        <p>   </p>
+                    </div>
+                    <div>Second leaf div inside blockquote</div>
+                </blockquote>
+                <ul>
+                    <li>First list item</li>
+                    <li><p>Paragraph inside list item</p></li>
+                </ul>
+                <table>
+                    <tr><th>Header cell</th><td>Data cell</td></tr>
+                </table>
+                <dl><dt>Term</dt><dd>Definition</dd></dl>
+                <figure><figcaption>Caption text</figcaption></figure>
+                <h2>Heading 2</h2>
+            </body>
+            </html>
+        """.trimIndent()
+
+        val epubFile = buildSyntheticEpub(
+            tmp.newFile("dom_parity.epub"),
+            listOf("text/ch0.xhtml" to trickyHtml),
+        )
+        val actualBlocks = Epub.open(epubFile).use { it.blocks() }
+
+        // Legacy reference implementation from before linear traversal
+        val doc = Jsoup.parse(trickyHtml, "", Parser.xmlParser())
+        val body = doc.allElements.first { it.normalName().substringAfter(':') == "body" }
+        val expectedBlocks = body.allElements
+            .filter { el ->
+                el.normalName() in blockTags &&
+                    el.allElements.drop(1).none { it.normalName() in blockTags } &&
+                    el.text().isNotBlank()
+            }
+            .mapIndexed { i, el -> Triple("0:$i", el.html(), el.text()) }
+
+        assertEquals(expectedBlocks.size, actualBlocks.size)
+        assertEquals(expectedBlocks, actualBlocks.map { Triple(it.id, it.html, it.text) })
+    }
+
+    @Test
+    fun exportPtBrFromChunksMatchesBuildBlockMapPlusExportAndDetectsInvalidInjectedBlocks() {
+        val chapters = listOf(
+            "text/c0.xhtml" to """<html xmlns="http://www.w3.org/1999/xhtml"><body><h1>Title</h1><p>One</p><p>Two</p></body></html>""",
+            "text/c1.xhtml" to """<html xmlns="http://www.w3.org/1999/xhtml"><body><p>Three</p><p>Four</p></body></html>""",
+        )
+        val original = buildSyntheticEpub(tmp.newFile("parity_orig.epub"), chapters)
+        val outSinglePass = tmp.newFile("parity_single.epub")
+        val outTwoStep = tmp.newFile("parity_twostep.epub")
+
+        val chunks = listOf(
+            // Valid chunk
+            ChunkTranslationInput(0, 0, 1, 2, EpubExporter.encodeEditedBlocks(listOf("Título", "Um"))),
+            // Overlapping chunk resetting block 0:1 to blank (must fall back to original "One")
+            ChunkTranslationInput(0, 1, 1, 1, "   "),
+            // Out-of-range block index (ignored)
+            ChunkTranslationInput(1, 1, 2, 2, EpubExporter.encodeEditedBlocks(listOf("Quatro", "Fora"))),
+            // Invalid spine index (ignored)
+            ChunkTranslationInput(99, 0, 0, 1, "Inexistente"),
+            // Unparsable chunk (ignored)
+            ChunkTranslationInput(1, 0, 1, 2, "sem marcadores"),
+        )
+
+        val blockMap = EpubExporter.buildBlockMapFromChunks(original, chunks)
+        val twoStepReport = EpubExporter.exportPtBr(original, outTwoStep, blockMap)
+        val singlePassReport = EpubExporter.exportPtBrFromChunks(original, outSinglePass, chunks)
+
+        assertEquals(twoStepReport, singlePassReport)
+        assertTrue(singlePassReport.valid)
+        assertEquals(
+            Epub.open(outTwoStep).use { it.blocks().map { b -> b.id to b.text } },
+            Epub.open(outSinglePass).use { it.blocks().map { b -> b.id to b.text } },
+        )
+
+        // Validation must still reject translated HTML that injects nested BLOCK_TAGS
+        val badOut = tmp.newFile("parity_bad.epub")
+        val badReport = EpubExporter.exportPtBrFromChunks(
+            original,
+            badOut,
+            listOf(ChunkTranslationInput(0, 1, 1, 1, "<p>Parte A</p><p>Parte B</p>")),
+        )
+        assertFalse("Injected nested <p> tags must fail validation", badReport.valid)
+        assertTrue(badReport.issues.any { it.contains("divergiu na contagem de blocos") })
+    }
+
+    @Test
+    fun benchmarkNestedMultiChapterImportAndExportSpeedup() {
+        // 12 chapters, nesting depth 24, 50 leaf paragraphs per chapter (612 total leaf blocks).
+        // 3 chapters modified, 9 unmodified — representative of partial or full nested EPUBs.
+        val chapterCount = 12
+        val chapters = (0 until chapterCount).map { i ->
+            "text/ch$i.xhtml" to nestedChapterHtml(chapterIndex = i, depth = 24, leafBlocks = 50)
+        }
+        val original = buildSyntheticEpub(tmp.newFile("bench_nested.epub"), chapters)
+        val chunks = listOf(0, 4, 8).map { spineIdx ->
+            ChunkTranslationInput(
+                spineIndex = spineIdx,
+                startBlockIndex = 0,
+                endBlockIndex = 2,
+                blockCount = 3,
+                translatedText = EpubExporter.encodeEditedBlocks(
+                    listOf("Capítulo ${spineIdx + 1}", "Parágrafo traduzido A.", "Parágrafo traduzido B."),
+                ),
+            )
+        }
+
+        // Legacy quadratic leaf block extraction + eager SHA-256 (pre-optimization reference)
+        fun legacyBlocksOf(book: Epub): List<Block> =
+            book.spine.indices.flatMap { spineIdx ->
+                val bytes = book.readEntry(book.spine[spineIdx])!!
+                val doc = Jsoup.parse(String(bytes, Charsets.UTF_8), "", Parser.xmlParser())
+                val body = doc.allElements.firstOrNull { it.normalName().substringAfter(':') == "body" }
+                    ?: return@flatMap emptyList()
+                body.allElements
+                    .filter { el ->
+                        el.normalName() in blockTags &&
+                            el.allElements.drop(1).none { it.normalName() in blockTags } &&
+                            el.text().isNotBlank()
+                    }
+                    .mapIndexed { i, el -> Block(spineIdx, i, el.html(), el.text(), Epub.sha256(el.text())) }
+            }
+
+        fun legacyVerify(file: File): Int =
+            Epub.open(file).use { book ->
+                var count = 0
+                for (spineIdx in book.spine.indices) {
+                    val bytes = book.readEntry(book.spine[spineIdx])!!
+                    val doc = Jsoup.parse(String(bytes, Charsets.UTF_8), "", Parser.xmlParser())
+                    val body = doc.allElements.firstOrNull { it.normalName().substringAfter(':') == "body" }
+                    body?.text()?.length
+                    val blocks = body?.allElements?.filter { el ->
+                        el.normalName() in blockTags &&
+                            el.allElements.drop(1).none { it.normalName() in blockTags } &&
+                            el.text().isNotBlank()
+                    }?.mapIndexed { i, el -> Block(spineIdx, i, el.html(), el.text(), Epub.sha256(el.text())) }
+                        .orEmpty()
+                    count += blocks.size
+                }
+                count
+            }
+
+        fun legacyFourPassExport(origFile: File, outFile: File): Int {
+            // Pass 1: buildBlockMapFromChunks (open #1 + legacy blocks)
+            val blockMap = Epub.open(origFile).use { book ->
+                val validIds = legacyBlocksOf(book).map { it.id }.toSet()
+                val map = LinkedHashMap<String, String>()
+                for (c in chunks) {
+                    val decoded = EpubExporter.decodeChunkBlocks(c.translatedText, c.blockCount) ?: continue
+                    for (offset in 0 until c.blockCount) {
+                        val id = "${c.spineIndex}:${c.startBlockIndex + offset}"
+                        if (id in validIds) map[id] = decoded[offset]
+                    }
+                }
+                map
+            }
+            // Pass 2 + 3: open #2 + legacy blocks + rewriteToFile
+            Epub.open(origFile).use { book ->
+                legacyBlocksOf(book)
+                book.rewriteToFile(outFile) { b -> blockMap[b.id]?.takeIf { it.isNotBlank() } }
+            }
+            // Pass 4: open staged + legacy blocks
+            return Epub.open(outFile).use { exported -> legacyBlocksOf(exported).size }
+        }
+
+        // Warmup JVM JIT
+        val warmupOut = tmp.newFile("bench_warmup.epub")
+        legacyVerify(original)
+        Epub.open(original).use { it.verify() }
+        legacyFourPassExport(original, warmupOut)
+        assertTrue(EpubExporter.exportPtBrFromChunks(original, warmupOut, chunks).valid)
+
+        // Measure import (verify)
+        val runs = 3
+        var legacyVerifyNs = 0L
+        var newVerifyNs = 0L
+        var legacyExportNs = 0L
+        var newExportNs = 0L
+
+        for (r in 0 until runs) {
+            val t0 = System.nanoTime()
+            val legacyCount = legacyVerify(original)
+            legacyVerifyNs += System.nanoTime() - t0
+
+            val t1 = System.nanoTime()
+            val newCount = Epub.open(original).use { it.verify().blocks }
+            newVerifyNs += System.nanoTime() - t1
+            assertEquals(legacyCount, newCount)
+
+            val outLegacy = tmp.newFile("bench_legacy_$r.epub")
+            val t2 = System.nanoTime()
+            val legacyExportCount = legacyFourPassExport(original, outLegacy)
+            legacyExportNs += System.nanoTime() - t2
+
+            val outNew = tmp.newFile("bench_new_$r.epub")
+            val t3 = System.nanoTime()
+            val report = EpubExporter.exportPtBrFromChunks(original, outNew, chunks)
+            newExportNs += System.nanoTime() - t3
+            assertTrue(report.valid)
+            assertEquals(legacyExportCount, report.totalBlocks)
+        }
+
+        val verifyBeforeMs = legacyVerifyNs / 1_000_000.0 / runs
+        val verifyAfterMs = newVerifyNs / 1_000_000.0 / runs
+        val verifySpeedup = verifyBeforeMs / verifyAfterMs
+
+        val exportBeforeMs = legacyExportNs / 1_000_000.0 / runs
+        val exportAfterMs = newExportNs / 1_000_000.0 / runs
+        val exportSpeedup = exportBeforeMs / exportAfterMs
+
+        println(
+            "BENCHMARK verify (12ch x depth=24 x 50p): before=${"%.1f".format(verifyBeforeMs)}ms, " +
+                "after=${"%.1f".format(verifyAfterMs)}ms, speedup=${"%.2f".format(verifySpeedup)}x",
+        )
+        println(
+            "BENCHMARK exportPtBrFromChunks (12ch, 3 modified): before=${"%.1f".format(exportBeforeMs)}ms, " +
+                "after=${"%.1f".format(exportAfterMs)}ms, speedup=${"%.2f".format(exportSpeedup)}x",
+        )
+
+        assertTrue(
+            "Expected verify() speedup > 1.5x (before=${verifyBeforeMs}ms, after=${verifyAfterMs}ms)",
+            verifySpeedup > 1.5,
+        )
+        assertTrue(
+            "Expected exportPtBrFromChunks() speedup > 2.0x (before=${exportBeforeMs}ms, after=${exportAfterMs}ms)",
+            exportSpeedup > 2.0,
+        )
+    }
+}

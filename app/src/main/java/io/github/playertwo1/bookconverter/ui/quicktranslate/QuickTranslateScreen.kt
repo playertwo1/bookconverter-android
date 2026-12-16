@@ -158,7 +158,7 @@ fun QuickTranslateScreen(
                         }
                     },
                 ) {
-                    Text("Colar", color = BookconverterTheme.colors.accent, fontSize = 13.sp)
+                    Text("Colar", color = BookconverterTheme.colors.accentText, fontSize = 13.sp)
                 }
                 if (state.sourceText.isNotEmpty()) {
                     TextButton(onClick = viewModel::clearSourceText) {
@@ -229,12 +229,12 @@ fun QuickTranslateScreen(
                             Text("Série (glossário/estilo)", color = BookconverterTheme.colors.textSecondary, fontSize = 13.sp)
                             Text(
                                 text = selectedSeries?.name ?: "Nenhuma série selecionada",
-                                color = if (selectedSeries != null) BookconverterTheme.colors.accent else BookconverterTheme.colors.textPrimary,
+                                color = if (selectedSeries != null) BookconverterTheme.colors.accentText else BookconverterTheme.colors.textPrimary,
                                 fontSize = 14.sp,
                                 fontWeight = FontWeight.SemiBold,
                             )
                         }
-                        Text("Trocar ▾", color = BookconverterTheme.colors.accent, fontSize = 13.sp)
+                        Text("Trocar ▾", color = BookconverterTheme.colors.accentText, fontSize = 13.sp)
                     }
 
                     DropdownMenu(
@@ -395,7 +395,7 @@ fun QuickTranslateScreen(
                         clipboardManager.setText(AnnotatedString(state.translatedText))
                     },
                 ) {
-                    Text("Copiar", color = BookconverterTheme.colors.accent, fontSize = 13.sp)
+                    Text("Copiar", color = BookconverterTheme.colors.accentText, fontSize = 13.sp)
                 }
             }
 

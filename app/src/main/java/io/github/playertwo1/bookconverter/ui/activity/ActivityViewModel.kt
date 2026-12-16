@@ -5,6 +5,7 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import io.github.playertwo1.bookconverter.data.AppDatabase
 import io.github.playertwo1.bookconverter.data.JobStatus
+import io.github.playertwo1.bookconverter.data.JobStatusBucket
 import io.github.playertwo1.bookconverter.data.JobWithBook
 import io.github.playertwo1.bookconverter.worker.QueueManager
 import kotlinx.coroutines.flow.SharingStarted
@@ -20,43 +21,35 @@ data class ActivityUiState(
     val isEmpty: Boolean = true,
 )
 
+fun partitionActivityJobs(jobs: List<JobWithBook>): ActivityUiState {
+    val active = mutableListOf<JobWithBook>()
+    val queued = mutableListOf<JobWithBook>()
+    val history = mutableListOf<JobWithBook>()
+
+    for (job in jobs) {
+        when (JobStatus.bucketOf(job.status)) {
+            JobStatusBucket.ACTIVE -> active.add(job)
+            JobStatusBucket.QUEUED -> queued.add(job)
+            JobStatusBucket.HISTORY -> history.add(job)
+        }
+    }
+
+    queued.sortBy { it.createdAt }
+    history.sortByDescending { it.updatedAt }
+
+    return ActivityUiState(
+        activeJobs = active,
+        queuedJobs = queued,
+        historyJobs = history,
+        isEmpty = jobs.isEmpty(),
+    )
+}
+
 class ActivityViewModel(app: Application) : AndroidViewModel(app) {
     private val dao = AppDatabase.get(app).translations()
 
     val uiState: StateFlow<ActivityUiState> = dao.observeAllJobsWithBook()
-        .map { jobs ->
-            val active = mutableListOf<JobWithBook>()
-            val queued = mutableListOf<JobWithBook>()
-            val history = mutableListOf<JobWithBook>()
-
-            for (job in jobs) {
-                when (job.status) {
-                    JobStatus.RUNNING,
-                    JobStatus.WAITING_NETWORK,
-                    JobStatus.WAITING_RATE_LIMIT,
-                    JobStatus.PAUSED,
-                    JobStatus.PAUSED_BUDGET -> active.add(job)
-
-                    JobStatus.QUEUED -> queued.add(job)
-
-                    JobStatus.COMPLETED,
-                    JobStatus.FAILED,
-                    JobStatus.CANCELLED -> history.add(job)
-
-                    else -> history.add(job)
-                }
-            }
-
-            queued.sortBy { it.createdAt }
-            history.sortByDescending { it.updatedAt }
-
-            ActivityUiState(
-                activeJobs = active,
-                queuedJobs = queued,
-                historyJobs = history,
-                isEmpty = jobs.isEmpty(),
-            )
-        }
+        .map(::partitionActivityJobs)
         .stateIn(
             scope = viewModelScope,
             started = SharingStarted.WhileSubscribed(5000),

@@ -1,5 +1,6 @@
 package io.github.playertwo1.bookconverter.core.metadata
 
+import io.github.playertwo1.bookconverter.core.http.SharedHttpClient
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.sync.Mutex
@@ -24,7 +25,6 @@ import java.text.Normalizer
 import java.time.ZonedDateTime
 import java.time.format.DateTimeFormatter
 import java.util.Locale
-import java.util.concurrent.TimeUnit
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
@@ -153,11 +153,7 @@ class MetadataRateLimiter(
 }
 
 internal fun defaultMetadataHttpClient(timeoutSeconds: Long = 15L): OkHttpClient =
-  OkHttpClient.Builder()
-    .connectTimeout(timeoutSeconds, TimeUnit.SECONDS)
-    .readTimeout(timeoutSeconds, TimeUnit.SECONDS)
-    .writeTimeout(timeoutSeconds, TimeUnit.SECONDS)
-    .build()
+  SharedHttpClient.withTimeoutSeconds(timeoutSeconds)
 
 internal suspend fun OkHttpClient.executeCancellable(request: Request): Response =
   suspendCancellableCoroutine { cont ->

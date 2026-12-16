@@ -15,6 +15,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -357,6 +358,40 @@ class SettingsViewModelTest {
     }
 
     @Test
+    fun unexpectedSocketExceptionOnOpenListenerOrFinishSetsDriveErrorMessage() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        try {
+            val driveStore = FakeDriveStore(clientId = "client-1.apps.googleusercontent.com")
+            val openListenerOAuth = FakeDriveOAuth(
+                awaitCallbackBlock = { server ->
+                    assertFalse("ServerSocket should still be open for unexpected error", server.isClosed)
+                    throw SocketException("Broken pipe")
+                },
+            )
+            val controller1 = createController(scope, driveStore = driveStore, driveOAuth = openListenerOAuth)
+
+            controller1.connectGoogleDrive("")
+            waitUntil { !controller1.uiState.value.isDriveLoading && controller1.uiState.value.driveErrorMessage != null }
+
+            assertEquals("Falha ao conectar: Broken pipe", controller1.uiState.value.driveErrorMessage)
+            assertFalse(controller1.uiState.value.isDriveConnected)
+
+            val finishSocketErrorOAuth = FakeDriveOAuth(
+                finishBlock = { _, _ -> throw SocketException("Connection reset") },
+            )
+            val controller2 = createController(scope, driveStore = driveStore, driveOAuth = finishSocketErrorOAuth)
+
+            controller2.connectGoogleDrive("")
+            waitUntil { !controller2.uiState.value.isDriveLoading && controller2.uiState.value.driveErrorMessage != null }
+
+            assertEquals("Falha ao conectar: Connection reset", controller2.uiState.value.driveErrorMessage)
+            assertFalse(controller2.uiState.value.isDriveConnected)
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test
     fun cancellationExceptionPropagatesWithoutSettingErrorInFolderLoading() = runBlocking {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
         try {
@@ -542,6 +577,40 @@ class SettingsViewModelTest {
             controller.connectGoogleDrive("")
             waitUntil { !controller.uiState.value.isDriveLoading && controller.uiState.value.driveErrorMessage != null }
             assertEquals(providerError.userMessage, controller.uiState.value.driveErrorMessage)
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun restoreBackupEmitsOneShotCompletionEventOnSuccessAndNotOnFailure() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        try {
+            val backupGateway = FakeBackupGateway(
+                restoreBlock = { RestoreResult(restoredBooks = 3, dbRestored = true) },
+            )
+            val controller = createController(scope, backupGateway = backupGateway)
+            val receivedEvents = mutableListOf<String>()
+            val collectorJob = scope.launch {
+                controller.restoreCompletedEvents.collect { receivedEvents += it }
+            }
+
+            controller.restoreBackup("content://backup/good.zip")
+            waitUntil { !controller.uiState.value.isBackupLoading && receivedEvents.size == 1 }
+            assertEquals(listOf("Restaurado: 3 livros e banco de dados."), receivedEvents)
+
+            backupGateway.restoreBlock = { throw IllegalStateException("Arquivo de banco de dados corrompido") }
+            controller.restoreBackup("content://backup/corrupt.zip")
+            waitUntil { !controller.uiState.value.isBackupLoading && controller.uiState.value.backupErrorMessage != null }
+            assertEquals(1, receivedEvents.size)
+            assertEquals("Arquivo de banco de dados corrompido", controller.uiState.value.backupErrorMessage)
+
+            backupGateway.restoreBlock = { throw CancellationException("cancelled restore") }
+            controller.restoreBackup("content://backup/cancelled.zip")
+            waitUntil { !controller.uiState.value.isBackupLoading }
+            assertEquals(1, receivedEvents.size)
+
+            collectorJob.cancel()
         } finally {
             scope.cancel()
         }

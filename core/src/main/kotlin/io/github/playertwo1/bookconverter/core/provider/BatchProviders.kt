@@ -2,7 +2,6 @@ package io.github.playertwo1.bookconverter.core.provider
 
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.add
 import kotlinx.serialization.json.addJsonObject
@@ -22,9 +21,6 @@ import okhttp3.MultipartBody
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
-import okhttp3.Response
-import java.io.IOException
-import java.util.concurrent.TimeUnit
 
 data class BatchRequestItem(val customId: String, val systemPrompt: String, val userText: String)
 
@@ -52,42 +48,9 @@ interface BatchProviderClient {
   suspend fun fetchResults(batchId: String): List<BatchItemResult>
 }
 
-val defaultBatchHttp: OkHttpClient by lazy {
-  OkHttpClient.Builder()
-    .readTimeout(10, TimeUnit.MINUTES)
-    .callTimeout(15, TimeUnit.MINUTES)
-    .build()
-}
+val defaultBatchHttp: OkHttpClient get() = http
 
-private val BATCH_JSON = Json { ignoreUnknownKeys = true }
-private val MEDIA_TYPE_JSON = "application/json".toMediaType()
 private val MEDIA_TYPE_JSONL = "application/jsonl".toMediaType()
-
-private fun executeHttp(http: OkHttpClient, request: Request): Response {
-  return try {
-    http.newCall(request).execute()
-  } catch (e: IOException) {
-    throw ProviderError(null, "Falha de rede: ${e.message}")
-  }
-}
-
-private fun executeJson(http: OkHttpClient, request: Request): JsonObject {
-  val response = executeHttp(http, request)
-  response.use {
-    val body = it.body?.string().orEmpty()
-    if (!it.isSuccessful) throw ProviderError(it.code, body.take(500))
-    return if (body.isNotBlank()) BATCH_JSON.parseToJsonElement(body).jsonObject else JsonObject(emptyMap())
-  }
-}
-
-private fun executeText(http: OkHttpClient, request: Request): String {
-  val response = executeHttp(http, request)
-  response.use {
-    val body = it.body?.string().orEmpty()
-    if (!it.isSuccessful) throw ProviderError(it.code, body.take(500))
-    return body
-  }
-}
 
 class OpenAiBatchClient(
   private val apiKey: String,
@@ -139,7 +102,7 @@ class OpenAiBatchClient(
       val batchReq = Request.Builder()
         .url("$base/batches")
         .header("Authorization", "Bearer $apiKey")
-        .post(batchBody.toString().toRequestBody(MEDIA_TYPE_JSON))
+        .post(batchBody.toString().toRequestBody(JSON_TYPE))
         .build()
 
       val batchResp = executeJson(http, batchReq)
@@ -220,7 +183,7 @@ class OpenAiBatchClient(
   private fun parseOpenAiJsonl(content: String, out: MutableList<BatchItemResult>) {
     content.lineSequence().forEach { line ->
       if (line.isBlank()) return@forEach
-      val obj = BATCH_JSON.parseToJsonElement(line).jsonObject
+      val obj = parseJsonObject(line, status = 200)
       val customId = obj["custom_id"]?.jsonPrimitive?.contentOrNull.orEmpty()
       val errorObj = obj["error"] as? JsonObject
       val responseObj = obj["response"] as? JsonObject
@@ -300,7 +263,7 @@ class AnthropicBatchClient(
         .header("x-api-key", apiKey)
         .header("anthropic-version", "2023-06-01")
         .header("anthropic-beta", "message-batches-2024-09-24")
-        .post(body.toString().toRequestBody(MEDIA_TYPE_JSON))
+        .post(body.toString().toRequestBody(JSON_TYPE))
         .build()
 
       val resp = executeJson(http, req)
@@ -360,7 +323,7 @@ class AnthropicBatchClient(
 
     content.lineSequence().forEach { line ->
       if (line.isBlank()) return@forEach
-      val obj = BATCH_JSON.parseToJsonElement(line).jsonObject
+      val obj = parseJsonObject(line, status = 200)
       val customId = obj["custom_id"]?.jsonPrimitive?.content.orEmpty()
       val resultObj = obj["result"]?.jsonObject
       val type = resultObj?.get("type")?.jsonPrimitive?.content
@@ -449,7 +412,7 @@ class GeminiBatchClient(
       val req = Request.Builder()
         .url("$base/v1beta/models/$cleanModel:batchGenerateContent")
         .header("x-goog-api-key", apiKey)
-        .post(body.toString().toRequestBody(MEDIA_TYPE_JSON))
+        .post(body.toString().toRequestBody(JSON_TYPE))
         .build()
 
       val resp = executeJson(http, req)

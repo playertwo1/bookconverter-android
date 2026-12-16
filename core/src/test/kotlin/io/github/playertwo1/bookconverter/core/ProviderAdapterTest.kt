@@ -73,24 +73,65 @@ class ProviderAdapterTest {
     assertEquals(ErrorKind.REFUSED, kindOf { c.translate("m", "s", "t", null) })
   }
 
-  @Test fun anthropicThroughTheSdk() {
-    reply(200, """{"id":"msg_1","type":"message","role":"assistant","model":"claude-x-2026","content":[{"type":"text","text":"⟦1⟧ Olá"}],"stop_reason":"end_turn","stop_sequence":null,"usage":{"input_tokens":100,"output_tokens":40}}""")
+  @Test fun anthropicDirectHttp() {
+    reply(200, """{"id":"msg_1","type":"message","role":"assistant","model":"claude-x-2026","content":[{"type":"thinking","thinking":"pensando..."},{"type":"text","text":"⟦1⟧ "},{"type":"text","text":"Olá"}],"stop_reason":"end_turn","stop_sequence":null,"usage":{"input_tokens":100,"output_tokens":40}}""")
     val c = providerClient(Provider.ANTHROPIC, "k", base)
     val t = c.translate("claude-x", "sys", "⟦1⟧ Hi", "low")
     assertEquals("⟦1⟧ Olá", t.text)
+    assertEquals("claude-x-2026", t.model)
     assertEquals(100L, t.inputTokens)
+    assertEquals(40L, t.outputTokens)
     val sent = server.takeRequest()
     assertEquals("/v1/messages", sent.path)
-    // SDK 3.x sends the API key as a bearer token (StaticAuthHeaders), not x-api-key.
-    assertEquals("Bearer k", sent.getHeader("Authorization"))
-    assertTrue(sent.body.readUtf8().contains(""""effort":"low""""))
+    assertEquals("k", sent.getHeader("x-api-key"))
+    assertEquals("2023-06-01", sent.getHeader("anthropic-version"))
+    val sentBody = sent.body.readUtf8()
+    assertTrue(sentBody.contains(""""max_tokens":16000"""))
+    assertTrue(sentBody.contains(""""system":"sys""""))
+    assertTrue(sentBody.contains(""""output_config":{"effort":"low"}"""))
 
     reply(401, """{"type":"error","error":{"type":"authentication_error","message":"invalid x-api-key"}}""")
     assertEquals(ErrorKind.INVALID_KEY, kindOf { c.listModels() })
+    val listReq = server.takeRequest()
+    assertEquals("/v1/models", listReq.path)
+    assertEquals("k", listReq.getHeader("x-api-key"))
+    assertEquals("2023-06-01", listReq.getHeader("anthropic-version"))
+
     reply(400, """{"type":"error","error":{"type":"invalid_request_error","message":"This model does not support the effort parameter."}}""")
     assertEquals(ErrorKind.EFFORT_REJECTED, kindOf { c.translate("claude-old", "s", "t", "high") })
+    server.takeRequest()
+
     reply(404, """{"type":"error","error":{"type":"not_found_error","message":"model: claude-nope"}}""")
     assertEquals(ErrorKind.MODEL_UNAVAILABLE, kindOf { c.translate("claude-nope", "s", "t", null) })
+    server.takeRequest()
+  }
+
+  @Test fun anthropicListModelsPaginates() {
+    reply(200, """{"data":[{"id":"claude-sonnet-4"},{"id":"claude-haiku-3"}],"has_more":true,"first_id":"claude-sonnet-4","last_id":"claude-haiku-3"}""")
+    reply(200, """{"data":[{"id":"claude-opus-4"}],"has_more":false,"first_id":"claude-opus-4","last_id":"claude-opus-4"}""")
+    val c = providerClient(Provider.ANTHROPIC, "k", base)
+    val models = c.listModels()
+    assertEquals(listOf("claude-haiku-3", "claude-opus-4", "claude-sonnet-4"), models)
+
+    val first = server.takeRequest()
+    assertEquals("/v1/models", first.path)
+    assertEquals("k", first.getHeader("x-api-key"))
+    assertEquals("2023-06-01", first.getHeader("anthropic-version"))
+
+    val second = server.takeRequest()
+    assertEquals("/v1/models?after_id=claude-haiku-3", second.path)
+    assertEquals("k", second.getHeader("x-api-key"))
+    assertEquals("2023-06-01", second.getHeader("anthropic-version"))
+  }
+
+  @Test fun anthropicRefusalAndBaseUrlNormalization() {
+    val c = providerClient(Provider.ANTHROPIC, "k", "$base/v1/")
+    reply(200, """{"id":"msg_ref","type":"message","role":"assistant","model":"claude-x","content":[],"stop_reason":"refusal","usage":{"input_tokens":10,"output_tokens":0}}""")
+    assertEquals(ErrorKind.REFUSED, kindOf { c.translate("claude-x", "s", "t", null) })
+    val sent = server.takeRequest()
+    assertEquals("/v1/messages", sent.path)
+    assertEquals("k", sent.getHeader("x-api-key"))
+    assertEquals("2023-06-01", sent.getHeader("anthropic-version"))
   }
 
   @Test fun modelListHidesNonTextFamilies() {
@@ -103,5 +144,27 @@ class ProviderAdapterTest {
   @Test fun unreachableHostIsNetwork() {
     server.shutdown()
     assertEquals(ErrorKind.NETWORK, kindOf { providerClient(Provider.OPENAI, "k", base).listModels() })
+  }
+
+  @Test fun longErrorPayloadClassifiesFullBodyWhileTruncatingMessage() {
+    val padding = "x".repeat(520)
+    reply(400, """{"details":"$padding","error":"reasoning.effort is not supported"}""")
+    try {
+      providerClient(Provider.OPENAI, "k", base).translate("m", "s", "t", "high")
+      fail("esperava ProviderError")
+    } catch (e: ProviderError) {
+      assertEquals(ErrorKind.EFFORT_REJECTED, e.kind)
+      assertEquals(500, e.message?.length)
+    }
+  }
+
+  @Test fun blankSuccessBodyReturnsEmptyJsonObject() {
+    reply(200, "   ")
+    val req = okhttp3.Request.Builder().url("$base/empty").get().build()
+    val res = io.github.playertwo1.bookconverter.core.provider.callWithClient(
+      io.github.playertwo1.bookconverter.core.provider.http,
+      req,
+    )
+    assertTrue(res.isEmpty())
   }
 }

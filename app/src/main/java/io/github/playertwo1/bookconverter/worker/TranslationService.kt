@@ -43,7 +43,14 @@ class TranslationService : Service() {
             )
         } catch (e: RuntimeException) {
             Log.w(TAG, "startForeground refused: ${e.javaClass.simpleName}")
-            QueueManager.scheduleWork(this, 0L, ExistingWorkPolicy.REPLACE)
+            if (!QueueManager.isQuiesced()) {
+                QueueManager.scheduleWork(this, 0L, ExistingWorkPolicy.REPLACE)
+            }
+            stopSelf(startId)
+            return START_NOT_STICKY
+        }
+        if (QueueManager.isQuiesced()) {
+            stopForeground(STOP_FOREGROUND_REMOVE)
             stopSelf(startId)
             return START_NOT_STICKY
         }
@@ -68,6 +75,7 @@ class TranslationService : Service() {
     }
 
     private fun handOff() {
+        if (QueueManager.isQuiesced()) return
         QueueManager.scheduleWork(this, HANDOFF_DELAY_SECONDS, ExistingWorkPolicy.REPLACE)
     }
 
@@ -107,9 +115,11 @@ class TranslationService : Service() {
             handOff: () -> Unit,
             cancelWork: () -> Unit,
             onError: (Exception) -> Unit = {},
+            isQuiesced: () -> Boolean = { QueueManager.isQuiesced() },
         ): Boolean {
             var keepNotification = false
             while (true) {
+                if (isQuiesced()) break
                 tryConsumeWake()
                 val result = try {
                     runOnce()
@@ -119,6 +129,7 @@ class TranslationService : Service() {
                     onError(e)
                     RunResult.WAIT_BATCH
                 }
+                if (isQuiesced()) break
                 when (result) {
                     RunResult.DONE -> if (!tryConsumeWake()) {
                         cancelWork()

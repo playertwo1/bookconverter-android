@@ -20,7 +20,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -53,6 +52,7 @@ import io.github.playertwo1.bookconverter.data.Book
 import io.github.playertwo1.bookconverter.data.Series
 import io.github.playertwo1.bookconverter.data.suggestSeriesName
 import io.github.playertwo1.bookconverter.ui.PtBr
+import io.github.playertwo1.bookconverter.ui.components.AdaptiveFormDialog
 import io.github.playertwo1.bookconverter.ui.components.AdaptiveInsetContainer
 import io.github.playertwo1.bookconverter.ui.count
 import io.github.playertwo1.bookconverter.ui.languageLabel
@@ -224,50 +224,9 @@ private fun CreateBookSeriesDialog(
 
     val fieldColors = bookconverterTextFieldColors(containerColor = BookconverterTheme.colors.field)
 
-    AlertDialog(
+    AdaptiveFormDialog(
+        title = "Nova série",
         onDismissRequest = onDismiss,
-        containerColor = BookconverterTheme.colors.surface,
-        title = {
-            Text(
-                text = "Nova série",
-                fontFamily = Serif,
-                fontWeight = FontWeight.Bold,
-                color = BookconverterTheme.colors.textPrimary,
-            )
-        },
-        text = {
-            Column(Modifier.fillMaxWidth()) {
-                OutlinedTextField(
-                    value = name,
-                    onValueChange = {
-                        name = it
-                        showError = false
-                    },
-                    label = { Text("Nome da série") },
-                    singleLine = true,
-                    colors = fieldColors,
-                    modifier = Modifier.fillMaxWidth(),
-                    isError = showError && name.isBlank(),
-                )
-                Spacer(Modifier.height(8.dp))
-                OutlinedTextField(
-                    value = author,
-                    onValueChange = { author = it },
-                    label = { Text("Autor (opcional)") },
-                    singleLine = true,
-                    colors = fieldColors,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                if (showError) {
-                    Text(
-                        text = "O nome da série é obrigatório.",
-                        color = BookconverterTheme.colors.danger,
-                        fontSize = 12.sp,
-                        modifier = Modifier.padding(top = 8.dp),
-                    )
-                }
-            }
-        },
         confirmButton = {
             PrimaryButton(
                 onClick = {
@@ -281,16 +240,37 @@ private fun CreateBookSeriesDialog(
                 Text("Criar")
             }
         },
-        dismissButton = {
-            TextButton(
-                onClick = onDismiss,
-                colors = ButtonDefaults.textButtonColors(contentColor = BookconverterTheme.colors.textSecondary),
-                modifier = Modifier.defaultMinSize(minHeight = 48.dp),
-            ) {
-                Text("Cancelar")
-            }
-        },
-    )
+    ) {
+        OutlinedTextField(
+            value = name,
+            onValueChange = {
+                name = it
+                showError = false
+            },
+            label = { Text("Nome da série") },
+            singleLine = true,
+            colors = fieldColors,
+            modifier = Modifier.fillMaxWidth(),
+            isError = showError && name.isBlank(),
+        )
+        Spacer(Modifier.height(8.dp))
+        OutlinedTextField(
+            value = author,
+            onValueChange = { author = it },
+            label = { Text("Autor (opcional)") },
+            singleLine = true,
+            colors = fieldColors,
+            modifier = Modifier.fillMaxWidth(),
+        )
+        if (showError) {
+            Text(
+                text = "O nome da série é obrigatório.",
+                color = BookconverterTheme.colors.danger,
+                fontSize = 12.sp,
+                modifier = Modifier.padding(top = 8.dp),
+            )
+        }
+    }
 }
 
 @Composable

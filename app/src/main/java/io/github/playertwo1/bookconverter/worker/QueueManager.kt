@@ -14,17 +14,58 @@ import io.github.playertwo1.bookconverter.data.AppDatabase
 import io.github.playertwo1.bookconverter.data.JobStatus
 import io.github.playertwo1.bookconverter.data.TranslationDao
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 
 object QueueManager {
     const val UNIQUE_WORK_NAME = "translation_queue"
 
     private const val TAG = "QueueManager"
+    private val quiesceDepth = AtomicInteger(0)
+
+    internal fun isQuiesced(): Boolean = quiesceDepth.get() > 0
+
+    /**
+     * Quiesces background translation executors (WorkManager + [TranslationService]), suppresses
+     * new enqueues/handoffs, and holds [TranslationRunner.withMaintenanceLock] for the duration of
+     * [block]. Always releases the lock and restores scheduling in `finally`.
+     */
+    suspend fun <T> withQuiescedWorkers(
+        context: Context,
+        block: suspend () -> T,
+    ): T {
+        val app = context.applicationContext
+        return withQuiescedWorkers(
+            cancelWork = { cancelWork(app) },
+            stopService = { app.stopService(Intent(app, TranslationService::class.java)) },
+            withMaintenanceLock = { inner -> TranslationRunner.withMaintenanceLock(inner) },
+            block = block,
+        )
+    }
+
+    internal suspend fun <T> withQuiescedWorkers(
+        cancelWork: () -> Unit,
+        stopService: () -> Unit,
+        withMaintenanceLock: suspend (suspend () -> T) -> T,
+        block: suspend () -> T,
+    ): T {
+        quiesceDepth.incrementAndGet()
+        try {
+            cancelWork()
+            stopService()
+            return withMaintenanceLock {
+                block()
+            }
+        } finally {
+            quiesceDepth.updateAndGet { current -> (current - 1).coerceAtLeast(0) }
+        }
+    }
 
     /**
      * Starts [TranslationService] (allowed while the app is visible). Only falls back to scheduling
      * [TranslationWorker] immediately if the foreground service cannot be started.
      */
     fun enqueue(context: Context) {
+        if (isQuiesced()) return
         val app = context.applicationContext
         enqueueWith(
             startService = { app.startForegroundService(Intent(app, TranslationService::class.java)) },
@@ -39,6 +80,7 @@ object QueueManager {
         startService: () -> Unit,
         scheduleFallback: (RuntimeException) -> Unit,
     ) {
+        if (isQuiesced()) return
         try {
             startService()
         } catch (e: RuntimeException) {
@@ -47,6 +89,7 @@ object QueueManager {
     }
 
     fun scheduleWork(context: Context, delaySeconds: Long, policy: ExistingWorkPolicy) {
+        if (isQuiesced()) return
         val request = buildWorkRequest(delaySeconds)
         WorkManager.getInstance(context.applicationContext).enqueueUniqueWork(UNIQUE_WORK_NAME, policy, request)
     }
@@ -68,6 +111,7 @@ object QueueManager {
 
     /** Called when the app is opened: picks up any job left without an executor. */
     suspend fun resumeIfPending(context: Context) {
+        if (isQuiesced()) return
         if (AppDatabase.get(context).translations().nextRunnableJob() != null) enqueue(context)
     }
 
@@ -81,11 +125,18 @@ object QueueManager {
     suspend fun resumeJob(context: Context, jobId: Long, clearBudget: Boolean = false) {
         val dao = AppDatabase.get(context).translations()
         val now = System.currentTimeMillis()
-        if (clearBudget) {
-            dao.updateJobBudget(jobId, null, now)
-        }
-        dao.updateJobStatus(jobId, JobStatus.QUEUED, null, now)
-        enqueue(context)
+        resumeJobWith(
+            resumeInStore = { dao.resumeJob(jobId, clearBudget, now) },
+            enqueue = { enqueue(context) },
+        )
+    }
+
+    internal suspend fun resumeJobWith(
+        resumeInStore: suspend () -> Unit,
+        enqueue: () -> Unit,
+    ) {
+        resumeInStore()
+        enqueue()
     }
 
     suspend fun cancelJob(context: Context, jobId: Long) {

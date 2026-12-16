@@ -34,7 +34,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -77,6 +76,8 @@ import io.github.playertwo1.bookconverter.data.formatSourceAttribution
 import io.github.playertwo1.bookconverter.data.label
 import io.github.playertwo1.bookconverter.data.privacyUrl
 import io.github.playertwo1.bookconverter.data.shortLabel
+import io.github.playertwo1.bookconverter.ui.components.AdaptiveControlsDefaults
+import io.github.playertwo1.bookconverter.ui.components.AdaptiveFormDialog
 import io.github.playertwo1.bookconverter.ui.components.AdaptiveInsetContainer
 import io.github.playertwo1.bookconverter.ui.components.AdaptiveSwitchRow
 import io.github.playertwo1.bookconverter.ui.count
@@ -275,7 +276,7 @@ fun NewTranslationScreen(
                     is Models.Failed -> {
                         Text(m.message, color = BookconverterTheme.colors.danger, fontSize = 13.sp, modifier = Modifier.padding(top = 8.dp))
                         TextButton(onClick = vm::retryModels) {
-                            Text("Tentar de novo", color = BookconverterTheme.colors.accent, fontSize = 13.sp)
+                            Text("Tentar de novo", color = BookconverterTheme.colors.accentText, fontSize = 13.sp)
                         }
                     }
                     is Models.Ready -> if (m.ids.isEmpty()) {
@@ -444,45 +445,43 @@ fun NewTranslationScreen(
             if (state.askConsent && provider != null) {
                 val sample = state.sample
                 if (sample != null) {
-                    AlertDialog(
+                    AdaptiveFormDialog(
+                        title = "Enviar texto para ${provider.label}?",
                         onDismissRequest = vm::dismissConsent,
-                        containerColor = BookconverterTheme.colors.surface,
-                        titleContentColor = BookconverterTheme.colors.textPrimary,
-                        textContentColor = BookconverterTheme.colors.textSecondary,
-                        title = { Text("Enviar texto para ${provider.label}?") },
-                        text = {
-                            Column {
-                                Text(
-                                    "Para gerar a prévia, o app envia um trecho do livro (${count(sample.htmlChars)} caracteres) " +
-                                        "ao provedor ${provider.label} usando a sua " +
-                                        (if (provider == Provider.CHATGPT) "conta do ChatGPT" else "chave") +
-                                        ". A tradução completa enviaria o livro todo " +
-                                        "(≈ ${count(state.bookChars)} caracteres). O provedor processa e pode reter o texto conforme a política dele:",
-                                    fontSize = 13.sp,
-                                )
-                                Text(
-                                    provider.privacyUrl,
-                                    color = BookconverterTheme.colors.accent,
-                                    fontSize = 13.sp,
-                                    textDecoration = TextDecoration.Underline,
-                                    modifier = Modifier.padding(top = 8.dp).clickable { uriHandler.openUri(provider.privacyUrl) },
-                                )
-                                if (provider == Provider.GEMINI) {
-                                    Text(
-                                        "No nível gratuito da API Gemini, o Google pode usar o conteúdo para melhorar os produtos.",
-                                        fontSize = 13.sp,
-                                        modifier = Modifier.padding(top = 8.dp),
-                                    )
-                                }
+                        confirmButton = {
+                            TextButton(
+                                onClick = vm::acceptConsent,
+                                modifier = Modifier.defaultMinSize(
+                                    minHeight = AdaptiveControlsDefaults.MinTouchTargetHeight,
+                                ),
+                            ) {
+                                Text("Enviar", color = BookconverterTheme.colors.accentText)
                             }
                         },
-                        confirmButton = {
-                            TextButton(onClick = vm::acceptConsent) { Text("Enviar", color = BookconverterTheme.colors.accent) }
-                        },
-                        dismissButton = {
-                            TextButton(onClick = vm::dismissConsent) { Text("Cancelar", color = BookconverterTheme.colors.textSecondary) }
-                        },
-                    )
+                    ) {
+                        Text(
+                            "Para gerar a prévia, o app envia um trecho do livro (${count(sample.htmlChars)} caracteres) " +
+                                "ao provedor ${provider.label} usando a sua " +
+                                (if (provider == Provider.CHATGPT) "conta do ChatGPT" else "chave") +
+                                ". A tradução completa enviaria o livro todo " +
+                                "(≈ ${count(state.bookChars)} caracteres). O provedor processa e pode reter o texto conforme a política dele:",
+                            fontSize = 13.sp,
+                        )
+                        Text(
+                            provider.privacyUrl,
+                            color = BookconverterTheme.colors.accentText,
+                            fontSize = 13.sp,
+                            textDecoration = TextDecoration.Underline,
+                            modifier = Modifier.padding(top = 8.dp).clickable { uriHandler.openUri(provider.privacyUrl) },
+                        )
+                        if (provider == Provider.GEMINI) {
+                            Text(
+                                "No nível gratuito da API Gemini, o Google pode usar o conteúdo para melhorar os produtos.",
+                                fontSize = 13.sp,
+                                modifier = Modifier.padding(top = 8.dp),
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -512,7 +511,7 @@ fun NewTranslationScreen(
                             fontSize = 15.sp,
                             modifier = Modifier.weight(1f),
                         )
-                        if (selected) Text("✓", color = BookconverterTheme.colors.accent, fontSize = 17.sp)
+                        if (selected) Text("✓", color = BookconverterTheme.colors.accentText, fontSize = 17.sp)
                     }
                 }
             }
@@ -548,7 +547,7 @@ fun NewTranslationScreen(
                                 fontSize = 12.sp,
                             )
                         }
-                        if (isNoneSelected) Text("✓", color = BookconverterTheme.colors.accent, fontSize = 17.sp)
+                        if (isNoneSelected) Text("✓", color = BookconverterTheme.colors.accentText, fontSize = 17.sp)
                     }
                 }
 
@@ -585,7 +584,7 @@ fun NewTranslationScreen(
                                 fontSize = 12.sp,
                             )
                         }
-                        if (selected) Text("✓", color = BookconverterTheme.colors.accent, fontSize = 17.sp)
+                        if (selected) Text("✓", color = BookconverterTheme.colors.accentText, fontSize = 17.sp)
                     }
                 }
             }
@@ -666,7 +665,7 @@ private fun BookMetadataCard(
                         onClick = onOpenManualLookup,
                         border = BorderStroke(1.dp, BookconverterTheme.colors.accent),
                         shape = RoundedCornerShape(12.dp),
-                        colors = ButtonDefaults.outlinedButtonColors(contentColor = BookconverterTheme.colors.accent),
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = BookconverterTheme.colors.accentText),
                         modifier = Modifier.defaultMinSize(minHeight = 48.dp),
                     ) {
                         Text("Revisar sugestões", fontSize = 13.sp)
@@ -734,7 +733,7 @@ private fun BookMetadataCard(
                     if (statsLine.isNotEmpty()) {
                         Text(
                             text = statsLine,
-                            color = BookconverterTheme.colors.accent,
+                            color = BookconverterTheme.colors.accentText,
                             fontSize = 12.sp,
                             fontWeight = FontWeight.Medium,
                         )
@@ -781,7 +780,7 @@ private fun BookMetadataCard(
                             onClick = onOpenManualLookup,
                             border = BorderStroke(1.dp, BookconverterTheme.colors.accent),
                             shape = RoundedCornerShape(12.dp),
-                            colors = ButtonDefaults.outlinedButtonColors(contentColor = BookconverterTheme.colors.accent),
+                            colors = ButtonDefaults.outlinedButtonColors(contentColor = BookconverterTheme.colors.accentText),
                             modifier = Modifier
                                 .weight(1f)
                                 .defaultMinSize(minHeight = 48.dp),

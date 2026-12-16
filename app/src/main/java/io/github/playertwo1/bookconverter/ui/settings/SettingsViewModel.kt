@@ -28,9 +28,12 @@ import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -142,6 +145,9 @@ internal class SettingsController(
     )
     val uiState: StateFlow<SettingsUiState> = _uiState.asStateFlow()
 
+    private val _restoreCompletedEvents = Channel<String>(Channel.BUFFERED)
+    val restoreCompletedEvents: Flow<String> = _restoreCompletedEvents.receiveAsFlow()
+
     @Volatile
     private var driveServerListener: ServerSocket? = null
     private var driveSignInJob: Job? = null
@@ -220,7 +226,14 @@ internal class SettingsController(
                 driveOAuth.openBrowser(pending.url)
 
                 val callback = withContext(ioDispatcher) {
-                    server.use { driveOAuth.awaitCallback(it) }
+                    server.use {
+                        try {
+                            driveOAuth.awaitCallback(it)
+                        } catch (e: SocketException) {
+                            if (it.isClosed) throw CancellationException("Login cancelado pelo usuário", e)
+                            throw e
+                        }
+                    }
                 }
                 withContext(mainDispatcher) {
                     driveOAuth.awaitForeground()
@@ -251,8 +264,6 @@ internal class SettingsController(
                 _uiState.update {
                     it.copy(driveErrorMessage = e.userMessage)
                 }
-            } catch (_: SocketException) {
-                // Login cancelado pelo usuário
             } catch (e: Exception) {
                 _uiState.update {
                     it.copy(driveErrorMessage = "Falha ao conectar: " + (e.message ?: e.javaClass.simpleName))
@@ -494,11 +505,13 @@ internal class SettingsController(
             }
             try {
                 val result = backupGateway.restoreBackup(uriString)
+                val summaryMessage = "Restaurado: ${result.restoredBooks} livros e banco de dados."
                 _uiState.update {
                     it.copy(
-                        backupStatusMessage = "Restaurado: ${result.restoredBooks} livros e banco de dados.",
+                        backupStatusMessage = summaryMessage,
                     )
                 }
+                _restoreCompletedEvents.trySend(summaryMessage)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -637,6 +650,7 @@ class SettingsViewModel(private val app: Application) : AndroidViewModel(app) {
     )
 
     val uiState: StateFlow<SettingsUiState> = controller.uiState
+    val restoreCompletedEvents: Flow<String> = controller.restoreCompletedEvents
 
     fun saveHardcoverToken(rawToken: String): Boolean = controller.saveHardcoverToken(rawToken)
     fun clearHardcoverStatus() = controller.clearHardcoverStatus()

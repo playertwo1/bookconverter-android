@@ -70,15 +70,16 @@ object EpubExporter {
         originalBook: EpubBook,
         chunkTranslations: List<ChunkTranslationInput>,
     ): Map<String, String> {
-        val validBlockIds = originalBook.blocks().map { it.id }.toSet()
+        val blockCountsBySpine = originalBook.countBlocksBySpine()
         val result = LinkedHashMap<String, String>()
         for (chunk in chunkTranslations) {
             val blocks = decodeChunkBlocks(chunk.translatedText, chunk.blockCount) ?: continue
             if (blocks.size == chunk.blockCount) {
+                val spineBlockCount = blockCountsBySpine.getOrNull(chunk.spineIndex) ?: continue
                 for (offset in 0 until chunk.blockCount) {
-                    val blockId = "${chunk.spineIndex}:${chunk.startBlockIndex + offset}"
-                    if (blockId in validBlockIds) {
-                        result[blockId] = blocks[offset]
+                    val blockIndex = chunk.startBlockIndex + offset
+                    if (blockIndex in 0 until spineBlockCount) {
+                        result["${chunk.spineIndex}:$blockIndex"] = blocks[offset]
                     }
                 }
             }
@@ -104,6 +105,30 @@ object EpubExporter {
     }
 
     /**
+     * Exports a pt-BR EPUB directly from [chunkTranslations] in a single streaming pass over
+     * [originalFile], avoiding opening the archive twice or pre-materializing all blocks.
+     */
+    fun exportPtBrFromChunks(
+        originalFile: File,
+        outputFile: File,
+        chunkTranslations: List<ChunkTranslationInput>,
+    ): ExportValidationReport {
+        val decodedBySpine = HashMap<Int, HashMap<Int, String>>()
+        for (chunk in chunkTranslations) {
+            val blocks = decodeChunkBlocks(chunk.translatedText, chunk.blockCount) ?: continue
+            if (blocks.size == chunk.blockCount) {
+                val spineMap = decodedBySpine.getOrPut(chunk.spineIndex) { HashMap() }
+                for (offset in 0 until chunk.blockCount) {
+                    spineMap[chunk.startBlockIndex + offset] = blocks[offset]
+                }
+            }
+        }
+        return exportPtBrInternal(originalFile, outputFile) { spineIndex, blockIndex ->
+            decodedBySpine[spineIndex]?.get(blockIndex)?.takeIf { it.isNotBlank() }
+        }
+    }
+
+    /**
      * Exports a pt-BR EPUB by replacing blocks in [originalFile] with translations from
      * [translatedByBlockId], writing the result to [outputFile] and running structural
      * validation (AC13) to ensure 100% integrity.
@@ -119,6 +144,16 @@ object EpubExporter {
         outputFile: File,
         translatedByBlockId: Map<String, String>,
     ): ExportValidationReport {
+        return exportPtBrInternal(originalFile, outputFile) { spineIndex, blockIndex ->
+            translatedByBlockId["$spineIndex:$blockIndex"]?.takeIf { it.isNotBlank() }
+        }
+    }
+
+    private fun exportPtBrInternal(
+        originalFile: File,
+        outputFile: File,
+        replaceByIndex: (spineIndex: Int, blockIndex: Int) -> String?,
+    ): ExportValidationReport {
         require(originalFile.canonicalPath != outputFile.canonicalPath) {
             "originalFile e outputFile não podem ser o mesmo arquivo: originalFile não deve ser modificado"
         }
@@ -131,37 +166,21 @@ object EpubExporter {
         val staged = File.createTempFile(".epub-export-", ".tmp", outputDir)
         try {
             val snapshot: OriginalStructureSnapshot
+            val stats: RewritePassStats
             val translatedBlocks: Int
             val untranslatedBlocks: Int
-            val rewriteWarnings: List<String>
 
             Epub.open(originalFile).use { originalBook ->
-                val blockCountsBySpine = IntArray(originalBook.spine.size)
-                var totalBlocks = 0
-                var translated = 0
-                val originalBlocks = originalBook.blocks()
-                for (block in originalBlocks) {
-                    totalBlocks++
-                    if (block.spineIndex in blockCountsBySpine.indices) {
-                        blockCountsBySpine[block.spineIndex]++
-                    }
-                    if (translatedByBlockId[block.id]?.isNotBlank() == true) {
-                        translated++
-                    }
-                }
+                stats = originalBook.rewriteToFileWithStats(staged, replaceByIndex)
                 snapshot = OriginalStructureSnapshot(
                     spine = originalBook.spine,
                     declaredSpine = originalBook.declaredSpine,
                     tocWarnings = originalBook.tocWarnings,
-                    blockCountsBySpine = blockCountsBySpine,
-                    totalBlocks = totalBlocks,
+                    blockCountsBySpine = stats.blockCountsBySpine,
+                    totalBlocks = stats.totalBlocks,
                 )
-                translatedBlocks = translated
-                untranslatedBlocks = totalBlocks - translated
-
-                rewriteWarnings = originalBook.rewriteToFile(staged) { block ->
-                    translatedByBlockId[block.id]?.takeIf { it.isNotBlank() }
-                }.warnings
+                translatedBlocks = stats.replacedBlocks
+                untranslatedBlocks = stats.totalBlocks - stats.replacedBlocks
             }
 
             val report = try {
@@ -171,7 +190,8 @@ object EpubExporter {
                         exportedBook = exportedBook,
                         translatedBlocks = translatedBlocks,
                         untranslatedBlocks = untranslatedBlocks,
-                    ).copy(warnings = (snapshot.tocWarnings + rewriteWarnings + exportedBook.tocWarnings).distinct())
+                        modifiedSpineIndices = stats.modifiedSpineIndices,
+                    ).copy(warnings = (snapshot.tocWarnings + stats.warnings + exportedBook.tocWarnings).distinct())
                 }
             } catch (e: Exception) {
                 return ExportValidationReport(
@@ -207,25 +227,20 @@ object EpubExporter {
         translatedBlocks: Int = -1,
         untranslatedBlocks: Int = -1,
     ): ExportValidationReport {
-        val originalBlocks = originalBook.blocks()
-        val blockCountsBySpine = IntArray(originalBook.spine.size)
-        for (block in originalBlocks) {
-            if (block.spineIndex in blockCountsBySpine.indices) {
-                blockCountsBySpine[block.spineIndex]++
-            }
-        }
+        val blockCountsBySpine = originalBook.countBlocksBySpine()
         val snapshot = OriginalStructureSnapshot(
             spine = originalBook.spine,
             declaredSpine = originalBook.declaredSpine,
             tocWarnings = originalBook.tocWarnings,
             blockCountsBySpine = blockCountsBySpine,
-            totalBlocks = originalBlocks.size,
+            totalBlocks = blockCountsBySpine.sum(),
         )
         return validateAgainstSnapshot(
             original = snapshot,
             exportedBook = exportedBook,
             translatedBlocks = translatedBlocks,
             untranslatedBlocks = untranslatedBlocks,
+            modifiedSpineIndices = null,
         )
     }
 
@@ -234,8 +249,8 @@ object EpubExporter {
         exportedBook: Epub,
         translatedBlocks: Int = -1,
         untranslatedBlocks: Int = -1,
+        modifiedSpineIndices: BooleanArray? = null,
     ): ExportValidationReport {
-        val exportedBlocks = exportedBook.blocks()
         val spineCountOriginal = original.spine.size
         val spineCountExported = exportedBook.spine.size
         val totalBlocks = original.totalBlocks
@@ -246,7 +261,8 @@ object EpubExporter {
             issues.add("Contagem de capítulos divergente: original=$spineCountOriginal, exportado=$spineCountExported")
         }
 
-        if (exportedBook.spine != original.spine) {
+        val sameSpine = exportedBook.spine == original.spine
+        if (!sameSpine) {
             issues.add("Spine divergente do original: caminhos ou ordem alterados")
         }
 
@@ -267,15 +283,26 @@ object EpubExporter {
             }
         }
 
-        if (exportedBlocks.size != totalBlocks) {
-            issues.add("Contagem total de blocos divergente: original=$totalBlocks, exportado=${exportedBlocks.size}")
+        val canReuseUnmodified = modifiedSpineIndices != null &&
+            sameSpine &&
+            modifiedSpineIndices.size == original.spine.size
+
+        var exportedTotalBlocks = 0
+        val exportedBlockCountsBySpine = IntArray(original.spine.size)
+        for (i in exportedBook.spine.indices) {
+            val count = if (canReuseUnmodified && !modifiedSpineIndices!![i]) {
+                original.blockCountsBySpine[i]
+            } else {
+                exportedBook.countBlocksInSpine(i)
+            }
+            exportedTotalBlocks += count
+            if (i in exportedBlockCountsBySpine.indices) {
+                exportedBlockCountsBySpine[i] = count
+            }
         }
 
-        val exportedBlockCountsBySpine = IntArray(original.spine.size)
-        for (block in exportedBlocks) {
-            if (block.spineIndex in exportedBlockCountsBySpine.indices) {
-                exportedBlockCountsBySpine[block.spineIndex]++
-            }
+        if (exportedTotalBlocks != totalBlocks) {
+            issues.add("Contagem total de blocos divergente: original=$totalBlocks, exportado=$exportedTotalBlocks")
         }
 
         for (i in original.spine.indices) {
@@ -289,7 +316,7 @@ object EpubExporter {
             }
         }
 
-        val actualTranslated = if (translatedBlocks >= 0) translatedBlocks else exportedBlocks.size
+        val actualTranslated = if (translatedBlocks >= 0) translatedBlocks else exportedTotalBlocks
         val actualUntranslated = if (untranslatedBlocks >= 0) untranslatedBlocks else (totalBlocks - actualTranslated)
 
         return ExportValidationReport(
