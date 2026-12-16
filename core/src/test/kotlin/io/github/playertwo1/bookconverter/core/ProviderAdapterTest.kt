@@ -161,9 +161,10 @@ class ProviderAdapterTest {
   @Test fun blankSuccessBodyReturnsEmptyJsonObject() {
     reply(200, "   ")
     val req = okhttp3.Request.Builder().url("$base/empty").get().build()
-    val res = io.github.playertwo1.bookconverter.core.provider.callWithClient(
+    val res = io.github.playertwo1.bookconverter.core.provider.executeJson(
       io.github.playertwo1.bookconverter.core.provider.http,
       req,
+      allowBlank = true,
     )
     assertTrue(res.isEmpty())
   }

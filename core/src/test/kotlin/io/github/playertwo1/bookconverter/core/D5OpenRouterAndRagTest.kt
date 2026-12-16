@@ -236,6 +236,138 @@ class D5OpenRouterAndRagTest {
       """.trimIndent()
     )
     assertEquals(ErrorKind.BAD_OUTPUT, kindOf { client.translate("m", "s", "t", null) })
+
+    // Explicit non-blank refusal string still throws REFUSED
+    reply(
+      200,
+      """
+      {
+        "choices": [
+          {
+            "message": {
+              "role": "assistant",
+              "content": null,
+              "refusal": "I cannot assist with this request."
+            },
+            "finish_reason": "stop"
+          }
+        ]
+      }
+      """.trimIndent()
+    )
+    assertEquals(ErrorKind.REFUSED, kindOf { client.translate("m", "s", "t", null) })
+  }
+
+  @Test
+  fun openRouterTranslateHandlesExplicitJsonNullFieldsWithoutFalseRefusal() {
+    reply(
+      200,
+      """
+      {
+        "id": "gen-null-1",
+        "model": null,
+        "choices": [
+          {
+            "message": {
+              "role": "assistant",
+              "content": "⟦1⟧\nTradução válida com campos nulos.",
+              "refusal": null
+            },
+            "finish_reason": null
+          }
+        ],
+        "usage": null
+      }
+      """.trimIndent()
+    )
+
+    val client = OpenRouterClient(apiKey = "sk-or-test", baseUrl = base, clientHttp = testHttp)
+    val translation = client.translate(
+      model = "deepseek/deepseek-chat",
+      system = "Você é um tradutor literário.",
+      text = "⟦1⟧\nValid translation with null fields.",
+      effort = null
+    )
+
+    assertEquals("⟦1⟧\nTradução válida com campos nulos.", translation.text)
+    assertEquals("deepseek/deepseek-chat", translation.model)
+    assertEquals(null, translation.inputTokens)
+    assertEquals(null, translation.outputTokens)
+  }
+
+  @Test
+  fun openRouterHandlesJsonNullFieldsSafely() {
+    val client = OpenRouterClient(apiKey = "key", baseUrl = base, clientHttp = testHttp)
+
+    // refusal: null, finish_reason: null, model: null with valid content should succeed
+    reply(
+      200,
+      """
+      {
+        "model": null,
+        "choices": [
+          {
+            "message": {
+              "role": "assistant",
+              "content": "⟦1⟧\nTexto traduzido com refusal null.",
+              "refusal": null
+            },
+            "finish_reason": null
+          }
+        ],
+        "usage": {
+          "prompt_tokens": null,
+          "completion_tokens": null
+        }
+      }
+      """.trimIndent()
+    )
+    val translation = client.translate("fallback-model", "s", "t", null)
+    assertEquals("⟦1⟧\nTexto traduzido com refusal null.", translation.text)
+    assertEquals("fallback-model", translation.model)
+    assertEquals(null, translation.inputTokens)
+    assertEquals(null, translation.outputTokens)
+
+    // content: null with refusal: null must fail with BAD_OUTPUT instead of returning "null"
+    reply(
+      200,
+      """
+      {
+        "model": "deepseek/deepseek-chat",
+        "choices": [
+          {
+            "message": {
+              "role": "assistant",
+              "content": null,
+              "refusal": null
+            },
+            "finish_reason": null
+          }
+        ]
+      }
+      """.trimIndent()
+    )
+    assertEquals(ErrorKind.BAD_OUTPUT, kindOf { client.translate("m", "s", "t", null) })
+
+    // fetchModels ignores null ids and non-object entries, and handles null data
+    reply(
+      200,
+      """
+      {
+        "data": [
+          {"id": "deepseek/deepseek-chat"},
+          {"id": null},
+          "unexpected-string",
+          {"id": ["not-primitive"]},
+          {"id": "anthropic/claude-3.5-sonnet"}
+        ]
+      }
+      """.trimIndent()
+    )
+    assertEquals(listOf("anthropic/claude-3.5-sonnet", "deepseek/deepseek-chat"), client.fetchModels())
+
+    reply(200, """{"data": null}""")
+    assertEquals(emptyList<String>(), client.fetchModels())
   }
 
   @Test

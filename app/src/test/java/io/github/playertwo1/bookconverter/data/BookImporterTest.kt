@@ -47,7 +47,6 @@ class BookImporterTest {
                 rows[it] = rows[it].copy(seriesId = seriesId)
             }
         }
-        override suspend fun setBookSeries(bookId: Long, seriesId: Long?) = setSeries(bookId, seriesId)
         override fun observeBySeries(seriesId: Long): Flow<List<Book>> = flowOf(rows.filter { it.seriesId == seriesId })
         override suspend fun booksInSeries(seriesId: Long): List<Book> = rows.filter { it.seriesId == seriesId }
     }

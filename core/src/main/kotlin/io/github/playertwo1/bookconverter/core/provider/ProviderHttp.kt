@@ -3,7 +3,14 @@ package io.github.playertwo1.bookconverter.core.provider
 import io.github.playertwo1.bookconverter.core.http.SharedHttpClient
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.intOrNull
+import kotlinx.serialization.json.longOrNull
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -67,18 +74,6 @@ internal fun executeJson(
   parseJsonObject(body, status = res.code, allowBlank = allowBlank)
 }
 
-internal fun callWithClient(
-  client: OkHttpClient,
-  request: Request,
-  expectJson: Boolean = true,
-  classifyError: (Int, String) -> ErrorKind = ::classify,
-): JsonObject = if (expectJson) {
-  executeJson(client, request, allowBlank = true, classifyError = classifyError)
-} else {
-  executeText(client, request, classifyError)
-  JsonObject(emptyMap())
-}
-
 /**
  * Parses [raw] into a [JsonObject], converting blank (when ![allowBlank]), malformed JSON,
  * and non-object JSON roots into [ProviderError] with [ErrorKind.BAD_OUTPUT].
@@ -108,3 +103,27 @@ private fun readBodySafely(response: Response): String = try {
 } catch (e: IOException) {
   throw ProviderError(null, "Falha de rede: ${e.message}", ErrorKind.NETWORK)
 }
+
+internal fun JsonElement?.asJsonObjectOrNull(): JsonObject? = this as? JsonObject
+
+internal fun JsonElement?.asJsonArrayOrNull(): JsonArray? = this as? JsonArray
+
+internal fun JsonElement?.asStringOrNull(): String? = (this as? JsonPrimitive)?.contentOrNull
+
+internal fun JsonElement?.asIntOrNull(): Int? = (this as? JsonPrimitive)?.intOrNull
+
+internal fun JsonElement?.asLongOrNull(): Long? = (this as? JsonPrimitive)?.longOrNull
+
+internal fun JsonElement?.asBooleanOrNull(): Boolean? = (this as? JsonPrimitive)?.booleanOrNull
+
+internal fun JsonObject.stringOrNull(key: String): String? = this[key].asStringOrNull()
+
+internal fun JsonObject.objectOrNull(key: String): JsonObject? = this[key].asJsonObjectOrNull()
+
+internal fun JsonObject.arrayOrNull(key: String): JsonArray? = this[key].asJsonArrayOrNull()
+
+internal fun JsonObject.intOrNull(key: String): Int? = this[key].asIntOrNull()
+
+internal fun JsonObject.longOrNull(key: String): Long? = this[key].asLongOrNull()
+
+internal fun JsonObject.booleanOrNull(key: String): Boolean? = this[key].asBooleanOrNull()

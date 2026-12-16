@@ -1,9 +1,12 @@
 package io.github.playertwo1.bookconverter.ui.library
 
 import android.content.Intent
+import android.net.Uri
+import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.BackHandler
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -19,6 +22,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface as M3Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -26,6 +30,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
@@ -35,6 +40,7 @@ import io.github.playertwo1.bookconverter.data.PdfTextSourceFactory
 import io.github.playertwo1.bookconverter.ui.components.AdaptiveCheckboxRow
 import io.github.playertwo1.bookconverter.ui.components.AdaptiveInsetContainer
 import io.github.playertwo1.bookconverter.ui.components.AdaptiveOutlinedButton
+import io.github.playertwo1.bookconverter.ui.theme.BookconverterTheme
 import io.github.playertwo1.bookconverter.ui.theme.PrimaryButton
 import kotlinx.coroutines.launch
 
@@ -42,6 +48,7 @@ import kotlinx.coroutines.launch
 fun PdfConversionScreen(
     onBack: () -> Unit,
     onOpenBook: (Long) -> Unit,
+    onOpenScannedPdf: (Uri?) -> Unit,
     vm: PdfConversionViewModel = viewModel(),
 ) {
     val state by vm.state.collectAsStateWithLifecycle()
@@ -49,6 +56,10 @@ fun PdfConversionScreen(
     val leave = {
         vm.reset()
         onBack()
+    }
+    val openScannedPdf: (Uri?) -> Unit = { uri ->
+        vm.reset()
+        onOpenScannedPdf(uri)
     }
     BackHandler { leave() }
     val context = LocalContext.current
@@ -79,11 +90,22 @@ fun PdfConversionScreen(
             }
             if (!apiSupported) {
                 item {
-                    Text(
-                        "Indisponível neste aparelho (Android 14 / API 34). A extração local de texto de PDF requer Android 15 (API 35) ou superior; o restante do app continua funcionando normalmente.",
-                        color = MaterialTheme.colorScheme.error,
-                        style = MaterialTheme.typography.bodyMedium,
-                    )
+                    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Text(
+                            formatUnsupportedApiMessage(),
+                            color = MaterialTheme.colorScheme.error,
+                            style = MaterialTheme.typography.bodyMedium,
+                        )
+                        AdaptiveOutlinedButton(
+                            onClick = { openScannedPdf(null) },
+                            enabled = !state.busy,
+                            modifier = Modifier.fillMaxWidth(),
+                            minHeight = 48.dp,
+                            shape = RoundedCornerShape(14.dp),
+                        ) {
+                            Text("Usar fluxo de PDF escaneado", textAlign = TextAlign.Center)
+                        }
+                    }
                 }
             }
             item {
@@ -170,14 +192,50 @@ fun PdfConversionScreen(
             }
             if (state.scannedPdfDetected) {
                 item {
-                    Text("PDF escaneado", style = MaterialTheme.typography.titleMedium)
-                    Text("Leitura com agente indisponível: esta instalação não tem bridge privada para Codex, Claude Code ou Antigravity. O documento permanece no aparelho.", style = MaterialTheme.typography.bodyMedium)
-                    AdaptiveOutlinedButton(
-                        onClick = {},
-                        enabled = false,
+                    val guidanceText = if (state.incompletePages.isNotEmpty()) {
+                        "Este arquivo contém páginas sem texto selecionável. Continue no fluxo de PDF escaneado para transcrever as páginas com revisão e gerar um PDF editável. O arquivo já selecionado será carregado automaticamente."
+                    } else {
+                        "Este arquivo não possui texto selecionável. Continue no fluxo de PDF escaneado para transcrever as páginas com revisão e gerar um PDF editável. O arquivo já selecionado será carregado automaticamente."
+                    }
+                    M3Surface(
                         modifier = Modifier.fillMaxWidth(),
-                        minHeight = 48.dp,
-                    ) { Text("Ler com agente — indisponível", textAlign = TextAlign.Center) }
+                        color = BookconverterTheme.colors.surface,
+                        shape = RoundedCornerShape(16.dp),
+                        border = BorderStroke(1.dp, BookconverterTheme.colors.stroke),
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            Text(
+                                "PDF escaneado detectado",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = BookconverterTheme.colors.textPrimary,
+                            )
+                            Text(
+                                guidanceText,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = BookconverterTheme.colors.textSecondary,
+                            )
+                            PrimaryButton(
+                                onClick = { openScannedPdf(state.sourceUri) },
+                                enabled = !state.busy,
+                                modifier = Modifier.fillMaxWidth(),
+                                minHeight = 52.dp,
+                                shape = RoundedCornerShape(14.dp),
+                            ) {
+                                Text("Continuar no fluxo de PDF escaneado", textAlign = TextAlign.Center)
+                            }
+                            Text(
+                                "Nenhuma página é enviada sem sua confirmação na próxima tela.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = BookconverterTheme.colors.textSecondary,
+                                textAlign = TextAlign.Center,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        }
+                    }
                 }
             }
             if (state.busy) {
@@ -246,4 +304,12 @@ fun PdfConversionScreen(
             }
         }
     }
+}
+
+internal fun formatUnsupportedApiMessage(
+    release: String = Build.VERSION.RELEASE,
+    sdkInt: Int = Build.VERSION.SDK_INT,
+): String {
+    val androidVersion = release.trim().takeIf { it.isNotEmpty() }?.let { "Android $it / " }.orEmpty()
+    return "Indisponível neste aparelho (${androidVersion}API $sdkInt). A extração local de texto de PDF requer Android 15 (API 35) ou superior; o restante do app continua funcionando normalmente."
 }

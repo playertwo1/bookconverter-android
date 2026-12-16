@@ -24,7 +24,6 @@ import io.github.playertwo1.bookconverter.data.ProviderSettings
 import io.github.playertwo1.bookconverter.data.TranslationChunk
 import io.github.playertwo1.bookconverter.data.TranslationJob
 import io.github.playertwo1.bookconverter.data.label
-import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.currentCoroutineContext
@@ -75,12 +74,6 @@ data class ReviewExportUiState(
     val errorMessage: String? = null,
 )
 
-internal data class CachedSourceBlocks(
-    val sourceText: String,
-    val blockCount: Int,
-    val blocks: List<String>?,
-)
-
 internal data class DecodedChunksSnapshot(
     val isLoading: Boolean = true,
     val book: Book? = null,
@@ -97,103 +90,6 @@ private data class ReviewActionState(
     val statusMessage: String? = null,
     val errorMessage: String? = null,
 )
-
-internal data class DecodedReviewBlocks(
-    val blocks: List<ReviewBlockItem>,
-    val translatedCount: Int,
-)
-
-internal fun decodeReviewChunks(
-    chunks: List<TranslationChunk>,
-    sourceBlocksCache: MutableMap<Long, CachedSourceBlocks>,
-    decodeBlocks: (String?, Int) -> List<String>? = EpubExporter::decodeChunkBlocks,
-): DecodedReviewBlocks {
-    val blockItems = mutableListOf<ReviewBlockItem>()
-    var globalIdx = 1
-    var translatedCount = 0
-
-    for (chunk in chunks) {
-        val cachedSource = sourceBlocksCache[chunk.id]
-        val sourceBlocks = if (
-            cachedSource != null &&
-            cachedSource.sourceText == chunk.sourceText &&
-            cachedSource.blockCount == chunk.blockCount
-        ) {
-            cachedSource.blocks
-        } else {
-            decodeBlocks(chunk.sourceText, chunk.blockCount).also { decoded ->
-                sourceBlocksCache[chunk.id] = CachedSourceBlocks(
-                    sourceText = chunk.sourceText,
-                    blockCount = chunk.blockCount,
-                    blocks = decoded,
-                )
-            }
-        }
-        val translatedBlocks = decodeBlocks(chunk.translatedText, chunk.blockCount)
-        val count = maxOf(1, chunk.blockCount)
-
-        for (blockIndex in 0 until count) {
-            val original = sourceBlocks?.getOrNull(blockIndex) ?: chunk.sourceText
-            val translated = translatedBlocks?.getOrNull(blockIndex)
-            val isBlockTranslated = !translated.isNullOrBlank()
-            if (isBlockTranslated) {
-                translatedCount++
-            }
-
-            val blockStatus = if (isBlockTranslated) {
-                ChunkStatus.COMPLETED
-            } else {
-                chunk.status
-            }
-
-            blockItems.add(
-                ReviewBlockItem(
-                    chunkId = chunk.id,
-                    chunkIndex = chunk.chunkIndex,
-                    blockInChunkIndex = blockIndex,
-                    globalIndex = globalIdx++,
-                    originalText = original,
-                    translatedText = translated,
-                    status = blockStatus,
-                )
-            )
-        }
-    }
-
-    return DecodedReviewBlocks(
-        blocks = blockItems,
-        translatedCount = translatedCount,
-    )
-}
-
-@OptIn(ExperimentalCoroutinesApi::class)
-internal fun observeDecodedReviewChunks(
-    chunksFlow: Flow<List<TranslationChunk>>,
-    sourceBlocksCache: MutableMap<Long, CachedSourceBlocks>,
-    decodeDispatcher: CoroutineDispatcher = Dispatchers.Default,
-    decodeBlocks: (String?, Int) -> List<String>? = EpubExporter::decodeChunkBlocks,
-    loadJobAndBook: suspend () -> Pair<TranslationJob?, Book?>,
-): Flow<DecodedChunksSnapshot> =
-    chunksFlow
-        .distinctUntilChanged()
-        .conflate()
-        .mapLatest { chunks ->
-            val decoded = decodeReviewChunks(
-                chunks = chunks,
-                sourceBlocksCache = sourceBlocksCache,
-                decodeBlocks = decodeBlocks,
-            )
-            val (currentJob, currentBook) = loadJobAndBook()
-            DecodedChunksSnapshot(
-                isLoading = false,
-                book = currentBook,
-                job = currentJob,
-                blocks = decoded.blocks,
-                totalBlocksCount = decoded.blocks.size,
-                translatedBlocksCount = decoded.translatedCount,
-            )
-        }
-        .flowOn(decodeDispatcher)
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class ReviewExportViewModel(private val app: Application) : AndroidViewModel(app) {
