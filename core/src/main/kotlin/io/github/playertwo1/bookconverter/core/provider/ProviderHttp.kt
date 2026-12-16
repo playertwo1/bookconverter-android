@@ -67,18 +67,6 @@ internal fun executeJson(
   parseJsonObject(body, status = res.code, allowBlank = allowBlank)
 }
 
-internal fun callWithClient(
-  client: OkHttpClient,
-  request: Request,
-  expectJson: Boolean = true,
-  classifyError: (Int, String) -> ErrorKind = ::classify,
-): JsonObject = if (expectJson) {
-  executeJson(client, request, allowBlank = true, classifyError = classifyError)
-} else {
-  executeText(client, request, classifyError)
-  JsonObject(emptyMap())
-}
-
 /**
  * Parses [raw] into a [JsonObject], converting blank (when ![allowBlank]), malformed JSON,
  * and non-object JSON roots into [ProviderError] with [ErrorKind.BAD_OUTPUT].

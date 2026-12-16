@@ -610,14 +610,20 @@ class MigrationTest {
             assertEquals(1, pending.size)
             assertEquals(0, pending[0].chunkIndex)
 
-            // Verify markBatchChunkCompleted delegates and syncs job progress
-            db.translations().markBatchChunkCompleted(
+            // Verify applyBatchResultsAndSyncJob marks chunk completed and syncs job progress
+            db.translations().applyBatchResultsAndSyncJob(
                 jobId = 1,
-                chunkId = 1,
-                translatedText = "⟦1⟧Chapter 1⟦2⟧Text",
-                inputTokens = 120L,
-                outputTokens = 250L,
-                updatedAt = 3000L
+                completed = listOf(
+                    BatchChunkCompletion(
+                        chunkId = 1,
+                        translatedText = "⟦1⟧Chapter 1⟦2⟧Text",
+                        inputTokens = 120L,
+                        outputTokens = 250L,
+                        updatedAt = 3000L,
+                    )
+                ),
+                failed = emptyList(),
+                updatedAt = 3000L,
             )
             val chunk = db.translations().chunkById(1)
             assertNotNull(chunk)

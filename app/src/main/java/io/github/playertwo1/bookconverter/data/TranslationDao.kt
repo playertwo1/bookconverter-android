@@ -293,18 +293,6 @@ interface TranslationDao {
     }
 
     @Transaction
-    suspend fun markBatchChunkCompleted(
-        jobId: Long,
-        chunkId: Long,
-        translatedText: String,
-        inputTokens: Long,
-        outputTokens: Long,
-        updatedAt: Long,
-    ) {
-        markChunkCompletedAndSyncJob(jobId, chunkId, translatedText, inputTokens, outputTokens, updatedAt)
-    }
-
-    @Transaction
     suspend fun applyBatchResultsAndSyncJob(
         jobId: Long,
         completed: List<BatchChunkCompletion>,
