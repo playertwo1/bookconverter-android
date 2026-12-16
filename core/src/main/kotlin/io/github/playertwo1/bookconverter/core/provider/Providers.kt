@@ -251,7 +251,7 @@ private class GeminiClient(private val key: String, private val base: String) : 
       r.arrayOrNull("models").orEmpty()
         .mapNotNull { it.asJsonObjectOrNull() }
         .filter { m -> m.arrayOrNull("supportedGenerationMethods")?.any { it.asStringOrNull() == "generateContent" } == true }
-        .mapNotNull { it.stringOrNull("name")?.removePrefix("models/") }
+        .mapNotNull { it.stringOrNull("name")?.removePrefix("models/")?.takeIf(String::isNotBlank) }
         .forEach { models += it }
       page = r.stringOrNull("nextPageToken")?.takeIf { it.isNotBlank() }
     } while (page != null)

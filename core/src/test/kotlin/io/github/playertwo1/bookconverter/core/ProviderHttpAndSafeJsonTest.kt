@@ -161,6 +161,88 @@ class ProviderHttpAndSafeJsonTest {
   }
 
   @Test
+  fun geminiHandlesJsonNullAndNonPrimitiveFieldsSafely() {
+    val client = providerClient(Provider.GEMINI, "k", base)
+
+    // listModels with nextPageToken: null exits cleanly after one page and skips malformed items
+    reply(
+      200,
+      """
+      {
+        "models": [
+          {"name": "models/gemini-2.5-flash", "supportedGenerationMethods": ["generateContent", null, {}]},
+          {"name": null, "supportedGenerationMethods": ["generateContent"]},
+          {"name": "models/ignored-model", "supportedGenerationMethods": "not-an-array"},
+          "not-an-object"
+        ],
+        "nextPageToken": null
+      }
+      """.trimIndent(),
+    )
+    assertEquals(listOf("gemini-2.5-flash"), client.listModels())
+    assertEquals(1, server.requestCount)
+
+    // listModels with blank nextPageToken also exits cleanly
+    reply(200, """{"models": [{"name": "models/gemini-2.5-pro", "supportedGenerationMethods": ["generateContent"]}], "nextPageToken": ""}""")
+    assertEquals(listOf("gemini-2.5-pro"), client.listModels())
+
+    // translate with text: null throws BAD_OUTPUT instead of returning "null"
+    reply(
+      200,
+      """
+      {
+        "candidates": [
+          {
+            "content": {
+              "parts": [
+                {"text": null, "thought": null}
+              ]
+            },
+            "finishReason": null
+          }
+        ],
+        "promptFeedback": {"blockReason": null}
+      }
+      """.trimIndent(),
+    )
+    expectProviderError(ErrorKind.BAD_OUTPUT) { client.translate("gemini-x", "sys", "hi", null) }
+
+    // translate with malformed nested structures throws BAD_OUTPUT
+    reply(200, """{"candidates": "not-an-array"}""")
+    expectProviderError(ErrorKind.BAD_OUTPUT) { client.translate("gemini-x", "sys", "hi", null) }
+
+    reply(200, """{"candidates": [{"content": {"parts": ["not-an-object", {"text": ["not-primitive"]}]}}]}""")
+    expectProviderError(ErrorKind.BAD_OUTPUT) { client.translate("gemini-x", "sys", "hi", null) }
+
+    // translate with valid text, null text part, null modelVersion, and non-object usageMetadata succeeds
+    reply(
+      200,
+      """
+      {
+        "candidates": [
+          {
+            "content": {
+              "parts": [
+                {"text": "hidden thought", "thought": true},
+                {"text": null, "thought": null},
+                {"text": "Texto traduzido", "thought": false}
+              ]
+            }
+          }
+        ],
+        "usageMetadata": "unexpected",
+        "modelVersion": null
+      }
+      """.trimIndent(),
+    )
+    val translated = client.translate("gemini-fallback", "sys", "hi", null)
+    assertEquals("Texto traduzido", translated.text)
+    assertEquals("gemini-fallback", translated.model)
+    assertEquals(null, translated.inputTokens)
+    assertEquals(null, translated.outputTokens)
+  }
+
+  @Test
   fun openRouterRejectsMalformedAndNonObjectJsonWithBadOutput() {
     val client = OpenRouterClient(apiKey = "k", baseUrl = base, clientHttp = testHttp)
 
@@ -172,6 +254,49 @@ class ProviderHttpAndSafeJsonTest {
 
     reply(200, "{broken")
     expectProviderError(ErrorKind.BAD_OUTPUT) { client.fetchModels() }
+  }
+
+  @Test
+  fun openRouterHandlesNonPrimitiveNestedFieldsSafely() {
+    val client = OpenRouterClient(apiKey = "k", baseUrl = base, clientHttp = testHttp)
+
+    // Non-array choices -> BAD_OUTPUT
+    reply(200, """{"choices": "not-an-array"}""")
+    expectProviderError(ErrorKind.BAD_OUTPUT) { client.translate("m", "sys", "hi", null) }
+
+    // Non-object choice -> BAD_OUTPUT
+    reply(200, """{"choices": ["not-an-object"]}""")
+    expectProviderError(ErrorKind.BAD_OUTPUT) { client.translate("m", "sys", "hi", null) }
+
+    // Non-object message -> BAD_OUTPUT
+    reply(200, """{"choices": [{"message": "not-an-object"}]}""")
+    expectProviderError(ErrorKind.BAD_OUTPUT) { client.translate("m", "sys", "hi", null) }
+
+    // Non-primitive content -> BAD_OUTPUT
+    reply(200, """{"choices": [{"message": {"content": ["not", "primitive"], "refusal": null}}]}""")
+    expectProviderError(ErrorKind.BAD_OUTPUT) { client.translate("m", "sys", "hi", null) }
+
+    // Non-object usage with valid content succeeds with null token counts
+    reply(
+      200,
+      """
+      {
+        "model": ["not-primitive"],
+        "choices": [
+          {
+            "message": {"content": "Tradução válida", "refusal": null},
+            "finish_reason": null
+          }
+        ],
+        "usage": "not-an-object"
+      }
+      """.trimIndent(),
+    )
+    val translated = client.translate("requested-model", "sys", "hi", null)
+    assertEquals("Tradução válida", translated.text)
+    assertEquals("requested-model", translated.model)
+    assertEquals(null, translated.inputTokens)
+    assertEquals(null, translated.outputTokens)
   }
 
   @Test
