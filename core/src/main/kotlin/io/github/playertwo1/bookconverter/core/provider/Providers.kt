@@ -247,10 +247,12 @@ private class GeminiClient(private val key: String, private val base: String) : 
     var page: String? = null
     do {
       val r = executeJson(http, req("/models?pageSize=1000" + (page?.let { "&pageToken=$it" } ?: "")).get().build(), allowBlank = false)
-      r["models"]?.jsonArray?.map { it.jsonObject }
-        ?.filter { m -> m["supportedGenerationMethods"]?.jsonArray?.any { it.jsonPrimitive.content == "generateContent" } == true }
-        ?.forEach { models += it["name"]!!.jsonPrimitive.content.removePrefix("models/") }
-      page = r["nextPageToken"]?.jsonPrimitive?.content
+      (r["models"] as? JsonArray).orEmpty()
+        .mapNotNull { it as? JsonObject }
+        .filter { m -> (m["supportedGenerationMethods"] as? JsonArray)?.any { (it as? JsonPrimitive)?.contentOrNull == "generateContent" } == true }
+        .mapNotNull { (it["name"] as? JsonPrimitive)?.contentOrNull?.removePrefix("models/")?.takeIf(String::isNotBlank) }
+        .forEach { models += it }
+      page = (r["nextPageToken"] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }
     } while (page != null)
     return models.sorted()
   }
@@ -262,20 +264,21 @@ private class GeminiClient(private val key: String, private val base: String) : 
       if (effort != null) putJsonObject("generationConfig") { putJsonObject("thinkingConfig") { put("thinkingLevel", effort) } }
     }
     val r = executeJson(http, req("/models/$model:generateContent").post(body.toString().toRequestBody(JSON_TYPE)).build(), allowBlank = false)
-    val parts = r["candidates"]?.jsonArray?.firstOrNull()?.jsonObject?.get("content")?.jsonObject?.get("parts")?.jsonArray.orEmpty()
-    val out = parts.map { it.jsonObject }
-      .filter { it["thought"]?.jsonPrimitive?.content != "true" }
-      .joinToString("") { it["text"]?.jsonPrimitive?.content.orEmpty() }
+    val firstCandidate = (r["candidates"] as? JsonArray)?.firstOrNull() as? JsonObject
+    val parts = ((firstCandidate?.get("content") as? JsonObject)?.get("parts") as? JsonArray).orEmpty()
+    val out = parts.mapNotNull { it as? JsonObject }
+      .filter { (it["thought"] as? JsonPrimitive)?.contentOrNull != "true" }
+      .joinToString("") { (it["text"] as? JsonPrimitive)?.contentOrNull.orEmpty() }
     if (out.isEmpty()) {
-      val reason = r["candidates"]?.jsonArray?.firstOrNull()?.jsonObject?.get("finishReason")?.jsonPrimitive?.content
-        ?: r["promptFeedback"]?.jsonObject?.get("blockReason")?.jsonPrimitive?.content
+      val reason = (firstCandidate?.get("finishReason") as? JsonPrimitive)?.contentOrNull
+        ?: ((r["promptFeedback"] as? JsonObject)?.get("blockReason") as? JsonPrimitive)?.contentOrNull
       throw ProviderError(200, "Resposta sem texto (${reason ?: "sem motivo"})", if (reason in setOf("SAFETY", "PROHIBITED_CONTENT", "BLOCKLIST", "RECITATION", "OTHER")) ErrorKind.REFUSED else ErrorKind.BAD_OUTPUT)
     }
-    val usage = r["usageMetadata"]?.jsonObject
-    fun count(name: String) = usage?.get(name)?.jsonPrimitive?.longOrNull
+    val usage = r["usageMetadata"] as? JsonObject
+    fun count(name: String) = (usage?.get(name) as? JsonPrimitive)?.longOrNull
     // Thinking tokens are billed as output but reported apart from the answer.
     val output = count("candidatesTokenCount")?.let { it + (count("thoughtsTokenCount") ?: 0) }
-    return Translation(out, r["modelVersion"]?.jsonPrimitive?.content ?: model, count("promptTokenCount"), output)
+    return Translation(out, (r["modelVersion"] as? JsonPrimitive)?.contentOrNull ?: model, count("promptTokenCount"), output)
   }
 }
 
@@ -390,8 +393,8 @@ class OpenRouterClient(
   fun fetchModels(): List<String> {
     val request = req(modelsUrl).get().build()
     val r = executeJson(clientHttp, request)
-    val data = r["data"]?.jsonArray ?: return emptyList()
-    return data.mapNotNull { it.jsonObject["id"]?.jsonPrimitive?.content }.sorted()
+    val data = r["data"] as? JsonArray ?: return emptyList()
+    return data.mapNotNull { ((it as? JsonObject)?.get("id") as? JsonPrimitive)?.contentOrNull }.sorted()
   }
 
   override fun listModels(): List<String> = fetchModels()
@@ -417,29 +420,29 @@ class OpenRouterClient(
     val request = req(chatUrl).post(body.toString().toRequestBody(JSON_TYPE)).build()
     val r = executeJson(clientHttp, request, allowBlank = false)
 
-    val choices = r["choices"]?.jsonArray
-    val firstChoice = choices?.firstOrNull()?.jsonObject
-    val message = firstChoice?.get("message")?.jsonObject
+    val choices = r["choices"] as? JsonArray
+    val firstChoice = choices?.firstOrNull() as? JsonObject
+    val message = firstChoice?.get("message") as? JsonObject
 
-    val refusal = message?.get("refusal")?.jsonPrimitive?.content
+    val refusal = (message?.get("refusal") as? JsonPrimitive)?.contentOrNull
     if (!refusal.isNullOrBlank()) {
       throw ProviderError(200, "Modelo recusou o trecho: $refusal", ErrorKind.REFUSED)
     }
 
-    val finishReason = firstChoice?.get("finish_reason")?.jsonPrimitive?.content
+    val finishReason = (firstChoice?.get("finish_reason") as? JsonPrimitive)?.contentOrNull
     if (finishReason in setOf("content_filter", "safety")) {
       throw ProviderError(200, "Modelo recusou o trecho (filtro de conteúdo: $finishReason)", ErrorKind.REFUSED)
     }
 
-    val out = message?.get("content")?.jsonPrimitive?.content.orEmpty()
+    val out = (message?.get("content") as? JsonPrimitive)?.contentOrNull.orEmpty()
     if (out.isBlank()) {
       throw ProviderError(200, "Resposta sem texto gerado (finish_reason: ${finishReason ?: "nenhum"})", ErrorKind.BAD_OUTPUT)
     }
 
-    val usage = r["usage"]?.jsonObject
-    val inTokens = usage?.get("prompt_tokens")?.jsonPrimitive?.longOrNull
-    val outTokens = usage?.get("completion_tokens")?.jsonPrimitive?.longOrNull
-    val returnedModel = r["model"]?.jsonPrimitive?.content ?: model
+    val usage = r["usage"] as? JsonObject
+    val inTokens = (usage?.get("prompt_tokens") as? JsonPrimitive)?.longOrNull
+    val outTokens = (usage?.get("completion_tokens") as? JsonPrimitive)?.longOrNull
+    val returnedModel = (r["model"] as? JsonPrimitive)?.contentOrNull ?: model
 
     return Translation(
       text = out,
