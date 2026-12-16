@@ -73,9 +73,6 @@ interface BookDao {
     @Query("UPDATE Book SET seriesId = :seriesId WHERE id = :bookId")
     suspend fun setSeries(bookId: Long, seriesId: Long?)
 
-    @Query("UPDATE Book SET seriesId = :seriesId WHERE id = :bookId")
-    suspend fun setBookSeries(bookId: Long, seriesId: Long?)
-
     @Query("SELECT * FROM Book WHERE seriesId = :seriesId ORDER BY importedAt DESC")
     fun observeBySeries(seriesId: Long): Flow<List<Book>>
 
