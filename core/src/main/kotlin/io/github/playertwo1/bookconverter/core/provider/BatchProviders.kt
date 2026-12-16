@@ -2,17 +2,9 @@ package io.github.playertwo1.bookconverter.core.provider
 
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.add
 import kotlinx.serialization.json.addJsonObject
-import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonObject
-import kotlinx.serialization.json.contentOrNull
-import kotlinx.serialization.json.intOrNull
-import kotlinx.serialization.json.jsonArray
-import kotlinx.serialization.json.jsonObject
-import kotlinx.serialization.json.jsonPrimitive
-import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonArray
 import kotlinx.serialization.json.putJsonObject
@@ -90,8 +82,8 @@ class OpenAiBatchClient(
         .build()
 
       val uploadResp = executeJson(http, uploadReq)
-      val fileId = uploadResp["id"]?.jsonPrimitive?.content
-        ?: throw ProviderError(null, "OpenAI não retornou id do arquivo")
+      val fileId = uploadResp.stringOrNull("id")?.takeIf { it.isNotBlank() }
+        ?: throw ProviderError(200, "OpenAI não retornou id do arquivo", ErrorKind.BAD_OUTPUT)
 
       val batchBody = buildJsonObject {
         put("input_file_id", fileId)
@@ -106,8 +98,8 @@ class OpenAiBatchClient(
         .build()
 
       val batchResp = executeJson(http, batchReq)
-      batchResp["id"]?.jsonPrimitive?.content
-        ?: throw ProviderError(null, "OpenAI não retornou id do batch")
+      batchResp.stringOrNull("id")?.takeIf { it.isNotBlank() }
+        ?: throw ProviderError(200, "OpenAI não retornou id do batch", ErrorKind.BAD_OUTPUT)
     }
 
   override suspend fun pollBatch(batchId: String): BatchStatus = withContext(Dispatchers.IO) {
@@ -118,7 +110,7 @@ class OpenAiBatchClient(
       .build()
 
     val resp = executeJson(http, req)
-    val status = resp["status"]?.jsonPrimitive?.content
+    val status = resp.stringOrNull("status")
     val state = when (status) {
       "validating", "in_progress", "finalizing" -> BatchJobState.IN_PROGRESS
       "completed" -> BatchJobState.COMPLETED
@@ -128,12 +120,12 @@ class OpenAiBatchClient(
       else -> BatchJobState.SUBMITTED
     }
 
-    val requestCounts = resp["request_counts"]?.jsonObject
-    val total = requestCounts?.get("total")?.jsonPrimitive?.intOrNull ?: 0
-    val completed = requestCounts?.get("completed")?.jsonPrimitive?.intOrNull ?: 0
-    val errors = resp["errors"]?.jsonObject
-    val errorMsg = errors?.get("data")?.jsonArray?.firstOrNull()?.jsonObject?.get("message")?.jsonPrimitive?.content
-      ?: errors?.get("message")?.jsonPrimitive?.content
+    val requestCounts = resp.objectOrNull("request_counts")
+    val total = requestCounts?.intOrNull("total") ?: 0
+    val completed = requestCounts?.intOrNull("completed") ?: 0
+    val errors = resp.objectOrNull("errors")
+    val errorMsg = errors?.arrayOrNull("data")?.firstOrNull().asJsonObjectOrNull()?.stringOrNull("message")
+      ?: errors?.stringOrNull("message")
 
     BatchStatus(
       batchId = batchId,
@@ -152,8 +144,8 @@ class OpenAiBatchClient(
       .build()
 
     val batchInfo = executeJson(http, pollReq)
-    val outputFileId = batchInfo["output_file_id"]?.jsonPrimitive?.contentOrNull
-    val errorFileId = batchInfo["error_file_id"]?.jsonPrimitive?.contentOrNull
+    val outputFileId = batchInfo.stringOrNull("output_file_id")
+    val errorFileId = batchInfo.stringOrNull("error_file_id")
 
     val results = mutableListOf<BatchItemResult>()
 
@@ -184,34 +176,34 @@ class OpenAiBatchClient(
     content.lineSequence().forEach { line ->
       if (line.isBlank()) return@forEach
       val obj = parseJsonObject(line, status = 200)
-      val customId = obj["custom_id"]?.jsonPrimitive?.contentOrNull.orEmpty()
-      val errorObj = obj["error"] as? JsonObject
-      val responseObj = obj["response"] as? JsonObject
+      val customId = obj.stringOrNull("custom_id").orEmpty()
+      val errorObj = obj.objectOrNull("error")
+      val responseObj = obj.objectOrNull("response")
 
       if (errorObj != null) {
-        val msg = errorObj["message"]?.jsonPrimitive?.contentOrNull ?: errorObj.toString()
+        val msg = errorObj.stringOrNull("message") ?: errorObj.toString()
         out.add(BatchItemResult(customId = customId, text = null, errorMessage = msg))
       } else if (responseObj != null) {
-        val statusCode = responseObj["status_code"]?.jsonPrimitive?.intOrNull ?: 200
-        val body = responseObj["body"] as? JsonObject
+        val statusCode = responseObj.intOrNull("status_code") ?: 200
+        val body = responseObj.objectOrNull("body")
         if (statusCode in 200..299 && body != null) {
-          val text = body["output"]?.jsonArray?.map { it.jsonObject }
-            ?.filter { it["type"]?.jsonPrimitive?.content == "message" }
-            ?.flatMap { it["content"]?.jsonArray?.map { c -> c.jsonObject }.orEmpty() }
-            ?.filter { it["type"]?.jsonPrimitive?.content == "output_text" }
-            ?.joinToString("") { it["text"]?.jsonPrimitive?.content.orEmpty() }
-            ?: body["choices"]?.jsonArray?.firstOrNull()?.jsonObject
-              ?.get("message")?.jsonObject?.get("content")?.jsonPrimitive?.content
+          val text = body.arrayOrNull("output")?.mapNotNull { it.asJsonObjectOrNull() }
+            ?.filter { it.stringOrNull("type") == "message" }
+            ?.flatMap { it.arrayOrNull("content").orEmpty().mapNotNull { c -> c.asJsonObjectOrNull() } }
+            ?.filter { it.stringOrNull("type") == "output_text" }
+            ?.joinToString("") { it.stringOrNull("text").orEmpty() }
+            ?: body.arrayOrNull("choices")?.firstOrNull().asJsonObjectOrNull()
+              ?.objectOrNull("message")?.stringOrNull("content")
 
-          val usage = body["usage"] as? JsonObject
-          val inTokens = usage?.get("input_tokens")?.jsonPrimitive?.longOrNull
-            ?: usage?.get("prompt_tokens")?.jsonPrimitive?.longOrNull ?: 0L
-          val outTokens = usage?.get("output_tokens")?.jsonPrimitive?.longOrNull
-            ?: usage?.get("completion_tokens")?.jsonPrimitive?.longOrNull ?: 0L
+          val usage = body.objectOrNull("usage")
+          val inTokens = usage?.longOrNull("input_tokens")
+            ?: usage?.longOrNull("prompt_tokens") ?: 0L
+          val outTokens = usage?.longOrNull("output_tokens")
+            ?: usage?.longOrNull("completion_tokens") ?: 0L
 
           out.add(BatchItemResult(customId = customId, text = text, inputTokens = inTokens, outputTokens = outTokens))
         } else {
-          val err = (body?.get("error") as? JsonObject)?.get("message")?.jsonPrimitive?.contentOrNull ?: "HTTP $statusCode"
+          val err = body?.objectOrNull("error")?.stringOrNull("message") ?: "HTTP $statusCode"
           out.add(BatchItemResult(customId = customId, text = null, errorMessage = err))
         }
       }
@@ -267,8 +259,8 @@ class AnthropicBatchClient(
         .build()
 
       val resp = executeJson(http, req)
-      resp["id"]?.jsonPrimitive?.content
-        ?: throw ProviderError(null, "Anthropic não retornou id do batch")
+      resp.stringOrNull("id")?.takeIf { it.isNotBlank() }
+        ?: throw ProviderError(200, "Anthropic não retornou id do batch", ErrorKind.BAD_OUTPUT)
     }
 
   override suspend fun pollBatch(batchId: String): BatchStatus = withContext(Dispatchers.IO) {
@@ -281,7 +273,7 @@ class AnthropicBatchClient(
       .build()
 
     val resp = executeJson(http, req)
-    val processingStatus = resp["processing_status"]?.jsonPrimitive?.content
+    val processingStatus = resp.stringOrNull("processing_status")
     val state = when (processingStatus) {
       "in_progress" -> BatchJobState.IN_PROGRESS
       "ended" -> BatchJobState.COMPLETED
@@ -289,16 +281,16 @@ class AnthropicBatchClient(
       else -> BatchJobState.SUBMITTED
     }
 
-    val requestCounts = resp["request_counts"]?.jsonObject
-    val processing = requestCounts?.get("processing")?.jsonPrimitive?.intOrNull ?: 0
-    val succeeded = requestCounts?.get("succeeded")?.jsonPrimitive?.intOrNull ?: 0
-    val errored = requestCounts?.get("errored")?.jsonPrimitive?.intOrNull ?: 0
-    val canceled = requestCounts?.get("canceled")?.jsonPrimitive?.intOrNull ?: 0
-    val expired = requestCounts?.get("expired")?.jsonPrimitive?.intOrNull ?: 0
+    val requestCounts = resp.objectOrNull("request_counts")
+    val processing = requestCounts?.intOrNull("processing") ?: 0
+    val succeeded = requestCounts?.intOrNull("succeeded") ?: 0
+    val errored = requestCounts?.intOrNull("errored") ?: 0
+    val canceled = requestCounts?.intOrNull("canceled") ?: 0
+    val expired = requestCounts?.intOrNull("expired") ?: 0
 
     val total = processing + succeeded + errored + canceled + expired
     val done = succeeded + errored + canceled + expired
-    val errorMsg = resp["error"]?.jsonObject?.get("message")?.jsonPrimitive?.content
+    val errorMsg = resp.objectOrNull("error")?.stringOrNull("message")
 
     BatchStatus(
       batchId = batchId,
@@ -324,24 +316,24 @@ class AnthropicBatchClient(
     content.lineSequence().forEach { line ->
       if (line.isBlank()) return@forEach
       val obj = parseJsonObject(line, status = 200)
-      val customId = obj["custom_id"]?.jsonPrimitive?.content.orEmpty()
-      val resultObj = obj["result"]?.jsonObject
-      val type = resultObj?.get("type")?.jsonPrimitive?.content
+      val customId = obj.stringOrNull("custom_id").orEmpty()
+      val resultObj = obj.objectOrNull("result")
+      val type = resultObj?.stringOrNull("type")
 
       if (type == "succeeded") {
-        val message = resultObj["message"]?.jsonObject
-        val text = message?.get("content")?.jsonArray?.map { it.jsonObject }
-          ?.filter { it["type"]?.jsonPrimitive?.content == "text" }
-          ?.joinToString("") { it["text"]?.jsonPrimitive?.content.orEmpty() }
+        val message = resultObj.objectOrNull("message")
+        val text = message?.arrayOrNull("content")?.mapNotNull { it.asJsonObjectOrNull() }
+          ?.filter { it.stringOrNull("type") == "text" }
+          ?.joinToString("") { it.stringOrNull("text").orEmpty() }
 
-        val usage = message?.get("usage")?.jsonObject
-        val inTokens = usage?.get("input_tokens")?.jsonPrimitive?.longOrNull ?: 0L
-        val outTokens = usage?.get("output_tokens")?.jsonPrimitive?.longOrNull ?: 0L
+        val usage = message?.objectOrNull("usage")
+        val inTokens = usage?.longOrNull("input_tokens") ?: 0L
+        val outTokens = usage?.longOrNull("output_tokens") ?: 0L
 
         results.add(BatchItemResult(customId = customId, text = text, inputTokens = inTokens, outputTokens = outTokens))
       } else {
-        val errorObj = resultObj?.get("error")?.jsonObject
-        val errorMsg = errorObj?.get("message")?.jsonPrimitive?.content ?: "Resultado: $type"
+        val errorObj = resultObj?.objectOrNull("error")
+        val errorMsg = errorObj?.stringOrNull("message") ?: "Resultado: $type"
         results.add(BatchItemResult(customId = customId, text = null, errorMessage = errorMsg))
       }
     }
@@ -416,9 +408,9 @@ class GeminiBatchClient(
         .build()
 
       val resp = executeJson(http, req)
-      val name = resp["name"]?.jsonPrimitive?.content
-        ?: resp["batch"]?.jsonObject?.get("name")?.jsonPrimitive?.content
-        ?: throw ProviderError(null, "Gemini não retornou o nome do batch")
+      val name = resp.stringOrNull("name")?.takeIf { it.isNotBlank() }
+        ?: resp.objectOrNull("batch")?.stringOrNull("name")?.takeIf { it.isNotBlank() }
+        ?: throw ProviderError(200, "Gemini não retornou o nome do batch", ErrorKind.BAD_OUTPUT)
 
       name
     }
@@ -431,9 +423,10 @@ class GeminiBatchClient(
       .build()
 
     val resp = executeJson(http, req)
-    val rawState = resp["state"]?.jsonPrimitive?.content
-      ?: resp["metadata"]?.jsonObject?.get("state")?.jsonPrimitive?.content
-    val done = resp["done"]?.jsonPrimitive?.booleanOrNull ?: false
+    val metadata = resp.objectOrNull("metadata")
+    val rawState = resp.stringOrNull("state")
+      ?: metadata?.stringOrNull("state")
+    val done = resp.booleanOrNull("done") ?: false
 
     val state = when {
       rawState != null -> when (rawState.uppercase().removePrefix("BATCH_STATE_").removePrefix("JOB_STATE_").removePrefix("STATE_")) {
@@ -449,18 +442,17 @@ class GeminiBatchClient(
       else -> BatchJobState.IN_PROGRESS
     }
 
-    val metadata = resp["metadata"]?.jsonObject
-    val total = metadata?.get("totalItemCount")?.jsonPrimitive?.intOrNull
-      ?: metadata?.get("totalCount")?.jsonPrimitive?.intOrNull
-      ?: metadata?.get("itemCounts")?.jsonObject?.get("total")?.jsonPrimitive?.intOrNull
+    val total = metadata?.intOrNull("totalItemCount")
+      ?: metadata?.intOrNull("totalCount")
+      ?: metadata?.objectOrNull("itemCounts")?.intOrNull("total")
       ?: 0
-    val completed = metadata?.get("completedItemCount")?.jsonPrimitive?.intOrNull
-      ?: metadata?.get("completedCount")?.jsonPrimitive?.intOrNull
-      ?: metadata?.get("itemCounts")?.jsonObject?.get("completed")?.jsonPrimitive?.intOrNull
+    val completed = metadata?.intOrNull("completedItemCount")
+      ?: metadata?.intOrNull("completedCount")
+      ?: metadata?.objectOrNull("itemCounts")?.intOrNull("completed")
       ?: if (state == BatchJobState.COMPLETED && total > 0) total else 0
 
-    val errorMsg = resp["error"]?.jsonObject?.get("message")?.jsonPrimitive?.content
-      ?: metadata?.get("errorMessage")?.jsonPrimitive?.content
+    val errorMsg = resp.objectOrNull("error")?.stringOrNull("message")
+      ?: metadata?.stringOrNull("errorMessage")
 
     BatchStatus(
       batchId = batchId,
@@ -479,38 +471,38 @@ class GeminiBatchClient(
       .build()
 
     val resp = executeJson(http, req)
-    val inlinedList = resp["response"]?.jsonObject?.get("inlinedResponses")?.jsonObject?.get("inlinedResponses")?.jsonArray
-      ?: resp["output"]?.jsonObject?.get("inlinedResponses")?.jsonObject?.get("inlinedResponses")?.jsonArray
-      ?: resp["inlinedResponses"]?.jsonObject?.get("inlinedResponses")?.jsonArray
-      ?: resp["inlinedResponses"]?.jsonArray
+    val inlinedList = resp.objectOrNull("response")?.objectOrNull("inlinedResponses")?.arrayOrNull("inlinedResponses")
+      ?: resp.objectOrNull("output")?.objectOrNull("inlinedResponses")?.arrayOrNull("inlinedResponses")
+      ?: resp.objectOrNull("inlinedResponses")?.arrayOrNull("inlinedResponses")
+      ?: resp.arrayOrNull("inlinedResponses")
       ?: emptyList()
 
-    inlinedList.map { itemElem ->
-      val itemObj = itemElem.jsonObject
-      val customId = itemObj["metadata"]?.jsonObject?.get("key")?.jsonPrimitive?.content.orEmpty()
-      val itemError = itemObj["error"]?.jsonObject
+    inlinedList.mapNotNull { itemElem ->
+      val itemObj = itemElem.asJsonObjectOrNull() ?: return@mapNotNull null
+      val customId = itemObj.objectOrNull("metadata")?.stringOrNull("key").orEmpty()
+      val itemError = itemObj.objectOrNull("error")
 
       if (itemError != null) {
-        val errMsg = itemError["message"]?.jsonPrimitive?.content ?: itemError.toString()
+        val errMsg = itemError.stringOrNull("message") ?: itemError.toString()
         BatchItemResult(customId = customId, text = null, errorMessage = errMsg)
       } else {
-        val itemResp = itemObj["response"]?.jsonObject ?: itemObj
-        val parts = itemResp["candidates"]?.jsonArray?.firstOrNull()?.jsonObject
-          ?.get("content")?.jsonObject?.get("parts")?.jsonArray.orEmpty()
+        val itemResp = itemObj.objectOrNull("response") ?: itemObj
+        val firstCandidate = itemResp.arrayOrNull("candidates")?.firstOrNull().asJsonObjectOrNull()
+        val parts = firstCandidate?.objectOrNull("content")?.arrayOrNull("parts").orEmpty()
 
-        val text = parts.map { it.jsonObject }
-          .filter { it["thought"]?.jsonPrimitive?.content != "true" }
-          .joinToString("") { it["text"]?.jsonPrimitive?.content.orEmpty() }
+        val text = parts.mapNotNull { it.asJsonObjectOrNull() }
+          .filter { it.booleanOrNull("thought") != true }
+          .joinToString("") { it.stringOrNull("text").orEmpty() }
 
-        val usage = itemResp["usageMetadata"]?.jsonObject
-        val inTokens = usage?.get("promptTokenCount")?.jsonPrimitive?.longOrNull ?: 0L
-        val candidateTokens = usage?.get("candidatesTokenCount")?.jsonPrimitive?.longOrNull ?: 0L
-        val thoughtsTokens = usage?.get("thoughtsTokenCount")?.jsonPrimitive?.longOrNull ?: 0L
+        val usage = itemResp.objectOrNull("usageMetadata")
+        val inTokens = usage?.longOrNull("promptTokenCount") ?: 0L
+        val candidateTokens = usage?.longOrNull("candidatesTokenCount") ?: 0L
+        val thoughtsTokens = usage?.longOrNull("thoughtsTokenCount") ?: 0L
         val outTokens = candidateTokens + thoughtsTokens
 
         if (text.isEmpty()) {
-          val finishReason = itemResp["candidates"]?.jsonArray?.firstOrNull()?.jsonObject?.get("finishReason")?.jsonPrimitive?.content
-            ?: itemResp["promptFeedback"]?.jsonObject?.get("blockReason")?.jsonPrimitive?.content
+          val finishReason = firstCandidate?.stringOrNull("finishReason")
+            ?: itemResp.objectOrNull("promptFeedback")?.stringOrNull("blockReason")
           val errMsg = if (finishReason != null) "Recusado pelo modelo ($finishReason)" else "Sem texto gerado"
           BatchItemResult(customId = customId, text = null, inputTokens = inTokens, outputTokens = outTokens, errorMessage = errMsg)
         } else {

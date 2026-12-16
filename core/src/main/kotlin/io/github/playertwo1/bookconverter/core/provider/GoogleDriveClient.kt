@@ -3,10 +3,6 @@ package io.github.playertwo1.bookconverter.core.provider
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.add
 import kotlinx.serialization.json.buildJsonObject
-import kotlinx.serialization.json.jsonArray
-import kotlinx.serialization.json.jsonObject
-import kotlinx.serialization.json.jsonPrimitive
-import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonArray
 import okhttp3.FormBody
@@ -49,15 +45,18 @@ data class GoogleDriveTokens(
 
   companion object {
     fun fromJson(s: String): GoogleDriveTokens {
-      val o = json.parseToJsonElement(s).jsonObject
-      fun f(k: String) = o[k]!!.jsonPrimitive.content
+      val o = parseJsonObject(s, status = null)
+      fun requiredString(k: String) = o.stringOrNull(k)
+        ?: throw ProviderError(null, "Tokens do Google Drive sem campo '$k'", ErrorKind.BAD_OUTPUT)
+      val expiresAt = o.longOrNull("expiresAt")
+        ?: throw ProviderError(null, "Tokens do Google Drive sem campo 'expiresAt'", ErrorKind.BAD_OUTPUT)
       return GoogleDriveTokens(
-        clientId = f("clientId"),
-        clientSecret = o["clientSecret"]?.jsonPrimitive?.content,
-        accessToken = f("accessToken"),
-        refreshToken = f("refreshToken"),
-        expiresAt = o["expiresAt"]!!.jsonPrimitive.content.toLong(),
-        email = o["email"]?.jsonPrimitive?.content,
+        clientId = requiredString("clientId"),
+        clientSecret = o.stringOrNull("clientSecret"),
+        accessToken = requiredString("accessToken"),
+        refreshToken = requiredString("refreshToken"),
+        expiresAt = expiresAt,
+        email = o.stringOrNull("email"),
       )
     }
   }
@@ -122,18 +121,18 @@ class GoogleDriveAuth(
     val tokenReq = Request.Builder().url(tokenEndpoint).post(formBuilder.build()).build()
     val tokenRes = executeJson(http, tokenReq, classifyError = ::classifyAuthError)
 
-    val accessToken = tokenRes["access_token"]?.jsonPrimitive?.content
+    val accessToken = tokenRes.stringOrNull("access_token")
       ?: throw ProviderError(null, "Resposta sem access_token", ErrorKind.SIGNED_OUT)
-    val refreshToken = tokenRes["refresh_token"]?.jsonPrimitive?.content
+    val refreshToken = tokenRes.stringOrNull("refresh_token")
       ?: throw ProviderError(null, "Resposta sem refresh_token", ErrorKind.SIGNED_OUT)
-    val expiresIn = tokenRes["expires_in"]?.jsonPrimitive?.longOrNull ?: 3600L
+    val expiresIn = tokenRes.longOrNull("expires_in") ?: 3600L
     val expiresAt = now() + expiresIn
 
     val email = if (userInfoEndpoint.isNotBlank()) {
       try {
         val userReq = Request.Builder().url(userInfoEndpoint).header("Authorization", "Bearer $accessToken").get().build()
         val userRes = executeJson(http, userReq, classifyError = ::classifyAuthError)
-        userRes["email"]?.jsonPrimitive?.content
+        userRes.stringOrNull("email")
       } catch (_: Exception) {
         null
       }
@@ -161,10 +160,10 @@ class GoogleDriveAuth(
     val req = Request.Builder().url(tokenEndpoint).post(formBuilder.build()).build()
     val res = executeJson(http, req, classifyError = ::classifyAuthError)
 
-    val accessToken = res["access_token"]?.jsonPrimitive?.content
+    val accessToken = res.stringOrNull("access_token")
       ?: throw ProviderError(null, "Resposta sem access_token", ErrorKind.SIGNED_OUT)
-    val newRefreshToken = res["refresh_token"]?.jsonPrimitive?.content ?: tokens.refreshToken
-    val expiresIn = res["expires_in"]?.jsonPrimitive?.longOrNull ?: 3600L
+    val newRefreshToken = res.stringOrNull("refresh_token") ?: tokens.refreshToken
+    val expiresIn = res.longOrNull("expires_in") ?: 3600L
 
     return tokens.copy(
       accessToken = accessToken,
@@ -223,12 +222,13 @@ class GoogleDriveApi(
       .get()
       .build()
     val res = executeJson(http, req, classifyError = ::classifyApiError)
-    val files = res["files"]?.jsonArray.orEmpty()
-    return files.map {
-      val o = it.jsonObject
+    val files = res.arrayOrNull("files").orEmpty()
+    return files.mapNotNull { elem ->
+      val o = elem.asJsonObjectOrNull() ?: return@mapNotNull null
+      val id = o.stringOrNull("id") ?: return@mapNotNull null
       DriveFolder(
-        id = o["id"]!!.jsonPrimitive.content,
-        name = o["name"]?.jsonPrimitive?.content.orEmpty(),
+        id = id,
+        name = o.stringOrNull("name").orEmpty(),
       )
     }
   }
@@ -247,8 +247,8 @@ class GoogleDriveApi(
       .build()
     val res = executeJson(http, req, classifyError = ::classifyApiError)
     return DriveFolder(
-      id = res["id"]!!.jsonPrimitive.content,
-      name = res["name"]?.jsonPrimitive?.content ?: name,
+      id = res.stringOrNull("id") ?: throw ProviderError(null, "Resposta sem id", ErrorKind.BAD_OUTPUT),
+      name = res.stringOrNull("name") ?: name,
     )
   }
 
@@ -355,9 +355,9 @@ class GoogleDriveApi(
   }
 
   private fun parseUploadedFile(res: JsonObject, fallbackName: String): DriveUploadedFile = DriveUploadedFile(
-    id = res["id"]?.jsonPrimitive?.content ?: throw ProviderError(null, "Resposta sem id", ErrorKind.BAD_OUTPUT),
-    name = res["name"]?.jsonPrimitive?.content ?: fallbackName,
-    webViewLink = res["webViewLink"]?.jsonPrimitive?.content,
+    id = res.stringOrNull("id") ?: throw ProviderError(null, "Resposta sem id", ErrorKind.BAD_OUTPUT),
+    name = res.stringOrNull("name") ?: fallbackName,
+    webViewLink = res.stringOrNull("webViewLink"),
   )
 
   private fun classifyApiError(status: Int, body: String): ErrorKind =

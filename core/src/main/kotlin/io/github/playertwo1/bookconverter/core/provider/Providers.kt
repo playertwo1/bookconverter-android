@@ -1,17 +1,9 @@
 package io.github.playertwo1.bookconverter.core.provider
 
-import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonArrayBuilder
 import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.addJsonObject
-import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonObject
-import kotlinx.serialization.json.contentOrNull
-import kotlinx.serialization.json.jsonArray
-import kotlinx.serialization.json.jsonObject
-import kotlinx.serialization.json.jsonPrimitive
-import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonArray
 import kotlinx.serialization.json.putJsonObject
@@ -130,10 +122,14 @@ class ChatGptClient(private val token: () -> String, private val base: String = 
   private fun models(): List<String> {
     val r = executeJson(clientHttp, req("/models").get().build(), allowBlank = false)
     // The plan route answers {"models":[{slug, visibility}]}; fall back to the public {"data":[{id}]} shape.
-    r["models"]?.jsonArray?.let { models ->
-      return models.map { it.jsonObject }.filter { it["visibility"]?.jsonPrimitive?.content == "list" }.map { it["slug"]!!.jsonPrimitive.content }
+    r.arrayOrNull("models")?.let { models ->
+      return models.mapNotNull { it.asJsonObjectOrNull() }
+        .filter { it.stringOrNull("visibility") == "list" }
+        .mapNotNull { it.stringOrNull("slug") }
     }
-    return r["data"]!!.jsonArray.map { it.jsonObject["id"]!!.jsonPrimitive.content }.sorted()
+    val data = r.arrayOrNull("data")
+      ?: throw ProviderError(200, "Resposta de modelos sem lista 'data'", ErrorKind.BAD_OUTPUT)
+    return data.mapNotNull { it.asJsonObjectOrNull()?.stringOrNull("id") }.sorted()
   }
 
   private fun responsesBody(model: String, system: String, effort: String?, inputContent: JsonArrayBuilder.() -> Unit): JsonObject = buildJsonObject {
@@ -164,24 +160,24 @@ class ChatGptClient(private val token: () -> String, private val base: String = 
         val data = line.removePrefix("data:").trim()
         if (data.isEmpty() || data == "[DONE]") continue
         val ev = parseJsonObject(data, status = response.code)
-        when ((ev["type"] as? JsonPrimitive)?.contentOrNull) {
-          "response.output_text.delta" -> out.append((ev["delta"] as? JsonPrimitive)?.contentOrNull.orEmpty())
+        when (ev.stringOrNull("type")) {
+          "response.output_text.delta" -> out.append(ev.stringOrNull("delta").orEmpty())
           "response.completed" -> {
-            val r = ev["response"] as? JsonObject
-            val usage = r?.get("usage") as? JsonObject
+            val r = ev.objectOrNull("response")
+            val usage = r?.objectOrNull("usage")
             return Translation(
               out.toString(),
-              (r?.get("model") as? JsonPrimitive)?.contentOrNull ?: model,
-              (usage?.get("input_tokens") as? JsonPrimitive)?.longOrNull,
-              (usage?.get("output_tokens") as? JsonPrimitive)?.longOrNull,
+              r?.stringOrNull("model") ?: model,
+              usage?.longOrNull("input_tokens"),
+              usage?.longOrNull("output_tokens"),
             )
           }
           "response.failed", "error" -> {
-            val err = (ev["response"] as? JsonObject)?.get("error") ?: ev["error"] ?: ev
-            val code = ((err as? JsonObject)?.get("code") as? JsonPrimitive)?.contentOrNull
+            val err = ev.objectOrNull("response")?.get("error") ?: ev["error"] ?: ev
+            val code = err.asJsonObjectOrNull()?.stringOrNull("code")
             throw ProviderError(statusFor(code), err.toString().take(500))
           }
-          "response.incomplete" -> throw ProviderError(200, "Resposta incompleta: ${(ev["response"] as? JsonObject)?.get("incomplete_details")}", ErrorKind.BAD_OUTPUT)
+          "response.incomplete" -> throw ProviderError(200, "Resposta incompleta: ${ev.objectOrNull("response")?.get("incomplete_details")}", ErrorKind.BAD_OUTPUT)
         }
       }
       throw ProviderError(null, "O stream terminou sem response.completed")
@@ -202,7 +198,12 @@ class ChatGptClient(private val token: () -> String, private val base: String = 
 private class OpenAiClient(private val key: String, private val base: String) : ProviderClient {
   private fun req(path: String) = Request.Builder().url("$base$path").header("Authorization", "Bearer $key")
 
-  override fun listModels() = executeJson(http, req("/models").get().build(), allowBlank = false)["data"]!!.jsonArray.map { it.jsonObject["id"]!!.jsonPrimitive.content }.sorted()
+  override fun listModels(): List<String> {
+    val r = executeJson(http, req("/models").get().build(), allowBlank = false)
+    val data = r.arrayOrNull("data")
+      ?: throw ProviderError(200, "Resposta de modelos sem lista 'data'", ErrorKind.BAD_OUTPUT)
+    return data.mapNotNull { it.asJsonObjectOrNull()?.stringOrNull("id") }.sorted()
+  }
 
   override fun translate(model: String, system: String, text: String, effort: String?): Translation {
     val body = buildJsonObject {
@@ -212,29 +213,29 @@ private class OpenAiClient(private val key: String, private val base: String) : 
       if (effort != null) putJsonObject("reasoning") { put("effort", effort) }
     }
     val r = executeJson(http, req("/responses").post(body.toString().toRequestBody(JSON_TYPE)).build(), allowBlank = false)
-    val messageContent = (r["output"] as? JsonArray).orEmpty()
-      .mapNotNull { it as? JsonObject }
-      .filter { (it["type"] as? JsonPrimitive)?.contentOrNull == "message" }
-      .flatMap { (it["content"] as? JsonArray).orEmpty().mapNotNull { c -> c as? JsonObject } }
+    val messageContent = r.arrayOrNull("output").orEmpty()
+      .mapNotNull { it.asJsonObjectOrNull() }
+      .filter { it.stringOrNull("type") == "message" }
+      .flatMap { it.arrayOrNull("content").orEmpty().mapNotNull { c -> c.asJsonObjectOrNull() } }
     val refusal = messageContent
-      .firstOrNull { (it["type"] as? JsonPrimitive)?.contentOrNull == "refusal" }
-      ?.let { (it["refusal"] as? JsonPrimitive)?.contentOrNull ?: (it["text"] as? JsonPrimitive)?.contentOrNull ?: "recusa do modelo" }
+      .firstOrNull { it.stringOrNull("type") == "refusal" }
+      ?.let { it.stringOrNull("refusal") ?: it.stringOrNull("text") ?: "recusa do modelo" }
     if (refusal != null) {
       throw ProviderError(200, "Modelo recusou o trecho: $refusal", ErrorKind.REFUSED)
     }
     val out = messageContent
-      .filter { (it["type"] as? JsonPrimitive)?.contentOrNull == "output_text" }
-      .joinToString("") { (it["text"] as? JsonPrimitive)?.contentOrNull.orEmpty() }
+      .filter { it.stringOrNull("type") == "output_text" }
+      .joinToString("") { it.stringOrNull("text").orEmpty() }
     if (out.isBlank()) {
-      val status = (r["status"] as? JsonPrimitive)?.contentOrNull
+      val status = r.stringOrNull("status")
       throw ProviderError(200, "Resposta sem texto gerado (${status ?: "sem conteúdo"})", ErrorKind.BAD_OUTPUT)
     }
-    val usage = r["usage"] as? JsonObject
+    val usage = r.objectOrNull("usage")
     return Translation(
       out,
-      (r["model"] as? JsonPrimitive)?.contentOrNull ?: model,
-      (usage?.get("input_tokens") as? JsonPrimitive)?.longOrNull,
-      (usage?.get("output_tokens") as? JsonPrimitive)?.longOrNull,
+      r.stringOrNull("model") ?: model,
+      usage?.longOrNull("input_tokens"),
+      usage?.longOrNull("output_tokens"),
     )
   }
 }
@@ -247,10 +248,12 @@ private class GeminiClient(private val key: String, private val base: String) : 
     var page: String? = null
     do {
       val r = executeJson(http, req("/models?pageSize=1000" + (page?.let { "&pageToken=$it" } ?: "")).get().build(), allowBlank = false)
-      r["models"]?.jsonArray?.map { it.jsonObject }
-        ?.filter { m -> m["supportedGenerationMethods"]?.jsonArray?.any { it.jsonPrimitive.content == "generateContent" } == true }
-        ?.forEach { models += it["name"]!!.jsonPrimitive.content.removePrefix("models/") }
-      page = r["nextPageToken"]?.jsonPrimitive?.content
+      r.arrayOrNull("models").orEmpty()
+        .mapNotNull { it.asJsonObjectOrNull() }
+        .filter { m -> m.arrayOrNull("supportedGenerationMethods")?.any { it.asStringOrNull() == "generateContent" } == true }
+        .mapNotNull { it.stringOrNull("name")?.removePrefix("models/") }
+        .forEach { models += it }
+      page = r.stringOrNull("nextPageToken")?.takeIf { it.isNotBlank() }
     } while (page != null)
     return models.sorted()
   }
@@ -262,20 +265,21 @@ private class GeminiClient(private val key: String, private val base: String) : 
       if (effort != null) putJsonObject("generationConfig") { putJsonObject("thinkingConfig") { put("thinkingLevel", effort) } }
     }
     val r = executeJson(http, req("/models/$model:generateContent").post(body.toString().toRequestBody(JSON_TYPE)).build(), allowBlank = false)
-    val parts = r["candidates"]?.jsonArray?.firstOrNull()?.jsonObject?.get("content")?.jsonObject?.get("parts")?.jsonArray.orEmpty()
-    val out = parts.map { it.jsonObject }
-      .filter { it["thought"]?.jsonPrimitive?.content != "true" }
-      .joinToString("") { it["text"]?.jsonPrimitive?.content.orEmpty() }
+    val firstCandidate = r.arrayOrNull("candidates")?.firstOrNull().asJsonObjectOrNull()
+    val parts = firstCandidate?.objectOrNull("content")?.arrayOrNull("parts").orEmpty()
+    val out = parts.mapNotNull { it.asJsonObjectOrNull() }
+      .filter { it.booleanOrNull("thought") != true }
+      .joinToString("") { it.stringOrNull("text").orEmpty() }
     if (out.isEmpty()) {
-      val reason = r["candidates"]?.jsonArray?.firstOrNull()?.jsonObject?.get("finishReason")?.jsonPrimitive?.content
-        ?: r["promptFeedback"]?.jsonObject?.get("blockReason")?.jsonPrimitive?.content
+      val reason = firstCandidate?.stringOrNull("finishReason")
+        ?: r.objectOrNull("promptFeedback")?.stringOrNull("blockReason")
       throw ProviderError(200, "Resposta sem texto (${reason ?: "sem motivo"})", if (reason in setOf("SAFETY", "PROHIBITED_CONTENT", "BLOCKLIST", "RECITATION", "OTHER")) ErrorKind.REFUSED else ErrorKind.BAD_OUTPUT)
     }
-    val usage = r["usageMetadata"]?.jsonObject
-    fun count(name: String) = usage?.get(name)?.jsonPrimitive?.longOrNull
+    val usage = r.objectOrNull("usageMetadata")
+    fun count(name: String) = usage?.longOrNull(name)
     // Thinking tokens are billed as output but reported apart from the answer.
     val output = count("candidatesTokenCount")?.let { it + (count("thoughtsTokenCount") ?: 0) }
-    return Translation(out, r["modelVersion"]?.jsonPrimitive?.content ?: model, count("promptTokenCount"), output)
+    return Translation(out, r.stringOrNull("modelVersion") ?: model, count("promptTokenCount"), output)
   }
 }
 
@@ -308,10 +312,10 @@ class AnthropicClient(
         if (afterId != null) addQueryParameter("after_id", afterId)
       }.build()
       val r = executeJson(clientHttp, req(url).get().build())
-      val pageIds = r["data"]?.jsonArray.orEmpty().mapNotNull { it.jsonObject["id"]?.jsonPrimitive?.contentOrNull }
+      val pageIds = r.arrayOrNull("data").orEmpty().mapNotNull { it.asJsonObjectOrNull()?.stringOrNull("id") }
       models += pageIds
-      val hasMore = r["has_more"]?.jsonPrimitive?.booleanOrNull == true
-      val lastId = r["last_id"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotEmpty() }
+      val hasMore = r.booleanOrNull("has_more") == true
+      val lastId = r.stringOrNull("last_id")?.takeIf { it.isNotEmpty() }
         ?: pageIds.lastOrNull()
       if (!hasMore || lastId.isNullOrBlank() || !seenCursors.add(lastId)) break
       afterId = lastId
@@ -337,19 +341,19 @@ class AnthropicClient(
       }
     }
     val r = executeJson(clientHttp, req("/v1/messages").post(body.toString().toRequestBody(JSON_TYPE)).build(), allowBlank = false)
-    if (r["stop_reason"]?.jsonPrimitive?.contentOrNull == "refusal") {
+    if (r.stringOrNull("stop_reason") == "refusal") {
       throw ProviderError(200, "Modelo recusou o trecho (refusal)", ErrorKind.REFUSED)
     }
-    val out = r["content"]?.jsonArray.orEmpty()
-      .map { it.jsonObject }
-      .filter { it["type"]?.jsonPrimitive?.contentOrNull == "text" }
-      .joinToString("") { it["text"]?.jsonPrimitive?.contentOrNull.orEmpty() }
-    val usage = r["usage"]?.jsonObject
+    val out = r.arrayOrNull("content").orEmpty()
+      .mapNotNull { it.asJsonObjectOrNull() }
+      .filter { it.stringOrNull("type") == "text" }
+      .joinToString("") { it.stringOrNull("text").orEmpty() }
+    val usage = r.objectOrNull("usage")
     return Translation(
       text = out,
-      model = r["model"]?.jsonPrimitive?.contentOrNull ?: model,
-      inputTokens = usage?.get("input_tokens")?.jsonPrimitive?.longOrNull,
-      outputTokens = usage?.get("output_tokens")?.jsonPrimitive?.longOrNull,
+      model = r.stringOrNull("model") ?: model,
+      inputTokens = usage?.longOrNull("input_tokens"),
+      outputTokens = usage?.longOrNull("output_tokens"),
     )
   }
 
@@ -390,8 +394,8 @@ class OpenRouterClient(
   fun fetchModels(): List<String> {
     val request = req(modelsUrl).get().build()
     val r = executeJson(clientHttp, request)
-    val data = r["data"]?.jsonArray ?: return emptyList()
-    return data.mapNotNull { it.jsonObject["id"]?.jsonPrimitive?.content }.sorted()
+    val data = r.arrayOrNull("data") ?: return emptyList()
+    return data.mapNotNull { it.asJsonObjectOrNull()?.stringOrNull("id") }.sorted()
   }
 
   override fun listModels(): List<String> = fetchModels()
@@ -417,29 +421,29 @@ class OpenRouterClient(
     val request = req(chatUrl).post(body.toString().toRequestBody(JSON_TYPE)).build()
     val r = executeJson(clientHttp, request, allowBlank = false)
 
-    val choices = r["choices"]?.jsonArray
-    val firstChoice = choices?.firstOrNull()?.jsonObject
-    val message = firstChoice?.get("message")?.jsonObject
+    val choices = r.arrayOrNull("choices")
+    val firstChoice = choices?.firstOrNull().asJsonObjectOrNull()
+    val message = firstChoice?.objectOrNull("message")
 
-    val refusal = message?.get("refusal")?.jsonPrimitive?.content
+    val refusal = message?.stringOrNull("refusal")
     if (!refusal.isNullOrBlank()) {
       throw ProviderError(200, "Modelo recusou o trecho: $refusal", ErrorKind.REFUSED)
     }
 
-    val finishReason = firstChoice?.get("finish_reason")?.jsonPrimitive?.content
+    val finishReason = firstChoice?.stringOrNull("finish_reason")
     if (finishReason in setOf("content_filter", "safety")) {
       throw ProviderError(200, "Modelo recusou o trecho (filtro de conteúdo: $finishReason)", ErrorKind.REFUSED)
     }
 
-    val out = message?.get("content")?.jsonPrimitive?.content.orEmpty()
+    val out = message?.stringOrNull("content").orEmpty()
     if (out.isBlank()) {
       throw ProviderError(200, "Resposta sem texto gerado (finish_reason: ${finishReason ?: "nenhum"})", ErrorKind.BAD_OUTPUT)
     }
 
-    val usage = r["usage"]?.jsonObject
-    val inTokens = usage?.get("prompt_tokens")?.jsonPrimitive?.longOrNull
-    val outTokens = usage?.get("completion_tokens")?.jsonPrimitive?.longOrNull
-    val returnedModel = r["model"]?.jsonPrimitive?.content ?: model
+    val usage = r.objectOrNull("usage")
+    val inTokens = usage?.longOrNull("prompt_tokens")
+    val outTokens = usage?.longOrNull("completion_tokens")
+    val returnedModel = r.stringOrNull("model") ?: model
 
     return Translation(
       text = out,

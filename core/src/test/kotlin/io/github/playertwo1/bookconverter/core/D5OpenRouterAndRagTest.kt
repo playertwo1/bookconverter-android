@@ -236,6 +236,63 @@ class D5OpenRouterAndRagTest {
       """.trimIndent()
     )
     assertEquals(ErrorKind.BAD_OUTPUT, kindOf { client.translate("m", "s", "t", null) })
+
+    // Explicit non-blank refusal string still throws REFUSED
+    reply(
+      200,
+      """
+      {
+        "choices": [
+          {
+            "message": {
+              "role": "assistant",
+              "content": null,
+              "refusal": "I cannot assist with this request."
+            },
+            "finish_reason": "stop"
+          }
+        ]
+      }
+      """.trimIndent()
+    )
+    assertEquals(ErrorKind.REFUSED, kindOf { client.translate("m", "s", "t", null) })
+  }
+
+  @Test
+  fun openRouterTranslateHandlesExplicitJsonNullFieldsWithoutFalseRefusal() {
+    reply(
+      200,
+      """
+      {
+        "id": "gen-null-1",
+        "model": null,
+        "choices": [
+          {
+            "message": {
+              "role": "assistant",
+              "content": "⟦1⟧\nTradução válida com campos nulos.",
+              "refusal": null
+            },
+            "finish_reason": null
+          }
+        ],
+        "usage": null
+      }
+      """.trimIndent()
+    )
+
+    val client = OpenRouterClient(apiKey = "sk-or-test", baseUrl = base, clientHttp = testHttp)
+    val translation = client.translate(
+      model = "deepseek/deepseek-chat",
+      system = "Você é um tradutor literário.",
+      text = "⟦1⟧\nValid translation with null fields.",
+      effort = null
+    )
+
+    assertEquals("⟦1⟧\nTradução válida com campos nulos.", translation.text)
+    assertEquals("deepseek/deepseek-chat", translation.model)
+    assertEquals(null, translation.inputTokens)
+    assertEquals(null, translation.outputTokens)
   }
 
   @Test
