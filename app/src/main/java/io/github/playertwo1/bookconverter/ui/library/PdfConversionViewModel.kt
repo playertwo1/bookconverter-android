@@ -27,6 +27,7 @@ import java.util.UUID
 data class PdfPagePreview(val pageNumber: Int, val text: String)
 
 data class PdfConversionUiState(
+    val sourceUri: Uri? = null,
     val fileName: String? = null,
     val title: String = "",
     val pageCount: Int = 0,
@@ -44,7 +45,10 @@ data class PdfConversionUiState(
     val message: String? = null,
 )
 
-private class ScannedPdfUnavailableException : IOException("Este PDF parece escaneado. Nenhum extrator local ou bridge multimodal está conectado; nenhum OCR ou envio foi feito.")
+internal const val SCANNED_PDF_UNAVAILABLE_MESSAGE =
+    "Este PDF não possui camada de texto selecionável. Continue no fluxo de PDF escaneado para transcrever as páginas."
+
+private class ScannedPdfUnavailableException : IOException(SCANNED_PDF_UNAVAILABLE_MESSAGE)
 
 class PdfConversionViewModel(app: Application) : AndroidViewModel(app) {
     private val resolver = app.contentResolver
@@ -66,7 +70,7 @@ class PdfConversionViewModel(app: Application) : AndroidViewModel(app) {
         sourceFile?.delete()
         sourceFile = null
         _state.value.outputFile?.delete()
-        _state.value = PdfConversionUiState(busy = true, phase = "Lendo prévia")
+        _state.value = PdfConversionUiState(sourceUri = uri, busy = true, phase = "Lendo prévia")
         job = viewModelScope.launch {
             try {
                 val info = withContext(Dispatchers.IO) { PdfTextSourceFactory.info(resolver, uri) }
@@ -80,6 +84,7 @@ class PdfConversionViewModel(app: Application) : AndroidViewModel(app) {
                     }
                 }
                 _state.value = PdfConversionUiState(
+                    sourceUri = uri,
                     fileName = info.name,
                     title = info.name.substringBeforeLast('.').ifBlank { "PDF convertido" },
                     pageCount = pageCount.first,

@@ -1,9 +1,11 @@
 package io.github.playertwo1.bookconverter.ui.library
 
 import android.app.Application
+import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.compose.LifecycleResumeEffect
@@ -14,12 +16,21 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 fun ScannedPdfRoute(
     onBack: () -> Unit,
     onOpenProviders: () -> Unit,
+    initialUri: Uri? = null,
+    onInitialUriConsumed: () -> Unit = {},
 ) {
     val context = LocalContext.current
     val app = context.applicationContext as Application
     val vm: ScannedPdfViewModel = viewModel { ScannedPdfViewModel(app) }
     val uiState by vm.uiState.collectAsStateWithLifecycle()
     val previewBitmap by vm.previewBitmap.collectAsStateWithLifecycle()
+
+    LaunchedEffect(initialUri) {
+        if (initialUri != null) {
+            vm.importPdf(initialUri)
+            onInitialUriConsumed()
+        }
+    }
 
     LifecycleResumeEffect(Unit) {
         vm.refreshProviders()

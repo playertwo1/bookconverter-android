@@ -1,5 +1,6 @@
 package io.github.playertwo1.bookconverter.ui
 
+import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -75,6 +76,7 @@ fun AppScaffold(
     var showQuickTranslate by rememberSaveable { mutableStateOf(false) }
     var showPdfConversion by rememberSaveable { mutableStateOf(false) }
     var showScannedPdf by rememberSaveable { mutableStateOf(false) }
+    var pendingScannedPdfUri by rememberSaveable { mutableStateOf<String?>(null) }
     var restoreBannerMessage by rememberSaveable { mutableStateOf(initialRestoreMessage) }
     val activeStoreKeys = remember(openBookId, translateBookId, reviewJobId) {
         buildSet {
@@ -98,6 +100,11 @@ fun AppScaffold(
                         showPdfConversion = false
                         openBookId = id
                     },
+                    onOpenScannedPdf = { uri ->
+                        showPdfConversion = false
+                        pendingScannedPdfUri = uri?.toString()
+                        showScannedPdf = true
+                    },
                 )
             }
             showQuickTranslate -> {
@@ -109,9 +116,15 @@ fun AppScaffold(
                 ProvidersScreen(onBack = { showProviders = false })
             }
             showScannedPdf -> {
-                BackHandler { showScannedPdf = false }
+                val closeScannedPdf = {
+                    pendingScannedPdfUri = null
+                    showScannedPdf = false
+                }
+                BackHandler { closeScannedPdf() }
                 ScannedPdfRoute(
-                    onBack = { showScannedPdf = false },
+                    initialUri = pendingScannedPdfUri?.let(Uri::parse),
+                    onInitialUriConsumed = { pendingScannedPdfUri = null },
+                    onBack = closeScannedPdf,
                     onOpenProviders = { showProviders = true },
                 )
             }
@@ -162,7 +175,10 @@ fun AppScaffold(
                         onOpenBook = { openBookId = it },
                         onOpenQuickTranslate = { showQuickTranslate = true },
                         onConvertPdf = { showPdfConversion = true },
-                        onOpenScannedPdf = { showScannedPdf = true },
+                        onOpenScannedPdf = {
+                            pendingScannedPdfUri = null
+                            showScannedPdf = true
+                        },
                         restoreBannerMessage = restoreBannerMessage,
                         onDismissRestoreBanner = { restoreBannerMessage = null },
                     )
@@ -178,6 +194,7 @@ fun AppScaffold(
                             showQuickTranslate = false
                             showPdfConversion = false
                             showScannedPdf = false
+                            pendingScannedPdfUri = null
                             tab = Tab.Biblioteca
                             onRestoreCompleted(message)
                         },
