@@ -3,7 +3,6 @@ package io.github.playertwo1.bookconverter.ui.translate
 import android.Manifest
 import android.app.Application
 import android.content.pm.PackageManager
-import android.os.Build
 import android.text.Html
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -59,6 +58,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -79,6 +79,7 @@ import io.github.playertwo1.bookconverter.data.shortLabel
 import io.github.playertwo1.bookconverter.ui.components.AdaptiveControlsDefaults
 import io.github.playertwo1.bookconverter.ui.components.AdaptiveFormDialog
 import io.github.playertwo1.bookconverter.ui.components.AdaptiveInsetContainer
+import io.github.playertwo1.bookconverter.ui.components.AdaptiveOutlinedButton
 import io.github.playertwo1.bookconverter.ui.components.AdaptiveSwitchRow
 import io.github.playertwo1.bookconverter.ui.count
 import io.github.playertwo1.bookconverter.ui.series.BookMetadataLookupDialog
@@ -115,16 +116,12 @@ fun NewTranslationScreen(
     }
 
     val onStartClick = {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            val granted = ContextCompat.checkSelfPermission(
-                context,
-                Manifest.permission.POST_NOTIFICATIONS
-            ) == PackageManager.PERMISSION_GRANTED
-            if (!granted) {
-                notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-            } else {
-                vm.startTranslation(onStarted = onStarted)
-            }
+        val granted = ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.POST_NOTIFICATIONS
+        ) == PackageManager.PERMISSION_GRANTED
+        if (!granted) {
+            notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
         } else {
             vm.startTranslation(onStarted = onStarted)
         }
@@ -155,7 +152,55 @@ fun NewTranslationScreen(
         }
 
         if (err != null) {
-            Text(err, color = BookconverterTheme.colors.danger, modifier = Modifier.padding(top = 24.dp))
+            M3Surface(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 24.dp),
+                shape = RoundedCornerShape(16.dp),
+                color = BookconverterTheme.colors.dangerSoft,
+                border = BorderStroke(1.dp, BookconverterTheme.colors.danger),
+            ) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Text(
+                        text = err,
+                        color = BookconverterTheme.colors.danger,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Medium,
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        PrimaryButton(
+                            onClick = vm::retryLoadBook,
+                            modifier = Modifier.weight(1f),
+                            shape = RoundedCornerShape(12.dp),
+                        ) {
+                            Text(
+                                text = "Tentar novamente",
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                textAlign = TextAlign.Center,
+                            )
+                        }
+                        AdaptiveOutlinedButton(
+                            onClick = onBack,
+                            modifier = Modifier.weight(1f),
+                            shape = RoundedCornerShape(12.dp),
+                        ) {
+                            Text(
+                                text = "Voltar",
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.Medium,
+                                textAlign = TextAlign.Center,
+                            )
+                        }
+                    }
+                }
+            }
         } else if (book == null || chunks == null) {
             Column(
                 Modifier.fillMaxWidth().padding(top = 96.dp),

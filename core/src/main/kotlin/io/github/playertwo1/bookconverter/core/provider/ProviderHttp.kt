@@ -72,15 +72,6 @@ internal inline fun <T> executeSource(
   }
 }
 
-/** Executes [request] with [client] and returns the response body as text. */
-internal fun executeText(
-  client: OkHttpClient,
-  request: Request,
-  classifyError: (Int, String) -> ErrorKind = ::classify,
-): String = executeRaw(client, request, classifyError).use { res ->
-  readBodySafely(res)
-}
-
 /**
  * Executes [request] with [client] and parses the response body as a [JsonObject].
  * When [allowBlank] is true, a blank successful body returns an empty [JsonObject];

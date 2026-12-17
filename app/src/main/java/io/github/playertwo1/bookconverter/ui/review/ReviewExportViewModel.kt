@@ -25,6 +25,7 @@ import io.github.playertwo1.bookconverter.data.ProviderSettings
 import io.github.playertwo1.bookconverter.data.TranslationChunk
 import io.github.playertwo1.bookconverter.data.TranslationJob
 import io.github.playertwo1.bookconverter.data.label
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.currentCoroutineContext
@@ -69,6 +70,7 @@ data class ReviewExportUiState(
     val totalBlocksCount: Int = 0,
     val translatedBlocksCount: Int = 0,
     val isExporting: Boolean = false,
+    val exportProgressLabel: String? = null,
     val retranslatingBlockKey: String? = null,
     val exportReport: ExportValidationReport? = null,
     val statusMessage: String? = null,
@@ -84,13 +86,62 @@ internal data class DecodedChunksSnapshot(
     val translatedBlocksCount: Int = 0,
 )
 
-private data class ReviewActionState(
+internal data class ReviewActionState(
     val isExporting: Boolean = false,
+    val exportProgressLabel: String? = null,
     val retranslatingBlockKey: String? = null,
     val exportReport: ExportValidationReport? = null,
     val statusMessage: String? = null,
     val errorMessage: String? = null,
 )
+
+internal object ReviewExportProgressLabels {
+    const val EXPORT_EPUB = "Exportando EPUB…"
+    const val PREPARE_SHARE = "Preparando EPUB para compartilhar…"
+    const val EXPORT_DOCX = "Exportando DOCX…"
+    const val EXPORT_PDF = "Exportando PDF…"
+
+    fun uploadToDrive(format: String): String =
+        "Enviando ${format.uppercase()} ao Drive…"
+}
+
+internal class ReviewExportActionRunner(
+    val state: MutableStateFlow<ReviewActionState> = MutableStateFlow(ReviewActionState()),
+) {
+    suspend fun <T> runExport(
+        progressLabel: String,
+        onError: (Exception) -> String,
+        block: suspend () -> T,
+    ): T? {
+        if (state.value.isExporting) return null
+        state.update {
+            it.copy(
+                isExporting = true,
+                exportProgressLabel = progressLabel,
+                errorMessage = null,
+            )
+        }
+        return try {
+            block()
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (e: Exception) {
+            state.update {
+                it.copy(
+                    errorMessage = onError(e),
+                )
+            }
+            null
+        } finally {
+            state.update {
+                it.copy(
+                    isExporting = false,
+                    exportProgressLabel = null,
+                )
+            }
+        }
+    }
+}
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class ReviewExportViewModel(private val app: Application) : AndroidViewModel(app) {
@@ -101,7 +152,8 @@ class ReviewExportViewModel(private val app: Application) : AndroidViewModel(app
     private val settings = ProviderSettings(app)
 
     private val jobIdFlow = MutableStateFlow<Long?>(null)
-    private val actionState = MutableStateFlow(ReviewActionState())
+    private val actionRunner = ReviewExportActionRunner()
+    private val actionState = actionRunner.state
 
     private val observedDataFlow: Flow<DecodedChunksSnapshot> = jobIdFlow.flatMapLatest { jobId ->
         if (jobId == null) {
@@ -141,6 +193,7 @@ class ReviewExportViewModel(private val app: Application) : AndroidViewModel(app
             totalBlocksCount = data.totalBlocksCount,
             translatedBlocksCount = data.translatedBlocksCount,
             isExporting = action.isExporting,
+            exportProgressLabel = action.exportProgressLabel,
             retranslatingBlockKey = action.retranslatingBlockKey,
             exportReport = action.exportReport,
             statusMessage = action.statusMessage,
@@ -302,10 +355,13 @@ class ReviewExportViewModel(private val app: Application) : AndroidViewModel(app
     }
 
     fun exportToUri(uri: Uri) {
+        if (actionState.value.isExporting) return
         viewModelScope.launch {
-            actionState.update { it.copy(isExporting = true, errorMessage = null) }
-            try {
-                val report = withContext(Dispatchers.IO) {
+            val report = actionRunner.runExport(
+                progressLabel = ReviewExportProgressLabels.EXPORT_EPUB,
+                onError = { e -> "Falha ao salvar EPUB: ${e.message ?: e.javaClass.simpleName}" },
+            ) {
+                withContext(Dispatchers.IO) {
                     val book = uiState.value.book ?: error("Livro não carregado")
                     val job = uiState.value.job ?: error("Tradução não carregada")
                     val chunks = dao.chunksForJob(job.id)
@@ -338,40 +394,34 @@ class ReviewExportViewModel(private val app: Application) : AndroidViewModel(app
                             tempOut.inputStream().use { inStream ->
                                 inStream.copyTo(outStream)
                             }
-                        } ?: error("Falha ao abrir URI para escrita")
+                        } ?: error("Não foi possível salvar o arquivo no local escolhido")
                         rep
                     } finally {
                         tempOut.delete()
                     }
                 }
+            } ?: return@launch
 
-                val statusMsg = if (report.warnings.isNotEmpty()) {
-                    "EPUB pt-BR exportado com avisos: ${report.warnings.joinToString("; ")}"
-                } else {
-                    "EPUB pt-BR exportado com sucesso!"
-                }
-                actionState.update {
-                    it.copy(
-                        isExporting = false,
-                        exportReport = report,
-                        statusMessage = statusMsg,
-                    )
-                }
-            } catch (e: Exception) {
-                actionState.update {
-                    it.copy(
-                        isExporting = false,
-                        errorMessage = "Falha ao salvar EPUB: ${e.message ?: e.javaClass.simpleName}",
-                    )
-                }
+            val statusMsg = if (report.warnings.isNotEmpty()) {
+                "EPUB pt-BR exportado com avisos: ${report.warnings.joinToString("; ")}"
+            } else {
+                "EPUB pt-BR exportado com sucesso!"
+            }
+            actionState.update {
+                it.copy(
+                    exportReport = report,
+                    statusMessage = statusMsg,
+                )
             }
         }
     }
 
     suspend fun prepareShareExport(): Pair<Uri, ExportValidationReport>? {
-        actionState.update { it.copy(isExporting = true, errorMessage = null) }
-        return try {
-            val result = withContext(Dispatchers.IO) {
+        val result = actionRunner.runExport(
+            progressLabel = ReviewExportProgressLabels.PREPARE_SHARE,
+            onError = { e -> "Falha ao preparar EPUB para compartilhar: ${e.message ?: e.javaClass.simpleName}" },
+        ) {
+            withContext(Dispatchers.IO) {
                 val book = uiState.value.book ?: error("Livro não carregado")
                 val job = uiState.value.job ?: error("Tradução não carregada")
                 val chunks = dao.chunksForJob(job.id)
@@ -411,67 +461,55 @@ class ReviewExportViewModel(private val app: Application) : AndroidViewModel(app
                 )
                 Pair(uri, report)
             }
+        } ?: return null
 
-            val shareUri = result.first
-            val report = result.second
-            if (shareUri == null || !report.valid) {
-                actionState.update {
-                    it.copy(
-                        isExporting = false,
-                        exportReport = report,
-                        errorMessage = "EPUB não aprovado na validação: ${report.issues.joinToString("; ")}",
-                    )
-                }
-                return null
-            }
-
-            val statusMsg = if (report.warnings.isNotEmpty()) {
-                "EPUB pronto para compartilhar (avisos: ${report.warnings.joinToString("; ")})"
-            } else {
-                "EPUB gerado e pronto para compartilhamento!"
-            }
+        val shareUri = result.first
+        val report = result.second
+        if (shareUri == null || !report.valid) {
             actionState.update {
                 it.copy(
-                    isExporting = false,
                     exportReport = report,
-                    statusMessage = statusMsg,
+                    errorMessage = "EPUB não aprovado na validação: ${report.issues.joinToString("; ")}",
                 )
             }
-            Pair(shareUri, report)
-        } catch (e: Exception) {
-            actionState.update {
-                it.copy(
-                    isExporting = false,
-                    errorMessage = "Falha ao preparar EPUB para compartilhar: ${e.message ?: e.javaClass.simpleName}",
-                )
-            }
-            null
+            return null
         }
+
+        val statusMsg = if (report.warnings.isNotEmpty()) {
+            "EPUB pronto para compartilhar (avisos: ${report.warnings.joinToString("; ")})"
+        } else {
+            "EPUB gerado e pronto para compartilhamento!"
+        }
+        actionState.update {
+            it.copy(
+                exportReport = report,
+                statusMessage = statusMsg,
+            )
+        }
+        return Pair(shareUri, report)
     }
 
     fun exportBookAsDocx(uri: Uri) {
+        if (actionState.value.isExporting) return
         viewModelScope.launch {
-            actionState.update { it.copy(isExporting = true, errorMessage = null) }
-            try {
+            val completed = actionRunner.runExport(
+                progressLabel = ReviewExportProgressLabels.EXPORT_DOCX,
+                onError = { e -> "Falha ao salvar DOCX: ${e.message ?: e.javaClass.simpleName}" },
+            ) {
                 withContext(Dispatchers.IO) {
                     val (fullText, bookTitle) = getFullBookTextAndTitle()
                     val docxBytes = TextExporter.toDocx(fullText, bookTitle)
                     app.contentResolver.openOutputStream(uri)?.use { outStream ->
                         outStream.write(docxBytes)
-                    } ?: error("Falha ao abrir URI para gravação do DOCX")
+                    } ?: error("Não foi possível salvar o arquivo DOCX no local escolhido")
                 }
+                true
+            } ?: return@launch
 
+            if (completed) {
                 actionState.update {
                     it.copy(
-                        isExporting = false,
                         statusMessage = "Livro exportado em DOCX com sucesso!",
-                    )
-                }
-            } catch (e: Exception) {
-                actionState.update {
-                    it.copy(
-                        isExporting = false,
-                        errorMessage = "Falha ao salvar DOCX: ${e.message ?: e.javaClass.simpleName}",
                     )
                 }
             }
@@ -479,27 +517,25 @@ class ReviewExportViewModel(private val app: Application) : AndroidViewModel(app
     }
 
     fun exportBookAsPdf(uri: Uri) {
+        if (actionState.value.isExporting) return
         viewModelScope.launch {
-            actionState.update { it.copy(isExporting = true, errorMessage = null) }
-            try {
+            val completed = actionRunner.runExport(
+                progressLabel = ReviewExportProgressLabels.EXPORT_PDF,
+                onError = { e -> "Falha ao salvar PDF: ${e.message ?: e.javaClass.simpleName}" },
+            ) {
                 withContext(Dispatchers.IO) {
                     val (fullText, bookTitle) = getFullBookTextAndTitle()
                     app.contentResolver.openOutputStream(uri)?.use { outStream ->
                         PdfExporter.writeTo(fullText, outStream, bookTitle)
-                    } ?: error("Falha ao abrir URI para gravação do PDF")
+                    } ?: error("Não foi possível salvar o arquivo PDF no local escolhido")
                 }
+                true
+            } ?: return@launch
 
+            if (completed) {
                 actionState.update {
                     it.copy(
-                        isExporting = false,
                         statusMessage = "Livro exportado em PDF com sucesso!",
-                    )
-                }
-            } catch (e: Exception) {
-                actionState.update {
-                    it.copy(
-                        isExporting = false,
-                        errorMessage = "Falha ao salvar PDF: ${e.message ?: e.javaClass.simpleName}",
                     )
                 }
             }
@@ -507,6 +543,7 @@ class ReviewExportViewModel(private val app: Application) : AndroidViewModel(app
     }
 
     fun uploadToDrive(format: String = "EPUB") {
+        if (actionState.value.isExporting) return
         val driveSettings = GoogleDriveSettings(app)
         if (!driveSettings.isConnected) {
             actionState.update { it.copy(errorMessage = "Conecte o Google Drive em Ajustes primeiro.") }
@@ -514,9 +551,11 @@ class ReviewExportViewModel(private val app: Application) : AndroidViewModel(app
         }
 
         viewModelScope.launch {
-            actionState.update { it.copy(isExporting = true, errorMessage = null) }
-            try {
-                val uploaded = withContext(Dispatchers.IO) {
+            val uploaded = actionRunner.runExport(
+                progressLabel = ReviewExportProgressLabels.uploadToDrive(format),
+                onError = { e -> "Falha ao enviar para o Google Drive: ${e.message ?: e.javaClass.simpleName}" },
+            ) {
+                withContext(Dispatchers.IO) {
                     val book = uiState.value.book ?: error("Livro não carregado")
                     val job = uiState.value.job ?: error("Tradução não carregada")
                     val safeTitle = book.title
@@ -581,21 +620,13 @@ class ReviewExportViewModel(private val app: Application) : AndroidViewModel(app
                         else -> error("Formato não suportado para Google Drive: $format")
                     }
                 }
+            } ?: return@launch
 
-                val folderName = driveSettings.selectedFolderName
-                actionState.update {
-                    it.copy(
-                        isExporting = false,
-                        statusMessage = "Enviado para o Google Drive ($folderName): ${uploaded.name}",
-                    )
-                }
-            } catch (e: Exception) {
-                actionState.update {
-                    it.copy(
-                        isExporting = false,
-                        errorMessage = "Falha ao enviar para o Google Drive: ${e.message ?: e.javaClass.simpleName}",
-                    )
-                }
+            val folderName = driveSettings.selectedFolderName
+            actionState.update {
+                it.copy(
+                    statusMessage = "Enviado para o Google Drive ($folderName): ${uploaded.name}",
+                )
             }
         }
     }

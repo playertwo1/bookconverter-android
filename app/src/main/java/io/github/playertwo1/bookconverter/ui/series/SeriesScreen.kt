@@ -1080,7 +1080,7 @@ private fun SeriesDetailScreen(
                     ) {
                         Column(Modifier.weight(1f)) {
                             Text(
-                                text = "Memória por IA (D2)",
+                                text = "Memória por IA",
                                 fontFamily = Serif,
                                 fontWeight = FontWeight.Bold,
                                 fontSize = 18.sp,

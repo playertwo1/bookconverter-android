@@ -104,7 +104,7 @@ class ScannedPdfViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun importPdf(uri: Uri) {
-        _uiState.update { it.copy(isBusy = true, errorMessage = null, statusText = "Validando PDF via SAF…") }
+        _uiState.update { it.copy(isBusy = true, errorMessage = null, statusText = "Validando PDF…") }
         viewModelScope.launch {
             try {
                 persistence.flushPendingSave()
@@ -471,7 +471,7 @@ class ScannedPdfViewModel(app: Application) : AndroidViewModel(app) {
                         output = tempPdf!!,
                     )
                     val out = getApplication<Application>().contentResolver.openOutputStream(destinationUri)
-                        ?: throw IOException("Não foi possível abrir o destino SAF escolhido")
+                        ?: throw IOException("Não foi possível salvar no local escolhido")
                     out.use { stream ->
                         tempPdf!!.inputStream().use { input -> input.copyTo(stream) }
                     }
@@ -483,7 +483,7 @@ class ScannedPdfViewModel(app: Application) : AndroidViewModel(app) {
                         isBusy = false,
                         statusText = null,
                         canShareOrSave = true,
-                        exportedReportSummary = "PDF editável salvo via SAF (${report.pages} página(s), camada de texto verificada).",
+                        exportedReportSummary = "PDF editável salvo (${report.pages} página(s), camada de texto verificada).",
                     )
                 }
             } catch (e: Exception) {

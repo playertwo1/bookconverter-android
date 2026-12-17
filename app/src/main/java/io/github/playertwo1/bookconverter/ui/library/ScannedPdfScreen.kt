@@ -1,15 +1,17 @@
 package io.github.playertwo1.bookconverter.ui.library
 
 import android.graphics.Bitmap
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.defaultMinSize
@@ -22,7 +24,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectableGroup
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ButtonDefaults
@@ -33,6 +34,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.Surface as M3Surface
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -49,7 +51,6 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.playertwo1.bookconverter.data.ScannedPageStatus
@@ -78,6 +79,24 @@ fun ScannedPdfScreen(
     onSharePdf: () -> Unit,
     onEvent: (ScannedPdfEvent) -> Unit,
 ) {
+    var showExitTranscribingDialog by rememberSaveable { mutableStateOf(false) }
+
+    LaunchedEffect(uiState.step) {
+        if (uiState.step != ScannedPdfStep.TRANSCRIBING) {
+            showExitTranscribingDialog = false
+        }
+    }
+
+    val handleBack = {
+        if (uiState.step == ScannedPdfStep.TRANSCRIBING) {
+            showExitTranscribingDialog = true
+        } else {
+            onBack()
+        }
+    }
+
+    BackHandler(onBack = handleBack)
+
     AdaptiveInsetContainer {
         Column(
             Modifier
@@ -85,7 +104,7 @@ fun ScannedPdfScreen(
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = 24.dp),
         ) {
-        TopBar(title = "PDF escaneado → PDF editável", onBack = onBack)
+        TopBar(title = "PDF escaneado → PDF editável", onBack = handleBack)
         Spacer(Modifier.height(8.dp))
 
         uiState.errorMessage?.let { message ->
@@ -121,6 +140,22 @@ fun ScannedPdfScreen(
         Spacer(Modifier.height(24.dp))
         }
     }
+
+    if (showExitTranscribingDialog && uiState.step == ScannedPdfStep.TRANSCRIBING) {
+        DestructiveConfirmDialog(
+            title = "Cancelar transcrição e sair?",
+            message = "A transcrição ainda está em andamento. Se sair agora, o envio será interrompido.",
+            secondaryMessage = "As páginas já concluídas serão preservadas para retomada.",
+            confirmLabel = "Cancelar e sair",
+            dismissLabel = "Continuar",
+            onConfirm = {
+                showExitTranscribingDialog = false
+                onEvent(ScannedPdfEvent.CancelProcessing)
+                onBack()
+            },
+            onDismiss = { showExitTranscribingDialog = false },
+        )
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -132,7 +167,7 @@ private fun SelectPdfStep(uiState: ScannedPdfUiState, onPickPdf: () -> Unit) {
     ScannedCard {
         SectionTitle("Como funciona")
         BodyText(
-            "O app lê o PDF escolhido pelo seletor do sistema (SAF) sem alterar o arquivo original. " +
+            "O app lê o PDF escolhido no seletor de arquivos sem alterar o arquivo original. " +
                 "As páginas selecionadas são transcritas pelo ChatGPT/Codex com o login OAuth da sua conta, " +
                 "e o app gera um novo PDF com texto editável.",
         )
@@ -169,7 +204,7 @@ private fun ConfigureStep(uiState: ScannedPdfUiState, onEvent: (ScannedPdfEvent)
 
     ScannedCard {
         SectionTitle(uiState.displayName.ifBlank { "PDF selecionado" })
-        BodyText("${uiState.pageCount} páginas · SHA-256: ${uiState.docHashShort.ifBlank { "—" }}")
+        BodyText(if (uiState.pageCount == 1) "1 página" else "${uiState.pageCount} páginas")
     }
     Spacer(Modifier.height(16.dp))
 
@@ -297,9 +332,8 @@ private fun ConfigureStep(uiState: ScannedPdfUiState, onEvent: (ScannedPdfEvent)
         }
         Spacer(Modifier.height(8.dp))
         BodyText("Selecionadas: $selectedCount de ${uiState.pageCount}")
-        ToggleChipRows(
+        ToggleChipFlow(
             items = (1..uiState.pageCount).toList(),
-            perRow = 5,
             label = { "$it" },
             checked = { n -> uiState.pages.firstOrNull { it.pageNumber == n }?.selected == true },
             onCheckedChange = { pageNumber, _ -> onEvent(ScannedPdfEvent.TogglePage(pageNumber)) },
@@ -390,7 +424,6 @@ private fun ReviewStep(
     val savedPagesCount = uiState.pages.count {
         it.status == ScannedPageStatus.TRANSCRIBED || it.status == ScannedPageStatus.APPROVED
     }
-    var confirmDiscardSession by rememberSaveable { mutableStateOf(false) }
     val hasPending = uiState.pages.any {
         it.status == ScannedPageStatus.PENDING || it.status == ScannedPageStatus.FAILED
     }
@@ -402,6 +435,8 @@ private fun ReviewStep(
         (!hasPending || uiState.partialExportConfirmed)
 
     val colors = BookconverterTheme.colors
+    var showDiscardConfirmDialog by rememberSaveable { mutableStateOf(false) }
+
     ScannedCard {
         SectionTitle("Revisão · $approved de ${uiState.pageCount} aprovadas")
         BodyText("Confira cada página contra a imagem original antes de aprovar.")
@@ -409,9 +444,8 @@ private fun ReviewStep(
         WarningText(
             "Reconstrução textual: pode haver diferenças de layout e de caracteres em relação ao original.",
         )
-        SelectableChipRows(
+        SelectableChipFlow(
             items = (1..uiState.pageCount).toList(),
-            perRow = 5,
             label = { "$it" },
             selected = { it == active },
             dot = { n -> statusColor(uiState.pages.firstOrNull { it.pageNumber == n }?.status, colors) },
@@ -508,7 +542,7 @@ private fun ReviewStep(
     }
 
     ScannedButton(
-        label = "Salvar PDF editável (SAF)",
+        label = "Salvar PDF editável",
         modifier = Modifier.fillMaxWidth(),
         enabled = exportEnabled,
         onClick = onExportToSaf,
@@ -525,10 +559,10 @@ private fun ReviewStep(
     ScannedTextButton(
         label = "Descartar sessão",
         danger = true,
-        onClick = { confirmDiscardSession = true },
+        onClick = { showDiscardConfirmDialog = true },
     )
 
-    if (confirmDiscardSession) {
+    if (showDiscardConfirmDialog) {
         val message = when {
             savedPagesCount == 1 ->
                 "O PDF preparado e as edições salvas de 1 página transcrita ou aprovada serão excluídos deste aparelho."
@@ -541,12 +575,12 @@ private fun ReviewStep(
             title = "Descartar sessão?",
             message = message,
             secondaryMessage = "Esta ação não pode ser desfeita. O arquivo PDF original não será alterado.",
-            confirmLabel = "Descartar sessão",
+            confirmLabel = "Descartar",
             onConfirm = {
-                confirmDiscardSession = false
+                showDiscardConfirmDialog = false
                 onEvent(ScannedPdfEvent.DiscardSession)
             },
-            onDismiss = { confirmDiscardSession = false },
+            onDismiss = { showDiscardConfirmDialog = false },
         )
     }
 }
@@ -568,7 +602,7 @@ private fun ExportedStep(
     }
     Spacer(Modifier.height(16.dp))
     ScannedButton(
-        label = "Salvar cópia (SAF)",
+        label = "Salvar cópia",
         modifier = Modifier.fillMaxWidth(),
         enabled = uiState.canShareOrSave && !uiState.isBusy,
         onClick = onExportToSaf,
@@ -811,31 +845,59 @@ private fun <T> SelectableChipRows(
     }
 }
 
-/** Linhas de chips alternáveis (multi-seleção) em grade simples. */
+/** Chips selecionáveis com quebra automática de linha, agrupados com [Modifier.selectableGroup]. */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun <T> ToggleChipRows(
+private fun <T> SelectableChipFlow(
     items: List<T>,
-    perRow: Int,
+    label: (T) -> String,
+    selected: (T) -> Boolean,
+    onClick: (T) -> Unit,
+    dot: ((T) -> Color?)? = null,
+    statusDescription: ((T) -> String?)? = null,
+) {
+    FlowRow(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(top = 8.dp)
+            .selectableGroup(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        items.forEach { item ->
+            AdaptiveSelectableChip(
+                label = label(item),
+                selected = selected(item),
+                onClick = { onClick(item) },
+                statusDotColor = dot?.invoke(item),
+                statusDescription = statusDescription?.invoke(item),
+            )
+        }
+    }
+}
+
+/** Chips alternáveis (multi-seleção) com quebra automática de linha. */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun <T> ToggleChipFlow(
+    items: List<T>,
     label: (T) -> String,
     checked: (T) -> Boolean,
     onCheckedChange: (T, Boolean) -> Unit,
 ) {
-    items.chunked(perRow).forEach { rowItems ->
-        Row(
-            Modifier.fillMaxWidth().padding(top = 8.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            rowItems.forEach { item ->
-                AdaptiveToggleChip(
-                    label = label(item),
-                    checked = checked(item),
-                    onCheckedChange = { next -> onCheckedChange(item, next) },
-                    modifier = Modifier.weight(1f),
-                )
-            }
-            repeat(perRow - rowItems.size) {
-                Spacer(Modifier.weight(1f))
-            }
+    FlowRow(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(top = 8.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        items.forEach { item ->
+            AdaptiveToggleChip(
+                label = label(item),
+                checked = checked(item),
+                onCheckedChange = { next -> onCheckedChange(item, next) },
+            )
         }
     }
 }

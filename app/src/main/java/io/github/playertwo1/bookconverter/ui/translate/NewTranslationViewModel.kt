@@ -44,6 +44,8 @@ import io.github.playertwo1.bookconverter.ui.series.BookMetadataLookupUiState
 import io.github.playertwo1.bookconverter.ui.series.buildMetadataLookupUiState
 import io.github.playertwo1.bookconverter.worker.QueueManager
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.Flow
@@ -145,6 +147,65 @@ data class NewTranslationState(
         }
 }
 
+internal class BookLoadRunner(
+    private val scope: CoroutineScope,
+    private val state: MutableStateFlow<NewTranslationState>,
+    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+    private val loadAction: suspend () -> Pair<Book, List<Chunk>>,
+    private val onLoadedNeedingMetadata: (Book) -> Unit = {},
+) {
+    private var loadJob: Job? = null
+
+    fun loadBook() {
+        loadJob?.cancel()
+        state.update {
+            it.copy(
+                loadError = null,
+                book = null,
+                chunks = null,
+            )
+        }
+        loadJob = scope.launch {
+            val loaded = withContext(ioDispatcher) {
+                try {
+                    Result.success(loadAction())
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (e: Exception) {
+                    Result.failure(e)
+                }
+            }
+            loaded.onSuccess { (book, chunks) ->
+                if (state.value.loadError != null) return@onSuccess
+                val alreadyEnriched = book.hasEnrichedMetadata()
+                state.update { st ->
+                    val selectedId = if (!st.seriesSelectionInitialized) book.seriesId else st.selectedSeriesId
+                    st.copy(
+                        book = book,
+                        chunks = chunks,
+                        selectedSeriesId = selectedId,
+                        seriesSelectionInitialized = true,
+                        metadataFetch = if (alreadyEnriched) {
+                            BookMetadataFetchState.Ready(autoApplied = false)
+                        } else {
+                            st.metadataFetch
+                        },
+                    )
+                }
+                if (!alreadyEnriched) {
+                    onLoadedNeedingMetadata(book)
+                }
+            }.onFailure { e ->
+                state.update { it.copy(loadError = "Falha ao ler o livro: " + (e.message ?: e.javaClass.simpleName)) }
+            }
+        }
+    }
+
+    fun retryLoadBook() {
+        loadBook()
+    }
+}
+
 class NewTranslationViewModel internal constructor(
     app: Application,
     private val bookId: Long,
@@ -206,46 +267,31 @@ class NewTranslationViewModel internal constructor(
     private var autoMetadataJob: Job? = null
     private var manualMetadataJob: Job? = null
     private var metadataReviewBook: Book? = null
+    private val bookLoadRunner = BookLoadRunner(
+        scope = viewModelScope,
+        state = _state,
+        loadAction = {
+            val book = db.books().byId(bookId) ?: throw Exception("Livro não encontrado")
+            val blocks = Epub.open(File(book.privatePath)).use { it.blocks() }
+            book to chunk(blocks)
+        },
+        onLoadedNeedingMetadata = ::autoFetchBookMetadata,
+    )
 
     init {
-        viewModelScope.launch {
-            val loaded = withContext(Dispatchers.IO) {
-                try {
-                    val book = db.books().byId(bookId) ?: return@withContext Result.failure(Exception("Livro não encontrado"))
-                    val blocks = Epub.open(File(book.privatePath)).use { it.blocks() }
-                    Result.success(book to chunk(blocks))
-                } catch (e: Exception) {
-                    Result.failure(e)
-                }
-            }
-            loaded.onSuccess { (book, chunks) ->
-                if (_state.value.loadError != null) return@onSuccess
-                val alreadyEnriched = book.hasEnrichedMetadata()
-                _state.update { st ->
-                    val selectedId = if (!st.seriesSelectionInitialized) book.seriesId else st.selectedSeriesId
-                    st.copy(
-                        book = book,
-                        chunks = chunks,
-                        selectedSeriesId = selectedId,
-                        seriesSelectionInitialized = true,
-                        metadataFetch = if (alreadyEnriched) {
-                            BookMetadataFetchState.Ready(autoApplied = false)
-                        } else {
-                            st.metadataFetch
-                        },
-                    )
-                }
-                if (!alreadyEnriched) {
-                    autoFetchBookMetadata(book)
-                }
-            }.onFailure { e ->
-                _state.update { it.copy(loadError = "Falha ao ler o livro: " + (e.message ?: e.javaClass.simpleName)) }
-            }
-        }
+        loadBook()
 
         val available = Provider.entries.filter(settings::hasKey)
         _state.update { it.copy(available = available) }
         (settings.lastProvider?.takeIf { it in available } ?: available.firstOrNull())?.let(::selectProvider)
+    }
+
+    private fun loadBook() {
+        bookLoadRunner.loadBook()
+    }
+
+    fun retryLoadBook() {
+        bookLoadRunner.retryLoadBook()
     }
 
     /** Call when returning from the providers screen: a key may have been added or removed. */
