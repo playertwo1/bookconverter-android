@@ -1,5 +1,6 @@
 package io.github.playertwo1.bookconverter.ui.library
 
+import io.github.playertwo1.bookconverter.data.ExportCacheDirs
 import io.github.playertwo1.bookconverter.data.PdfPageTranscript
 import io.github.playertwo1.bookconverter.data.PdfTranscriptBlock
 import io.github.playertwo1.bookconverter.data.SavedScannedPage
@@ -23,6 +24,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
+import java.io.File
 import java.io.IOException
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -565,6 +567,106 @@ class ScannedPdfViewModelTest {
         replacePreviewBitmap(flow, null)
         assertNull(flow.value)
         assertFalse("Cleared preview bitmap must not be recycled synchronously", second.recycled)
+    }
+
+    @Test
+    fun cleanupScannedPdfExportsDirDeletesOnlyScannedPdfFilesAndPreservesSiblingWorkflows() {
+        val cacheDir = tempFolder.newFolder("cache")
+        val exportsRoot = ExportCacheDirs.root(cacheDir).apply { mkdirs() }
+        val scannedPdfDir = ExportCacheDirs.scannedPdf(cacheDir).apply { mkdirs() }
+        val pdfConversionDir = ExportCacheDirs.pdfConversion(cacheDir).apply { mkdirs() }
+        val reviewDir = ExportCacheDirs.review(cacheDir).apply { mkdirs() }
+        val quickTranslateDir = ExportCacheDirs.quickTranslate(cacheDir).apply { mkdirs() }
+        val driveUploadsDir = ExportCacheDirs.driveUploads(cacheDir).apply { mkdirs() }
+
+        val scannedPdfShare = File(scannedPdfDir, "livro_editavel.pdf").apply { writeText("scanned-pdf") }
+        val scannedPdfTemp = File(scannedPdfDir, "editable-123.pdf").apply { writeText("temp-pdf") }
+
+        val pdfConversionFile = File(pdfConversionDir, "converted-uuid.epub").apply { writeText("converted-epub") }
+        val reviewShareFile = File(reviewDir, "livro-pt-BR.epub").apply { writeText("review-epub") }
+        val reviewTempFile = File(reviewDir, "tmp_export_1.epub").apply { writeText("review-temp") }
+        val quickTranslateFile = File(quickTranslateDir, "tmp_drive_1.pdf").apply { writeText("quick-pdf") }
+        val driveUploadFile = File(driveUploadsDir, "tmp_drive_42_1.epub").apply { writeText("drive-epub") }
+        val rootLevelFile = File(exportsRoot, "legacy.tmp").apply { writeText("root-file") }
+
+        cleanupScannedPdfExportsDir(scannedPdfDir)
+
+        assertFalse(scannedPdfShare.exists())
+        assertFalse(scannedPdfTemp.exists())
+        assertTrue(scannedPdfDir.isDirectory)
+
+        assertTrue(pdfConversionFile.exists())
+        assertEquals("converted-epub", pdfConversionFile.readText())
+        assertTrue(reviewShareFile.exists())
+        assertEquals("review-epub", reviewShareFile.readText())
+        assertTrue(reviewTempFile.exists())
+        assertEquals("review-temp", reviewTempFile.readText())
+        assertTrue(quickTranslateFile.exists())
+        assertEquals("quick-pdf", quickTranslateFile.readText())
+        assertTrue(driveUploadFile.exists())
+        assertEquals("drive-epub", driveUploadFile.readText())
+        assertTrue(rootLevelFile.exists())
+        assertEquals("root-file", rootLevelFile.readText())
+    }
+
+    @Test
+    fun cleanupScannedPdfExportsDirIsSafeNoOpWhenDirectoryDoesNotExist() {
+        val cacheDir = tempFolder.newFolder("missing-cache")
+        val missingDir = ExportCacheDirs.scannedPdf(cacheDir)
+        assertFalse(missingDir.exists())
+
+        cleanupScannedPdfExportsDir(missingDir)
+
+        assertFalse(missingDir.exists())
+    }
+
+    @Test
+    fun discardCleanupPreservesActiveFilesInAllOtherExportSubdirectories() = runBlocking {
+        val cacheDir = tempFolder.newFolder("discard-isolation-cache")
+        val store = ScannedPdfSessionStore(tempFolder.newFolder("discard-isolation-sessions"))
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val docHash = "a1b2c3d4e5f6"
+
+        val scannedPdfDir = ExportCacheDirs.scannedPdf(cacheDir).apply { mkdirs() }
+        val pdfConversionFile = File(ExportCacheDirs.pdfConversion(cacheDir).apply { mkdirs() }, "converted-1.epub")
+            .apply { writeText("pending-conversion") }
+        val reviewFile = File(ExportCacheDirs.review(cacheDir).apply { mkdirs() }, "livro-pt-BR.epub")
+            .apply { writeText("review-export") }
+        val quickTranslateFile = File(ExportCacheDirs.quickTranslate(cacheDir).apply { mkdirs() }, "tmp_drive_1.pdf")
+            .apply { writeText("quick-translate-upload") }
+        val driveUploadFile = File(ExportCacheDirs.driveUploads(cacheDir).apply { mkdirs() }, "tmp_drive_9_1.epub")
+            .apply { writeText("background-drive-upload") }
+        val scannedPdfFile = File(scannedPdfDir, "rascunho.pdf").apply { writeText("scanned-share") }
+
+        try {
+            val controller = SessionPersistenceController(
+                scope = scope,
+                ioDispatcher = Dispatchers.IO,
+                debounceMs = 50L,
+                saveAction = store::save,
+                deleteAction = store::delete,
+                onSaveError = { throw AssertionError("Unexpected save error", it) },
+            )
+
+            controller.saveImmediate(sampleSession(docHash = docHash))
+            controller.flushPendingSave()
+            assertNotNull(store.load(docHash))
+
+            controller.cancelPendingAndDelete(
+                docHash = docHash,
+                afterDelete = { cleanupScannedPdfExportsDir(scannedPdfDir) },
+            )
+            controller.flushPendingSave()
+
+            assertNull(store.load(docHash))
+            assertFalse(scannedPdfFile.exists())
+            assertTrue(pdfConversionFile.exists())
+            assertTrue(reviewFile.exists())
+            assertTrue(quickTranslateFile.exists())
+            assertTrue(driveUploadFile.exists())
+        } finally {
+            scope.cancel()
+        }
     }
 
     @Test

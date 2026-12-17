@@ -18,6 +18,7 @@ import io.github.playertwo1.bookconverter.core.translate.TextExporter
 import io.github.playertwo1.bookconverter.data.AppDatabase
 import io.github.playertwo1.bookconverter.data.Book
 import io.github.playertwo1.bookconverter.data.ChunkStatus
+import io.github.playertwo1.bookconverter.data.ExportCacheDirs
 import io.github.playertwo1.bookconverter.data.GoogleDriveSettings
 import io.github.playertwo1.bookconverter.data.PdfExporter
 import io.github.playertwo1.bookconverter.data.ProviderSettings
@@ -323,7 +324,7 @@ class ReviewExportViewModel(private val app: Application) : AndroidViewModel(app
                         )
                     }
 
-                    val exportsDir = File(app.cacheDir, "exports").apply { mkdirs() }
+                    val exportsDir = ExportCacheDirs.review(app.cacheDir).apply { mkdirs() }
                     val tempOut = File(exportsDir, "tmp_export_${System.currentTimeMillis()}.epub")
 
                     try {
@@ -395,7 +396,7 @@ class ReviewExportViewModel(private val app: Application) : AndroidViewModel(app
                     .take(50)
                     .ifBlank { "livro" }
 
-                val exportsDir = File(app.cacheDir, "exports").apply { mkdirs() }
+                val exportsDir = ExportCacheDirs.review(app.cacheDir).apply { mkdirs() }
                 val outFile = File(exportsDir, "$safeTitle-pt-BR.epub")
 
                 val report = EpubExporter.exportPtBrFromChunks(originalFile, outFile, chunkInputs)
@@ -540,7 +541,7 @@ class ReviewExportViewModel(private val app: Application) : AndroidViewModel(app
                                     translatedText = c.translatedText,
                                 )
                             }
-                            val exportsDir = File(app.cacheDir, "exports").apply { mkdirs() }
+                            val exportsDir = ExportCacheDirs.review(app.cacheDir).apply { mkdirs() }
                             val tempOut = File(exportsDir, "tmp_drive_${System.currentTimeMillis()}.epub")
                             try {
                                 val rep = EpubExporter.exportPtBrFromChunks(originalFile, tempOut, chunkInputs)
@@ -565,7 +566,7 @@ class ReviewExportViewModel(private val app: Application) : AndroidViewModel(app
                         }
                         "PDF" -> {
                             val (fullText, bookTitle) = getFullBookTextAndTitle()
-                            val exportsDir = File(app.cacheDir, "exports").apply { mkdirs() }
+                            val exportsDir = ExportCacheDirs.review(app.cacheDir).apply { mkdirs() }
                             val tempOut = File.createTempFile("tmp_drive_", ".pdf", exportsDir)
                             try {
                                 tempOut.outputStream().use { outStream ->

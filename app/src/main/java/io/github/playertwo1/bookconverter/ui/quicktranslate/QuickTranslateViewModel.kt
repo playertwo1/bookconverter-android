@@ -15,6 +15,7 @@ import io.github.playertwo1.bookconverter.core.translate.GlossaryTerm
 import io.github.playertwo1.bookconverter.core.translate.Prompt
 import io.github.playertwo1.bookconverter.core.translate.TextExporter
 import io.github.playertwo1.bookconverter.data.AppDatabase
+import io.github.playertwo1.bookconverter.data.ExportCacheDirs
 import io.github.playertwo1.bookconverter.data.GoogleDriveSettings
 import io.github.playertwo1.bookconverter.data.PdfExporter
 import io.github.playertwo1.bookconverter.data.ProviderSettings
@@ -394,7 +395,7 @@ class QuickTranslateViewModel(app: Application) : AndroidViewModel(app) {
             try {
                 val uploaded = withContext(Dispatchers.IO) {
                     if (format == ExportFormat.PDF) {
-                        val exportsDir = File(getApplication<Application>().cacheDir, "exports").apply { mkdirs() }
+                        val exportsDir = ExportCacheDirs.quickTranslate(getApplication<Application>().cacheDir).apply { mkdirs() }
                         val tempOut = File.createTempFile("tmp_drive_", ".pdf", exportsDir)
                         try {
                             tempOut.outputStream().use { outStream ->
