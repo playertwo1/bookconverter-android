@@ -24,6 +24,7 @@ import io.github.playertwo1.bookconverter.core.provider.Provider
 import io.github.playertwo1.bookconverter.core.provider.ProviderClient
 import io.github.playertwo1.bookconverter.core.provider.ProviderError
 import io.github.playertwo1.bookconverter.core.provider.batchProviderClient
+import io.github.playertwo1.bookconverter.core.translate.BookContext
 import io.github.playertwo1.bookconverter.core.translate.Effort
 import io.github.playertwo1.bookconverter.core.translate.Glossary
 import io.github.playertwo1.bookconverter.core.translate.GlossaryTerm
@@ -470,10 +471,6 @@ class TranslationRunner(private val applicationContext: Context) {
             .map { GlossaryTerm(it.sourceTerm, it.targetTerm, it.notes) }
         val styleNotes = job.styleNotesSnapshot
 
-        val examplePairIndex by lazy {
-            if (examplePairs.isNotEmpty()) SeriesRag.buildIndex(examplePairs) else null
-        }
-
         return executeBatchJobStep(
             job = job,
             batchClient = batchClient,
@@ -482,23 +479,13 @@ class TranslationRunner(private val applicationContext: Context) {
             },
             failedChunkCount = { dao.countChunksByStatus(job.id, ChunkStatus.FAILED) },
             totalChunkCount = { dao.countChunksForJob(job.id) },
-            buildRequestItem = { chunk ->
-                val matchedGlossary = Glossary.matchTerms(chunk.sourceText, glossary)
-                val matchedChars = Glossary.matchTerms(chunk.sourceText, characters)
-                val rankedPairs = examplePairIndex?.rankRelevantPairs(chunk.sourceText, topK = 5).orEmpty()
-                val systemPrompt = Prompt.systemPrompt(
-                    glossary = matchedGlossary,
-                    styleNotes = styleNotes,
-                    characters = matchedChars,
-                    examplePairs = rankedPairs,
-                    bookContext = bookContext,
-                )
-                BatchRequestItem(
-                    customId = chunk.id.toString(),
-                    systemPrompt = systemPrompt,
-                    userText = chunk.sourceText,
-                )
-            },
+            buildRequestItem = createBatchRequestItemBuilder(
+                glossary = glossary,
+                characters = characters,
+                examplePairs = examplePairs,
+                styleNotes = styleNotes,
+                bookContext = bookContext,
+            ),
             batchChunkMeta = { dao.batchChunkMetaForJob(job.id).associateBy { it.id } },
             applyBatchResults = { completed, failed, commitTime ->
                 dao.applyBatchResultsAndSyncJob(
@@ -705,6 +692,59 @@ class TranslationRunner(private val applicationContext: Context) {
             } finally {
                 lock.unlock()
             }
+        }
+
+        internal fun createBatchRequestItemBuilder(
+            glossary: List<GlossaryTerm>,
+            characters: List<GlossaryTerm>,
+            examplePairs: List<GlossaryTerm>,
+            styleNotes: String?,
+            bookContext: BookContext?,
+        ): (TranslationChunk) -> BatchRequestItem {
+            val glossaryIndex by lazy {
+                if (glossary.isNotEmpty()) Glossary.buildIndex(glossary) else null
+            }
+            val characterIndex by lazy {
+                if (characters.isNotEmpty()) Glossary.buildIndex(characters) else null
+            }
+            val examplePairIndex by lazy {
+                if (examplePairs.isNotEmpty()) SeriesRag.buildIndex(examplePairs) else null
+            }
+            return { chunk ->
+                val matchedGlossary = glossaryIndex?.matchTerms(chunk.sourceText).orEmpty()
+                val matchedChars = characterIndex?.matchTerms(chunk.sourceText).orEmpty()
+                val rankedPairs = examplePairIndex?.rankRelevantPairs(chunk.sourceText, topK = 5).orEmpty()
+                val systemPrompt = Prompt.systemPrompt(
+                    glossary = matchedGlossary,
+                    styleNotes = styleNotes,
+                    characters = matchedChars,
+                    examplePairs = rankedPairs,
+                    bookContext = bookContext,
+                )
+                BatchRequestItem(
+                    customId = chunk.id.toString(),
+                    systemPrompt = systemPrompt,
+                    userText = chunk.sourceText,
+                )
+            }
+        }
+
+        internal fun buildBatchRequestItems(
+            pending: List<TranslationChunk>,
+            glossary: List<GlossaryTerm>,
+            characters: List<GlossaryTerm>,
+            examplePairs: List<GlossaryTerm>,
+            styleNotes: String?,
+            bookContext: BookContext?,
+        ): List<BatchRequestItem> {
+            val buildItem = createBatchRequestItemBuilder(
+                glossary = glossary,
+                characters = characters,
+                examplePairs = examplePairs,
+                styleNotes = styleNotes,
+                bookContext = bookContext,
+            )
+            return pending.map(buildItem)
         }
 
         internal suspend fun handleBatchProviderError(
