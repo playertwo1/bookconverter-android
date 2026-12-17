@@ -1,9 +1,6 @@
 package io.github.playertwo1.bookconverter.data
 
 import android.content.Context
-import android.security.keystore.KeyGenParameterSpec
-import android.security.keystore.KeyProperties
-import android.util.Base64
 import io.github.playertwo1.bookconverter.core.provider.ChatGptAuth
 import io.github.playertwo1.bookconverter.core.provider.ChatGptClient
 import io.github.playertwo1.bookconverter.core.provider.ChatGptTokens
@@ -12,12 +9,7 @@ import io.github.playertwo1.bookconverter.core.provider.Provider
 import io.github.playertwo1.bookconverter.core.provider.ProviderClient
 import io.github.playertwo1.bookconverter.core.provider.ProviderError
 import io.github.playertwo1.bookconverter.core.provider.providerClient
-import java.security.KeyStore
 import java.util.UUID
-import javax.crypto.Cipher
-import javax.crypto.KeyGenerator
-import javax.crypto.SecretKey
-import javax.crypto.spec.GCMParameterSpec
 
 /**
  * Per-provider settings. API keys are AES-GCM encrypted with a non-exportable Android Keystore key and kept
@@ -25,36 +17,37 @@ import javax.crypto.spec.GCMParameterSpec
  */
 class ProviderSettings(context: Context) {
     private val prefs = context.applicationContext.getSharedPreferences("providers", Context.MODE_PRIVATE)
+    private val cipher = KeystorePrefsCipher(prefs, ALIAS)
 
     /** "Usable": an API key, or for CHATGPT a signed-in session. */
     fun hasKey(p: Provider) = prefs.contains(if (p == Provider.CHATGPT) OAUTH else "key.$p")
 
     /** Null when unset, or when the Keystore key is gone (e.g. data restored on another device): the user re-enters it. */
-    fun key(p: Provider): String? = decrypt("key.$p")
+    fun key(p: Provider): String? = cipher.decrypt("key.$p")
 
     fun setKey(p: Provider, key: String?) {
         val k = key?.trim().orEmpty()
         if (k.isEmpty()) prefs.edit().remove("key.$p").remove("ok.$p").apply()
-        else prefs.edit().putString("key.$p", encrypt(k)).remove("ok.$p").apply()
+        else prefs.edit().putString("key.$p", cipher.encrypt(k)).remove("ok.$p").apply()
     }
 
     /** Optional personal Hardcover GraphQL API token, AES-GCM encrypted in Android Keystore. */
     fun hasHardcoverToken(): Boolean = prefs.contains(HARDCOVER_TOKEN)
 
-    fun hardcoverToken(): String? = decrypt(HARDCOVER_TOKEN)
+    fun hardcoverToken(): String? = cipher.decrypt(HARDCOVER_TOKEN)
 
     fun setHardcoverToken(token: String?) {
         val clean = token?.trim().orEmpty()
         if (clean.isEmpty()) prefs.edit().remove(HARDCOVER_TOKEN).apply()
-        else prefs.edit().putString(HARDCOVER_TOKEN, encrypt(clean)).apply()
+        else prefs.edit().putString(HARDCOVER_TOKEN, cipher.encrypt(clean)).apply()
     }
 
-    fun chatGptTokens(): ChatGptTokens? = decrypt(OAUTH)?.let { runCatching { ChatGptTokens.fromJson(it) }.getOrNull() }
+    fun chatGptTokens(): ChatGptTokens? = cipher.decrypt(OAUTH)?.let { runCatching { ChatGptTokens.fromJson(it) }.getOrNull() }
 
     fun setChatGptTokens(t: ChatGptTokens?) {
         // commit(): a rotated refresh token must reach disk before the old one is forgotten.
         if (t == null) prefs.edit().remove(OAUTH).remove("ok.${Provider.CHATGPT}").commit()
-        else prefs.edit().putString(OAUTH, encrypt(t.toJson())).commit()
+        else prefs.edit().putString(OAUTH, cipher.encrypt(t.toJson())).commit()
     }
 
     /** Stable opaque id of this install for ext_agent_host_id (no user data in it). */
@@ -76,26 +69,6 @@ class ProviderSettings(context: Context) {
             if (e.kind == ErrorKind.SIGNED_OUT) setChatGptTokens(null) // terminal refresh error: sign in again
             throw e
         }
-    }
-
-    private fun decrypt(name: String): String? {
-        val stored = prefs.getString(name, null) ?: return null
-        return try {
-            val (iv, ct) = stored.split(':').map { Base64.decode(it, Base64.NO_WRAP) }
-            val cipher = Cipher.getInstance(TRANSFORMATION)
-            cipher.init(Cipher.DECRYPT_MODE, secretKey(), GCMParameterSpec(128, iv))
-            String(cipher.doFinal(ct), Charsets.UTF_8)
-        } catch (e: Exception) {
-            prefs.edit().remove(name).apply()
-            null
-        }
-    }
-
-    private fun encrypt(plain: String): String {
-        val cipher = Cipher.getInstance(TRANSFORMATION)
-        cipher.init(Cipher.ENCRYPT_MODE, secretKey())
-        val ct = cipher.doFinal(plain.toByteArray(Charsets.UTF_8))
-        return Base64.encodeToString(cipher.iv, Base64.NO_WRAP) + ":" + Base64.encodeToString(ct, Base64.NO_WRAP)
     }
 
     /** Gateway base URL (e.g. Cloudflare AI Gateway); null = the provider's own endpoint. */
@@ -140,23 +113,8 @@ class ProviderSettings(context: Context) {
         Provider.OPENROUTER -> key(p)?.let { providerClient(p, it, baseUrl(p)) }
     }
 
-    private fun secretKey(): SecretKey {
-        val ks = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
-        (ks.getEntry(ALIAS, null) as? KeyStore.SecretKeyEntry)?.let { return it.secretKey }
-        val gen = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore")
-        gen.init(
-            KeyGenParameterSpec.Builder(ALIAS, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
-                .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
-                .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
-                .setKeySize(256)
-                .build(),
-        )
-        return gen.generateKey()
-    }
-
     private companion object {
         const val ALIAS = "provider-api-keys"
-        const val TRANSFORMATION = "AES/GCM/NoPadding"
         const val OAUTH = "oauth.CHATGPT"
         const val HARDCOVER_TOKEN = "token.HARDCOVER"
         /** One refresh at a time: the refresh token rotates, a parallel refresh would burn it. */
