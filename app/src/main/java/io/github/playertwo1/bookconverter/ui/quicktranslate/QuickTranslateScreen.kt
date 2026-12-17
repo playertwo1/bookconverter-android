@@ -27,6 +27,9 @@ import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Snackbar
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface as M3Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -61,11 +64,13 @@ import kotlinx.coroutines.launch
 fun QuickTranslateScreen(
     onBack: () -> Unit,
     modifier: Modifier = Modifier,
+    onOpenProviders: () -> Unit = {},
     viewModel: QuickTranslateViewModel = viewModel(),
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     val clipboard = LocalClipboard.current
     val coroutineScope = rememberCoroutineScope()
+    val snackbarHostState = remember { SnackbarHostState() }
 
     LifecycleResumeEffect(Unit) {
         viewModel.refreshSettings()
@@ -97,6 +102,7 @@ fun QuickTranslateScreen(
     }
 
     AdaptiveInsetContainer(modifier = modifier) {
+        Box(modifier = Modifier.fillMaxSize()) {
         Column(
             modifier = Modifier
                 .fillMaxSize()
@@ -318,12 +324,38 @@ fun QuickTranslateScreen(
         }
 
         if (!state.hasCredentials) {
-            Text(
-                "Configure um provedor de IA em Ajustes para traduzir.",
-                color = BookconverterTheme.colors.danger,
-                fontSize = 12.sp,
-                modifier = Modifier.padding(top = 6.dp, start = 4.dp),
-            )
+            Spacer(Modifier.height(12.dp))
+            M3Surface(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(16.dp))
+                    .clickable(role = Role.Button, onClick = onOpenProviders),
+                color = BookconverterTheme.colors.surface,
+                shape = RoundedCornerShape(16.dp),
+                border = BorderStroke(1.dp, BookconverterTheme.colors.danger.copy(alpha = 0.4f)),
+            ) {
+                Row(
+                    modifier = Modifier
+                        .defaultMinSize(minHeight = 64.dp)
+                        .padding(16.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            "Nenhuma chave salva",
+                            color = BookconverterTheme.colors.textPrimary,
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        Text(
+                            "Adicione uma chave em Provedores de IA",
+                            color = BookconverterTheme.colors.textSecondary,
+                            fontSize = 13.sp,
+                        )
+                    }
+                    Text("›", color = BookconverterTheme.colors.textSecondary, fontSize = 17.sp)
+                }
+            }
         }
 
         // Mensagens de erro e status
@@ -408,6 +440,8 @@ fun QuickTranslateScreen(
                             clipboard.setClipEntry(
                                 ClipEntry(ClipData.newPlainText("plain text", textToCopy)),
                             )
+                            snackbarHostState.currentSnackbarData?.dismiss()
+                            snackbarHostState.showSnackbar("Tradução copiada")
                         }
                     },
                 ) {
@@ -445,6 +479,8 @@ fun QuickTranslateScreen(
             )
             Spacer(Modifier.height(8.dp))
 
+            val exportControlsEnabled = !state.isExporting && !state.isUploadingToDrive
+
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -453,6 +489,7 @@ fun QuickTranslateScreen(
                     ExportButton(
                         label = ExportFormat.TXT.label,
                         modifier = Modifier.weight(1f),
+                        enabled = exportControlsEnabled,
                         onClick = {
                             txtLauncher.launch(suggestedFileName(state.title, ExportFormat.TXT))
                         },
@@ -460,6 +497,7 @@ fun QuickTranslateScreen(
                     ExportButton(
                         label = ExportFormat.DOC.label,
                         modifier = Modifier.weight(1f),
+                        enabled = exportControlsEnabled,
                         onClick = {
                             docLauncher.launch(suggestedFileName(state.title, ExportFormat.DOC))
                         },
@@ -472,6 +510,7 @@ fun QuickTranslateScreen(
                     ExportButton(
                         label = ExportFormat.PDF.label,
                         modifier = Modifier.weight(1f),
+                        enabled = exportControlsEnabled,
                         onClick = {
                             pdfLauncher.launch(suggestedFileName(state.title, ExportFormat.PDF))
                         },
@@ -479,6 +518,7 @@ fun QuickTranslateScreen(
                     ExportButton(
                         label = ExportFormat.MD.label,
                         modifier = Modifier.weight(1f),
+                        enabled = exportControlsEnabled,
                         onClick = {
                             mdLauncher.launch(suggestedFileName(state.title, ExportFormat.MD))
                         },
@@ -490,6 +530,7 @@ fun QuickTranslateScreen(
                 Box(modifier = Modifier.fillMaxWidth()) {
                     OutlinedButton(
                         onClick = { driveMenuExpanded = true },
+                        enabled = exportControlsEnabled,
                         modifier = Modifier
                             .fillMaxWidth()
                             .defaultMinSize(minHeight = 48.dp)
@@ -499,13 +540,15 @@ fun QuickTranslateScreen(
                         colors = ButtonDefaults.outlinedButtonColors(
                             containerColor = BookconverterTheme.colors.surface,
                             contentColor = BookconverterTheme.colors.textPrimary,
+                            disabledContainerColor = BookconverterTheme.colors.field,
+                            disabledContentColor = BookconverterTheme.colors.textTertiary,
                         ),
                     ) {
                         Text("Enviar p/ Drive ▾", fontSize = 13.sp, fontWeight = FontWeight.Medium)
                     }
 
                     DropdownMenu(
-                        expanded = driveMenuExpanded,
+                        expanded = driveMenuExpanded && exportControlsEnabled,
                         onDismissRequest = { driveMenuExpanded = false },
                         modifier = Modifier.background(BookconverterTheme.colors.surface),
                     ) {
@@ -520,8 +563,44 @@ fun QuickTranslateScreen(
                         }
                     }
                 }
+
+                if (state.isExporting || state.isUploadingToDrive) {
+                    Spacer(Modifier.height(6.dp))
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(18.dp),
+                            color = BookconverterTheme.colors.accent,
+                            strokeWidth = 2.dp,
+                        )
+                        Text(
+                            text = state.exportProgressText ?: if (state.isUploadingToDrive) {
+                                "Enviando ao Drive…"
+                            } else {
+                                "Exportando…"
+                            },
+                            color = BookconverterTheme.colors.textSecondary,
+                            fontSize = 13.sp,
+                        )
+                    }
+                }
             }
             Spacer(Modifier.height(32.dp))
+        }
+        }
+        SnackbarHost(
+            hostState = snackbarHostState,
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .padding(16.dp),
+        ) { data ->
+            Snackbar(
+                snackbarData = data,
+                containerColor = BookconverterTheme.colors.surface,
+                contentColor = BookconverterTheme.colors.textPrimary,
+            )
         }
         }
     }
@@ -531,16 +610,20 @@ fun QuickTranslateScreen(
 private fun ExportButton(
     label: String,
     modifier: Modifier = Modifier,
+    enabled: Boolean = true,
     onClick: () -> Unit,
 ) {
     OutlinedButton(
         onClick = onClick,
+        enabled = enabled,
         modifier = modifier.defaultMinSize(minHeight = 48.dp),
         shape = RoundedCornerShape(12.dp),
         border = BorderStroke(1.dp, BookconverterTheme.colors.stroke),
         colors = ButtonDefaults.outlinedButtonColors(
             containerColor = BookconverterTheme.colors.surface,
             contentColor = BookconverterTheme.colors.textPrimary,
+            disabledContainerColor = BookconverterTheme.colors.field,
+            disabledContentColor = BookconverterTheme.colors.textTertiary,
         ),
     ) {
         Text(label, fontSize = 13.sp, fontWeight = FontWeight.Medium)
