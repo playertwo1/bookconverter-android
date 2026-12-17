@@ -42,6 +42,7 @@ import io.github.playertwo1.bookconverter.data.BatchChunkFailure
 import io.github.playertwo1.bookconverter.data.BatchChunkMeta
 import io.github.playertwo1.bookconverter.data.BookContextBuilder
 import io.github.playertwo1.bookconverter.data.ChunkStatus
+import io.github.playertwo1.bookconverter.data.ExportCacheDirs
 import io.github.playertwo1.bookconverter.data.GoogleDriveSettings
 import io.github.playertwo1.bookconverter.data.JobStatus
 import io.github.playertwo1.bookconverter.data.MemoryCategory
@@ -645,7 +646,7 @@ class TranslationRunner(private val applicationContext: Context) {
                     translatedText = c.translatedText,
                 )
             }
-            val exportsDir = File(applicationContext.cacheDir, "exports").apply { mkdirs() }
+            val exportsDir = ExportCacheDirs.driveUploads(applicationContext.cacheDir).apply { mkdirs() }
             val tempOut = File(exportsDir, "tmp_drive_${job.id}_${System.currentTimeMillis()}.epub")
             try {
                 val rep = EpubExporter.exportPtBrFromChunks(originalFile, tempOut, chunkInputs)

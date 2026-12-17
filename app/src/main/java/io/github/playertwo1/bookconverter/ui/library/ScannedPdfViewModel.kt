@@ -11,6 +11,7 @@ import io.github.playertwo1.bookconverter.core.provider.Provider
 import io.github.playertwo1.bookconverter.core.provider.ProviderError
 import io.github.playertwo1.bookconverter.core.provider.translationModels
 import io.github.playertwo1.bookconverter.data.ChatGptPdfImageTranscriber
+import io.github.playertwo1.bookconverter.data.ExportCacheDirs
 import io.github.playertwo1.bookconverter.data.PdfAgentConsent
 import io.github.playertwo1.bookconverter.data.PdfAgentId
 import io.github.playertwo1.bookconverter.data.PdfAgentRegistry
@@ -49,7 +50,7 @@ class ScannedPdfViewModel(app: Application) : AndroidViewModel(app) {
     private val settings = ProviderSettings(app)
     private val repository = ScannedPdfRepository(app)
     private val sessionStore = ScannedPdfSessionStore(File(app.filesDir, "scanned_pdf_sessions"))
-    private val exportsDir = File(app.cacheDir, "exports")
+    private val exportsDir = ExportCacheDirs.scannedPdf(app.cacheDir)
 
     private val _uiState = MutableStateFlow(ScannedPdfUiState())
     val uiState: StateFlow<ScannedPdfUiState> = _uiState.asStateFlow()
@@ -650,7 +651,7 @@ class ScannedPdfViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private fun cleanupExportsDir() {
-        exportsDir.listFiles()?.forEach { it.delete() }
+        cleanupScannedPdfExportsDir(exportsDir)
     }
 
     override fun onCleared() {
@@ -659,6 +660,14 @@ class ScannedPdfViewModel(app: Application) : AndroidViewModel(app) {
         replacePreviewBitmap(_previewBitmap, null)
         persistence.flushPendingOnCleared()
         repository.cleanupStaged(currentDocHash)
+    }
+}
+
+internal fun cleanupScannedPdfExportsDir(exportsDir: File) {
+    exportsDir.listFiles()?.forEach { entry ->
+        if (entry.isFile) {
+            entry.delete()
+        }
     }
 }
 
