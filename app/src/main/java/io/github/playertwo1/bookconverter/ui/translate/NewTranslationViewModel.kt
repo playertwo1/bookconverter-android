@@ -1,6 +1,7 @@
 package io.github.playertwo1.bookconverter.ui.translate
 
 import android.app.Application
+import android.content.pm.PackageManager
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import androidx.room.withTransaction
@@ -154,7 +155,7 @@ class NewTranslationViewModel internal constructor(
 
     private val settings = ProviderSettings(app)
     private val appVersion: String = runCatching {
-        app.packageManager.getPackageInfo(app.packageName, 0).versionName.orEmpty()
+        app.packageManager.getPackageInfo(app.packageName, PackageManager.PackageInfoFlags.of(0L)).versionName.orEmpty()
     }.getOrDefault("1.0")
     private val metadataAggregator: BookMetadataAggregator by lazy {
         BookMetadataAggregator(
