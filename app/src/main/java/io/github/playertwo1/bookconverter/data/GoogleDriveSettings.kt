@@ -1,9 +1,6 @@
 package io.github.playertwo1.bookconverter.data
 
 import android.content.Context
-import android.security.keystore.KeyGenParameterSpec
-import android.security.keystore.KeyProperties
-import android.util.Base64
 import io.github.playertwo1.bookconverter.core.provider.DriveFolder
 import io.github.playertwo1.bookconverter.core.provider.DriveUploadedFile
 import io.github.playertwo1.bookconverter.core.provider.ErrorKind
@@ -14,11 +11,6 @@ import io.github.playertwo1.bookconverter.core.provider.ProviderError
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
-import java.security.KeyStore
-import javax.crypto.Cipher
-import javax.crypto.KeyGenerator
-import javax.crypto.SecretKey
-import javax.crypto.spec.GCMParameterSpec
 
 /**
  * Settings and credentials for Google Drive backup / sync.
@@ -31,13 +23,13 @@ class GoogleDriveSettings(
     private val api: GoogleDriveApi = GoogleDriveApi(),
 ) {
     private val prefs = context.applicationContext.getSharedPreferences("google_drive", Context.MODE_PRIVATE)
-    private val keyLock = Any()
+    private val cipher = KeystorePrefsCipher(prefs, ALIAS)
 
     var tokens: GoogleDriveTokens?
-        get() = decrypt(KEY_TOKENS)?.let { runCatching { GoogleDriveTokens.fromJson(it) }.getOrNull() }
+        get() = cipher.decrypt(KEY_TOKENS)?.let { runCatching { GoogleDriveTokens.fromJson(it) }.getOrNull() }
         set(v) {
             if (v == null) prefs.edit().remove(KEY_TOKENS).commit()
-            else prefs.edit().putString(KEY_TOKENS, encrypt(v.toJson())).commit()
+            else prefs.edit().putString(KEY_TOKENS, cipher.encrypt(v.toJson())).commit()
         }
 
     var clientId: String
@@ -48,13 +40,13 @@ class GoogleDriveSettings(
         get() = !prefs.getString(KEY_CLIENT_SECRET, null).isNullOrBlank()
 
     var clientSecret: String
-        get() = decrypt(KEY_CLIENT_SECRET) ?: prefs.getString(KEY_CLIENT_SECRET, "") ?: ""
+        get() = cipher.decrypt(KEY_CLIENT_SECRET) ?: prefs.getString(KEY_CLIENT_SECRET, "") ?: ""
         set(v) {
             val trimmed = v.trim()
             if (trimmed.isEmpty()) {
                 prefs.edit().remove(KEY_CLIENT_SECRET).apply()
             } else {
-                prefs.edit().putString(KEY_CLIENT_SECRET, encrypt(trimmed)).apply()
+                prefs.edit().putString(KEY_CLIENT_SECRET, cipher.encrypt(trimmed)).apply()
             }
         }
 
@@ -125,43 +117,8 @@ class GoogleDriveSettings(
         api.uploadFile(token, folderId, fileName, mimeType, file)
     }
 
-    private fun decrypt(name: String): String? {
-        val stored = prefs.getString(name, null) ?: return null
-        return try {
-            val (iv, ct) = stored.split(':').map { Base64.decode(it, Base64.NO_WRAP) }
-            val cipher = Cipher.getInstance(TRANSFORMATION)
-            cipher.init(Cipher.DECRYPT_MODE, secretKey(), GCMParameterSpec(128, iv))
-            String(cipher.doFinal(ct), Charsets.UTF_8)
-        } catch (_: Exception) {
-            prefs.edit().remove(name).apply()
-            null
-        }
-    }
-
-    private fun encrypt(plain: String): String {
-        val cipher = Cipher.getInstance(TRANSFORMATION)
-        cipher.init(Cipher.ENCRYPT_MODE, secretKey())
-        val ct = cipher.doFinal(plain.toByteArray(Charsets.UTF_8))
-        return Base64.encodeToString(cipher.iv, Base64.NO_WRAP) + ":" + Base64.encodeToString(ct, Base64.NO_WRAP)
-    }
-
-    private fun secretKey(): SecretKey = synchronized(keyLock) {
-        val ks = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
-        (ks.getEntry(ALIAS, null) as? KeyStore.SecretKeyEntry)?.let { return it.secretKey }
-        val gen = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore")
-        gen.init(
-            KeyGenParameterSpec.Builder(ALIAS, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
-                .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
-                .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
-                .setKeySize(256)
-                .build(),
-        )
-        return gen.generateKey()
-    }
-
     private companion object {
         const val ALIAS = "google-drive-tokens"
-        const val TRANSFORMATION = "AES/GCM/NoPadding"
         const val KEY_TOKENS = "gdrive.tokens"
         const val KEY_CLIENT_ID = "gdrive.clientId"
         const val KEY_CLIENT_SECRET = "gdrive.clientSecret"
