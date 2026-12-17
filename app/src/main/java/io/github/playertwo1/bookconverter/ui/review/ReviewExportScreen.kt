@@ -184,6 +184,24 @@ fun ReviewExportScreen(
                 }
             }
 
+            if (uiState.isLoading) {
+                item(key = "loading_blocks") {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 96.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                    ) {
+                        CircularProgressIndicator(color = BookconverterTheme.colors.accent)
+                        Spacer(Modifier.height(12.dp))
+                        Text(
+                            text = "Carregando blocos…",
+                            color = BookconverterTheme.colors.textSecondary,
+                            fontSize = 14.sp,
+                        )
+                    }
+                }
+            } else {
             // Export Card (D7)
             item(key = "export_card") {
                 M3Surface(
@@ -378,6 +396,25 @@ fun ReviewExportScreen(
                             }
                         }
 
+                        if (uiState.isExporting) {
+                            Spacer(Modifier.height(14.dp))
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(18.dp),
+                                    color = BookconverterTheme.colors.accent,
+                                    strokeWidth = 2.dp,
+                                )
+                                Text(
+                                    text = uiState.exportProgressLabel ?: "Exportando…",
+                                    color = BookconverterTheme.colors.textSecondary,
+                                    fontSize = 13.sp,
+                                )
+                            }
+                        }
+
                         // Validation Report Banner
                         uiState.exportReport?.let { report ->
                             Spacer(Modifier.height(14.dp))
@@ -555,6 +592,7 @@ fun ReviewExportScreen(
                         },
                     )
                 }
+            }
             }
         }
 

@@ -49,11 +49,106 @@ data class QuickTranslateUiState(
     val providerLabel: String = "",
     val hasCredentials: Boolean = false,
     val isTranslating: Boolean = false,
+    val isExporting: Boolean = false,
+    val isUploadingToDrive: Boolean = false,
     val progressText: String? = null,
+    val exportProgressText: String? = null,
     val tokensSummary: String? = null,
     val errorMessage: String? = null,
     val statusMessage: String? = null,
 )
+
+internal class QuickTranslateExportCoordinator(
+    private val state: MutableStateFlow<QuickTranslateUiState>,
+) {
+    suspend fun runExport(
+        progressText: String = "Exportando…",
+        onError: (Exception) -> String,
+        block: suspend () -> String,
+    ): Boolean {
+        val current = state.value
+        if (current.isExporting || current.isUploadingToDrive) return false
+        state.update {
+            it.copy(
+                isExporting = true,
+                exportProgressText = progressText,
+                errorMessage = null,
+                statusMessage = null,
+            )
+        }
+        return try {
+            val statusMessage = block()
+            state.update {
+                it.copy(
+                    statusMessage = statusMessage,
+                    errorMessage = null,
+                )
+            }
+            true
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (e: Exception) {
+            state.update {
+                it.copy(
+                    errorMessage = onError(e),
+                    statusMessage = null,
+                )
+            }
+            false
+        } finally {
+            state.update {
+                it.copy(
+                    isExporting = false,
+                    exportProgressText = null,
+                )
+            }
+        }
+    }
+
+    suspend fun runDriveUpload(
+        progressText: String = "Enviando ao Drive…",
+        onError: (Exception) -> String,
+        block: suspend () -> String,
+    ): Boolean {
+        val current = state.value
+        if (current.isExporting || current.isUploadingToDrive) return false
+        state.update {
+            it.copy(
+                isUploadingToDrive = true,
+                exportProgressText = progressText,
+                errorMessage = null,
+                statusMessage = null,
+            )
+        }
+        return try {
+            val statusMessage = block()
+            state.update {
+                it.copy(
+                    statusMessage = statusMessage,
+                    errorMessage = null,
+                )
+            }
+            true
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (e: Exception) {
+            state.update {
+                it.copy(
+                    errorMessage = onError(e),
+                    statusMessage = null,
+                )
+            }
+            false
+        } finally {
+            state.update {
+                it.copy(
+                    isUploadingToDrive = false,
+                    exportProgressText = null,
+                )
+            }
+        }
+    }
+}
 
 typealias QuickTranslateState = QuickTranslateUiState
 
@@ -63,6 +158,7 @@ class QuickTranslateViewModel(app: Application) : AndroidViewModel(app) {
     private val database = AppDatabase.get(app)
 
     private val _uiState = MutableStateFlow(QuickTranslateUiState())
+    private val exportCoordinator = QuickTranslateExportCoordinator(_uiState)
     val state: StateFlow<QuickTranslateUiState> = _uiState.asStateFlow()
     val uiState: StateFlow<QuickTranslateUiState> get() = state
 
@@ -337,15 +433,20 @@ class QuickTranslateViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun exportToUri(uri: Uri, format: ExportFormat) {
-        val textToExport = _uiState.value.translatedText
+        val current = _uiState.value
+        if (current.isExporting || current.isUploadingToDrive) return
+        val textToExport = current.translatedText
         if (textToExport.isBlank()) {
             _uiState.update { it.copy(errorMessage = "Nenhum texto traduzido para exportar.") }
             return
         }
-        val titleToExport = _uiState.value.title.trim().takeIf { it.isNotEmpty() }
+        val titleToExport = current.title.trim().takeIf { it.isNotEmpty() }
 
         viewModelScope.launch {
-            try {
+            exportCoordinator.runExport(
+                progressText = "Exportando…",
+                onError = { e -> "Erro ao exportar: ${e.message ?: "Falha ao gravar arquivo"}" },
+            ) {
                 withContext(Dispatchers.IO) {
                     getApplication<Application>().contentResolver.openOutputStream(uri)?.use { stream ->
                         when (format) {
@@ -357,25 +458,15 @@ class QuickTranslateViewModel(app: Application) : AndroidViewModel(app) {
                         stream.flush()
                     } ?: throw IOException("Falha ao abrir URI para gravação")
                 }
-                _uiState.update {
-                    it.copy(
-                        statusMessage = "Exportado em ${format.label} com sucesso!",
-                        errorMessage = null,
-                    )
-                }
-            } catch (e: Exception) {
-                _uiState.update {
-                    it.copy(
-                        errorMessage = "Erro ao exportar: ${e.message ?: "Falha ao gravar arquivo"}",
-                        statusMessage = null,
-                    )
-                }
+                "Exportado em ${format.label} com sucesso!"
             }
         }
     }
 
     fun uploadToDrive(format: ExportFormat) {
-        val textToExport = _uiState.value.translatedText
+        val current = _uiState.value
+        if (current.isExporting || current.isUploadingToDrive) return
+        val textToExport = current.translatedText
         if (textToExport.isBlank()) {
             _uiState.update { it.copy(errorMessage = "Nenhum texto traduzido para enviar.") }
             return
@@ -387,12 +478,14 @@ class QuickTranslateViewModel(app: Application) : AndroidViewModel(app) {
             return
         }
 
-        val titleToExport = _uiState.value.title.trim().takeIf { it.isNotEmpty() }
-        val fileName = suggestedFileName(_uiState.value.title, format)
+        val titleToExport = current.title.trim().takeIf { it.isNotEmpty() }
+        val fileName = suggestedFileName(current.title, format)
 
         viewModelScope.launch {
-            _uiState.update { it.copy(progressText = "Enviando ao Drive…", errorMessage = null) }
-            try {
+            exportCoordinator.runDriveUpload(
+                progressText = "Enviando ao Drive…",
+                onError = { e -> "Erro ao enviar para o Google Drive: ${e.message ?: "Falha no upload"}" },
+            ) {
                 val uploaded = withContext(Dispatchers.IO) {
                     if (format == ExportFormat.PDF) {
                         val exportsDir = ExportCacheDirs.quickTranslate(getApplication<Application>().cacheDir).apply { mkdirs() }
@@ -425,21 +518,7 @@ class QuickTranslateViewModel(app: Application) : AndroidViewModel(app) {
                 }
 
                 val folderName = driveSettings.selectedFolderName
-                _uiState.update {
-                    it.copy(
-                        progressText = null,
-                        statusMessage = "Enviado para o Google Drive ($folderName): ${uploaded.name}",
-                        errorMessage = null,
-                    )
-                }
-            } catch (e: Exception) {
-                _uiState.update {
-                    it.copy(
-                        progressText = null,
-                        errorMessage = "Erro ao enviar para o Google Drive: ${e.message ?: "Falha no upload"}",
-                        statusMessage = null,
-                    )
-                }
+                "Enviado para o Google Drive ($folderName): ${uploaded.name}"
             }
         }
     }

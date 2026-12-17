@@ -107,13 +107,16 @@ fun AppScaffold(
                     },
                 )
             }
-            showQuickTranslate -> {
-                BackHandler { showQuickTranslate = false }
-                QuickTranslateScreen(onBack = { showQuickTranslate = false })
-            }
             showProviders -> {
                 BackHandler { showProviders = false }
                 ProvidersScreen(onBack = { showProviders = false })
+            }
+            showQuickTranslate -> {
+                BackHandler { showQuickTranslate = false }
+                QuickTranslateScreen(
+                    onBack = { showQuickTranslate = false },
+                    onOpenProviders = { showProviders = true },
+                )
             }
             showScannedPdf -> {
                 val closeScannedPdf = {
