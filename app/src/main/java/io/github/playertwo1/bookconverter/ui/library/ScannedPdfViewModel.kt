@@ -328,15 +328,19 @@ class ScannedPdfViewModel(app: Application) : AndroidViewModel(app) {
                 persistence.flushPendingSave()
                 val rendered = ArrayList<PdfImagePage>(targets.size)
                 var totalBytes = 0L
-                for ((idx, page) in targets.withIndex()) {
-                    ensureActive()
-                    val jpeg = withContext(Dispatchers.IO) { repository.renderPageJpeg(file, page.pageNumber) }
-                    totalBytes += jpeg.size
-                    if (totalBytes > PdfTranscriptionWorkflow.MAX_SELECTED_IMAGE_BYTES) {
-                        throw IOException("O lote selecionado excede 16 MiB de imagens. Selecione menos páginas por vez e retome depois.")
+                withContext(Dispatchers.IO) {
+                    repository.openRenderSession(file).use { renderSession ->
+                        for ((idx, page) in targets.withIndex()) {
+                            ensureActive()
+                            val jpeg = renderSession.renderPageJpeg(page.pageNumber)
+                            totalBytes += jpeg.size
+                            if (totalBytes > PdfTranscriptionWorkflow.MAX_SELECTED_IMAGE_BYTES) {
+                                throw IOException("O lote selecionado excede 16 MiB de imagens. Selecione menos páginas por vez e retome depois.")
+                            }
+                            rendered += PdfImagePage(page.stableId, page.pageNumber, jpeg)
+                            _uiState.update { it.copy(statusText = "Renderizando página ${page.pageNumber} (${idx + 1}/${targets.size})…") }
+                        }
                     }
-                    rendered += PdfImagePage(page.stableId, page.pageNumber, jpeg)
-                    _uiState.update { it.copy(statusText = "Renderizando página ${page.pageNumber} (${idx + 1}/${targets.size})…") }
                 }
 
                 val selectedIds = rendered.map { it.stableId }.toSet()
