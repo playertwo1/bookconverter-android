@@ -43,6 +43,7 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.IOException
 import java.util.Collections
+import java.util.concurrent.atomic.AtomicInteger
 
 class ScannedPdfViewModel(app: Application) : AndroidViewModel(app) {
 
@@ -345,21 +346,20 @@ class ScannedPdfViewModel(app: Application) : AndroidViewModel(app) {
                     quotaUseConfirmed = _uiState.value.quotaConsentChecked,
                 )
 
-                var completed = 0
+                val completed = AtomicInteger(0)
                 val appliedPageNumbers = Collections.synchronizedSet(mutableSetOf<Int>())
                 val transcriber = ChatGptPdfImageTranscriber.create(
                     settings = settings,
                     selectedModel = _uiState.value.selectedModel,
                     onPageTranscribed = { transcript ->
-                        completed++
-                        appliedPageNumbers += transcript.pageNumber
-                        applyTranscriptAndPersist(transcript)
-                        _uiState.update {
-                            it.copy(
-                                progressCurrent = completed,
-                                statusText = "Página ${transcript.pageNumber} transcrita ($completed/${targets.size}).",
-                            )
-                        }
+                        recordTranscribedPage(
+                            uiState = _uiState,
+                            transcript = transcript,
+                            totalTargets = targets.size,
+                            completed = completed,
+                            appliedPageNumbers = appliedPageNumbers,
+                            onPersist = ::persistCurrentSession,
+                        )
                     },
                 )
                 val workflow = PdfTranscriptionWorkflow(PdfAgentRegistry(listOf(transcriber)))
@@ -442,13 +442,6 @@ class ScannedPdfViewModel(app: Application) : AndroidViewModel(app) {
                 )
             }
         }
-    }
-
-    private fun applyTranscriptAndPersist(transcript: PdfPageTranscript) {
-        _uiState.update { state ->
-            state.copy(pages = applyTranscriptsToPages(state.pages, listOf(transcript)))
-        }
-        persistCurrentSession()
     }
 
     private fun cancelProcessing() {
@@ -666,6 +659,27 @@ internal fun formatSessionSaveError(error: IOException): String =
     error.message?.takeIf { it.isNotBlank() }
         ?.let { "Não foi possível salvar o progresso da sessão: $it" }
         ?: "Não foi possível salvar o progresso da sessão no dispositivo."
+
+internal fun recordTranscribedPage(
+    uiState: MutableStateFlow<ScannedPdfUiState>,
+    transcript: PdfPageTranscript,
+    totalTargets: Int,
+    completed: AtomicInteger,
+    appliedPageNumbers: MutableSet<Int>,
+    onPersist: () -> Unit,
+) {
+    val done = completed.incrementAndGet()
+    appliedPageNumbers += transcript.pageNumber
+    uiState.update { state ->
+        val nextProgress = maxOf(state.progressCurrent, done)
+        state.copy(
+            pages = applyTranscriptsToPages(state.pages, listOf(transcript)),
+            progressCurrent = nextProgress,
+            statusText = "Página ${transcript.pageNumber} transcrita ($nextProgress/$totalTargets).",
+        )
+    }
+    onPersist()
+}
 
 internal fun applyTranscriptsToPages(
     pages: List<ScannedPageUi>,

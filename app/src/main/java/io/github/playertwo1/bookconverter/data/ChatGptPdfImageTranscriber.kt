@@ -8,8 +8,15 @@ import io.github.playertwo1.bookconverter.core.provider.translationModels
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
@@ -31,10 +38,12 @@ class ChatGptPdfImageTranscriber(
     private val resolveModel: suspend () -> String?,
     private val callModel: suspend (model: String, system: String, prompt: String, imageBase64Jpeg: String) -> String,
     private val onPageTranscribed: (suspend (PdfPageTranscript) -> Unit)? = null,
+    maxConcurrency: Int = DEFAULT_MAX_CONCURRENCY,
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
     private val defaultDispatcher: CoroutineDispatcher = Dispatchers.Default,
 ) : PdfImageTranscriber {
 
+    private val maxConcurrency: Int = maxConcurrency.coerceAtLeast(1)
     internal var encodeBase64: (ByteArray) -> String = { Base64.getEncoder().encodeToString(it) }
     internal var parsePage: (PdfImagePage, String) -> PdfPageTranscript = ::parsePageResponse
 
@@ -50,26 +59,37 @@ class ChatGptPdfImageTranscriber(
         val model = withContext(ioDispatcher) { resolveModel() }?.takeIf { it.isNotBlank() }
             ?: throw IllegalStateException("Nenhum modelo do ChatGPT/Codex disponível para transcrição")
 
-        val results = ArrayList<PdfPageTranscript>(pages.size)
-        for (page in pages) {
-            currentCoroutineContext().ensureActive()
-            val base64 = withContext(defaultDispatcher) {
-                encodeBase64(page.jpegBytes)
-            }
-            val prompt = buildPagePrompt(page.pageNumber)
-            val raw = withContext(ioDispatcher) {
-                callModel(model, SYSTEM_PROMPT, prompt, base64)
-            }
-            val transcript = withContext(defaultDispatcher) {
-                parsePage(page, raw)
-            }
-            results += transcript
-            onPageTranscribed?.invoke(transcript)
+        return coroutineScope {
+            val semaphore = Semaphore(maxConcurrency)
+            val callbackMutex = Mutex()
+            pages.map { page ->
+                async {
+                    semaphore.withPermit {
+                        currentCoroutineContext().ensureActive()
+                        val base64 = withContext(defaultDispatcher) {
+                            encodeBase64(page.jpegBytes)
+                        }
+                        val prompt = buildPagePrompt(page.pageNumber)
+                        val raw = withContext(ioDispatcher) {
+                            callModel(model, SYSTEM_PROMPT, prompt, base64)
+                        }
+                        val transcript = withContext(defaultDispatcher) {
+                            parsePage(page, raw)
+                        }
+                        onPageTranscribed?.let { callback ->
+                            callbackMutex.withLock {
+                                callback(transcript)
+                            }
+                        }
+                        transcript
+                    }
+                }
+            }.awaitAll()
         }
-        return results
     }
 
     companion object {
+        const val DEFAULT_MAX_CONCURRENCY = 4
         private val json = Json { ignoreUnknownKeys = true }
 
         const val SYSTEM_PROMPT = """Você é um transcritor fiel de páginas escaneadas para PDF editável.
@@ -88,6 +108,7 @@ Regras obrigatórias:
             settings: ProviderSettings,
             selectedModel: String? = null,
             onPageTranscribed: (suspend (PdfPageTranscript) -> Unit)? = null,
+            maxConcurrency: Int = DEFAULT_MAX_CONCURRENCY,
             ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
             defaultDispatcher: CoroutineDispatcher = Dispatchers.Default,
         ): ChatGptPdfImageTranscriber {
@@ -107,6 +128,7 @@ Regras obrigatórias:
                     ).text
                 },
                 onPageTranscribed = onPageTranscribed,
+                maxConcurrency = maxConcurrency,
                 ioDispatcher = ioDispatcher,
                 defaultDispatcher = defaultDispatcher,
             )
@@ -120,6 +142,7 @@ Regras obrigatórias:
             listModels: () -> List<String>,
             transcribeImage: (model: String, system: String, prompt: String, imageBase64Jpeg: String) -> String,
             onPageTranscribed: (suspend (PdfPageTranscript) -> Unit)? = null,
+            maxConcurrency: Int = DEFAULT_MAX_CONCURRENCY,
             ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
             defaultDispatcher: CoroutineDispatcher = Dispatchers.Default,
         ): ChatGptPdfImageTranscriber = ChatGptPdfImageTranscriber(
@@ -144,6 +167,7 @@ Regras obrigatórias:
                 }
             },
             onPageTranscribed = onPageTranscribed,
+            maxConcurrency = maxConcurrency,
             ioDispatcher = ioDispatcher,
             defaultDispatcher = defaultDispatcher,
         )
