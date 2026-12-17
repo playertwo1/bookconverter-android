@@ -355,7 +355,7 @@ class QuickTranslateViewModel(app: Application) : AndroidViewModel(app) {
                             ExportFormat.MD -> stream.write(TextExporter.toMarkdown(textToExport, titleToExport))
                         }
                         stream.flush()
-                    } ?: throw IOException("Falha ao abrir URI para gravação")
+                    } ?: throw IOException("Não foi possível salvar o arquivo no local escolhido")
                 }
                 _uiState.update {
                     it.copy(

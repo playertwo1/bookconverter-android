@@ -199,7 +199,7 @@ fun ReviewExportScreen(
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Text(
-                                text = "Exportar EPUB pt-BR (D7)",
+                                text = "Exportar tradução",
                                 style = MaterialTheme.typography.titleMedium,
                                 color = BookconverterTheme.colors.textPrimary,
                             )

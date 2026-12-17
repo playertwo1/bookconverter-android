@@ -338,7 +338,7 @@ class ReviewExportViewModel(private val app: Application) : AndroidViewModel(app
                             tempOut.inputStream().use { inStream ->
                                 inStream.copyTo(outStream)
                             }
-                        } ?: error("Falha ao abrir URI para escrita")
+                        } ?: error("Não foi possível salvar o arquivo no local escolhido")
                         rep
                     } finally {
                         tempOut.delete()
@@ -458,7 +458,7 @@ class ReviewExportViewModel(private val app: Application) : AndroidViewModel(app
                     val docxBytes = TextExporter.toDocx(fullText, bookTitle)
                     app.contentResolver.openOutputStream(uri)?.use { outStream ->
                         outStream.write(docxBytes)
-                    } ?: error("Falha ao abrir URI para gravação do DOCX")
+                    } ?: error("Não foi possível salvar o arquivo DOCX no local escolhido")
                 }
 
                 actionState.update {
@@ -486,7 +486,7 @@ class ReviewExportViewModel(private val app: Application) : AndroidViewModel(app
                     val (fullText, bookTitle) = getFullBookTextAndTitle()
                     app.contentResolver.openOutputStream(uri)?.use { outStream ->
                         PdfExporter.writeTo(fullText, outStream, bookTitle)
-                    } ?: error("Falha ao abrir URI para gravação do PDF")
+                    } ?: error("Não foi possível salvar o arquivo PDF no local escolhido")
                 }
 
                 actionState.update {
