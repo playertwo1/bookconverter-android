@@ -1,5 +1,6 @@
 package io.github.playertwo1.bookconverter.ui.quicktranslate
 
+import android.content.ClipData
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
@@ -33,15 +34,16 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.ClipEntry
+import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -53,6 +55,7 @@ import io.github.playertwo1.bookconverter.ui.components.AdaptiveInsetContainer
 import io.github.playertwo1.bookconverter.ui.theme.BookconverterTheme
 import io.github.playertwo1.bookconverter.ui.theme.PrimaryButton
 import io.github.playertwo1.bookconverter.ui.theme.bookconverterTextFieldColors
+import kotlinx.coroutines.launch
 
 @Composable
 fun QuickTranslateScreen(
@@ -61,7 +64,8 @@ fun QuickTranslateScreen(
     viewModel: QuickTranslateViewModel = viewModel(),
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
-    val clipboardManager = LocalClipboardManager.current
+    val clipboard = LocalClipboard.current
+    val coroutineScope = rememberCoroutineScope()
 
     LifecycleResumeEffect(Unit) {
         viewModel.refreshSettings()
@@ -152,9 +156,16 @@ fun QuickTranslateScreen(
             Row {
                 TextButton(
                     onClick = {
-                        val text = clipboardManager.getText()?.text.orEmpty()
-                        if (text.isNotBlank()) {
-                            viewModel.setSourceText(text)
+                        coroutineScope.launch {
+                            val clipData = clipboard.getClipEntry()?.clipData
+                            val text = if (clipData != null && clipData.itemCount > 0) {
+                                clipData.getItemAt(0)?.text?.toString().orEmpty()
+                            } else {
+                                ""
+                            }
+                            if (text.isNotBlank()) {
+                                viewModel.setSourceText(text)
+                            }
                         }
                     },
                 ) {
@@ -392,7 +403,12 @@ fun QuickTranslateScreen(
                 )
                 TextButton(
                     onClick = {
-                        clipboardManager.setText(AnnotatedString(state.translatedText))
+                        val textToCopy = state.translatedText
+                        coroutineScope.launch {
+                            clipboard.setClipEntry(
+                                ClipEntry(ClipData.newPlainText("plain text", textToCopy)),
+                            )
+                        }
                     },
                 ) {
                     Text("Copiar", color = BookconverterTheme.colors.accentText, fontSize = 13.sp)
