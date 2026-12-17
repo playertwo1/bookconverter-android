@@ -2,6 +2,7 @@ package io.github.playertwo1.bookconverter.core.provider
 
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
 import okhttp3.MediaType
 import okhttp3.RequestBody
 import okio.BufferedSink
@@ -148,6 +149,44 @@ internal suspend fun streamGeminiInlinedResponses(
   }
 }
 
+private val GEMINI_POLL_FIELDS = setOf("state", "done", "metadata", "error")
+
+/**
+ * Streams a Gemini batch operation response from [source] and materializes only the small top-level
+ * status fields (`state`, `done`, `metadata`, `error`) into a [JsonObject]. Large payload fields
+ * such as `response`, `output`, and `inlinedResponses` are skipped without allocating strings or
+ * DOM nodes in heap memory.
+ */
+internal suspend fun readGeminiPollObject(
+  source: BufferedSource,
+  status: Int,
+): JsonObject {
+  val reader = BufferedReader(InputStreamReader(source.inputStream(), Charsets.UTF_8))
+  val scanner = StreamingJsonScanner(reader, status)
+  val first = scanner.peekNonWhitespace()
+  if (first == -1) return JsonObject(emptyMap()) // Blank body matches executeJson(allowBlank = true)
+  if (first != '{'.code) {
+    val snippet = scanner.readSnippet(first)
+    throw ProviderError(status, "JSON não é um objeto: $snippet", ErrorKind.BAD_OUTPUT)
+  }
+
+  val fields = LinkedHashMap<String, JsonElement>(GEMINI_POLL_FIELDS.size)
+  scanner.consumeObject { key ->
+    if (key in GEMINI_POLL_FIELDS) {
+      fields[key] = scanner.readJsonElement()
+    } else {
+      scanner.skipValue()
+    }
+  }
+
+  val trailing = scanner.peekNonWhitespace()
+  if (trailing != -1) {
+    throw ProviderError(status, "JSON inválido: conteúdo inesperado após objeto raiz", ErrorKind.BAD_OUTPUT)
+  }
+
+  return JsonObject(fields)
+}
+
 private class StreamingJsonScanner(
   private val reader: Reader,
   private val status: Int,
@@ -290,6 +329,12 @@ private class StreamingJsonScanner(
         else -> badJson("Esperava ',' ou ']' no array JSON")
       }
     }
+  }
+
+  fun readJsonElement(): JsonElement {
+    val buffer = StringBuilder(128)
+    readRawValue(buffer)
+    return parseSingleElement(buffer.toString())
   }
 
   private fun parseSingleElement(raw: String): JsonElement = try {
