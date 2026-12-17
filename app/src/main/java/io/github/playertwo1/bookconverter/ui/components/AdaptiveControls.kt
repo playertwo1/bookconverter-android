@@ -300,7 +300,10 @@ fun AdaptiveSelectableChip(
     val shape = RoundedCornerShape(12.dp)
     Box(
         modifier = modifier
-            .defaultMinSize(minHeight = AdaptiveControlsDefaults.MinTouchTargetHeight)
+            .defaultMinSize(
+                minWidth = AdaptiveControlsDefaults.MinTouchTargetHeight,
+                minHeight = AdaptiveControlsDefaults.MinTouchTargetHeight,
+            )
             .clip(shape)
             .background(if (selected) themeColors.accentSoft else themeColors.field)
             .border(
@@ -351,7 +354,10 @@ fun AdaptiveToggleChip(
     val shape = RoundedCornerShape(12.dp)
     Box(
         modifier = modifier
-            .defaultMinSize(minHeight = AdaptiveControlsDefaults.MinTouchTargetHeight)
+            .defaultMinSize(
+                minWidth = AdaptiveControlsDefaults.MinTouchTargetHeight,
+                minHeight = AdaptiveControlsDefaults.MinTouchTargetHeight,
+            )
             .clip(shape)
             .background(if (checked) themeColors.accentSoft else themeColors.field)
             .border(
@@ -400,6 +406,7 @@ private fun AdaptiveChipContent(
             color = if (active) themeColors.textPrimary else themeColors.textSecondary,
             fontSize = 15.sp,
             fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
+            softWrap = false,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )

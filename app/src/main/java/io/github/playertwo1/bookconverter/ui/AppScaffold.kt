@@ -120,7 +120,6 @@ fun AppScaffold(
                     pendingScannedPdfUri = null
                     showScannedPdf = false
                 }
-                BackHandler { closeScannedPdf() }
                 ScannedPdfRoute(
                     initialUri = pendingScannedPdfUri?.let(Uri::parse),
                     onInitialUriConsumed = { pendingScannedPdfUri = null },

@@ -64,4 +64,42 @@ class DestructiveConfirmDialogContractTest {
         assertTrue("Glossary delete dialog must preserve entry ID via rememberSaveable", src.contains("var termIdToDelete by rememberSaveable"))
         assertTrue("Memory delete dialog must preserve entry ID via rememberSaveable", src.contains("var memoryEntryIdToDelete by rememberSaveable"))
     }
+
+    @Test
+    fun scannedPdfScreenGuardsDiscardAndBackDuringTranscriptionAndWrapsPageChips() {
+        val screenSrc = resolveSource("io/github/playertwo1/bookconverter/ui/library/ScannedPdfScreen.kt")
+        val dialogCount = Regex("""DestructiveConfirmDialog\s*\(""").findAll(screenSrc).count()
+        assertEquals(
+            "ScannedPdfScreen.kt must use DestructiveConfirmDialog for discard and active-transcription exit",
+            2,
+            dialogCount,
+        )
+        assertFalse(
+            "ScannedPdfScreen must not use fixed perRow = 5 page grids",
+            screenSrc.contains("perRow = 5"),
+        )
+        assertTrue(
+            "ScannedPdfScreen must wrap page chips with FlowRow",
+            screenSrc.contains("FlowRow("),
+        )
+        assertTrue(
+            "ScannedPdfScreen must guard discard in ReviewStep via rememberSaveable",
+            screenSrc.contains("var showDiscardConfirmDialog by rememberSaveable"),
+        )
+        assertTrue(
+            "ScannedPdfScreen must intercept system back during TRANSCRIBING",
+            screenSrc.contains("BackHandler(onBack = handleBack)") &&
+                screenSrc.contains("uiState.step == ScannedPdfStep.TRANSCRIBING"),
+        )
+        assertTrue(
+            "Confirming exit during transcription must dispatch CancelProcessing",
+            screenSrc.contains("onEvent(ScannedPdfEvent.CancelProcessing)"),
+        )
+
+        val scaffoldSrc = resolveSource("io/github/playertwo1/bookconverter/ui/AppScaffold.kt")
+        assertFalse(
+            "AppScaffold must not register an unconditional BackHandler for closeScannedPdf",
+            scaffoldSrc.contains("BackHandler { closeScannedPdf() }"),
+        )
+    }
 }
