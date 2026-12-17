@@ -66,6 +66,41 @@ class DestructiveConfirmDialogContractTest {
     }
 
     @Test
+    fun scannedPdfScreenGuardsReviewDiscardWithConfirmDialog() {
+        val src = resolveSource("io/github/playertwo1/bookconverter/ui/library/ScannedPdfScreen.kt")
+
+        val reviewStart = src.indexOf("private fun ReviewStep(")
+        val exportedStart = src.indexOf("private fun ExportedStep(")
+        assertTrue("ReviewStep must exist in ScannedPdfScreen.kt", reviewStart >= 0)
+        assertTrue("ExportedStep must exist after ReviewStep in ScannedPdfScreen.kt", exportedStart > reviewStart)
+
+        val reviewBody = src.substring(reviewStart, exportedStart)
+        val exportedBody = src.substring(exportedStart)
+
+        val reviewDialogCount = Regex("""DestructiveConfirmDialog\s*\(""").findAll(reviewBody).count()
+        assertEquals("ReviewStep must use DestructiveConfirmDialog for session discard", 1, reviewDialogCount)
+        assertTrue(
+            "ReviewStep must persist discard dialog state with rememberSaveable",
+            reviewBody.contains("var showDiscardConfirmDialog by rememberSaveable"),
+        )
+        assertFalse(
+            "ReviewStep discard button must not dispatch DiscardSession directly",
+            Regex("""ScannedTextButton\s*\([^)]*label\s*=\s*"Descartar sessão"[^)]*ScannedPdfEvent\.DiscardSession""", RegexOption.DOT_MATCHES_ALL)
+                .containsMatchIn(reviewBody),
+        )
+        assertTrue(
+            "ReviewStep DestructiveConfirmDialog must dispatch DiscardSession on confirm",
+            Regex("""onConfirm\s*=\s*\{[^}]*onEvent\(ScannedPdfEvent\.DiscardSession\)""", RegexOption.DOT_MATCHES_ALL)
+                .containsMatchIn(reviewBody),
+        )
+        assertTrue(
+            "ExportedStep must continue dispatching DiscardSession directly on Converter outro PDF",
+            Regex("""label\s*=\s*"Converter outro PDF"[^)]*onClick\s*=\s*\{\s*onEvent\(ScannedPdfEvent\.DiscardSession\)\s*\}""", RegexOption.DOT_MATCHES_ALL)
+                .containsMatchIn(exportedBody),
+        )
+    }
+
+    @Test
     fun scannedPdfScreenGuardsDiscardAndBackDuringTranscriptionAndWrapsPageChips() {
         val screenSrc = resolveSource("io/github/playertwo1/bookconverter/ui/library/ScannedPdfScreen.kt")
         val dialogCount = Regex("""DestructiveConfirmDialog\s*\(""").findAll(screenSrc).count()

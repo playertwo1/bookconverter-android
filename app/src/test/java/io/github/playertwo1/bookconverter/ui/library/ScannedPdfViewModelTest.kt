@@ -1,5 +1,7 @@
 package io.github.playertwo1.bookconverter.ui.library
 
+import io.github.playertwo1.bookconverter.core.provider.ErrorKind
+import io.github.playertwo1.bookconverter.core.provider.ProviderError
 import io.github.playertwo1.bookconverter.data.ExportCacheDirs
 import io.github.playertwo1.bookconverter.data.PdfPageTranscript
 import io.github.playertwo1.bookconverter.data.PdfTranscriptBlock
@@ -772,6 +774,176 @@ class ScannedPdfViewModelTest {
             }
         } finally {
             scope.cancel()
+        }
+    }
+
+    @Test
+    fun modelFetchProviderErrorTransitionsToFailedAndRetryRecoversToReady() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val uiState = MutableStateFlow(ScannedPdfUiState())
+        val shouldFail = AtomicBoolean(true)
+        val providerError = ProviderError(503, "Service unavailable", ErrorKind.SERVER)
+
+        try {
+            val controller = ScannedPdfModelsController(
+                scope = scope,
+                ioDispatcher = Dispatchers.IO,
+                uiState = uiState,
+                isConnected = { true },
+                accountLabel = { "user@example.com" },
+                lastSavedModel = { "gpt-4.1" },
+                fetchModels = {
+                    if (shouldFail.get()) {
+                        throw providerError
+                    }
+                    listOf("gpt-5", "gpt-4.1")
+                },
+            )
+
+            controller.refresh(forceReload = false)
+            awaitCondition { uiState.value.modelsState is ScannedPdfModelsState.Failed }
+
+            assertTrue(uiState.value.codexConnected)
+            assertEquals("user@example.com", uiState.value.codexAccount)
+            assertEquals(ScannedPdfModelsState.Failed(providerError.userMessage), uiState.value.modelsState)
+            assertTrue(uiState.value.availableModels.isEmpty())
+
+            // Retry recovers to Ready and picks saved model
+            shouldFail.set(false)
+            controller.refresh(forceReload = true)
+            awaitCondition { uiState.value.modelsState is ScannedPdfModelsState.Ready }
+
+            assertEquals(ScannedPdfModelsState.Ready(listOf("gpt-5", "gpt-4.1")), uiState.value.modelsState)
+            assertEquals(listOf("gpt-5", "gpt-4.1"), uiState.value.availableModels)
+            assertEquals("gpt-4.1", uiState.value.selectedModel)
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun modelFetchGenericExceptionTransitionsToFailed() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val uiState = MutableStateFlow(ScannedPdfUiState())
+
+        try {
+            val controller = ScannedPdfModelsController(
+                scope = scope,
+                ioDispatcher = Dispatchers.IO,
+                uiState = uiState,
+                isConnected = { true },
+                accountLabel = { "conta conectada" },
+                lastSavedModel = { null },
+                fetchModels = { throw IOException("timeout") },
+            )
+
+            controller.refresh(forceReload = false)
+            awaitCondition { uiState.value.modelsState is ScannedPdfModelsState.Failed }
+
+            val failed = uiState.value.modelsState as ScannedPdfModelsState.Failed
+            assertTrue(failed.message.contains("Falha ao listar modelos"))
+            assertTrue(failed.message.contains("timeout"))
+            assertTrue(uiState.value.availableModels.isEmpty())
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun modelFetchEmptyCatalogProducesEmptyReadyStateWithNoSelectedModel() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val uiState = MutableStateFlow(ScannedPdfUiState())
+
+        try {
+            val controller = ScannedPdfModelsController(
+                scope = scope,
+                ioDispatcher = Dispatchers.IO,
+                uiState = uiState,
+                isConnected = { true },
+                accountLabel = { "conta conectada" },
+                lastSavedModel = { "gpt-5" },
+                fetchModels = { emptyList() },
+            )
+
+            controller.refresh(forceReload = false)
+            awaitCondition { uiState.value.modelsState is ScannedPdfModelsState.Ready }
+
+            assertEquals(ScannedPdfModelsState.Ready(emptyList()), uiState.value.modelsState)
+            assertTrue(uiState.value.availableModels.isEmpty())
+            assertNull(uiState.value.selectedModel)
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun disconnectCancelsInFlightModelFetchClearsStaleModelsAndResetsToDisconnected() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val uiState = MutableStateFlow(ScannedPdfUiState())
+        val connected = AtomicBoolean(true)
+        val blockNextFetch = AtomicBoolean(false)
+        val inFlightStarted = CountDownLatch(1)
+        val allowInFlightToFinish = CountDownLatch(1)
+
+        try {
+            val controller = ScannedPdfModelsController(
+                scope = scope,
+                ioDispatcher = Dispatchers.IO,
+                uiState = uiState,
+                isConnected = { connected.get() },
+                accountLabel = { if (connected.get()) "user@example.com" else null },
+                lastSavedModel = { "gpt-5" },
+                fetchModels = {
+                    if (blockNextFetch.compareAndSet(true, false)) {
+                        inFlightStarted.countDown()
+                        allowInFlightToFinish.await(5, TimeUnit.SECONDS)
+                    }
+                    listOf("gpt-5", "gpt-4.1")
+                },
+            )
+
+            // Initial connected fetch succeeds
+            controller.refresh(forceReload = false)
+            awaitCondition { uiState.value.modelsState is ScannedPdfModelsState.Ready }
+            assertEquals(listOf("gpt-5", "gpt-4.1"), uiState.value.availableModels)
+            assertEquals("gpt-5", uiState.value.selectedModel)
+
+            // Start a slow reload, then disconnect while it is in flight
+            blockNextFetch.set(true)
+            controller.refresh(forceReload = true)
+            assertTrue(inFlightStarted.await(5, TimeUnit.SECONDS))
+            assertEquals(ScannedPdfModelsState.Loading, uiState.value.modelsState)
+
+            connected.set(false)
+            controller.refresh(forceReload = false)
+
+            assertFalse(uiState.value.codexConnected)
+            assertNull(uiState.value.codexAccount)
+            assertEquals(ScannedPdfModelsState.Disconnected, uiState.value.modelsState)
+            assertTrue(uiState.value.availableModels.isEmpty())
+            assertNull(uiState.value.selectedModel)
+
+            // Unblock the cancelled in-flight fetch and confirm it cannot clobber Disconnected
+            allowInFlightToFinish.countDown()
+            delay(100L)
+
+            assertFalse(uiState.value.codexConnected)
+            assertEquals(ScannedPdfModelsState.Disconnected, uiState.value.modelsState)
+            assertTrue(uiState.value.availableModels.isEmpty())
+            assertNull(uiState.value.selectedModel)
+        } finally {
+            allowInFlightToFinish.countDown()
+            scope.cancel()
+        }
+    }
+
+    private suspend fun awaitCondition(timeoutMs: Long = 3_000L, predicate: () -> Boolean) {
+        val deadline = System.currentTimeMillis() + timeoutMs
+        while (!predicate()) {
+            if (System.currentTimeMillis() >= deadline) {
+                throw AssertionError("Timed out waiting for condition after ${timeoutMs}ms")
+            }
+            delay(10L)
         }
     }
 }

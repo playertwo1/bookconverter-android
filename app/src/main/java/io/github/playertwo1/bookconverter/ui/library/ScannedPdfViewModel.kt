@@ -45,6 +45,7 @@ import java.io.File
 import java.io.IOException
 import java.util.Collections
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 
 class ScannedPdfViewModel(app: Application) : AndroidViewModel(app) {
 
@@ -76,35 +77,30 @@ class ScannedPdfViewModel(app: Application) : AndroidViewModel(app) {
         },
     )
 
+    private val modelsController = ScannedPdfModelsController(
+        scope = viewModelScope,
+        ioDispatcher = Dispatchers.IO,
+        uiState = _uiState,
+        isConnected = { settings.hasKey(Provider.CHATGPT) },
+        accountLabel = { settings.chatGptTokens()?.let { it.email ?: "conta conectada" } },
+        lastSavedModel = { settings.lastModel(Provider.CHATGPT) },
+        fetchModels = {
+            settings.client(Provider.CHATGPT)?.let { client ->
+                translationModels(client.listModels())
+            }
+        },
+    )
+
     init {
         refreshProviders()
     }
 
     fun refreshProviders() {
-        val connected = settings.hasKey(Provider.CHATGPT)
-        val account = if (connected) settings.chatGptTokens()?.let { it.email ?: "conta conectada" } else null
-        val savedModel = if (connected) settings.lastModel(Provider.CHATGPT) else null
-        _uiState.update { state ->
-            state.copy(
-                codexConnected = connected,
-                codexAccount = account,
-                selectedModel = state.selectedModel ?: savedModel,
-            )
-        }
-        if (connected && _uiState.value.availableModels.isEmpty()) {
-            viewModelScope.launch(Dispatchers.IO) {
-                val models = runCatching {
-                    val client = settings.client(Provider.CHATGPT) ?: return@runCatching emptyList()
-                    translationModels(client.listModels())
-                }.getOrDefault(emptyList())
-                if (models.isNotEmpty()) {
-                    _uiState.update { state ->
-                        val chosen = state.selectedModel?.takeIf { it in models } ?: models.first()
-                        state.copy(availableModels = models, selectedModel = chosen)
-                    }
-                }
-            }
-        }
+        modelsController.refresh(forceReload = false)
+    }
+
+    private fun retryModels() {
+        modelsController.refresh(forceReload = true)
     }
 
     fun importPdf(uri: Uri) {
@@ -184,6 +180,7 @@ class ScannedPdfViewModel(app: Application) : AndroidViewModel(app) {
     fun onEvent(event: ScannedPdfEvent) {
         when (event) {
             ScannedPdfEvent.OpenProviders -> Unit // Handled by Route
+            ScannedPdfEvent.RetryModels -> retryModels()
             is ScannedPdfEvent.SelectModel -> {
                 settings.setLastModel(Provider.CHATGPT, event.model)
                 _uiState.update { it.copy(selectedModel = event.model) }
@@ -292,6 +289,11 @@ class ScannedPdfViewModel(app: Application) : AndroidViewModel(app) {
         val file = stagedFile ?: return
         if (!state.codexConnected) {
             _uiState.update { it.copy(errorMessage = "Conecte o ChatGPT / Codex em Provedores de IA antes de enviar.") }
+            return
+        }
+        val readyModels = (state.modelsState as? ScannedPdfModelsState.Ready)?.models.orEmpty()
+        if (state.selectedModel == null || state.selectedModel !in readyModels) {
+            _uiState.update { it.copy(errorMessage = "Selecione um modelo disponível antes de enviar.") }
             return
         }
         if (!state.externalConsentChecked || !state.quotaConsentChecked) {
@@ -637,6 +639,7 @@ class ScannedPdfViewModel(app: Application) : AndroidViewModel(app) {
             ScannedPdfUiState(
                 codexConnected = state.codexConnected,
                 codexAccount = state.codexAccount,
+                modelsState = state.modelsState,
                 availableModels = state.availableModels,
                 selectedModel = state.selectedModel,
             )
@@ -649,10 +652,124 @@ class ScannedPdfViewModel(app: Application) : AndroidViewModel(app) {
 
     override fun onCleared() {
         cancelProcessing()
+        modelsController.cancel()
         bitmapJob?.cancel()
         replacePreviewBitmap(_previewBitmap, null)
         persistence.flushPendingOnCleared()
         repository.cleanupStaged(currentDocHash)
+    }
+}
+
+internal class ScannedPdfModelsController(
+    private val scope: CoroutineScope,
+    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+    private val uiState: MutableStateFlow<ScannedPdfUiState>,
+    private val isConnected: () -> Boolean,
+    private val accountLabel: () -> String?,
+    private val lastSavedModel: () -> String?,
+    private val fetchModels: () -> List<String>?,
+) {
+    private var modelsJob: Job? = null
+    private val fetchGeneration = AtomicLong(0L)
+
+    fun refresh(forceReload: Boolean = false) {
+        val connected = isConnected()
+        if (!connected) {
+            fetchGeneration.incrementAndGet()
+            modelsJob?.cancel()
+            modelsJob = null
+            uiState.update { state ->
+                state.copy(
+                    codexConnected = false,
+                    codexAccount = null,
+                    modelsState = ScannedPdfModelsState.Disconnected,
+                    availableModels = emptyList(),
+                    selectedModel = null,
+                )
+            }
+            return
+        }
+
+        val account = accountLabel()
+        val savedModel = lastSavedModel()
+        val currentModelsState = uiState.value.modelsState
+        val hasLoadedModels = currentModelsState is ScannedPdfModelsState.Ready && currentModelsState.models.isNotEmpty()
+        if (!forceReload && hasLoadedModels) {
+            uiState.update { state ->
+                val chosen = state.selectedModel?.takeIf { it in currentModelsState.models }
+                    ?: savedModel?.takeIf { it in currentModelsState.models }
+                    ?: currentModelsState.models.first()
+                state.copy(
+                    codexConnected = true,
+                    codexAccount = account,
+                    availableModels = currentModelsState.models,
+                    selectedModel = chosen,
+                )
+            }
+            return
+        }
+
+        val requestId = fetchGeneration.incrementAndGet()
+        modelsJob?.cancel()
+        uiState.update { state ->
+            state.copy(
+                codexConnected = true,
+                codexAccount = account,
+                modelsState = ScannedPdfModelsState.Loading,
+                selectedModel = state.selectedModel ?: savedModel,
+            )
+        }
+
+        modelsJob = scope.launch {
+            val result = withContext(ioDispatcher) {
+                try {
+                    val models = fetchModels()
+                        ?: return@withContext ScannedPdfModelsState.Failed(
+                            "Sessão do ChatGPT não encontrada. Conecte de novo em Ajustes.",
+                        )
+                    ScannedPdfModelsState.Ready(models)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: ProviderError) {
+                    ScannedPdfModelsState.Failed(e.userMessage)
+                } catch (e: Exception) {
+                    val detail = e.message?.takeIf { it.isNotBlank() }?.take(160) ?: e.javaClass.simpleName
+                    ScannedPdfModelsState.Failed("Falha ao listar modelos: $detail")
+                }
+            }
+            if (fetchGeneration.get() != requestId || !uiState.value.codexConnected) return@launch
+            when (result) {
+                is ScannedPdfModelsState.Ready -> {
+                    uiState.update { state ->
+                        if (!state.codexConnected) return@update state
+                        val chosen = state.selectedModel?.takeIf { it in result.models }
+                            ?: savedModel?.takeIf { it in result.models }
+                            ?: result.models.firstOrNull()
+                        state.copy(
+                            modelsState = result,
+                            availableModels = result.models,
+                            selectedModel = chosen,
+                        )
+                    }
+                }
+                is ScannedPdfModelsState.Failed -> {
+                    uiState.update { state ->
+                        if (!state.codexConnected) return@update state
+                        state.copy(
+                            modelsState = result,
+                            availableModels = emptyList(),
+                        )
+                    }
+                }
+                ScannedPdfModelsState.Disconnected, ScannedPdfModelsState.Loading -> Unit
+            }
+        }
+    }
+
+    fun cancel() {
+        fetchGeneration.incrementAndGet()
+        modelsJob?.cancel()
+        modelsJob = null
     }
 }
 
