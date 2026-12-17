@@ -9,9 +9,11 @@ import io.github.playertwo1.bookconverter.core.provider.ProviderError
 import io.github.playertwo1.bookconverter.core.provider.Translation
 import io.github.playertwo1.bookconverter.core.translate.ChunkStatus
 import io.github.playertwo1.bookconverter.core.translate.Effort
+import io.github.playertwo1.bookconverter.core.translate.GlossaryTerm
 import io.github.playertwo1.bookconverter.core.translate.JobOutcome
 import io.github.playertwo1.bookconverter.core.translate.JobProgress
 import io.github.playertwo1.bookconverter.core.translate.JobStatus
+import io.github.playertwo1.bookconverter.core.translate.Prompt
 import io.github.playertwo1.bookconverter.core.translate.StoredChunk
 import io.github.playertwo1.bookconverter.core.translate.TranslationEngine
 import io.github.playertwo1.bookconverter.core.translate.TranslationStore
@@ -21,6 +23,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Test
@@ -949,5 +952,68 @@ class TranslationEngineTest {
       put("OEBPS/text/c3.xhtml", c3.toByteArray())
     }
     file.writeBytes(bos.toByteArray())
+  }
+
+  @Test
+  fun chunkRetriesReuseHoistedPromptWithoutRebuildingInsideChunkLoop() = runBlocking {
+    val store = FakeTranslationStore()
+    store.addChunk(
+      id = 1L,
+      chunkIndex = 0,
+      blockCount = 1,
+      sourceText = "⟦1⟧\n<p>Aria crossed the North Gate with her cat.</p>",
+    )
+
+    val glossary = listOf(
+      GlossaryTerm("North Gate", "Portão Norte"),
+      GlossaryTerm("cat", "gato"),
+      GlossaryTerm("unused", "não usado"),
+    )
+    val characters = listOf(
+      GlossaryTerm("Aria", "Ária"),
+      GlossaryTerm("Bram", "Bram"),
+    )
+
+    val recordedPrompts = mutableListOf<String>()
+    var attempt = 0
+    val client = object : ProviderClient {
+      override fun listModels(): List<String> = listOf("m")
+      override fun translate(model: String, system: String, text: String, effort: String?): Translation {
+        recordedPrompts += system
+        attempt++
+        return when (attempt) {
+          1 -> throw ProviderError(400, "effort unsupported", ErrorKind.EFFORT_REJECTED)
+          2 -> throw ProviderError(null, "bad output", ErrorKind.BAD_OUTPUT)
+          3 -> throw ProviderError(503, "server error", ErrorKind.SERVER)
+          4 -> throw ProviderError(429, "rate limited", ErrorKind.RATE_LIMIT)
+          else -> Translation("⟦1⟧\n<p>Ária cruzou o Portão Norte com seu gato.</p>", model, 20L, 25L)
+        }
+      }
+    }
+
+    val outcome = TranslationEngine(delayFn = {}).runJob(
+      jobId = 99L,
+      client = client,
+      model = "m",
+      effort = "high",
+      store = store,
+      glossary = glossary,
+      characters = characters,
+      maxConcurrency = 1,
+    )
+
+    assertEquals(JobOutcome.Completed, outcome)
+    assertEquals(5, recordedPrompts.size)
+
+    val expectedPrompt = Prompt.systemPrompt(
+      glossary = listOf(GlossaryTerm("North Gate", "Portão Norte"), GlossaryTerm("cat", "gato")),
+      characters = listOf(GlossaryTerm("Aria", "Ária")),
+    )
+    for (prompt in recordedPrompts) {
+      assertEquals(expectedPrompt, prompt)
+      // Referential identity proves promptToSend (and glossary/character matching) was hoisted
+      // above chunkLoop@ and never rebuilt on retries.
+      assertSame(recordedPrompts.first(), prompt)
+    }
   }
 }

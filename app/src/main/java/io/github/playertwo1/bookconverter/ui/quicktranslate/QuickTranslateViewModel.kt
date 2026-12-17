@@ -240,6 +240,12 @@ class QuickTranslateViewModel(app: Application) : AndroidViewModel(app) {
                 var totalInputTokens = 0L
                 var totalOutputTokens = 0L
 
+                val glossaryIndex = if (glossaryTerms.isNotEmpty()) {
+                    Glossary.buildIndex(glossaryTerms)
+                } else {
+                    null
+                }
+
                 for ((index, block) in blocks.withIndex()) {
                     _uiState.update {
                         it.copy(
@@ -251,11 +257,7 @@ class QuickTranslateViewModel(app: Application) : AndroidViewModel(app) {
                         )
                     }
 
-                    val matched = if (glossaryTerms.isNotEmpty()) {
-                        Glossary.matchTerms(block, glossaryTerms)
-                    } else {
-                        emptyList()
-                    }
+                    val matched = glossaryIndex?.matchTerms(block).orEmpty()
 
                     val systemPrompt = Prompt.systemPrompt(
                         glossary = matched,

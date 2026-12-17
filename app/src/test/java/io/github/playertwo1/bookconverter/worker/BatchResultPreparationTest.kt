@@ -1,8 +1,13 @@
 package io.github.playertwo1.bookconverter.worker
 
 import io.github.playertwo1.bookconverter.core.provider.BatchItemResult
+import io.github.playertwo1.bookconverter.core.translate.Glossary
+import io.github.playertwo1.bookconverter.core.translate.GlossaryTerm
+import io.github.playertwo1.bookconverter.core.translate.Prompt
+import io.github.playertwo1.bookconverter.core.translate.SeriesRag
 import io.github.playertwo1.bookconverter.data.BatchChunkMeta
 import io.github.playertwo1.bookconverter.data.ChunkStatus
+import io.github.playertwo1.bookconverter.data.TranslationChunk
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -101,5 +106,82 @@ class BatchResultPreparationTest {
         assertEquals("⟦1⟧\nTraducao valida", completedById[11L]?.translatedText)
         assertEquals("⟦1⟧\nRecuperado", completedById[12L]?.translatedText)
         assertEquals(20L, completedById[12L]?.inputTokens)
+    }
+
+    @Test
+    fun buildBatchRequestItemsReusesIndexesAndMatchesLegacyPrompts() {
+        val glossary = listOf(
+            GlossaryTerm("North Gate", "Portão Norte"),
+            GlossaryTerm("cat", "gato"),
+            GlossaryTerm("maçã", "apple"),
+            GlossaryTerm("#Capítulo", "Chapter"),
+        )
+        val characters = listOf(
+            GlossaryTerm("Aria", "Ária"),
+            GlossaryTerm("Bram", "Bram"),
+        )
+        val examplePairs = listOf(
+            GlossaryTerm("ancient glowing staff", "cajado brilhante ancestral"),
+            GlossaryTerm("dragon fire breath", "sopro de fogo do dragão"),
+        )
+        val pending = listOf(
+            TranslationChunk(
+                id = 101L,
+                jobId = 1L,
+                chunkIndex = 0,
+                spineIndex = 0,
+                startBlockIndex = 0,
+                endBlockIndex = 0,
+                blockCount = 1,
+                sourceText = "⟦1⟧\nAria reached the North Gate with a cat in #Capítulo 1.",
+                updatedAt = 1000L,
+            ),
+            TranslationChunk(
+                id = 102L,
+                jobId = 1L,
+                chunkIndex = 1,
+                spineIndex = 0,
+                startBlockIndex = 1,
+                endBlockIndex = 1,
+                blockCount = 1,
+                sourceText = "⟦1⟧\nBram studied the category of maçã and the ancient glowing staff.",
+                updatedAt = 1000L,
+            ),
+            TranslationChunk(
+                id = 103L,
+                jobId = 1L,
+                chunkIndex = 2,
+                spineIndex = 0,
+                startBlockIndex = 2,
+                endBlockIndex = 2,
+                blockCount = 1,
+                sourceText = "⟦1⟧\nNo matching glossary or character entries here.",
+                updatedAt = 1000L,
+            ),
+        )
+
+        val items = TranslationRunner.buildBatchRequestItems(
+            pending = pending,
+            glossary = glossary,
+            characters = characters,
+            examplePairs = examplePairs,
+            styleNotes = "Tom literário.",
+            bookContext = null,
+        )
+
+        assertEquals(pending.size, items.size)
+        for (i in pending.indices) {
+            val chunk = pending[i]
+            val expectedPrompt = Prompt.systemPrompt(
+                glossary = Glossary.matchTerms(chunk.sourceText, glossary),
+                styleNotes = "Tom literário.",
+                characters = Glossary.matchTerms(chunk.sourceText, characters),
+                examplePairs = SeriesRag.rankRelevantPairs(chunk.sourceText, examplePairs, topK = 5),
+                bookContext = null,
+            )
+            assertEquals(chunk.id.toString(), items[i].customId)
+            assertEquals(chunk.sourceText, items[i].userText)
+            assertEquals(expectedPrompt, items[i].systemPrompt)
+        }
     }
 }
