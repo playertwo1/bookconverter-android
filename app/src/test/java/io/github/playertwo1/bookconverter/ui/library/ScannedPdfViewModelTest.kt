@@ -10,7 +10,9 @@ import io.github.playertwo1.bookconverter.data.ScannedPdfSessionStore
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.runBlocking
@@ -662,6 +664,112 @@ class ScannedPdfViewModelTest {
             assertTrue(reviewFile.exists())
             assertTrue(quickTranslateFile.exists())
             assertTrue(driveUploadFile.exists())
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun concurrentOnPageTranscribedUpdatesProgressMonotonicallyAndPersistsAllPages() = runBlocking {
+        val store = ScannedPdfSessionStore(tempFolder.newFolder("concurrent-progress"))
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val docHash = "concurrent123456"
+        val totalPages = 8
+
+        try {
+            val controller = SessionPersistenceController(
+                scope = scope,
+                ioDispatcher = Dispatchers.IO,
+                debounceMs = 80L,
+                saveAction = store::save,
+                deleteAction = store::delete,
+                onSaveError = { throw AssertionError("Unexpected save error", it) },
+            )
+
+            val initialPages = (1..totalPages).map { n ->
+                ScannedPageUi(pageNumber = n, stableId = "p$n", selected = true)
+            }
+            val uiState = MutableStateFlow(
+                ScannedPdfUiState(
+                    displayName = "livro.pdf",
+                    title = "Livro Concorrente",
+                    pageCount = totalPages,
+                    selectedModel = "gpt-5",
+                    step = ScannedPdfStep.TRANSCRIBING,
+                    progressCurrent = 0,
+                    progressTotal = totalPages,
+                    pages = initialPages,
+                ),
+            )
+
+            val completed = AtomicInteger(0)
+            val appliedPageNumbers = java.util.Collections.synchronizedSet(mutableSetOf<Int>())
+            val observedProgress = java.util.Collections.synchronizedList(mutableListOf<Int>())
+            val observerLock = Any()
+
+            val persistCurrent: () -> Unit = {
+                val cur = uiState.value
+                controller.saveImmediate(
+                    ScannedPdfSession(
+                        docHash = docHash,
+                        displayName = cur.displayName,
+                        title = cur.title,
+                        pageCount = cur.pageCount,
+                        selectedPages = cur.pages.filter { it.selected }.map { it.pageNumber },
+                        selectedModel = cur.selectedModel,
+                        pages = cur.pages.map {
+                            SavedScannedPage(it.pageNumber, it.stableId, it.status, it.text, it.unreadableMarker.ifBlank { null })
+                        },
+                    ),
+                )
+            }
+
+            coroutineScope {
+                val workers = (totalPages downTo 1).map { pageNum ->
+                    async(Dispatchers.Default) {
+                        delay(((pageNum % 4) * 10L))
+                        val transcript = PdfPageTranscript(
+                            pageId = "p$pageNum",
+                            pageNumber = pageNum,
+                            blocks = listOf(PdfTranscriptBlock("p$pageNum-b0", 0, "Texto da página $pageNum")),
+                        )
+                        recordTranscribedPage(
+                            uiState = uiState,
+                            transcript = transcript,
+                            totalTargets = totalPages,
+                            completed = completed,
+                            appliedPageNumbers = appliedPageNumbers,
+                            onPersist = persistCurrent,
+                        )
+                        synchronized(observerLock) {
+                            observedProgress += uiState.value.progressCurrent
+                        }
+                    }
+                }
+                workers.forEach { it.await() }
+            }
+
+            controller.flushPendingSave()
+
+            assertEquals(totalPages, completed.get())
+            assertEquals((1..totalPages).toSet(), appliedPageNumbers)
+            assertEquals(totalPages, uiState.value.progressCurrent)
+            // Verify progress never decreased across observations
+            for (i in 1 until observedProgress.size) {
+                assertTrue(
+                    "progressCurrent must not decrease: $observedProgress",
+                    observedProgress[i] >= observedProgress[i - 1],
+                )
+            }
+
+            val loaded = store.load(docHash)
+            assertNotNull(loaded)
+            assertEquals(totalPages, loaded!!.pages.size)
+            for (pageNum in 1..totalPages) {
+                val saved = loaded.pages.first { it.pageNumber == pageNum }
+                assertEquals(ScannedPageStatus.TRANSCRIBED, saved.status)
+                assertEquals("Texto da página $pageNum", saved.text)
+            }
         } finally {
             scope.cancel()
         }
