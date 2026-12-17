@@ -145,6 +145,282 @@ object Glossary {
   }
 
   /**
+   * Matches Kotlin's [Char.equals] with `ignoreCase = true` across all UTF-16 code units while
+   * preserving 1:1 character offsets in the source text.
+   */
+  private fun foldChar(c: Char): Char = c.uppercaseChar().lowercaseChar()
+
+  /**
+   * Immutable, thread-safe Aho-Corasick index over a defensive snapshot of [GlossaryTerm]s for
+   * single-pass `O(L + M)` matching across repeated chunks.
+   */
+  class Index internal constructor(terms: List<GlossaryTerm>) {
+    private val terms: List<GlossaryTerm> = terms.toList()
+    private val indexedTermCount: Int
+    private val edgeStart: IntArray
+    private val edgeEnd: IntArray
+    private val edgeChars: CharArray
+    private val edgeTargets: IntArray
+    private val rootAscii: IntArray
+    private val fail: IntArray
+    private val dictLink: IntArray
+    private val outputStart: IntArray
+    private val outputEnd: IntArray
+    private val outputTermIndices: IntArray
+    private val nodeLength: IntArray
+
+    init {
+      if (this.terms.isEmpty()) {
+        indexedTermCount = 0
+        edgeStart = IntArray(0)
+        edgeEnd = IntArray(0)
+        edgeChars = CharArray(0)
+        edgeTargets = IntArray(0)
+        rootAscii = IntArray(0)
+        fail = IntArray(0)
+        dictLink = IntArray(0)
+        outputStart = IntArray(0)
+        outputEnd = IntArray(0)
+        outputTermIndices = IntArray(0)
+        nodeLength = IntArray(0)
+      } else {
+        val tempEdges = ArrayList<HashMap<Char, Int>>()
+        val tempOutputs = ArrayList<ArrayList<Int>?>()
+        val tempDepths = ArrayList<Int>()
+        tempEdges.add(HashMap())
+        tempOutputs.add(null)
+        tempDepths.add(0)
+
+        var count = 0
+        for (termIdx in this.terms.indices) {
+          val source = this.terms[termIdx].source.trim()
+          if (source.isEmpty()) continue
+          count++
+          var node = 0
+          for (j in 0 until source.length) {
+            val ch = foldChar(source[j])
+            val edges = tempEdges[node]
+            val existing = edges[ch]
+            if (existing != null) {
+              node = existing
+            } else {
+              val newNode = tempEdges.size
+              edges[ch] = newNode
+              tempEdges.add(HashMap(2))
+              tempOutputs.add(null)
+              tempDepths.add(j + 1)
+              node = newNode
+            }
+          }
+          var outList = tempOutputs[node]
+          if (outList == null) {
+            outList = ArrayList(1)
+            tempOutputs[node] = outList
+          }
+          outList.add(termIdx)
+        }
+
+        indexedTermCount = count
+        if (count == 0) {
+          edgeStart = IntArray(0)
+          edgeEnd = IntArray(0)
+          edgeChars = CharArray(0)
+          edgeTargets = IntArray(0)
+          rootAscii = IntArray(0)
+          fail = IntArray(0)
+          dictLink = IntArray(0)
+          outputStart = IntArray(0)
+          outputEnd = IntArray(0)
+          outputTermIndices = IntArray(0)
+          nodeLength = IntArray(0)
+        } else {
+          val nodeCount = tempEdges.size
+          var totalEdges = 0
+          for (u in 0 until nodeCount) {
+            totalEdges += tempEdges[u].size
+          }
+
+          val eStart = IntArray(nodeCount)
+          val eEnd = IntArray(nodeCount)
+          val eChars = CharArray(totalEdges)
+          val eTargets = IntArray(totalEdges)
+          val rAscii = IntArray(128)
+          var edgePos = 0
+          for (u in 0 until nodeCount) {
+            eStart[u] = edgePos
+            val edges = tempEdges[u]
+            if (edges.isNotEmpty()) {
+              val sorted = edges.entries.sortedBy { it.key }
+              for (entry in sorted) {
+                val ch = entry.key
+                val target = entry.value
+                eChars[edgePos] = ch
+                eTargets[edgePos] = target
+                if (u == 0 && ch.code < 128) {
+                  rAscii[ch.code] = target
+                }
+                edgePos++
+              }
+            }
+            eEnd[u] = edgePos
+          }
+
+          val oStart = IntArray(nodeCount)
+          val oEnd = IntArray(nodeCount)
+          val oTerms = IntArray(count)
+          val nLen = IntArray(nodeCount) { tempDepths[it] }
+          var outPos = 0
+          for (u in 0 until nodeCount) {
+            oStart[u] = outPos
+            val list = tempOutputs[u]
+            if (list != null) {
+              for (k in 0 until list.size) {
+                oTerms[outPos++] = list[k]
+              }
+            }
+            oEnd[u] = outPos
+          }
+
+          edgeStart = eStart
+          edgeEnd = eEnd
+          edgeChars = eChars
+          edgeTargets = eTargets
+          rootAscii = rAscii
+          outputStart = oStart
+          outputEnd = oEnd
+          outputTermIndices = oTerms
+          nodeLength = nLen
+
+          val fLinks = IntArray(nodeCount)
+          val dLinks = IntArray(nodeCount) { -1 }
+          val queue = IntArray(nodeCount)
+          var head = 0
+          var tail = 0
+          for (e in eStart[0] until eEnd[0]) {
+            val child = eTargets[e]
+            fLinks[child] = 0
+            queue[tail++] = child
+          }
+
+          while (head < tail) {
+            val u = queue[head++]
+            for (e in eStart[u] until eEnd[u]) {
+              val ch = eChars[e]
+              val v = eTargets[e]
+              var f = fLinks[u]
+              var fc = findChild(f, ch)
+              while (f != 0 && fc == -1) {
+                f = fLinks[f]
+                fc = findChild(f, ch)
+              }
+              val failTarget = if (fc != -1) fc else 0
+              fLinks[v] = failTarget
+              dLinks[v] = if (oStart[failTarget] < oEnd[failTarget]) failTarget else dLinks[failTarget]
+              queue[tail++] = v
+            }
+          }
+
+          fail = fLinks
+          dictLink = dLinks
+        }
+      }
+    }
+
+    private fun findChild(state: Int, ch: Char): Int {
+      val start = edgeStart[state]
+      val end = edgeEnd[state]
+      if (end - start <= 8) {
+        for (idx in start until end) {
+          val c = edgeChars[idx]
+          if (c == ch) return edgeTargets[idx]
+          if (c > ch) return -1
+        }
+        return -1
+      }
+      var lo = start
+      var hi = end - 1
+      while (lo <= hi) {
+        val mid = (lo + hi) ushr 1
+        val c = edgeChars[mid]
+        when {
+          c < ch -> lo = mid + 1
+          c > ch -> hi = mid - 1
+          else -> return edgeTargets[mid]
+        }
+      }
+      return -1
+    }
+
+    /**
+     * Scans [text] in a single pass and returns all matched [GlossaryTerm]s deduplicated and in
+     * the exact input order of the indexed list, respecting non-letter/non-digit word boundaries.
+     */
+    fun matchTerms(text: String): List<GlossaryTerm> {
+      if (indexedTermCount == 0 || text.isEmpty()) return emptyList()
+
+      val matched = BooleanArray(terms.size)
+      var matchCount = 0
+      var state = 0
+      val textLen = text.length
+
+      for (i in 0 until textLen) {
+        val ch = foldChar(text[i])
+        state = if (state == 0) {
+          if (ch.code < 128) {
+            rootAscii[ch.code]
+          } else {
+            val next = findChild(0, ch)
+            if (next != -1) next else 0
+          }
+        } else {
+          var next = findChild(state, ch)
+          while (next == -1 && state != 0) {
+            state = fail[state]
+            next = if (state == 0 && ch.code < 128) rootAscii[ch.code] else findChild(state, ch)
+          }
+          if (next != -1) next else 0
+        }
+
+        var outState = if (outputStart[state] < outputEnd[state]) state else dictLink[state]
+        while (outState != -1) {
+          val endIdx = i + 1
+          val startIdx = endIdx - nodeLength[outState]
+          if ((startIdx == 0 || !text[startIdx - 1].isLetterOrDigit()) &&
+            (endIdx == textLen || !text[endIdx].isLetterOrDigit())
+          ) {
+            val oStart = outputStart[outState]
+            val oEnd = outputEnd[outState]
+            for (k in oStart until oEnd) {
+              val termIdx = outputTermIndices[k]
+              if (!matched[termIdx]) {
+                matched[termIdx] = true
+                matchCount++
+              }
+            }
+          }
+          outState = dictLink[outState]
+        }
+
+        if (matchCount == indexedTermCount) break
+      }
+
+      if (matchCount == 0) return emptyList()
+      val result = ArrayList<GlossaryTerm>(matchCount)
+      for (idx in terms.indices) {
+        if (matched[idx]) {
+          result.add(terms[idx])
+        }
+      }
+      return result
+    }
+  }
+
+  /**
+   * Builds an immutable [Index] over a defensive copy of [terms] for repeated multi-chunk matching.
+   */
+  fun buildIndex(terms: List<GlossaryTerm>): Index = Index(terms)
+
+  /**
    * Matches terms that appear in [text], respecting word boundaries (non-letter/non-digit)
    * to avoid false positives (e.g. "cat" inside "category"), supporting compound terms and Unicode.
    */

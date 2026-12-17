@@ -381,21 +381,32 @@ class QueueCoordinationTest {
             )
         }
 
-        suspend fun step(client: BatchProviderClient): BatchRunResult {
+        val pageQueries = mutableListOf<Pair<Int, Int>>()
+        val commitWindows = mutableListOf<Pair<Int, Int>>()
+
+        suspend fun step(
+            client: BatchProviderClient,
+            pageSize: Int = TranslationRunner.DEFAULT_BATCH_PAGE_SIZE,
+            commitWindowSize: Int = TranslationRunner.DEFAULT_BATCH_COMMIT_WINDOW,
+        ): BatchRunResult {
             return TranslationRunner.executeBatchJobStep(
                 job = job,
                 batchClient = client,
-                pendingChunks = { chunks.filter { it.status == ChunkStatus.PENDING } },
+                pendingChunksPage = { afterChunkIndex, limit ->
+                    pageQueries += afterChunkIndex to limit
+                    chunks
+                        .filter { it.status == ChunkStatus.PENDING && it.chunkIndex > afterChunkIndex }
+                        .sortedBy { it.chunkIndex }
+                        .take(limit)
+                },
                 failedChunkCount = { chunks.count { it.status == ChunkStatus.FAILED } },
                 totalChunkCount = { chunks.size },
-                buildRequestItems = { pending ->
-                    pending.map { c ->
-                        BatchRequestItem(
-                            customId = c.id.toString(),
-                            systemPrompt = "sys",
-                            userText = c.sourceText,
-                        )
-                    }
+                buildRequestItem = { c ->
+                    BatchRequestItem(
+                        customId = c.id.toString(),
+                        systemPrompt = "sys",
+                        userText = c.sourceText,
+                    )
                 },
                 batchChunkMeta = {
                     chunks.associate { c ->
@@ -403,6 +414,7 @@ class QueueCoordinationTest {
                     }
                 },
                 applyBatchResults = { completed, failed, _ ->
+                    commitWindows += completed.size to failed.size
                     for (item in failed) {
                         val idx = chunks.indexOfFirst { it.id == item.chunkId }
                         if (idx >= 0) {
@@ -419,6 +431,7 @@ class QueueCoordinationTest {
                             chunks[idx] = chunks[idx].copy(
                                 status = ChunkStatus.COMPLETED,
                                 translatedText = item.translatedText,
+                                errorMessage = null,
                                 inputTokens = item.inputTokens,
                                 outputTokens = item.outputTokens,
                             )
@@ -441,6 +454,8 @@ class QueueCoordinationTest {
                 },
                 onAutoUpload = { autoUploadCalls++ },
                 nowProvider = { 1000L },
+                pageSize = pageSize,
+                commitWindowSize = commitWindowSize,
             )
         }
     }
@@ -473,19 +488,19 @@ class QueueCoordinationTest {
         val polledBatches = mutableListOf<String>()
 
         val firstClient = object : BatchProviderClient {
-            override suspend fun submitBatch(model: String, effort: String?, items: List<BatchRequestItem>): String {
-                submittedBatches += items.map { it.customId }
+            override suspend fun submitBatch(model: String, effort: String?, items: Sequence<BatchRequestItem>): String {
+                submittedBatches += items.map { it.customId }.toList()
                 return "batch_unexpected"
             }
             override suspend fun pollBatch(batchId: String): BatchStatus {
                 polledBatches += batchId
                 return BatchStatus(batchId, BatchJobState.COMPLETED, doneCount = 3, totalCount = 3)
             }
-            override suspend fun fetchResults(batchId: String): List<BatchItemResult> = listOf(
-                BatchItemResult("1", "⟦1⟧\nTraduzido 1", 10L, 12L),
-                BatchItemResult("2", null, errorMessage = "Server error"),
+            override suspend fun fetchResults(batchId: String, onItem: suspend (BatchItemResult) -> Unit) {
+                onItem(BatchItemResult("1", "⟦1⟧\nTraduzido 1", 10L, 12L))
+                onItem(BatchItemResult("2", null, errorMessage = "Server error"))
                 // Chunk 3 omitted -> stays PENDING
-            )
+            }
         }
 
         val firstResult = harness.step(firstClient)
@@ -498,12 +513,12 @@ class QueueCoordinationTest {
         // Resume resets FAILED chunk 2 -> PENDING, keeps COMPLETED chunk 1, and submits a fresh batch for chunks 2 & 3.
         harness.resumeAtomically()
         val secondClient = object : BatchProviderClient {
-            override suspend fun submitBatch(model: String, effort: String?, items: List<BatchRequestItem>): String {
-                submittedBatches += items.map { it.customId }
+            override suspend fun submitBatch(model: String, effort: String?, items: Sequence<BatchRequestItem>): String {
+                submittedBatches += items.map { it.customId }.toList()
                 return "batch_2"
             }
             override suspend fun pollBatch(batchId: String): BatchStatus = error("Should submit fresh batch, not poll")
-            override suspend fun fetchResults(batchId: String): List<BatchItemResult> = error("Should submit fresh batch")
+            override suspend fun fetchResults(batchId: String, onItem: suspend (BatchItemResult) -> Unit) = error("Should submit fresh batch")
         }
 
         val resumeResult = harness.step(secondClient)
@@ -521,9 +536,9 @@ class QueueCoordinationTest {
                 initialChunks = listOf(sampleChunk(1L, 0)),
             )
             val client = object : BatchProviderClient {
-                override suspend fun submitBatch(model: String, effort: String?, items: List<BatchRequestItem>) = error("unused")
+                override suspend fun submitBatch(model: String, effort: String?, items: Sequence<BatchRequestItem>) = error("unused")
                 override suspend fun pollBatch(batchId: String) = BatchStatus(batchId, terminalState, 0, 1)
-                override suspend fun fetchResults(batchId: String) = error("unused")
+                override suspend fun fetchResults(batchId: String, onItem: suspend (BatchItemResult) -> Unit) = error("unused")
             }
 
             val result = harness.step(client)
@@ -546,10 +561,10 @@ class QueueCoordinationTest {
             // 1. Error during pollBatch
             val pollHarness = InMemoryBatchHarness("batch_active", listOf(sampleChunk(1L, 0)))
             val pollErrorClient = object : BatchProviderClient {
-                override suspend fun submitBatch(model: String, effort: String?, items: List<BatchRequestItem>) = error("must not resubmit")
+                override suspend fun submitBatch(model: String, effort: String?, items: Sequence<BatchRequestItem>) = error("must not resubmit")
                 override suspend fun pollBatch(batchId: String): BatchStatus =
                     throw ProviderError(401, "Error $errorKind", errorKind)
-                override suspend fun fetchResults(batchId: String) = error("unused")
+                override suspend fun fetchResults(batchId: String, onItem: suspend (BatchItemResult) -> Unit) = error("unused")
             }
             assertEquals(expectedRunResult, pollHarness.step(pollErrorClient))
             assertEquals(expectedStatus, pollHarness.job.status)
@@ -558,10 +573,11 @@ class QueueCoordinationTest {
             // 2. Error during fetchResults
             val fetchHarness = InMemoryBatchHarness("batch_active", listOf(sampleChunk(1L, 0)))
             val fetchErrorClient = object : BatchProviderClient {
-                override suspend fun submitBatch(model: String, effort: String?, items: List<BatchRequestItem>) = error("must not resubmit")
+                override suspend fun submitBatch(model: String, effort: String?, items: Sequence<BatchRequestItem>) = error("must not resubmit")
                 override suspend fun pollBatch(batchId: String) = BatchStatus(batchId, BatchJobState.COMPLETED, 1, 1)
-                override suspend fun fetchResults(batchId: String): List<BatchItemResult> =
+                override suspend fun fetchResults(batchId: String, onItem: suspend (BatchItemResult) -> Unit) {
                     throw ProviderError(401, "Error $errorKind", errorKind)
+                }
             }
             assertEquals(expectedRunResult, fetchHarness.step(fetchErrorClient))
             assertEquals(expectedStatus, fetchHarness.job.status)
@@ -571,10 +587,10 @@ class QueueCoordinationTest {
         // Resuming after INVALID_KEY polls the existing remoteBatchId instead of submitting a new batch.
         val recoverHarness = InMemoryBatchHarness("batch_existing", listOf(sampleChunk(1L, 0)))
         val invalidKeyClient = object : BatchProviderClient {
-            override suspend fun submitBatch(model: String, effort: String?, items: List<BatchRequestItem>) = error("must not resubmit")
+            override suspend fun submitBatch(model: String, effort: String?, items: Sequence<BatchRequestItem>) = error("must not resubmit")
             override suspend fun pollBatch(batchId: String): BatchStatus =
                 throw ProviderError(401, "Chave inválida", ErrorKind.INVALID_KEY)
-            override suspend fun fetchResults(batchId: String) = error("unused")
+            override suspend fun fetchResults(batchId: String, onItem: suspend (BatchItemResult) -> Unit) = error("unused")
         }
         assertEquals(BatchRunResult.DONE, recoverHarness.step(invalidKeyClient))
         assertEquals(JobStatus.FAILED, recoverHarness.job.status)
@@ -583,14 +599,14 @@ class QueueCoordinationTest {
         recoverHarness.resumeAtomically()
         val polledIds = mutableListOf<String>()
         val fixedKeyClient = object : BatchProviderClient {
-            override suspend fun submitBatch(model: String, effort: String?, items: List<BatchRequestItem>) = error("must not resubmit")
+            override suspend fun submitBatch(model: String, effort: String?, items: Sequence<BatchRequestItem>) = error("must not resubmit")
             override suspend fun pollBatch(batchId: String): BatchStatus {
                 polledIds += batchId
                 return BatchStatus(batchId, BatchJobState.COMPLETED, 1, 1)
             }
-            override suspend fun fetchResults(batchId: String): List<BatchItemResult> = listOf(
-                BatchItemResult("1", "⟦1⟧\nTraduzido", 10L, 12L),
-            )
+            override suspend fun fetchResults(batchId: String, onItem: suspend (BatchItemResult) -> Unit) {
+                onItem(BatchItemResult("1", "⟦1⟧\nTraduzido", 10L, 12L))
+            }
         }
         assertEquals(BatchRunResult.DONE, recoverHarness.step(fixedKeyClient))
         assertEquals(listOf("batch_existing"), polledIds)
@@ -608,9 +624,9 @@ class QueueCoordinationTest {
             ),
         )
         val unusedClient = object : BatchProviderClient {
-            override suspend fun submitBatch(model: String, effort: String?, items: List<BatchRequestItem>) = error("unused")
+            override suspend fun submitBatch(model: String, effort: String?, items: Sequence<BatchRequestItem>) = error("unused")
             override suspend fun pollBatch(batchId: String) = error("unused")
-            override suspend fun fetchResults(batchId: String) = error("unused")
+            override suspend fun fetchResults(batchId: String, onItem: suspend (BatchItemResult) -> Unit) = error("unused")
         }
 
         val result = harness.step(unusedClient)
@@ -629,14 +645,95 @@ class QueueCoordinationTest {
             ),
         )
         val unusedClient = object : BatchProviderClient {
-            override suspend fun submitBatch(model: String, effort: String?, items: List<BatchRequestItem>) = error("unused")
+            override suspend fun submitBatch(model: String, effort: String?, items: Sequence<BatchRequestItem>) = error("unused")
             override suspend fun pollBatch(batchId: String) = error("unused")
-            override suspend fun fetchResults(batchId: String) = error("unused")
+            override suspend fun fetchResults(batchId: String, onItem: suspend (BatchItemResult) -> Unit) = error("unused")
         }
 
         val result = harness.step(unusedClient)
         assertEquals(BatchRunResult.DONE, result)
         assertEquals(JobStatus.COMPLETED, harness.job.status)
         assertEquals(1, harness.autoUploadCalls)
+    }
+
+    @Test
+    fun batchSubmissionPaginatesPendingChunksWithoutLoadingAllAtOnce() = runBlocking {
+        val harness = InMemoryBatchHarness(
+            initialBatchId = null,
+            initialChunks = (1L..7L).map { id -> sampleChunk(id, (id - 1).toInt()) },
+        )
+        val submittedIds = mutableListOf<String>()
+        val client = object : BatchProviderClient {
+            override suspend fun submitBatch(model: String, effort: String?, items: Sequence<BatchRequestItem>): String {
+                for (item in items) {
+                    submittedIds += item.customId
+                }
+                return "batch_paged"
+            }
+            override suspend fun pollBatch(batchId: String) = error("unused")
+            override suspend fun fetchResults(batchId: String, onItem: suspend (BatchItemResult) -> Unit) = error("unused")
+        }
+
+        val result = harness.step(client, pageSize = 2)
+        assertEquals(BatchRunResult.RETRY, result)
+        assertEquals("batch_paged", harness.job.remoteBatchId)
+        assertEquals(JobStatus.WAITING_BATCH, harness.job.status)
+        assertEquals(listOf("1", "2", "3", "4", "5", "6", "7"), submittedIds)
+        // 7 items with pageSize=2 requires 4 page queries: (MIN_VALUE,2), (1,2), (3,2), (5,2)
+        assertEquals(4, harness.pageQueries.size)
+        assertTrue(harness.pageQueries.all { (_, limit) -> limit == 2 })
+    }
+
+    @Test
+    fun batchResultIngestionCommitsInBoundedWindowsAndRetriesIdempotentlyAfterNetworkDrop() = runBlocking {
+        val harness = InMemoryBatchHarness(
+            initialBatchId = "batch_stream",
+            initialChunks = (1L..5L).map { id -> sampleChunk(id, (id - 1).toInt()) },
+        )
+
+        // First attempt: delivers 4 items (2 windows of size 2 committed), then drops network on item 5
+        val dropClient = object : BatchProviderClient {
+            override suspend fun submitBatch(model: String, effort: String?, items: Sequence<BatchRequestItem>) = error("unused")
+            override suspend fun pollBatch(batchId: String) = BatchStatus(batchId, BatchJobState.COMPLETED, 5, 5)
+            override suspend fun fetchResults(batchId: String, onItem: suspend (BatchItemResult) -> Unit) {
+                for (id in 1L..4L) {
+                    onItem(BatchItemResult("$id", "⟦1⟧\nPrimeiro $id", 10L, 12L))
+                }
+                throw ProviderError(null, "Falha de rede: connection reset", ErrorKind.NETWORK)
+            }
+        }
+
+        val firstAttempt = harness.step(dropClient, commitWindowSize = 2)
+        assertEquals(BatchRunResult.RETRY, firstAttempt)
+        assertEquals(JobStatus.WAITING_NETWORK, harness.job.status)
+        assertEquals("batch_stream", harness.job.remoteBatchId)
+        // 2 windows of 2 chunks each were committed before the drop
+        assertEquals(listOf(2 to 0, 2 to 0), harness.commitWindows)
+        assertEquals(4, harness.chunks.count { it.status == ChunkStatus.COMPLETED })
+        assertEquals(1, harness.chunks.count { it.status == ChunkStatus.PENDING })
+
+        // Second attempt (retry): provider replays all 5 items (with different text for 1..4).
+        // Already-COMPLETED chunks 1..4 must be skipped (not overwritten), only chunk 5 committed!
+        harness.commitWindows.clear()
+        val retryClient = object : BatchProviderClient {
+            override suspend fun submitBatch(model: String, effort: String?, items: Sequence<BatchRequestItem>) = error("unused")
+            override suspend fun pollBatch(batchId: String) = BatchStatus(batchId, BatchJobState.COMPLETED, 5, 5)
+            override suspend fun fetchResults(batchId: String, onItem: suspend (BatchItemResult) -> Unit) {
+                for (id in 1L..4L) {
+                    onItem(BatchItemResult("$id", "⟦1⟧\nSobrescrita $id", 99L, 99L))
+                }
+                onItem(BatchItemResult("5", "⟦1⟧\nQuinto 5", 10L, 12L))
+            }
+        }
+
+        val retryAttempt = harness.step(retryClient, commitWindowSize = 2)
+        assertEquals(BatchRunResult.DONE, retryAttempt)
+        assertEquals(JobStatus.COMPLETED, harness.job.status)
+        assertEquals(1, harness.autoUploadCalls)
+        // Only the 1 remaining chunk was committed on retry
+        assertEquals(listOf(1 to 0), harness.commitWindows)
+        assertEquals("⟦1⟧\nPrimeiro 1", harness.chunks[0].translatedText)
+        assertEquals("⟦1⟧\nPrimeiro 4", harness.chunks[3].translatedText)
+        assertEquals("⟦1⟧\nQuinto 5", harness.chunks[4].translatedText)
     }
 }

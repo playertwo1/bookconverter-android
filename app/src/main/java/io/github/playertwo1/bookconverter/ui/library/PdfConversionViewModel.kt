@@ -9,6 +9,7 @@ import androidx.lifecycle.viewModelScope
 import io.github.playertwo1.bookconverter.core.epub.Epub
 import io.github.playertwo1.bookconverter.core.epub.PdfEpubPackager
 import io.github.playertwo1.bookconverter.data.AppDatabase
+import io.github.playertwo1.bookconverter.data.ExportCacheDirs
 import io.github.playertwo1.bookconverter.data.PdfTextSourceFactory
 import io.github.playertwo1.bookconverter.data.importEpub
 import kotlinx.coroutines.CancellationException
@@ -214,7 +215,11 @@ class PdfConversionViewModel(app: Application) : AndroidViewModel(app) {
                     if (StatFs(directory.parentFile?.absolutePath ?: directory.absolutePath).availableBytes < spoolBytes * 2 + 2L * 1024 * 1024) {
                         throw IOException("Espaço livre insuficiente para finalizar e validar o EPUB")
                     }
-                    val dir = File(getApplication<Application>().cacheDir, "exports").apply { if (!exists() && !mkdirs()) throw IOException("Não foi possível criar a pasta de exportação") }
+                    val dir = ExportCacheDirs.pdfConversion(getApplication<Application>().cacheDir).apply {
+                        if (!exists() && !mkdirs() && !isDirectory) {
+                            throw IOException("Não foi possível criar a pasta de exportação")
+                        }
+                    }
                     staged = File.createTempFile(".pdf-epub-", ".epub", dir)
                     PdfEpubPackager.write(
                         output = staged!!,

@@ -204,6 +204,16 @@ class TranslationEngine(
     val progressMutex = Mutex()
     val rateLimitGate = SharedRateLimitGate(delayFn)
     val stopping = AtomicBoolean(false)
+    val glossaryIndex = if (glossary.isNotEmpty()) {
+      Glossary.buildIndex(glossary)
+    } else {
+      null
+    }
+    val characterIndex = if (characters.isNotEmpty()) {
+      Glossary.buildIndex(characters)
+    } else {
+      null
+    }
     val examplePairIndex = if (examplePairs.isNotEmpty()) {
       SeriesRag.buildIndex(examplePairs)
     } else {
@@ -300,7 +310,17 @@ class TranslationEngine(
       }
 
       try {
+        val matchedGlossary = glossaryIndex?.matchTerms(chunk.sourceText).orEmpty()
+        val matchedCharacters = characterIndex?.matchTerms(chunk.sourceText).orEmpty()
         val rankedPairs = examplePairIndex?.rankRelevantPairs(chunk.sourceText, topK = 5).orEmpty()
+        val promptToSend = Prompt.systemPrompt(
+          glossary = matchedGlossary,
+          styleNotes = styleNotes,
+          basePrompt = systemPrompt,
+          characters = matchedCharacters,
+          examplePairs = rankedPairs,
+          bookContext = bookContext,
+        )
         chunkLoop@ while (true) {
           currentCoroutineContext().ensureActive()
 
@@ -328,17 +348,6 @@ class TranslationEngine(
           attemptsThisRun++
           val attemptEffort = storeMutex.withLock { currentEffort }
           val attemptEpoch = rateLimitGate.currentEpoch()
-
-          val matchedGlossary = Glossary.matchTerms(chunk.sourceText, glossary)
-          val matchedCharacters = Glossary.matchTerms(chunk.sourceText, characters)
-          val promptToSend = Prompt.systemPrompt(
-            glossary = matchedGlossary,
-            styleNotes = styleNotes,
-            basePrompt = systemPrompt,
-            characters = matchedCharacters,
-            examplePairs = rankedPairs,
-            bookContext = bookContext,
-          )
 
           val translation = try {
             try {

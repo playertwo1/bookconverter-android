@@ -15,6 +15,7 @@ import io.github.playertwo1.bookconverter.core.translate.GlossaryTerm
 import io.github.playertwo1.bookconverter.core.translate.Prompt
 import io.github.playertwo1.bookconverter.core.translate.TextExporter
 import io.github.playertwo1.bookconverter.data.AppDatabase
+import io.github.playertwo1.bookconverter.data.ExportCacheDirs
 import io.github.playertwo1.bookconverter.data.GoogleDriveSettings
 import io.github.playertwo1.bookconverter.data.PdfExporter
 import io.github.playertwo1.bookconverter.data.ProviderSettings
@@ -240,6 +241,12 @@ class QuickTranslateViewModel(app: Application) : AndroidViewModel(app) {
                 var totalInputTokens = 0L
                 var totalOutputTokens = 0L
 
+                val glossaryIndex = if (glossaryTerms.isNotEmpty()) {
+                    Glossary.buildIndex(glossaryTerms)
+                } else {
+                    null
+                }
+
                 for ((index, block) in blocks.withIndex()) {
                     _uiState.update {
                         it.copy(
@@ -251,11 +258,7 @@ class QuickTranslateViewModel(app: Application) : AndroidViewModel(app) {
                         )
                     }
 
-                    val matched = if (glossaryTerms.isNotEmpty()) {
-                        Glossary.matchTerms(block, glossaryTerms)
-                    } else {
-                        emptyList()
-                    }
+                    val matched = glossaryIndex?.matchTerms(block).orEmpty()
 
                     val systemPrompt = Prompt.systemPrompt(
                         glossary = matched,
@@ -392,7 +395,7 @@ class QuickTranslateViewModel(app: Application) : AndroidViewModel(app) {
             try {
                 val uploaded = withContext(Dispatchers.IO) {
                     if (format == ExportFormat.PDF) {
-                        val exportsDir = File(getApplication<Application>().cacheDir, "exports").apply { mkdirs() }
+                        val exportsDir = ExportCacheDirs.quickTranslate(getApplication<Application>().cacheDir).apply { mkdirs() }
                         val tempOut = File.createTempFile("tmp_drive_", ".pdf", exportsDir)
                         try {
                             tempOut.outputStream().use { outStream ->

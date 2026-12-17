@@ -616,4 +616,216 @@ class BatchProvidersTest {
       assertEquals(ErrorKind.NETWORK, e.kind)
     }
   }
+
+  // ==================== Streaming & Memory Guardrail Tests ====================
+
+  @Test
+  fun streamingSubmitBatchEscapesSpecialCharactersAndRejectsEmptySequence() = runBlocking {
+    val specialItem = BatchRequestItem(
+      customId = "chunk-1",
+      systemPrompt = "Line 1\n\"Quoted\" \\ backslash \t tab \u0007 bell — pt-BR ação",
+      userText = "⟦1⟧\n\"Hello\\World\"\r\nSegunda linha",
+    )
+
+    // Empty sequence must fail before making any HTTP call
+    val openAi = OpenAiBatchClient(apiKey = "sk-test", baseUrl = "$base/v1", http = testHttp)
+    val anthropic = AnthropicBatchClient(apiKey = "ant-key", baseUrl = base, http = testHttp)
+    val gemini = GeminiBatchClient(apiKey = "gem-key", baseUrl = base, http = testHttp)
+
+    for (client in listOf(openAi, anthropic, gemini)) {
+      try {
+        client.submitBatch(model = "m", effort = null, items = emptySequence())
+        fail("Esperava IllegalArgumentException para sequência vazia")
+      } catch (_: IllegalArgumentException) {
+        // expected
+      }
+    }
+    assertEquals(0, server.requestCount)
+
+    // OpenAI streaming submit with special characters
+    reply(200, """{"id":"file-esc"}""")
+    reply(200, """{"id":"batch-esc"}""")
+    var produced = 0
+    val openAiSeq = sequence {
+      produced++
+      yield(specialItem)
+    }
+    assertEquals("batch-esc", openAi.submitBatch("gpt-5-mini", null, openAiSeq))
+    assertEquals(1, produced)
+    val openAiMultipart = server.takeRequest().body.readUtf8()
+    val openAiJsonLine = openAiMultipart.lineSequence().first { it.startsWith("{\"custom_id\":") }
+    val openAiParsed = kotlinx.serialization.json.Json.parseToJsonElement(openAiJsonLine)
+      as kotlinx.serialization.json.JsonObject
+    val openAiBody = openAiParsed["body"] as kotlinx.serialization.json.JsonObject
+    assertEquals(specialItem.systemPrompt, (openAiBody["instructions"] as kotlinx.serialization.json.JsonPrimitive).content)
+    assertEquals(specialItem.userText, (openAiBody["input"] as kotlinx.serialization.json.JsonPrimitive).content)
+    server.takeRequest() // consume /v1/batches
+
+    // Anthropic streaming submit with special characters
+    reply(200, """{"id":"msgbatch_esc"}""")
+    assertEquals("msgbatch_esc", anthropic.submitBatch("claude-sonnet-5-5", null, sequenceOf(specialItem)))
+    val antBody = server.takeRequest().body.readUtf8()
+    val antParsed = kotlinx.serialization.json.Json.parseToJsonElement(antBody) as kotlinx.serialization.json.JsonObject
+    val antReq = (antParsed["requests"] as kotlinx.serialization.json.JsonArray).first() as kotlinx.serialization.json.JsonObject
+    val antParams = antReq["params"] as kotlinx.serialization.json.JsonObject
+    assertEquals(specialItem.systemPrompt, (antParams["system"] as kotlinx.serialization.json.JsonPrimitive).content)
+    val antMsg = (antParams["messages"] as kotlinx.serialization.json.JsonArray).first() as kotlinx.serialization.json.JsonObject
+    assertEquals(specialItem.userText, (antMsg["content"] as kotlinx.serialization.json.JsonPrimitive).content)
+
+    // Gemini streaming submit with special characters
+    reply(200, """{"name":"batches/gem-esc"}""")
+    assertEquals("batches/gem-esc", gemini.submitBatch("gemini-2.5-flash", null, sequenceOf(specialItem)))
+    val gemBody = server.takeRequest().body.readUtf8()
+    val gemParsed = kotlinx.serialization.json.Json.parseToJsonElement(gemBody) as kotlinx.serialization.json.JsonObject
+    val gemReqs = (((gemParsed["batch"] as kotlinx.serialization.json.JsonObject)["inputConfig"]
+      as kotlinx.serialization.json.JsonObject)["requests"] as kotlinx.serialization.json.JsonObject)["requests"]
+      as kotlinx.serialization.json.JsonArray
+    val gemReq = (gemReqs.first() as kotlinx.serialization.json.JsonObject)["request"] as kotlinx.serialization.json.JsonObject
+    val gemSysParts = (gemReq["systemInstruction"] as kotlinx.serialization.json.JsonObject)["parts"] as kotlinx.serialization.json.JsonArray
+    assertEquals(specialItem.systemPrompt, ((gemSysParts.first() as kotlinx.serialization.json.JsonObject)["text"] as kotlinx.serialization.json.JsonPrimitive).content)
+    val gemUserParts = ((gemReq["contents"] as kotlinx.serialization.json.JsonArray).first() as kotlinx.serialization.json.JsonObject)["parts"] as kotlinx.serialization.json.JsonArray
+    assertEquals(specialItem.userText, ((gemUserParts.first() as kotlinx.serialization.json.JsonObject)["text"] as kotlinx.serialization.json.JsonPrimitive).content)
+  }
+
+  @Test
+  fun geminiStreamingFetchResultsSupportsAllInlinedResponseShapes() = runBlocking {
+    val client = GeminiBatchClient(apiKey = "gem-key", baseUrl = base, http = testHttp)
+    val itemJson = """{"metadata":{"key":"k1"},"response":{"candidates":[{"content":{"parts":[{"text":"OK"}]}}],"usageMetadata":{"promptTokenCount":5,"candidatesTokenCount":3}}}"""
+
+    val shapes = listOf(
+      """{"output":{"inlinedResponses":{"inlinedResponses":[$itemJson]}}}""",
+      """{"inlinedResponses":{"inlinedResponses":[$itemJson]}}""",
+      """{"inlinedResponses":[$itemJson]}""",
+    )
+
+    for ((idx, body) in shapes.withIndex()) {
+      reply(200, body)
+      val seen = mutableListOf<String>()
+      client.fetchResults("batches/shape-$idx") { item ->
+        seen.add("${item.customId}:${item.text}:${item.inputTokens}:${item.outputTokens}")
+      }
+      assertEquals(listOf("k1:OK:5:3"), seen)
+    }
+
+    // Blank body returns 0 items
+    reply(200, "   ")
+    var blankCount = 0
+    client.fetchResults("batches/blank") { blankCount++ }
+    assertEquals(0, blankCount)
+  }
+
+  @Test
+  fun synthetic500ChunkStreamingSubmissionAndIngestionKeepsHeapBounded() = runBlocking {
+    val chunkCount = 500
+    val payloadChunk = "Parágrafo de teste para validação de streaming em lote. ".repeat(40) // ~2.2 KB per chunk
+
+    val openAi = OpenAiBatchClient(apiKey = "sk-test", baseUrl = "$base/v1", http = testHttp)
+    val anthropic = AnthropicBatchClient(apiKey = "ant-key", baseUrl = base, http = testHttp)
+    val gemini = GeminiBatchClient(apiKey = "gem-key", baseUrl = base, http = testHttp)
+
+    // 1. Streaming submit for 500 chunks across all 3 providers
+    reply(200, """{"id":"file-500"}""")
+    reply(200, """{"id":"batch-openai-500"}""")
+    var openAiConsumed = 0
+    val openAiBatchId = openAi.submitBatch(
+      model = "gpt-5-mini",
+      effort = "low",
+      items = (1..chunkCount).asSequence().map { i ->
+        openAiConsumed++
+        BatchRequestItem("$i", "System prompt", "⟦1⟧\n$payloadChunk #$i")
+      },
+    )
+    assertEquals("batch-openai-500", openAiBatchId)
+    assertEquals(chunkCount, openAiConsumed)
+    server.takeRequest()
+    server.takeRequest()
+
+    reply(200, """{"id":"msgbatch_500"}""")
+    var antConsumed = 0
+    val antBatchId = anthropic.submitBatch(
+      model = "claude-sonnet-5-5",
+      effort = "medium",
+      items = (1..chunkCount).asSequence().map { i ->
+        antConsumed++
+        BatchRequestItem("$i", "System prompt", "⟦1⟧\n$payloadChunk #$i")
+      },
+    )
+    assertEquals("msgbatch_500", antBatchId)
+    assertEquals(chunkCount, antConsumed)
+    server.takeRequest()
+
+    reply(200, """{"name":"batches/gem-500"}""")
+    var gemConsumed = 0
+    val gemBatchId = gemini.submitBatch(
+      model = "gemini-2.5-flash",
+      effort = "high",
+      items = (1..chunkCount).asSequence().map { i ->
+        gemConsumed++
+        BatchRequestItem("$i", "System prompt", "⟦1⟧\n$payloadChunk #$i")
+      },
+    )
+    assertEquals("batches/gem-500", gemBatchId)
+    assertEquals(chunkCount, gemConsumed)
+    server.takeRequest()
+
+    // 2. Streaming fetchResults for 500 chunks across all 3 providers with chunked transfer encoding
+    val openAiOutputBuffer = okio.Buffer().apply {
+      for (i in 1..chunkCount) {
+        if (i > 1) writeByte('\n'.code)
+        writeUtf8("""{"id":"b$i","custom_id":"$i","response":{"status_code":200,"body":{"output":[{"type":"message","content":[{"type":"output_text","text":"⟦1⟧\nTraduzido $i"}]}],"usage":{"input_tokens":10,"output_tokens":12}}}}""")
+      }
+    }
+    reply(200, """{"id":"batch-openai-500","output_file_id":"file-out-500"}""")
+    server.enqueue(MockResponse().setResponseCode(200).setHeader("Content-Type", "application/jsonl").setChunkedBody(openAiOutputBuffer, 4096))
+
+    var openAiFetched = 0
+    openAi.fetchResults("batch-openai-500") { item ->
+      openAiFetched++
+      assertEquals("$openAiFetched", item.customId)
+      assertEquals("⟦1⟧\nTraduzido $openAiFetched", item.text)
+    }
+    assertEquals(chunkCount, openAiFetched)
+
+    val antOutputBuffer = okio.Buffer().apply {
+      for (i in 1..chunkCount) {
+        if (i > 1) writeByte('\n'.code)
+        writeUtf8("""{"custom_id":"$i","result":{"type":"succeeded","message":{"id":"m$i","content":[{"type":"text","text":"⟦1⟧\nAnt $i"}],"usage":{"input_tokens":10,"output_tokens":12}}}}""")
+      }
+    }
+    server.enqueue(MockResponse().setResponseCode(200).setHeader("Content-Type", "application/jsonl").setChunkedBody(antOutputBuffer, 4096))
+
+    var antFetched = 0
+    anthropic.fetchResults("msgbatch_500") { item ->
+      antFetched++
+      assertEquals("$antFetched", item.customId)
+      assertEquals("⟦1⟧\nAnt $antFetched", item.text)
+    }
+    assertEquals(chunkCount, antFetched)
+
+    val gemOutputBuffer = okio.Buffer().apply {
+      writeUtf8("""{"name":"batches/gem-500","response":{"inlinedResponses":{"inlinedResponses":[""")
+      for (i in 1..chunkCount) {
+        if (i > 1) writeByte(','.code)
+        writeUtf8("""{"metadata":{"key":"$i"},"response":{"candidates":[{"content":{"parts":[{"text":"⟦1⟧\nGem $i"}]}}],"usageMetadata":{"promptTokenCount":10,"candidatesTokenCount":12}}}""")
+      }
+      writeUtf8("""]}}}""")
+    }
+    server.enqueue(MockResponse().setResponseCode(200).setHeader("Content-Type", "application/json").setChunkedBody(gemOutputBuffer, 4096))
+
+    // Measure heap before and after streaming 500-chunk Gemini ingestion to verify flat/bounded retention
+    System.gc()
+    val heapBefore = Runtime.getRuntime().totalMemory() - Runtime.getRuntime().freeMemory()
+    var gemFetched = 0
+    gemini.fetchResults("batches/gem-500") { item ->
+      gemFetched++
+      assertEquals("$gemFetched", item.customId)
+      assertEquals("⟦1⟧\nGem $gemFetched", item.text)
+    }
+    System.gc()
+    val heapAfter = Runtime.getRuntime().totalMemory() - Runtime.getRuntime().freeMemory()
+    assertEquals(chunkCount, gemFetched)
+    // Heap retention delta after GC should remain well below a small constant ceiling (no retained DOM/list)
+    val retainedDeltaBytes = (heapAfter - heapBefore).coerceAtLeast(0L)
+    assertTrue("Expected bounded heap retention, delta was $retainedDeltaBytes bytes", retainedDeltaBytes < 16L * 1024 * 1024)
+  }
 }
