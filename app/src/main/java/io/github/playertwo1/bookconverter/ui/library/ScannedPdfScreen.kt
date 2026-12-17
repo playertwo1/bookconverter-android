@@ -165,7 +165,7 @@ private fun SelectPdfStep(uiState: ScannedPdfUiState, onPickPdf: () -> Unit) {
     ScannedCard {
         SectionTitle("Como funciona")
         BodyText(
-            "O app lê o PDF escolhido pelo seletor do sistema (SAF) sem alterar o arquivo original. " +
+            "O app lê o PDF escolhido no seletor de arquivos sem alterar o arquivo original. " +
                 "As páginas selecionadas são transcritas pelo ChatGPT/Codex com o login OAuth da sua conta, " +
                 "e o app gera um novo PDF com texto editável.",
         )
@@ -199,7 +199,7 @@ private fun ConfigureStep(uiState: ScannedPdfUiState, onEvent: (ScannedPdfEvent)
 
     ScannedCard {
         SectionTitle(uiState.displayName.ifBlank { "PDF selecionado" })
-        BodyText("${uiState.pageCount} páginas · SHA-256: ${uiState.docHashShort.ifBlank { "—" }}")
+        BodyText(if (uiState.pageCount == 1) "1 página" else "${uiState.pageCount} páginas")
     }
     Spacer(Modifier.height(16.dp))
 
@@ -487,7 +487,7 @@ private fun ReviewStep(
     }
 
     ScannedButton(
-        label = "Salvar PDF editável (SAF)",
+        label = "Salvar PDF editável",
         modifier = Modifier.fillMaxWidth(),
         enabled = exportEnabled,
         onClick = onExportToSaf,
@@ -539,7 +539,7 @@ private fun ExportedStep(
     }
     Spacer(Modifier.height(16.dp))
     ScannedButton(
-        label = "Salvar cópia (SAF)",
+        label = "Salvar cópia",
         modifier = Modifier.fillMaxWidth(),
         enabled = uiState.canShareOrSave && !uiState.isBusy,
         onClick = onExportToSaf,

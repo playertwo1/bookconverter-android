@@ -387,7 +387,7 @@ private fun AppearanceSettingsCard(
             .padding(16.dp),
     ) {
         Text(
-            "Aparência (D5)",
+            "Aparência",
             color = BookconverterTheme.colors.textPrimary,
             fontSize = 17.sp,
             fontWeight = FontWeight.SemiBold,
@@ -691,7 +691,7 @@ private fun BackupSettingsCard(
             .padding(16.dp),
     ) {
         Text(
-            "Backup e restauração (AC16)",
+            "Backup e restauração",
             color = BookconverterTheme.colors.textPrimary,
             fontSize = 17.sp,
             fontWeight = FontWeight.SemiBold,
