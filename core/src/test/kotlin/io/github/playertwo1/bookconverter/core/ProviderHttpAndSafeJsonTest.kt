@@ -548,4 +548,19 @@ class ProviderHttpAndSafeJsonTest {
     reply(200, """{"id": null, "name": "Books"}""")
     expectProviderError(ErrorKind.BAD_OUTPUT) { driveApi.createFolder("tok", "Books") }
   }
+
+  @Test
+  fun non2xxErrorBodyReadIsCappedToMaxErrorBodyChars() {
+    val oversizedError = "E".repeat(200_000)
+    reply(500, oversizedError, contentType = "text/plain")
+    val req = okhttp3.Request.Builder().url("$base/fail-huge").get().build()
+    try {
+      executeJson(testHttp, req)
+      org.junit.Assert.fail("Esperava ProviderError")
+    } catch (e: ProviderError) {
+      assertEquals(ErrorKind.SERVER, e.kind)
+      assertEquals(500, e.status)
+      assertEquals(io.github.playertwo1.bookconverter.core.provider.MAX_ERROR_BODY_CHARS, e.message?.length)
+    }
+  }
 }

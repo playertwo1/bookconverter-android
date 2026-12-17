@@ -53,10 +53,12 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.util.concurrent.atomic.AtomicInteger
 
 enum class RunResult { DONE, BUSY, WAIT_NETWORK, WAIT_BATCH }
 
@@ -468,35 +470,34 @@ class TranslationRunner(private val applicationContext: Context) {
             .map { GlossaryTerm(it.sourceTerm, it.targetTerm, it.notes) }
         val styleNotes = job.styleNotesSnapshot
 
+        val examplePairIndex by lazy {
+            if (examplePairs.isNotEmpty()) SeriesRag.buildIndex(examplePairs) else null
+        }
+
         return executeBatchJobStep(
             job = job,
             batchClient = batchClient,
-            pendingChunks = { dao.pendingChunksForJob(job.id) },
+            pendingChunksPage = { afterChunkIndex, limit ->
+                dao.pendingChunksPage(job.id, afterChunkIndex, limit)
+            },
             failedChunkCount = { dao.countChunksByStatus(job.id, ChunkStatus.FAILED) },
             totalChunkCount = { dao.countChunksForJob(job.id) },
-            buildRequestItems = { pending ->
-                val examplePairIndex = if (examplePairs.isNotEmpty()) {
-                    SeriesRag.buildIndex(examplePairs)
-                } else {
-                    null
-                }
-                pending.map { chunk ->
-                    val matchedGlossary = Glossary.matchTerms(chunk.sourceText, glossary)
-                    val matchedChars = Glossary.matchTerms(chunk.sourceText, characters)
-                    val rankedPairs = examplePairIndex?.rankRelevantPairs(chunk.sourceText, topK = 5).orEmpty()
-                    val systemPrompt = Prompt.systemPrompt(
-                        glossary = matchedGlossary,
-                        styleNotes = styleNotes,
-                        characters = matchedChars,
-                        examplePairs = rankedPairs,
-                        bookContext = bookContext,
-                    )
-                    BatchRequestItem(
-                        customId = chunk.id.toString(),
-                        systemPrompt = systemPrompt,
-                        userText = chunk.sourceText,
-                    )
-                }
+            buildRequestItem = { chunk ->
+                val matchedGlossary = Glossary.matchTerms(chunk.sourceText, glossary)
+                val matchedChars = Glossary.matchTerms(chunk.sourceText, characters)
+                val rankedPairs = examplePairIndex?.rankRelevantPairs(chunk.sourceText, topK = 5).orEmpty()
+                val systemPrompt = Prompt.systemPrompt(
+                    glossary = matchedGlossary,
+                    styleNotes = styleNotes,
+                    characters = matchedChars,
+                    examplePairs = rankedPairs,
+                    bookContext = bookContext,
+                )
+                BatchRequestItem(
+                    customId = chunk.id.toString(),
+                    systemPrompt = systemPrompt,
+                    userText = chunk.sourceText,
+                )
             },
             batchChunkMeta = { dao.batchChunkMetaForJob(job.id).associateBy { it.id } },
             applyBatchResults = { completed, failed, commitTime ->
@@ -674,6 +675,8 @@ class TranslationRunner(private val applicationContext: Context) {
         private const val TAG = "TranslationRunner"
         private const val WAKE_LOCK_TIMEOUT_MS = 10 * 60 * 1000L
         private const val INTERRUPTED_REASON = "Interrompida pelo sistema. Retoma do último bloco salvo."
+        internal const val DEFAULT_BATCH_PAGE_SIZE = 32
+        internal const val DEFAULT_BATCH_COMMIT_WINDOW = 32
         internal val lock = Mutex()
 
         internal suspend fun awaitIdle() {
@@ -732,10 +735,10 @@ class TranslationRunner(private val applicationContext: Context) {
         internal suspend fun executeBatchJobStep(
             job: TranslationJob,
             batchClient: BatchProviderClient,
-            pendingChunks: suspend () -> List<TranslationChunk>,
+            pendingChunksPage: suspend (afterChunkIndex: Int, limit: Int) -> List<TranslationChunk>,
             failedChunkCount: suspend () -> Int,
             totalChunkCount: suspend () -> Int,
-            buildRequestItems: (List<TranslationChunk>) -> List<BatchRequestItem>,
+            buildRequestItem: (TranslationChunk) -> BatchRequestItem,
             batchChunkMeta: suspend () -> Map<Long, BatchChunkMeta>,
             applyBatchResults: suspend (List<BatchChunkCompletion>, List<BatchChunkFailure>, Long) -> BatchApplySummary,
             updateJobStatus: suspend (String, String?, Long) -> Unit,
@@ -746,10 +749,15 @@ class TranslationRunner(private val applicationContext: Context) {
             onBatchCompleted: suspend (Int) -> Unit = {},
             onAutoUpload: suspend () -> Unit = {},
             nowProvider: () -> Long = { System.currentTimeMillis() },
+            pageSize: Int = DEFAULT_BATCH_PAGE_SIZE,
+            commitWindowSize: Int = DEFAULT_BATCH_COMMIT_WINDOW,
         ): BatchRunResult {
+            require(pageSize > 0) { "pageSize must be positive" }
+            require(commitWindowSize > 0) { "commitWindowSize must be positive" }
+
             if (job.remoteBatchId == null) {
-                val pending = pendingChunks()
-                if (pending.isEmpty()) {
+                val firstPage = pendingChunksPage(Int.MIN_VALUE, pageSize)
+                if (firstPage.isEmpty()) {
                     val failedCount = failedChunkCount()
                     if (failedCount > 0) {
                         val total = totalChunkCount()
@@ -762,11 +770,26 @@ class TranslationRunner(private val applicationContext: Context) {
                     return BatchRunResult.DONE
                 }
 
-                val items = buildRequestItems(pending)
+                val submittedCount = AtomicInteger(0)
+                var cachedFirstPage: List<TranslationChunk>? = firstPage
+                val itemsSequence = Sequence {
+                    submittedCount.set(0)
+                    val initialPage = cachedFirstPage?.also { cachedFirstPage = null }
+                        ?: runBlocking { pendingChunksPage(Int.MIN_VALUE, pageSize) }
+                    pagedBatchItemIterator(
+                        initialPage = initialPage,
+                        pageSize = pageSize,
+                        fetchNextPage = { afterChunkIndex, limit ->
+                            runBlocking { pendingChunksPage(afterChunkIndex, limit) }
+                        },
+                        buildRequestItem = buildRequestItem,
+                        onItemProduced = { submittedCount.incrementAndGet() },
+                    )
+                }
 
                 try {
                     withContext(NonCancellable) {
-                        val batchId = batchClient.submitBatch(job.modelId, job.effort, items)
+                        val batchId = batchClient.submitBatch(job.modelId, job.effort, itemsSequence)
                         updateJobBatchId(batchId, JobStatus.WAITING_BATCH, nowProvider())
                     }
                 } catch (ce: CancellationException) {
@@ -778,7 +801,7 @@ class TranslationRunner(private val applicationContext: Context) {
                     return BatchRunResult.DONE
                 }
 
-                onBatchSubmitted(items.size)
+                onBatchSubmitted(submittedCount.get())
                 return BatchRunResult.RETRY
             } else {
                 val batchId = job.remoteBatchId
@@ -801,8 +824,34 @@ class TranslationRunner(private val applicationContext: Context) {
                     }
 
                     BatchJobState.COMPLETED -> {
-                        val results = try {
-                            batchClient.fetchResults(batchId)
+                        val chunksById = batchChunkMeta()
+                        val commitTime = nowProvider()
+                        val accumulator = BatchResultWindowAccumulator(
+                            chunksById = chunksById,
+                            updatedAt = commitTime,
+                            windowSize = commitWindowSize,
+                        )
+                        var lastSummary: BatchApplySummary? = null
+
+                        try {
+                            batchClient.fetchResults(batchId) { item ->
+                                val window = accumulator.accept(item)
+                                if (window != null) {
+                                    lastSummary = applyBatchResults(
+                                        window.completed,
+                                        window.failed,
+                                        commitTime,
+                                    )
+                                }
+                            }
+                            val remaining = accumulator.drainRemaining()
+                            if (remaining != null) {
+                                lastSummary = applyBatchResults(
+                                    remaining.completed,
+                                    remaining.failed,
+                                    commitTime,
+                                )
+                            }
                         } catch (ce: CancellationException) {
                             throw ce
                         } catch (pe: ProviderError) {
@@ -812,16 +861,9 @@ class TranslationRunner(private val applicationContext: Context) {
                             return BatchRunResult.DONE
                         }
 
-                        val chunksById = batchChunkMeta()
-                        val commitTime = nowProvider()
-                        val prepared = prepareBatchChunkUpdates(
-                            results = results,
-                            chunksById = chunksById,
-                            updatedAt = commitTime,
-                        )
-                        val summary = applyBatchResults(
-                            prepared.completed,
-                            prepared.failed,
+                        val summary = lastSummary ?: applyBatchResults(
+                            emptyList(),
+                            emptyList(),
                             commitTime,
                         )
                         val finishTime = nowProvider()
@@ -855,6 +897,43 @@ class TranslationRunner(private val applicationContext: Context) {
             }
         }
 
+        private fun pagedBatchItemIterator(
+            initialPage: List<TranslationChunk>,
+            pageSize: Int,
+            fetchNextPage: (afterChunkIndex: Int, limit: Int) -> List<TranslationChunk>,
+            buildRequestItem: (TranslationChunk) -> BatchRequestItem,
+            onItemProduced: () -> Unit,
+        ): Iterator<BatchRequestItem> = object : Iterator<BatchRequestItem> {
+            private var currentPage: List<TranslationChunk> = initialPage
+            private var pageCursor: Int = 0
+            private var exhausted: Boolean = initialPage.isEmpty()
+
+            override fun hasNext(): Boolean {
+                if (exhausted) return false
+                if (pageCursor < currentPage.size) return true
+                if (currentPage.size < pageSize) {
+                    exhausted = true
+                    return false
+                }
+                val lastChunkIndex = currentPage.last().chunkIndex
+                val nextPage = fetchNextPage(lastChunkIndex, pageSize)
+                if (nextPage.isEmpty()) {
+                    exhausted = true
+                    return false
+                }
+                currentPage = nextPage
+                pageCursor = 0
+                return true
+            }
+
+            override fun next(): BatchRequestItem {
+                if (!hasNext()) throw NoSuchElementException()
+                val chunk = currentPage[pageCursor++]
+                onItemProduced()
+                return buildRequestItem(chunk)
+            }
+        }
+
         /** Fake translator for instrumented tests; always null in the app. */
         @Volatile
         var clientForTests: ((Provider) -> ProviderClient)? = null
@@ -865,22 +944,34 @@ class TranslationRunner(private val applicationContext: Context) {
         )
 
         /**
-         * Decodes and validates all batch response items in memory before opening a SQLite transaction.
-         * Skips chunks already marked COMPLETED prior to or earlier in this batch; if duplicate customId
-         * entries appear where an earlier item failed and a later item succeeded, the valid completion wins.
+         * Incrementally validates incoming [BatchItemResult] entries and flushes bounded windows
+         * to keep heap usage constant during large batch ingestion.
+         *
+         * Preserves deterministic duplicate `customId` precedence both within and across windows:
+         * - Chunks already marked COMPLETED prior to or earlier in this batch are never overwritten.
+         * - Duplicate valid completions keep the first valid completion.
+         * - A valid completion followed by a failure preserves the completion.
+         * - A failure followed by a valid completion supersedes the earlier failure (even across windows).
          */
-        internal fun prepareBatchChunkUpdates(
-            results: List<BatchItemResult>,
-            chunksById: Map<Long, BatchChunkMeta>,
-            updatedAt: Long,
-        ): PreparedBatchUpdates {
-            val completedById = LinkedHashMap<Long, BatchChunkCompletion>()
-            val failedById = LinkedHashMap<Long, BatchChunkFailure>()
+        internal class BatchResultWindowAccumulator(
+            private val chunksById: Map<Long, BatchChunkMeta>,
+            private val updatedAt: Long,
+            private val windowSize: Int = DEFAULT_BATCH_COMMIT_WINDOW,
+        ) {
+            init {
+                require(windowSize > 0) { "windowSize must be positive" }
+            }
 
-            for (item in results) {
-                val chunkId = item.customId.toLongOrNull() ?: continue
-                val chunk = chunksById[chunkId] ?: continue
-                if (chunk.status == ChunkStatus.COMPLETED || completedById.containsKey(chunkId)) continue
+            private val completedChunkIds = HashSet<Long>()
+            private val completedById = LinkedHashMap<Long, BatchChunkCompletion>()
+            private val failedById = LinkedHashMap<Long, BatchChunkFailure>()
+
+            fun accept(item: BatchItemResult): PreparedBatchUpdates? {
+                val chunkId = item.customId.toLongOrNull() ?: return null
+                val chunk = chunksById[chunkId] ?: return null
+                if (chunk.status == ChunkStatus.COMPLETED || completedChunkIds.contains(chunkId)) {
+                    return null
+                }
 
                 val text = item.text
                 if (item.errorMessage != null || text.isNullOrBlank()) {
@@ -895,6 +986,7 @@ class TranslationRunner(private val applicationContext: Context) {
                     try {
                         Prompt.decode(text, chunk.blockCount)
                         failedById.remove(chunkId)
+                        completedChunkIds.add(chunkId)
                         completedById[chunkId] = BatchChunkCompletion(
                             chunkId = chunk.id,
                             translatedText = text,
@@ -912,12 +1004,49 @@ class TranslationRunner(private val applicationContext: Context) {
                         )
                     }
                 }
+
+                return if (completedById.size + failedById.size >= windowSize) {
+                    drainWindow()
+                } else {
+                    null
+                }
             }
 
-            return PreparedBatchUpdates(
-                completed = completedById.values.toList(),
-                failed = failedById.values.toList(),
+            fun drainRemaining(): PreparedBatchUpdates? {
+                if (completedById.isEmpty() && failedById.isEmpty()) return null
+                return drainWindow()
+            }
+
+            private fun drainWindow(): PreparedBatchUpdates {
+                val batch = PreparedBatchUpdates(
+                    completed = completedById.values.toList(),
+                    failed = failedById.values.toList(),
+                )
+                completedById.clear()
+                failedById.clear()
+                return batch
+            }
+        }
+
+        /**
+         * Decodes and validates all batch response items in memory before opening a SQLite transaction.
+         * Skips chunks already marked COMPLETED prior to or earlier in this batch; if duplicate customId
+         * entries appear where an earlier item failed and a later item succeeded, the valid completion wins.
+         */
+        internal fun prepareBatchChunkUpdates(
+            results: List<BatchItemResult>,
+            chunksById: Map<Long, BatchChunkMeta>,
+            updatedAt: Long,
+        ): PreparedBatchUpdates {
+            val accumulator = BatchResultWindowAccumulator(
+                chunksById = chunksById,
+                updatedAt = updatedAt,
+                windowSize = Int.MAX_VALUE,
             )
+            for (item in results) {
+                accumulator.accept(item)
+            }
+            return accumulator.drainRemaining() ?: PreparedBatchUpdates(emptyList(), emptyList())
         }
     }
 }
