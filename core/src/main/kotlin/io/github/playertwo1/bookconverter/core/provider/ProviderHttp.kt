@@ -15,6 +15,7 @@ import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
+import okio.BufferedSource
 import java.io.IOException
 
 internal val http: OkHttpClient get() = SharedHttpClient.longTimeout
@@ -23,7 +24,8 @@ internal val json: Json = Json { ignoreUnknownKeys = true }
 
 internal val JSON_TYPE = "application/json".toMediaType()
 
-private const val MAX_ERROR_BODY_CHARS = 500
+internal const val MAX_ERROR_BODY_CHARS = 500
+private const val MAX_ERROR_CLASSIFY_CHARS = 8_192
 private const val MAX_JSON_SNIPPET_CHARS = 160
 
 /**
@@ -43,11 +45,31 @@ internal fun executeRaw(
   }
   if (!response.isSuccessful) {
     response.use { res ->
-      val body = readBodySafely(res)
+      val body = readErrorBodySafely(res, MAX_ERROR_CLASSIFY_CHARS)
       throw ProviderError(res.code, body.take(MAX_ERROR_BODY_CHARS), classifyError(res.code, body))
     }
   }
   return response
+}
+
+/**
+ * Executes [request] with [client] and streams the successful response body through a [BufferedSource]
+ * without materializing the full payload into heap memory. The response is always closed when [block]
+ * completes or throws. Mid-stream [IOException]s are mapped to [ProviderError] with [ErrorKind.NETWORK].
+ */
+internal inline fun <T> executeSource(
+  client: OkHttpClient,
+  request: Request,
+  noinline classifyError: (Int, String) -> ErrorKind = ::classify,
+  block: (source: BufferedSource, status: Int) -> T,
+): T = executeRaw(client, request, classifyError).use { res ->
+  val body = res.body
+    ?: throw ProviderError(res.code, "Resposta vazia", ErrorKind.BAD_OUTPUT)
+  try {
+    block(body.source(), res.code)
+  } catch (e: IOException) {
+    throw ProviderError(null, "Falha de rede: ${e.message}", ErrorKind.NETWORK)
+  }
 }
 
 /** Executes [request] with [client] and returns the response body as text. */
@@ -96,6 +118,22 @@ internal fun parseJsonObject(
   }
   return element as? JsonObject
     ?: throw ProviderError(status, "JSON não é um objeto: ${raw.take(MAX_JSON_SNIPPET_CHARS)}", ErrorKind.BAD_OUTPUT)
+}
+
+private fun readErrorBodySafely(response: Response, maxChars: Int = MAX_ERROR_BODY_CHARS): String = try {
+  val body = response.body ?: return ""
+  body.charStream().use { reader ->
+    val buffer = CharArray(maxChars)
+    var total = 0
+    while (total < maxChars) {
+      val read = reader.read(buffer, total, maxChars - total)
+      if (read == -1) break
+      total += read
+    }
+    String(buffer, 0, total)
+  }
+} catch (e: IOException) {
+  throw ProviderError(null, "Falha de rede: ${e.message}", ErrorKind.NETWORK)
 }
 
 private fun readBodySafely(response: Response): String = try {

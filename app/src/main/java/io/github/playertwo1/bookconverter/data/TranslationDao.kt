@@ -207,6 +207,7 @@ interface TranslationDao {
         UPDATE TranslationChunk 
         SET status = 'COMPLETED', 
             translatedText = :translatedText, 
+            errorMessage = NULL,
             inputTokens = :inputTokens, 
             outputTokens = :outputTokens, 
             updatedAt = :updatedAt 
@@ -374,6 +375,20 @@ interface TranslationDao {
 
     @Query("SELECT * FROM TranslationChunk WHERE jobId = :jobId AND status = 'PENDING' ORDER BY chunkIndex ASC")
     suspend fun pendingChunksForJob(jobId: Long): List<TranslationChunk>
+
+    @Query(
+        """
+        SELECT * FROM TranslationChunk
+        WHERE jobId = :jobId AND status = 'PENDING' AND chunkIndex > :afterChunkIndex
+        ORDER BY chunkIndex ASC
+        LIMIT :limit
+        """
+    )
+    suspend fun pendingChunksPage(
+        jobId: Long,
+        afterChunkIndex: Int,
+        limit: Int,
+    ): List<TranslationChunk>
 
     @Query("SELECT * FROM TranslationChunk WHERE jobId = :jobId ORDER BY chunkIndex ASC")
     fun observeChunksForJob(jobId: Long): Flow<List<TranslationChunk>>
