@@ -9,7 +9,9 @@ import io.github.playertwo1.bookconverter.core.provider.OpenAiBatchClient
 import io.github.playertwo1.bookconverter.core.provider.Provider
 import io.github.playertwo1.bookconverter.core.provider.ProviderError
 import io.github.playertwo1.bookconverter.core.provider.batchProviderClient
+import io.github.playertwo1.bookconverter.core.provider.readGeminiPollObject
 import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.JsonNull
 import okhttp3.OkHttpClient
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
@@ -715,6 +717,73 @@ class BatchProvidersTest {
   }
 
   @Test
+  fun geminiPollBatchHandlesBlankMalformedNonObjectAndNullFields() = runBlocking {
+    val client = GeminiBatchClient(apiKey = "gem-key", baseUrl = base, http = testHttp)
+
+    // Blank 200 body matches executeJson(allowBlank = true) -> IN_PROGRESS with zero counts
+    reply(200, "   \n\t ")
+    val blankStatus = client.pollBatch("batches/blank")
+    assertEquals(BatchJobState.IN_PROGRESS, blankStatus.state)
+    assertEquals(0, blankStatus.doneCount)
+    assertEquals(0, blankStatus.totalCount)
+    assertNull(blankStatus.errorMessage)
+
+    // Explicit null fields alongside a skipped response payload
+    val nullPayload =
+      """{"response":{"inlinedResponses":{"inlinedResponses":[{"metadata":{"key":"1"}}]}},"state":null,"done":null,"metadata":null,"error":null}"""
+    val parsedNullObj = readGeminiPollObject(okio.Buffer().writeUtf8(nullPayload), 200)
+    assertEquals(JsonNull, parsedNullObj["metadata"])
+    assertEquals(JsonNull, parsedNullObj["error"])
+    assertNull(parsedNullObj["response"])
+
+    reply(200, nullPayload)
+    val nullStatus = client.pollBatch("batches/nulls")
+    assertEquals(BatchJobState.IN_PROGRESS, nullStatus.state)
+    assertEquals(0, nullStatus.doneCount)
+    assertEquals(0, nullStatus.totalCount)
+    assertNull(nullStatus.errorMessage)
+
+    // Status/metadata/error fields appearing after skipped response/output/inlinedResponses payloads
+    reply(
+      200,
+      """{"response":{"inlinedResponses":{"inlinedResponses":[{"metadata":{"key":"1"},"response":{"candidates":[{"content":{"parts":[{"text":"ignored"}]}}]}}]}},"output":{"ignored":[1,2,3]},"inlinedResponses":[{"ignored":true}],"state":"BATCH_STATE_FAILED","done":true,"metadata":{"totalItemCount":10,"completedItemCount":4},"error":{"code":500,"message":"Falha interna"}}"""
+    )
+    val failedAfterPayload = client.pollBatch("batches/after-payload")
+    assertEquals(BatchJobState.FAILED, failedAfterPayload.state)
+    assertEquals(4, failedAfterPayload.doneCount)
+    assertEquals(10, failedAfterPayload.totalCount)
+    assertEquals("Falha interna", failedAfterPayload.errorMessage)
+
+    // Non-object JSON roots must throw BAD_OUTPUT
+    for (nonObject in listOf("[1,2,3]", "\"texto\"", "123", "true", "null")) {
+      reply(200, nonObject)
+      try {
+        client.pollBatch("batches/non-object")
+        fail("Esperava ProviderError BAD_OUTPUT para raiz não-objeto: $nonObject")
+      } catch (e: ProviderError) {
+        assertEquals(ErrorKind.BAD_OUTPUT, e.kind)
+      }
+    }
+
+    // Malformed JSON and trailing tokens must throw BAD_OUTPUT
+    val malformedPayloads = listOf(
+      """{"state":"BATCH_STATE_RUNNING"""",
+      """{"state":"BATCH_STATE_RUNNING","response":{"broken": [1, 2, ]}}""",
+      """{"state":"BATCH_STATE_RUNNING"} trailing""",
+      """{"state":"BATCH_STATE_RUNNING"}{"extra":true}""",
+    )
+    for (malformed in malformedPayloads) {
+      reply(200, malformed)
+      try {
+        client.pollBatch("batches/malformed")
+        fail("Esperava ProviderError BAD_OUTPUT para JSON malformado: $malformed")
+      } catch (e: ProviderError) {
+        assertEquals(ErrorKind.BAD_OUTPUT, e.kind)
+      }
+    }
+  }
+
+  @Test
   fun synthetic500ChunkStreamingSubmissionAndIngestionKeepsHeapBounded() = runBlocking {
     val chunkCount = 500
     val payloadChunk = "Parágrafo de teste para validação de streaming em lote. ".repeat(40) // ~2.2 KB per chunk
@@ -768,7 +837,30 @@ class BatchProvidersTest {
     assertEquals(chunkCount, gemConsumed)
     server.takeRequest()
 
-    // 2. Streaming fetchResults for 500 chunks across all 3 providers with chunked transfer encoding
+    // 2. Streaming pollBatch for 500-chunk completed Gemini payload skips response body without heap spike
+    val gemPollBuffer = okio.Buffer().apply {
+      writeUtf8("""{"name":"batches/gem-500","state":"BATCH_STATE_SUCCEEDED","done":true,"metadata":{"totalItemCount":$chunkCount,"completedItemCount":$chunkCount},"response":{"inlinedResponses":{"inlinedResponses":[""")
+      for (i in 1..chunkCount) {
+        if (i > 1) writeByte(','.code)
+        writeUtf8("""{"metadata":{"key":"$i"},"response":{"candidates":[{"content":{"parts":[{"text":"⟦1⟧\n$payloadChunk #$i"}]}}],"usageMetadata":{"promptTokenCount":10,"candidatesTokenCount":12}}}""")
+      }
+      writeUtf8("""]}}}""")
+    }
+    server.enqueue(MockResponse().setResponseCode(200).setHeader("Content-Type", "application/json").setChunkedBody(gemPollBuffer, 4096))
+
+    System.gc()
+    val pollHeapBefore = Runtime.getRuntime().totalMemory() - Runtime.getRuntime().freeMemory()
+    val gemPollStatus = gemini.pollBatch("batches/gem-500")
+    System.gc()
+    val pollHeapAfter = Runtime.getRuntime().totalMemory() - Runtime.getRuntime().freeMemory()
+    assertEquals(BatchJobState.COMPLETED, gemPollStatus.state)
+    assertEquals(chunkCount, gemPollStatus.doneCount)
+    assertEquals(chunkCount, gemPollStatus.totalCount)
+    assertNull(gemPollStatus.errorMessage)
+    val pollRetainedDeltaBytes = (pollHeapAfter - pollHeapBefore).coerceAtLeast(0L)
+    assertTrue("Expected bounded heap retention during pollBatch, delta was $pollRetainedDeltaBytes bytes", pollRetainedDeltaBytes < 16L * 1024 * 1024)
+
+    // 3. Streaming fetchResults for 500 chunks across all 3 providers with chunked transfer encoding
     val openAiOutputBuffer = okio.Buffer().apply {
       for (i in 1..chunkCount) {
         if (i > 1) writeByte('\n'.code)
