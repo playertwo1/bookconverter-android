@@ -26,13 +26,18 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.Surface as M3Surface
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -54,6 +59,7 @@ import io.github.playertwo1.bookconverter.ui.components.AdaptiveSelectableChip
 import io.github.playertwo1.bookconverter.ui.components.AdaptiveToggleChip
 import io.github.playertwo1.bookconverter.ui.theme.BookconverterColors
 import io.github.playertwo1.bookconverter.ui.theme.BookconverterTheme
+import io.github.playertwo1.bookconverter.ui.theme.DestructiveConfirmDialog
 import io.github.playertwo1.bookconverter.ui.theme.PrimaryButton
 import io.github.playertwo1.bookconverter.ui.theme.bookconverterTextFieldColors
 
@@ -153,7 +159,10 @@ private fun SelectPdfStep(uiState: ScannedPdfUiState, onPickPdf: () -> Unit) {
 @Composable
 private fun ConfigureStep(uiState: ScannedPdfUiState, onEvent: (ScannedPdfEvent) -> Unit) {
     val selectedCount = uiState.pages.count { it.selected }
+    val readyModels = (uiState.modelsState as? ScannedPdfModelsState.Ready)?.models.orEmpty()
+    val hasSelectedReadyModel = uiState.selectedModel != null && uiState.selectedModel in readyModels
     val canSend = uiState.codexConnected &&
+        hasSelectedReadyModel &&
         uiState.externalConsentChecked &&
         uiState.quotaConsentChecked &&
         !uiState.isBusy
@@ -206,16 +215,63 @@ private fun ConfigureStep(uiState: ScannedPdfUiState, onEvent: (ScannedPdfEvent)
 
     ScannedCard {
         SectionTitle("Modelo")
-        if (uiState.availableModels.isEmpty()) {
+        if (!uiState.codexConnected) {
             BodyText("Nenhum modelo disponível até conectar o Codex.")
         } else {
-            SelectableChipRows(
-                items = uiState.availableModels,
-                perRow = 2,
-                label = { it },
-                selected = { it == uiState.selectedModel },
-                onClick = { onEvent(ScannedPdfEvent.SelectModel(it)) },
-            )
+            when (val modelsState = uiState.modelsState) {
+                ScannedPdfModelsState.Disconnected -> {
+                    BodyText("Nenhum modelo disponível até conectar o Codex.")
+                }
+                ScannedPdfModelsState.Loading -> {
+                    Row(
+                        Modifier.padding(top = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        CircularProgressIndicator(
+                            Modifier.size(20.dp),
+                            color = BookconverterTheme.colors.accent,
+                            strokeWidth = 2.dp,
+                        )
+                        Spacer(Modifier.width(12.dp))
+                        Text(
+                            "Carregando modelos…",
+                            color = BookconverterTheme.colors.textSecondary,
+                            fontSize = 13.sp,
+                        )
+                    }
+                }
+                is ScannedPdfModelsState.Failed -> {
+                    Text(
+                        modelsState.message,
+                        color = BookconverterTheme.colors.danger,
+                        fontSize = 13.sp,
+                        modifier = Modifier.padding(top = 8.dp),
+                    )
+                    TextButton(
+                        onClick = { onEvent(ScannedPdfEvent.RetryModels) },
+                        modifier = Modifier.defaultMinSize(minHeight = 48.dp),
+                    ) {
+                        Text(
+                            "Tentar de novo",
+                            color = BookconverterTheme.colors.accentText,
+                            fontSize = 13.sp,
+                        )
+                    }
+                }
+                is ScannedPdfModelsState.Ready -> {
+                    if (modelsState.models.isEmpty()) {
+                        BodyText("Nenhum modelo de texto disponível para esta conta.")
+                    } else {
+                        SelectableChipRows(
+                            items = modelsState.models,
+                            perRow = 2,
+                            label = { it },
+                            selected = { it == uiState.selectedModel },
+                            onClick = { onEvent(ScannedPdfEvent.SelectModel(it)) },
+                        )
+                    }
+                }
+            }
         }
     }
     Spacer(Modifier.height(16.dp))
@@ -331,6 +387,10 @@ private fun ReviewStep(
     val active = uiState.activeReviewPage
     val page = uiState.pages.firstOrNull { it.pageNumber == active }
     val approved = uiState.pages.count { it.status == ScannedPageStatus.APPROVED }
+    val savedPagesCount = uiState.pages.count {
+        it.status == ScannedPageStatus.TRANSCRIBED || it.status == ScannedPageStatus.APPROVED
+    }
+    var confirmDiscardSession by rememberSaveable { mutableStateOf(false) }
     val hasPending = uiState.pages.any {
         it.status == ScannedPageStatus.PENDING || it.status == ScannedPageStatus.FAILED
     }
@@ -465,8 +525,30 @@ private fun ReviewStep(
     ScannedTextButton(
         label = "Descartar sessão",
         danger = true,
-        onClick = { onEvent(ScannedPdfEvent.DiscardSession) },
+        onClick = { confirmDiscardSession = true },
     )
+
+    if (confirmDiscardSession) {
+        val message = when {
+            savedPagesCount == 1 ->
+                "O PDF preparado e as edições salvas de 1 página transcrita ou aprovada serão excluídos deste aparelho."
+            savedPagesCount > 1 ->
+                "O PDF preparado e as edições salvas de $savedPagesCount páginas transcritas ou aprovadas serão excluídos deste aparelho."
+            else ->
+                "O PDF preparado e as edições salvas das páginas serão excluídos deste aparelho."
+        }
+        DestructiveConfirmDialog(
+            title = "Descartar sessão?",
+            message = message,
+            secondaryMessage = "Esta ação não pode ser desfeita. O arquivo PDF original não será alterado.",
+            confirmLabel = "Descartar sessão",
+            onConfirm = {
+                confirmDiscardSession = false
+                onEvent(ScannedPdfEvent.DiscardSession)
+            },
+            onDismiss = { confirmDiscardSession = false },
+        )
+    }
 }
 
 @Composable

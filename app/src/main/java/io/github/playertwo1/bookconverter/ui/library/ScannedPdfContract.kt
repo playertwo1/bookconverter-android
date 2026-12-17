@@ -23,6 +23,14 @@ data class ScannedPageUi(
 )
 
 @Immutable
+sealed interface ScannedPdfModelsState {
+    data object Disconnected : ScannedPdfModelsState
+    data object Loading : ScannedPdfModelsState
+    data class Ready(val models: List<String>) : ScannedPdfModelsState
+    data class Failed(val message: String) : ScannedPdfModelsState
+}
+
+@Immutable
 data class ScannedPdfUiState(
     val step: ScannedPdfStep = ScannedPdfStep.SELECT_PDF,
     val isBusy: Boolean = false,
@@ -34,6 +42,7 @@ data class ScannedPdfUiState(
     val pageCount: Int = 0,
     val codexConnected: Boolean = false,
     val codexAccount: String? = null,
+    val modelsState: ScannedPdfModelsState = ScannedPdfModelsState.Disconnected,
     val availableModels: List<String> = emptyList(),
     val selectedModel: String? = null,
     val externalConsentChecked: Boolean = false,
@@ -50,6 +59,7 @@ data class ScannedPdfUiState(
 
 sealed interface ScannedPdfEvent {
     data object OpenProviders : ScannedPdfEvent
+    data object RetryModels : ScannedPdfEvent
     data class SelectModel(val model: String) : ScannedPdfEvent
     data class TogglePage(val pageNumber: Int) : ScannedPdfEvent
     data object SelectAllPages : ScannedPdfEvent
