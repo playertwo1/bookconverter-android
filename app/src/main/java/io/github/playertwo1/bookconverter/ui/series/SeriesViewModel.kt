@@ -1,6 +1,7 @@
 package io.github.playertwo1.bookconverter.ui.series
 
 import android.app.Application
+import android.content.pm.PackageManager
 import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
@@ -129,7 +130,7 @@ class SeriesViewModel(app: Application) : AndroidViewModel(app) {
     private val bookDao = db.books()
     private val settings = ProviderSettings(app)
     private val appVersion: String = runCatching {
-        app.packageManager.getPackageInfo(app.packageName, 0).versionName.orEmpty()
+        app.packageManager.getPackageInfo(app.packageName, PackageManager.PackageInfoFlags.of(0L)).versionName.orEmpty()
     }.getOrDefault("1.0")
     private val metadataAggregator: BookMetadataAggregator by lazy {
         BookMetadataAggregator(

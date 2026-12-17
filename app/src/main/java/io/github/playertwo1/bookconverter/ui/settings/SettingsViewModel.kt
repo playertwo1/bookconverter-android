@@ -2,6 +2,7 @@ package io.github.playertwo1.bookconverter.ui.settings
 
 import android.app.Application
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
 import androidx.core.net.toUri
 import androidx.lifecycle.AndroidViewModel
@@ -575,7 +576,7 @@ class SettingsViewModel(private val app: Application) : AndroidViewModel(app) {
     private val providerSettings = ProviderSettings(app)
     private val updateChecker = GitHubUpdateChecker()
     private val appVersion: String = runCatching {
-        app.packageManager.getPackageInfo(app.packageName, 0).versionName.orEmpty()
+        app.packageManager.getPackageInfo(app.packageName, PackageManager.PackageInfoFlags.of(0L)).versionName.orEmpty()
     }.getOrDefault("")
 
     private val controller = SettingsController(
