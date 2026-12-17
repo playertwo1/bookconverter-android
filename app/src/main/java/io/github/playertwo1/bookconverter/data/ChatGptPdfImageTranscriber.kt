@@ -5,6 +5,8 @@ import io.github.playertwo1.bookconverter.core.provider.ErrorKind
 import io.github.playertwo1.bookconverter.core.provider.Provider
 import io.github.playertwo1.bookconverter.core.provider.ProviderError
 import io.github.playertwo1.bookconverter.core.provider.translationModels
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
@@ -26,10 +28,15 @@ import java.util.Base64
  */
 class ChatGptPdfImageTranscriber(
     private val isConnected: () -> Boolean,
-    private val resolveModel: () -> String?,
+    private val resolveModel: suspend () -> String?,
     private val callModel: suspend (model: String, system: String, prompt: String, imageBase64Jpeg: String) -> String,
     private val onPageTranscribed: (suspend (PdfPageTranscript) -> Unit)? = null,
+    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+    private val defaultDispatcher: CoroutineDispatcher = Dispatchers.Default,
 ) : PdfImageTranscriber {
+
+    internal var encodeBase64: (ByteArray) -> String = { Base64.getEncoder().encodeToString(it) }
+    internal var parsePage: (PdfImagePage, String) -> PdfPageTranscript = ::parsePageResponse
 
     override val id: PdfAgentId = PdfAgentId.CODEX
     override val acceptsImageInput: Boolean = true
@@ -40,16 +47,22 @@ class ChatGptPdfImageTranscriber(
         if (!isAvailable()) {
             throw ProviderError(401, "ChatGPT/Codex não conectado", ErrorKind.SIGNED_OUT)
         }
-        val model = resolveModel()?.takeIf { it.isNotBlank() }
+        val model = withContext(ioDispatcher) { resolveModel() }?.takeIf { it.isNotBlank() }
             ?: throw IllegalStateException("Nenhum modelo do ChatGPT/Codex disponível para transcrição")
 
         val results = ArrayList<PdfPageTranscript>(pages.size)
         for (page in pages) {
             currentCoroutineContext().ensureActive()
-            val base64 = Base64.getEncoder().encodeToString(page.jpegBytes)
+            val base64 = withContext(defaultDispatcher) {
+                encodeBase64(page.jpegBytes)
+            }
             val prompt = buildPagePrompt(page.pageNumber)
-            val raw = callModel(model, SYSTEM_PROMPT, prompt, base64)
-            val transcript = parsePageResponse(page, raw)
+            val raw = withContext(ioDispatcher) {
+                callModel(model, SYSTEM_PROMPT, prompt, base64)
+            }
+            val transcript = withContext(defaultDispatcher) {
+                parsePage(page, raw)
+            }
             results += transcript
             onPageTranscribed?.invoke(transcript)
         }
@@ -75,31 +88,65 @@ Regras obrigatórias:
             settings: ProviderSettings,
             selectedModel: String? = null,
             onPageTranscribed: (suspend (PdfPageTranscript) -> Unit)? = null,
+            ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+            defaultDispatcher: CoroutineDispatcher = Dispatchers.Default,
         ): ChatGptPdfImageTranscriber {
             val client = ChatGptClient(settings::chatGptAccessToken)
-            return ChatGptPdfImageTranscriber(
+            return createWithDependencies(
                 isConnected = { settings.hasKey(Provider.CHATGPT) },
-                resolveModel = {
-                    val explicit = selectedModel?.trim()?.takeIf { it.isNotEmpty() }
-                    val saved = settings.lastModel(Provider.CHATGPT)?.trim()?.takeIf { it.isNotEmpty() }
-                    explicit ?: saved ?: runCatching {
-                        val models = translationModels(client.listModels())
-                        models.firstOrNull()?.also { settings.setLastModel(Provider.CHATGPT, it) }
-                    }.getOrNull()
-                },
-                callModel = { model, system, prompt, imageBase64 ->
-                    withContext(Dispatchers.IO) {
-                        client.transcribeImage(
-                            model = model,
-                            system = system,
-                            prompt = prompt,
-                            imageBase64Jpeg = imageBase64,
-                        ).text
-                    }
+                selectedModel = selectedModel,
+                savedModel = { settings.lastModel(Provider.CHATGPT) },
+                saveLastModel = { settings.setLastModel(Provider.CHATGPT, it) },
+                listModels = { client.listModels() },
+                transcribeImage = { model, system, prompt, imageBase64 ->
+                    client.transcribeImage(
+                        model = model,
+                        system = system,
+                        prompt = prompt,
+                        imageBase64Jpeg = imageBase64,
+                    ).text
                 },
                 onPageTranscribed = onPageTranscribed,
+                ioDispatcher = ioDispatcher,
+                defaultDispatcher = defaultDispatcher,
             )
         }
+
+        internal fun createWithDependencies(
+            isConnected: () -> Boolean,
+            selectedModel: String? = null,
+            savedModel: () -> String?,
+            saveLastModel: (String) -> Unit,
+            listModels: () -> List<String>,
+            transcribeImage: (model: String, system: String, prompt: String, imageBase64Jpeg: String) -> String,
+            onPageTranscribed: (suspend (PdfPageTranscript) -> Unit)? = null,
+            ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+            defaultDispatcher: CoroutineDispatcher = Dispatchers.Default,
+        ): ChatGptPdfImageTranscriber = ChatGptPdfImageTranscriber(
+            isConnected = isConnected,
+            resolveModel = {
+                val explicit = selectedModel?.trim()?.takeIf { it.isNotEmpty() }
+                val saved = savedModel()?.trim()?.takeIf { it.isNotEmpty() }
+                explicit ?: saved ?: withContext(ioDispatcher) {
+                    try {
+                        val models = translationModels(listModels())
+                        models.firstOrNull()?.also(saveLastModel)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Exception) {
+                        null
+                    }
+                }
+            },
+            callModel = { model, system, prompt, imageBase64 ->
+                withContext(ioDispatcher) {
+                    transcribeImage(model, system, prompt, imageBase64)
+                }
+            },
+            onPageTranscribed = onPageTranscribed,
+            ioDispatcher = ioDispatcher,
+            defaultDispatcher = defaultDispatcher,
+        )
 
         internal fun parsePageResponse(page: PdfImagePage, rawText: String): PdfPageTranscript {
             val cleaned = stripCodeFences(rawText).trim()
