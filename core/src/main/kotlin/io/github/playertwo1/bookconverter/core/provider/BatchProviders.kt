@@ -435,7 +435,9 @@ class GeminiBatchClient(
       .get()
       .build()
 
-    val resp = executeJson(http, req)
+    val resp = executeSource(http, req) { source, status ->
+      readGeminiPollObject(source, status)
+    }
     val metadata = resp.objectOrNull("metadata")
     val rawState = resp.stringOrNull("state")
       ?: metadata?.stringOrNull("state")
