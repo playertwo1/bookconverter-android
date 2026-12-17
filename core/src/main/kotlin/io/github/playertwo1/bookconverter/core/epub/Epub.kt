@@ -1060,9 +1060,6 @@ class Epub private constructor(
       }
     }
 
-    internal fun ensureExportToc(book: Epub, entries: LinkedHashMap<String, ByteArray>): List<String> =
-      writeGeneratedToc(book, MemoryEpubArchive(entries), entries)
-
     fun sha256(text: String): String {
       sha256Hook?.invoke()
       return MessageDigest.getInstance("SHA-256").digest(text.toByteArray(Charsets.UTF_8)).joinToString("") { "%02x".format(it) }

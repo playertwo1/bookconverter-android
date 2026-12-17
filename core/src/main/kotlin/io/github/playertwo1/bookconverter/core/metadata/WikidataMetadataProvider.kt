@@ -22,7 +22,6 @@ import java.util.Locale
 class WikidataMetadataProvider(
   private val appVersion: String = "1.0",
   private val apiBaseUrl: String = DEFAULT_API_BASE_URL,
-  @Suppress("unused") private val sparqlBaseUrl: String = DEFAULT_SPARQL_BASE_URL,
   private val client: OkHttpClient = defaultMetadataHttpClient(timeoutSeconds = 15L),
   private val rateLimiter: MetadataRateLimiter = MetadataRateLimiter(minIntervalMs = 1000L),
   private val retrySleepFn: suspend (Long) -> Unit = { delay(it) },
@@ -312,7 +311,6 @@ class WikidataMetadataProvider(
 
   companion object {
     const val DEFAULT_API_BASE_URL = "https://www.wikidata.org"
-    const val DEFAULT_SPARQL_BASE_URL = "https://query.wikidata.org"
     private const val MAX_QIDS = 4
     private const val MAX_BATCH_IDS = 45
     private const val MAX_NAMED_ITEMS_PER_KIND = 20

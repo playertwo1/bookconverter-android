@@ -3,9 +3,6 @@ package io.github.playertwo1.bookconverter.core.translate
 import io.github.playertwo1.bookconverter.core.provider.ErrorKind
 import io.github.playertwo1.bookconverter.core.provider.ProviderError
 
-/** Bump when [SYSTEM] or the marker format changes: P2 records it per block for reproducibility. */
-const val PROMPT_VERSION = 1
-
 data class BookContextItem(
   val name: String,
   val note: String? = null,
