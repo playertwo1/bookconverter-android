@@ -9,9 +9,15 @@ import androidx.lifecycle.ProcessLifecycleOwner
 import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.withStateAtLeast
 import io.github.playertwo1.bookconverter.core.provider.ChatGptAuth
+import io.github.playertwo1.bookconverter.core.provider.ChatGptTokens
+import io.github.playertwo1.bookconverter.core.provider.PendingSignIn
 import io.github.playertwo1.bookconverter.core.provider.Provider
+import io.github.playertwo1.bookconverter.core.provider.ProviderClient
 import io.github.playertwo1.bookconverter.core.provider.ProviderError
 import io.github.playertwo1.bookconverter.data.ProviderSettings
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -21,6 +27,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.net.ServerSocket
+import java.net.SocketException
 import java.net.SocketTimeoutException
 
 sealed interface Check {
@@ -42,51 +49,146 @@ data class ProviderRow(
     val signingIn: Boolean = false,
 )
 
-class ProvidersViewModel(private val app: Application) : AndroidViewModel(app) {
-    private val settings = ProviderSettings(app)
-    private val _rows = MutableStateFlow(Provider.entries.map { row(it) })
+internal fun isValidProviderBaseUrl(url: String?): Boolean {
+    val u = url?.trim()?.trimEnd('/').orEmpty()
+    return u.isEmpty() || (u.startsWith("https://") && u.length > "https://".length)
+}
+
+internal interface ProvidersSettingsGateway {
+    fun hasKey(p: Provider): Boolean
+    fun baseUrl(p: Provider): String?
+    fun setBaseUrl(p: Provider, url: String?): Boolean
+    fun setKey(p: Provider, key: String?)
+    fun verifiedModels(p: Provider): Int?
+    fun setVerified(p: Provider, models: Int)
+    fun chatGptTokens(): ChatGptTokens?
+    fun setChatGptTokens(tokens: ChatGptTokens?)
+    val hostId: String
+    var chatGptClientId: String?
+    fun client(p: Provider): ProviderClient?
+}
+
+internal interface ChatGptOAuthGateway {
+    fun listen(): ServerSocket
+    fun start(
+        port: Int,
+        hostId: String,
+        hostName: String,
+        clientId: String?,
+        idTokenHint: String?,
+        loginHint: String?,
+    ): PendingSignIn
+    fun openBrowser(url: String)
+    fun awaitCallback(server: ServerSocket): Map<String, String>
+    suspend fun awaitForeground()
+    fun finish(pending: PendingSignIn, callback: Map<String, String>): ChatGptTokens
+    fun revoke(tokens: ChatGptTokens)
+}
+
+internal class ProvidersController(
+    private val scope: CoroutineScope,
+    private val settings: ProvidersSettingsGateway,
+    private val chatGptOAuth: ChatGptOAuthGateway,
+    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+    private val mainDispatcher: CoroutineDispatcher = Dispatchers.Main,
+) {
+    private val _rows = MutableStateFlow(
+        Provider.entries.map { ProviderRow(it, hasKey = false, baseUrl = null, check = Check.Idle) },
+    )
     val rows: StateFlow<List<ProviderRow>> = _rows.asStateFlow()
+
+    private val dirtyProviders = mutableSetOf<Provider>()
     private var signIn: Job? = null
+    private var signOut: Job? = null
+
+    @Volatile
     private var listener: ServerSocket? = null
 
-    private fun row(p: Provider, check: Check? = null, signingIn: Boolean = false) = ProviderRow(
-        p, settings.hasKey(p), settings.baseUrl(p),
-        check ?: settings.verifiedModels(p)?.let { Check.Ok(it) } ?: Check.Idle,
+    init {
+        scope.launch {
+            val loaded = withContext(ioDispatcher) {
+                Provider.entries.map { readRow(it) }
+            }
+            _rows.update { current ->
+                val currentByProvider = current.associateBy { it.provider }
+                loaded.map { row ->
+                    val existing = currentByProvider[row.provider]
+                    if (row.provider in dirtyProviders && existing != null) {
+                        existing
+                    } else if (existing != null && (existing.signingIn || existing.check is Check.Running)) {
+                        row.copy(check = existing.check, signingIn = existing.signingIn)
+                    } else {
+                        row
+                    }
+                }
+            }
+        }
+    }
+
+    private fun readRow(p: Provider, check: Check? = null, signingIn: Boolean = false) = ProviderRow(
+        provider = p,
+        hasKey = settings.hasKey(p),
+        baseUrl = settings.baseUrl(p),
+        check = check ?: settings.verifiedModels(p)?.let { Check.Ok(it) } ?: Check.Idle,
         account = if (p == Provider.CHATGPT) settings.chatGptTokens()?.let { it.email ?: "conta conectada" } else null,
         signingIn = signingIn,
     )
 
-    private fun refresh(p: Provider, check: Check? = null, signingIn: Boolean = false) =
-        _rows.update { rows -> rows.map { if (it.provider == p) row(p, check, signingIn) else it } }
+    private fun updateRow(updated: ProviderRow) {
+        _rows.update { rows -> rows.map { if (it.provider == updated.provider) updated else it } }
+    }
+
+    private fun updateRowInPlace(p: Provider, transform: (ProviderRow) -> ProviderRow) {
+        _rows.update { rows -> rows.map { if (it.provider == p) transform(it) else it } }
+    }
 
     /** Blank [key] keeps the saved key (so the user can change only the URL). Returns an error message or null. */
     fun save(p: Provider, key: String, baseUrl: String): String? {
-        if (!settings.setBaseUrl(p, baseUrl)) return "A URL base precisa começar com https://"
-        if (key.isNotBlank()) settings.setKey(p, key)
-        refresh(p)
+        if (!isValidProviderBaseUrl(baseUrl)) return "A URL base precisa começar com https://"
+        dirtyProviders += p
+        scope.launch {
+            val updated = withContext(ioDispatcher) {
+                settings.setBaseUrl(p, baseUrl)
+                if (key.isNotBlank()) settings.setKey(p, key)
+                readRow(p)
+            }
+            updateRow(updated)
+        }
         return null
     }
 
     fun removeKey(p: Provider) {
-        settings.setKey(p, null)
-        refresh(p)
+        dirtyProviders += p
+        scope.launch {
+            val updated = withContext(ioDispatcher) {
+                settings.setKey(p, null)
+                readRow(p)
+            }
+            updateRow(updated)
+        }
     }
 
     /** "Verificar conexão": lists models; a cheap call that sends no book text. */
     fun verify(p: Provider) {
-        refresh(p, Check.Running)
-        viewModelScope.launch {
-            val result = withContext(Dispatchers.IO) {
-                try {
-                    val client = settings.client(p) ?: return@withContext Check.Failed("Nada salvo para este provedor.")
-                    Check.Ok(client.listModels().size).also { settings.setVerified(p, it.models) }
+        dirtyProviders += p
+        updateRowInPlace(p) { it.copy(check = Check.Running) }
+        scope.launch {
+            val updated = withContext(ioDispatcher) {
+                val result = try {
+                    val client = settings.client(p)
+                    if (client == null) {
+                        Check.Failed("Nada salvo para este provedor.")
+                    } else {
+                        Check.Ok(client.listModels().size).also { settings.setVerified(p, it.models) }
+                    }
                 } catch (e: ProviderError) {
                     Check.Failed(e.userMessage)
                 } catch (e: Exception) {
                     Check.Failed("Falha: " + (e.message ?: e.javaClass.simpleName))
                 }
+                readRow(p, result)
             }
-            refresh(p, result)
+            updateRow(updated)
         }
     }
 
@@ -97,68 +199,172 @@ class ProvidersViewModel(private val app: Application) : AndroidViewModel(app) {
     fun signInChatGpt() {
         if (signIn?.isActive == true) return
         val p = Provider.CHATGPT
-        refresh(p, signingIn = true)
-        signIn = viewModelScope.launch {
-            val result = withContext(Dispatchers.IO) {
-                val server = try { ChatGptAuth.listen() } catch (e: Exception) {
-                    return@withContext Check.Failed("Não foi possível abrir a porta local do login: ${e.message}")
-                }
-                listener = server
-                try {
-                    val auth = ChatGptAuth()
-                    val old = settings.chatGptTokens()
-                    val pending = auth.start(server.localPort, settings.hostId, "Bookconverter", settings.chatGptClientId, old?.idToken, old?.email)
-                    app.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(pending.url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-                    val callback = server.use {
-                        try {
-                            ChatGptAuth.awaitCallback(it)
-                        } catch (e: java.net.SocketException) {
-                            if (it.isClosed) return@withContext Check.Idle // cancelled: the listener was closed
-                            throw e
+        dirtyProviders += p
+        updateRowInPlace(p) { it.copy(signingIn = true) }
+        signIn = scope.launch {
+            val updated = withContext(ioDispatcher) {
+                val result = run {
+                    val server = try {
+                        chatGptOAuth.listen()
+                    } catch (e: Exception) {
+                        return@run Check.Failed("Não foi possível abrir a porta local do login: ${e.message}")
+                    }
+                    listener = server
+                    try {
+                        val old = settings.chatGptTokens()
+                        val pending = chatGptOAuth.start(
+                            server.localPort,
+                            settings.hostId,
+                            "Bookconverter",
+                            settings.chatGptClientId,
+                            old?.idToken,
+                            old?.email,
+                        )
+                        chatGptOAuth.openBrowser(pending.url)
+                        val callback = server.use {
+                            try {
+                                chatGptOAuth.awaitCallback(it)
+                            } catch (e: SocketException) {
+                                if (it.isClosed) return@run Check.Idle // cancelled: the listener was closed
+                                throw e
+                            }
+                        }
+                        // The callback lands while the browser is in front, and Android 15+ blocks network for
+                        // background apps: hold the code until the user is back in the app, then exchange it.
+                        withContext(mainDispatcher) {
+                            chatGptOAuth.awaitForeground()
+                        }
+                        val tokens = chatGptOAuth.finish(pending, callback)
+                        settings.setChatGptTokens(tokens)
+                        settings.chatGptClientId = tokens.clientId
+                        // Prove the plan route works right away (lists models, sends no book text).
+                        val models = settings.client(p)!!.listModels().size
+                        settings.setVerified(p, models)
+                        Check.Ok(models)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: SocketTimeoutException) {
+                        Check.Failed("O login não voltou a tempo. Tente de novo.")
+                    } catch (e: ProviderError) {
+                        Check.Failed(e.userMessage)
+                    } catch (e: Exception) {
+                        Check.Failed("Falha no login: " + (e.message ?: e.javaClass.simpleName))
+                    } finally {
+                        runCatching { server.close() }
+                        if (listener === server) {
+                            listener = null
                         }
                     }
-                    // The callback lands while the browser is in front, and Android 15+ blocks network for
-                    // background apps: hold the code until the user is back in the app, then exchange it.
-                    withContext(Dispatchers.Main) {
-                        ProcessLifecycleOwner.get().lifecycle.withStateAtLeast(Lifecycle.State.STARTED) {}
-                    }
-                    val tokens = auth.finish(pending, callback)
-                    settings.setChatGptTokens(tokens)
-                    settings.chatGptClientId = tokens.clientId
-                    // Prove the plan route works right away (lists models, sends no book text).
-                    val models = settings.client(p)!!.listModels().size
-                    settings.setVerified(p, models)
-                    Check.Ok(models)
-                } catch (e: SocketTimeoutException) {
-                    Check.Failed("O login não voltou a tempo. Tente de novo.")
-                } catch (e: ProviderError) {
-                    Check.Failed(e.userMessage)
-                } catch (e: Exception) {
-                    Check.Failed("Falha no login: " + (e.message ?: e.javaClass.simpleName))
-                } finally {
-                    server.close()
-                    listener = null
                 }
+                readRow(p, result)
             }
-            refresh(p, result)
+            updateRow(updated)
         }
     }
 
     fun cancelSignIn() {
-        listener?.close()
+        runCatching { listener?.close() }
+        listener = null
         signIn?.cancel()
-        refresh(Provider.CHATGPT)
+        signIn = null
+        val p = Provider.CHATGPT
+        dirtyProviders += p
+        updateRowInPlace(p) { it.copy(signingIn = false) }
+        scope.launch {
+            val updated = withContext(ioDispatcher) { readRow(p) }
+            updateRow(updated)
+        }
     }
 
     /** Revokes the session at OpenAI (best effort) and forgets the tokens. */
     fun signOutChatGpt() {
-        val tokens = settings.chatGptTokens()
-        settings.setChatGptTokens(null)
-        refresh(Provider.CHATGPT)
-        if (tokens != null) viewModelScope.launch(Dispatchers.IO) { runCatching { ChatGptAuth().revoke(tokens) } }
+        if (signOut?.isActive == true) return
+        val p = Provider.CHATGPT
+        dirtyProviders += p
+        signOut = scope.launch {
+            try {
+                val (tokens, updated) = withContext(ioDispatcher) {
+                    val currentTokens = settings.chatGptTokens()
+                    settings.setChatGptTokens(null)
+                    currentTokens to readRow(p)
+                }
+                updateRow(updated)
+                if (tokens != null) {
+                    withContext(ioDispatcher) {
+                        runCatching { chatGptOAuth.revoke(tokens) }
+                    }
+                }
+            } finally {
+                signOut = null
+            }
+        }
     }
 
+    fun clear() {
+        runCatching { listener?.close() }
+        listener = null
+        signIn?.cancel()
+        signIn = null
+        signOut?.cancel()
+        signOut = null
+    }
+}
+
+class ProvidersViewModel(private val app: Application) : AndroidViewModel(app) {
+    private val settings = ProviderSettings(app)
+    private val controller = ProvidersController(
+        scope = viewModelScope,
+        settings = object : ProvidersSettingsGateway {
+            override fun hasKey(p: Provider): Boolean = settings.hasKey(p)
+            override fun baseUrl(p: Provider): String? = settings.baseUrl(p)
+            override fun setBaseUrl(p: Provider, url: String?): Boolean = settings.setBaseUrl(p, url)
+            override fun setKey(p: Provider, key: String?) = settings.setKey(p, key)
+            override fun verifiedModels(p: Provider): Int? = settings.verifiedModels(p)
+            override fun setVerified(p: Provider, models: Int) = settings.setVerified(p, models)
+            override fun chatGptTokens(): ChatGptTokens? = settings.chatGptTokens()
+            override fun setChatGptTokens(tokens: ChatGptTokens?) = settings.setChatGptTokens(tokens)
+            override val hostId: String get() = settings.hostId
+            override var chatGptClientId: String?
+                get() = settings.chatGptClientId
+                set(value) {
+                    settings.chatGptClientId = value
+                }
+            override fun client(p: Provider): ProviderClient? = settings.client(p)
+        },
+        chatGptOAuth = object : ChatGptOAuthGateway {
+            private val auth = ChatGptAuth()
+            override fun listen(): ServerSocket = ChatGptAuth.listen()
+            override fun start(
+                port: Int,
+                hostId: String,
+                hostName: String,
+                clientId: String?,
+                idTokenHint: String?,
+                loginHint: String?,
+            ): PendingSignIn = auth.start(port, hostId, hostName, clientId, idTokenHint, loginHint)
+            override fun openBrowser(url: String) {
+                app.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            }
+            override fun awaitCallback(server: ServerSocket): Map<String, String> = ChatGptAuth.awaitCallback(server)
+            override suspend fun awaitForeground() {
+                ProcessLifecycleOwner.get().lifecycle.withStateAtLeast(Lifecycle.State.STARTED) {}
+            }
+            override fun finish(pending: PendingSignIn, callback: Map<String, String>): ChatGptTokens =
+                auth.finish(pending, callback)
+            override fun revoke(tokens: ChatGptTokens) = auth.revoke(tokens)
+        },
+    )
+
+    val rows: StateFlow<List<ProviderRow>> = controller.rows
+
+    fun save(p: Provider, key: String, baseUrl: String): String? = controller.save(p, key, baseUrl)
+    fun removeKey(p: Provider) = controller.removeKey(p)
+    fun verify(p: Provider) = controller.verify(p)
+    fun signInChatGpt() = controller.signInChatGpt()
+    fun cancelSignIn() = controller.cancelSignIn()
+    fun signOutChatGpt() = controller.signOutChatGpt()
+
     override fun onCleared() {
-        listener?.close()
+        controller.clear()
     }
 }
