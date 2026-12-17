@@ -16,8 +16,6 @@ import java.io.File
 
 enum class MemoryCategory { TERM, CHARACTER, PAIR }
 
-enum class ProposalStatus { PENDING, APPROVED, REJECTED }
-
 data class MemoryProposal(
   val category: MemoryCategory,
   val source: String,
@@ -250,12 +248,6 @@ object SeriesMemoryExtractor {
     }
     return text
   }
-
-  internal fun parseProposals(
-    rawJson: String,
-    sourceBookTitle: String,
-    sampleText: String,
-  ): List<MemoryProposal> = parseProposalsOrNull(rawJson, sourceBookTitle, sampleText).orEmpty()
 
   /** Null means the response is not a valid analysis; an empty list is a valid "nothing found". */
   internal fun parseProposalsOrNull(
