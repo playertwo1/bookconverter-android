@@ -11,6 +11,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -24,7 +26,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
@@ -50,10 +51,13 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -78,6 +82,7 @@ import io.github.playertwo1.bookconverter.ui.components.AdaptiveControlsDefaults
 import io.github.playertwo1.bookconverter.ui.components.AdaptiveFormDialog
 import io.github.playertwo1.bookconverter.ui.components.AdaptiveInsetContainer
 import io.github.playertwo1.bookconverter.ui.components.AdaptiveSelectablePill
+import io.github.playertwo1.bookconverter.ui.components.AdaptiveSelectablePillGroup
 import io.github.playertwo1.bookconverter.ui.sizeLabel
 import io.github.playertwo1.bookconverter.ui.theme.BookconverterTheme
 import io.github.playertwo1.bookconverter.ui.theme.DangerButton
@@ -450,6 +455,7 @@ private fun SeriesCard(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun SeriesDetailScreen(
     series: Series,
@@ -708,10 +714,10 @@ private fun SeriesDetailScreen(
                 Column(Modifier.padding(16.dp)) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Column {
+                        Column(Modifier.weight(1f)) {
                             Text(
                                 text = "Livros da série",
                                 fontFamily = Serif,
@@ -928,17 +934,16 @@ private fun SeriesDetailScreen(
                         }
                     }
                     Spacer(Modifier.height(12.dp))
-                    Row(
+                    FlowRow(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         Button(
                             onClick = { showAddTermDialog = true },
                             colors = ButtonDefaults.buttonColors(containerColor = BookconverterTheme.colors.accent),
                             shape = RoundedCornerShape(12.dp),
-                            modifier = Modifier
-                                .weight(1f)
-                                .defaultMinSize(minHeight = 48.dp),
+                            modifier = Modifier.defaultMinSize(minHeight = 48.dp),
                             contentPadding = PaddingValues(horizontal = 8.dp, vertical = 10.dp),
                         ) {
                             Text("+ Termo", fontSize = 12.sp, maxLines = 2)
@@ -950,9 +955,7 @@ private fun SeriesDetailScreen(
                             border = BorderStroke(1.dp, BookconverterTheme.colors.stroke),
                             shape = RoundedCornerShape(12.dp),
                             colors = ButtonDefaults.outlinedButtonColors(contentColor = BookconverterTheme.colors.textPrimary),
-                            modifier = Modifier
-                                .weight(1.1f)
-                                .defaultMinSize(minHeight = 48.dp),
+                            modifier = Modifier.defaultMinSize(minHeight = 48.dp),
                             contentPadding = PaddingValues(horizontal = 8.dp, vertical = 10.dp),
                         ) {
                             Text("Importar .txt", fontSize = 12.sp, maxLines = 2)
@@ -966,9 +969,7 @@ private fun SeriesDetailScreen(
                             border = BorderStroke(1.dp, BookconverterTheme.colors.stroke),
                             shape = RoundedCornerShape(12.dp),
                             colors = ButtonDefaults.outlinedButtonColors(contentColor = BookconverterTheme.colors.textPrimary),
-                            modifier = Modifier
-                                .weight(1.1f)
-                                .defaultMinSize(minHeight = 48.dp),
+                            modifier = Modifier.defaultMinSize(minHeight = 48.dp),
                             contentPadding = PaddingValues(horizontal = 8.dp, vertical = 10.dp),
                         ) {
                             Text("Exportar .txt", fontSize = 12.sp, maxLines = 2)
@@ -994,25 +995,22 @@ private fun SeriesDetailScreen(
                                     verticalAlignment = Alignment.CenterVertically,
                                 ) {
                                     Column(Modifier.weight(1f)) {
-                                        Row(verticalAlignment = Alignment.CenterVertically) {
-                                            Text(
-                                                text = entry.sourceTerm,
-                                                color = BookconverterTheme.colors.textPrimary,
-                                                fontSize = 14.sp,
-                                                fontWeight = FontWeight.SemiBold,
-                                            )
-                                            Text(
-                                                text = " → ",
-                                                color = BookconverterTheme.colors.accentText,
-                                                fontSize = 14.sp,
-                                                fontWeight = FontWeight.Bold,
-                                            )
-                                            Text(
-                                                text = entry.targetTerm,
-                                                color = BookconverterTheme.colors.textPrimary,
-                                                fontSize = 14.sp,
-                                            )
-                                        }
+                                        val textPrimary = BookconverterTheme.colors.textPrimary
+                                        val accentText = BookconverterTheme.colors.accentText
+                                        Text(
+                                            text = buildAnnotatedString {
+                                                withStyle(SpanStyle(color = textPrimary, fontWeight = FontWeight.SemiBold)) {
+                                                    append(entry.sourceTerm)
+                                                }
+                                                withStyle(SpanStyle(color = accentText, fontWeight = FontWeight.Bold)) {
+                                                    append(" → ")
+                                                }
+                                                withStyle(SpanStyle(color = textPrimary)) {
+                                                    append(entry.targetTerm)
+                                                }
+                                            },
+                                            fontSize = 14.sp,
+                                        )
                                         if (!entry.notes.isNullOrBlank()) {
                                             Text(
                                                 text = entry.notes,
@@ -1157,11 +1155,10 @@ private fun SeriesDetailScreen(
                     Spacer(Modifier.height(16.dp))
 
                     // Filters
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .selectableGroup(),
+                    AdaptiveSelectablePillGroup(
+                        modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         val filterOptions = listOf(
                             "PENDING" to "Pendentes ($pendingCount)",
@@ -1173,13 +1170,10 @@ private fun SeriesDetailScreen(
                                 label = label,
                                 selected = memoryFilter == key,
                                 onClick = { memoryFilter = key },
-                                modifier = Modifier.weight(1f),
                                 contentDescription = "Filtro $label",
-                                fontSize = 11.sp,
-                                maxLines = 1,
+                                fontSize = 12.sp,
                                 selectedTextColor = BookconverterTheme.colors.accentText,
                                 selectedFontWeight = FontWeight.Bold,
-                                contentPadding = PaddingValues(horizontal = 4.dp, vertical = 10.dp),
                             )
                         }
                     }
@@ -1264,25 +1258,22 @@ private fun SeriesDetailScreen(
                                         Spacer(Modifier.height(8.dp))
 
                                         // Term mapping
-                                        Row(verticalAlignment = Alignment.CenterVertically) {
-                                            Text(
-                                                text = entry.sourceTerm,
-                                                color = BookconverterTheme.colors.textPrimary,
-                                                fontSize = 15.sp,
-                                                fontWeight = FontWeight.SemiBold,
-                                            )
-                                            Text(
-                                                text = " → ",
-                                                color = BookconverterTheme.colors.accentText,
-                                                fontSize = 15.sp,
-                                                fontWeight = FontWeight.Bold,
-                                            )
-                                            Text(
-                                                text = entry.targetTerm,
-                                                color = BookconverterTheme.colors.textPrimary,
-                                                fontSize = 15.sp,
-                                            )
-                                        }
+                                        val textPrimary = BookconverterTheme.colors.textPrimary
+                                        val accentText = BookconverterTheme.colors.accentText
+                                        Text(
+                                            text = buildAnnotatedString {
+                                                withStyle(SpanStyle(color = textPrimary, fontWeight = FontWeight.SemiBold)) {
+                                                    append(entry.sourceTerm)
+                                                }
+                                                withStyle(SpanStyle(color = accentText, fontWeight = FontWeight.Bold)) {
+                                                    append(" → ")
+                                                }
+                                                withStyle(SpanStyle(color = textPrimary)) {
+                                                    append(entry.targetTerm)
+                                                }
+                                            },
+                                            fontSize = 15.sp,
+                                        )
 
                                         if (!entry.notes.isNullOrBlank()) {
                                             Text(
@@ -1345,10 +1336,11 @@ private fun SeriesDetailScreen(
 
                                         // Action buttons (>= 48dp touch targets)
                                         Spacer(Modifier.height(10.dp))
-                                        Row(
+                                        FlowRow(
                                             modifier = Modifier.fillMaxWidth(),
-                                            verticalAlignment = Alignment.CenterVertically,
                                             horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                                            itemVerticalAlignment = Alignment.CenterVertically,
                                         ) {
                                             if (entry.status == MemoryStatus.PENDING) {
                                                 Button(
@@ -1404,8 +1396,6 @@ private fun SeriesDetailScreen(
                                                     Text("Reconsiderar", fontSize = 12.sp)
                                                 }
                                             }
-
-                                            Spacer(Modifier.weight(1f))
 
                                             TextButton(
                                                 onClick = { memoryEntryIdToDelete = entry.id },

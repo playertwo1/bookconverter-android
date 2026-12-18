@@ -13,6 +13,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
@@ -89,7 +91,7 @@ import io.github.playertwo1.bookconverter.ui.theme.PrimaryButton
 import io.github.playertwo1.bookconverter.ui.theme.Serif
 import io.github.playertwo1.bookconverter.ui.theme.bookconverterTextFieldColors
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun NewTranslationScreen(
     bookId: Long,
@@ -288,9 +290,10 @@ fun NewTranslationScreen(
                     Text("›", color = BookconverterTheme.colors.textSecondary, fontSize = 17.sp)
                 }
             } else {
-                Row(
-                    Modifier.fillMaxWidth().selectableGroup(),
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth().selectableGroup(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     state.available.forEach { p ->
                         Chip(
@@ -298,7 +301,6 @@ fun NewTranslationScreen(
                             selected = state.provider == p,
                             enabled = true,
                             onClick = { vm.selectProvider(p) },
-                            modifier = Modifier.weight(1f),
                         )
                     }
                 }
@@ -355,9 +357,10 @@ fun NewTranslationScreen(
             if (state.model != null) {
                 Text("Esforço de tradução", color = BookconverterTheme.colors.textSecondary, fontSize = 15.sp, modifier = Modifier.padding(top = 16.dp))
                 val efforts: List<String?> = listOf(null) + EFFORT_LEVELS
-                Row(
-                    Modifier.fillMaxWidth().padding(top = 8.dp).selectableGroup(),
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth().padding(top = 8.dp).selectableGroup(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     efforts.forEach { e ->
                         Chip(
@@ -365,7 +368,6 @@ fun NewTranslationScreen(
                             selected = state.effort == e,
                             enabled = e == null || e !in state.rejectedEfforts,
                             onClick = { vm.selectEffort(e) },
-                            modifier = Modifier.weight(1f),
                         )
                     }
                 }
@@ -703,6 +705,7 @@ fun NewTranslationScreen(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun BookMetadataCard(
     book: Book,
@@ -859,31 +862,28 @@ private fun BookMetadataCard(
                         color = BookconverterTheme.colors.textSecondary,
                         fontSize = 13.sp,
                     )
-                    Row(
+                    FlowRow(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         OutlinedButton(
                             onClick = onRetry,
                             border = BorderStroke(1.dp, BookconverterTheme.colors.stroke),
                             shape = RoundedCornerShape(12.dp),
                             colors = ButtonDefaults.outlinedButtonColors(contentColor = BookconverterTheme.colors.textPrimary),
-                            modifier = Modifier
-                                .weight(1f)
-                                .defaultMinSize(minHeight = 48.dp),
+                            modifier = Modifier.defaultMinSize(minHeight = 48.dp),
                         ) {
-                            Text("Tentar novamente", fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text("Tentar novamente", fontSize = 13.sp)
                         }
                         OutlinedButton(
                             onClick = onOpenManualLookup,
                             border = BorderStroke(1.dp, BookconverterTheme.colors.accent),
                             shape = RoundedCornerShape(12.dp),
                             colors = ButtonDefaults.outlinedButtonColors(contentColor = BookconverterTheme.colors.accentText),
-                            modifier = Modifier
-                                .weight(1f)
-                                .defaultMinSize(minHeight = 48.dp),
+                            modifier = Modifier.defaultMinSize(minHeight = 48.dp),
                         ) {
-                            Text("Buscar manualmente", fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text("Buscar manualmente", fontSize = 13.sp)
                         }
                     }
                 }
@@ -1068,7 +1068,7 @@ private fun Chip(
             .clip(RoundedCornerShape(50))
             .background(if (selected) BookconverterTheme.colors.accentSoft else BookconverterTheme.colors.field)
             .selectable(selected = selected, enabled = enabled, role = Role.RadioButton, onClick = onClick)
-            .padding(vertical = 4.dp, horizontal = 8.dp),
+            .padding(vertical = 6.dp, horizontal = 14.dp),
         contentAlignment = Alignment.Center,
     ) {
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
