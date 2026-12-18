@@ -44,6 +44,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.material3.Surface as M3Surface
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import io.github.playertwo1.bookconverter.ui.components.AdaptiveControlsDefaults
 import io.github.playertwo1.bookconverter.ui.components.AdaptiveFilterPill
 import io.github.playertwo1.bookconverter.ui.components.AdaptiveInsetContainer
 import io.github.playertwo1.bookconverter.ui.components.AdaptiveOutlinedButton
@@ -112,7 +113,10 @@ fun LibraryScreen(
                                 fontWeight = FontWeight.Medium,
                                 modifier = Modifier.weight(1f),
                             )
-                            TextButton(onClick = onDismissRestoreBanner) {
+                            TextButton(
+                                onClick = onDismissRestoreBanner,
+                                modifier = Modifier.defaultMinSize(minHeight = AdaptiveControlsDefaults.MinTouchTargetHeight),
+                            ) {
                                 Text("OK", color = BookconverterTheme.colors.textPrimary)
                             }
                         }

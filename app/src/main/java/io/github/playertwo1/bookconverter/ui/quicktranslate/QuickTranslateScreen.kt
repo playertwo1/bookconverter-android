@@ -45,6 +45,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.ClipEntry
 import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -54,6 +55,7 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import io.github.playertwo1.bookconverter.ui.components.AdaptiveControlsDefaults
 import io.github.playertwo1.bookconverter.ui.components.AdaptiveInsetContainer
 import io.github.playertwo1.bookconverter.ui.theme.BookconverterTheme
 import io.github.playertwo1.bookconverter.ui.theme.PrimaryButton
@@ -174,11 +176,15 @@ fun QuickTranslateScreen(
                             }
                         }
                     },
+                    modifier = Modifier.defaultMinSize(minHeight = AdaptiveControlsDefaults.MinTouchTargetHeight),
                 ) {
                     Text("Colar", color = BookconverterTheme.colors.accentText, fontSize = 13.sp)
                 }
                 if (state.sourceText.isNotEmpty()) {
-                    TextButton(onClick = viewModel::clearSourceText) {
+                    TextButton(
+                        onClick = viewModel::clearSourceText,
+                        modifier = Modifier.defaultMinSize(minHeight = AdaptiveControlsDefaults.MinTouchTargetHeight),
+                    ) {
                         Text("Limpar", color = BookconverterTheme.colors.textTertiary, fontSize = 13.sp)
                     }
                 }
@@ -236,13 +242,17 @@ fun QuickTranslateScreen(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
+                            .defaultMinSize(minHeight = AdaptiveControlsDefaults.MinTouchTargetHeight)
                             .clip(RoundedCornerShape(8.dp))
-                            .clickable { seriesMenuExpanded = true }
+                            .clickable(
+                                role = Role.Button,
+                                onClickLabel = "Selecionar série",
+                            ) { seriesMenuExpanded = true }
                             .padding(vertical = 4.dp),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Column {
+                        Column(Modifier.weight(1f).padding(end = 8.dp)) {
                             Text("Série (glossário/estilo)", color = BookconverterTheme.colors.textSecondary, fontSize = 13.sp)
                             Text(
                                 text = selectedSeries?.name ?: "Nenhuma série selecionada",
@@ -329,7 +339,11 @@ fun QuickTranslateScreen(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(16.dp))
-                    .clickable(role = Role.Button, onClick = onOpenProviders),
+                    .clickable(
+                        role = Role.Button,
+                        onClickLabel = "Abrir Provedores de IA",
+                        onClick = onOpenProviders,
+                    ),
                 color = BookconverterTheme.colors.surface,
                 shape = RoundedCornerShape(16.dp),
                 border = BorderStroke(1.dp, BookconverterTheme.colors.danger.copy(alpha = 0.4f)),
@@ -353,7 +367,12 @@ fun QuickTranslateScreen(
                             fontSize = 13.sp,
                         )
                     }
-                    Text("›", color = BookconverterTheme.colors.textSecondary, fontSize = 17.sp)
+                    Text(
+                        "›",
+                        color = BookconverterTheme.colors.textSecondary,
+                        fontSize = 17.sp,
+                        modifier = Modifier.clearAndSetSemantics {},
+                    )
                 }
             }
         }
@@ -444,6 +463,7 @@ fun QuickTranslateScreen(
                             snackbarHostState.showSnackbar("Tradução copiada")
                         }
                     },
+                    modifier = Modifier.defaultMinSize(minHeight = AdaptiveControlsDefaults.MinTouchTargetHeight),
                 ) {
                     Text("Copiar", color = BookconverterTheme.colors.accentText, fontSize = 13.sp)
                 }
