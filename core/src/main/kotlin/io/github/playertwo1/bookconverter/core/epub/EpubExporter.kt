@@ -6,6 +6,12 @@ import java.nio.file.AtomicMoveNotSupportedException
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
 
+/** Export layout mode for EPUB output. */
+enum class EpubExportMode {
+    MONOLINGUAL,
+    BILINGUAL,
+}
+
 /** Report of structural validation performed on an exported EPUB (AC13). */
 data class ExportValidationReport(
     val valid: Boolean,
@@ -93,6 +99,8 @@ object EpubExporter {
         val tocWarnings: List<String>,
         val blockCountsBySpine: IntArray,
         val totalBlocks: Int,
+        val expectedExportedBlockCountsBySpine: IntArray = blockCountsBySpine,
+        val expectedExportedTotalBlocks: Int = totalBlocks,
     )
 
     fun buildBlockMapFromChunks(
@@ -112,6 +120,7 @@ object EpubExporter {
         originalFile: File,
         outputFile: File,
         chunkTranslations: List<ChunkTranslationInput>,
+        mode: EpubExportMode = EpubExportMode.MONOLINGUAL,
     ): ExportValidationReport {
         val decodedBySpine = HashMap<Int, HashMap<Int, String>>()
         for (chunk in chunkTranslations) {
@@ -123,7 +132,7 @@ object EpubExporter {
                 }
             }
         }
-        return exportPtBrInternal(originalFile, outputFile) { spineIndex, blockIndex ->
+        return exportPtBrInternal(originalFile, outputFile, mode) { spineIndex, blockIndex ->
             decodedBySpine[spineIndex]?.get(blockIndex)?.takeIf { it.isNotBlank() }
         }
     }
@@ -143,8 +152,9 @@ object EpubExporter {
         originalFile: File,
         outputFile: File,
         translatedByBlockId: Map<String, String>,
+        mode: EpubExportMode = EpubExportMode.MONOLINGUAL,
     ): ExportValidationReport {
-        return exportPtBrInternal(originalFile, outputFile) { spineIndex, blockIndex ->
+        return exportPtBrInternal(originalFile, outputFile, mode) { spineIndex, blockIndex ->
             translatedByBlockId["$spineIndex:$blockIndex"]?.takeIf { it.isNotBlank() }
         }
     }
@@ -152,6 +162,7 @@ object EpubExporter {
     private fun exportPtBrInternal(
         originalFile: File,
         outputFile: File,
+        mode: EpubExportMode = EpubExportMode.MONOLINGUAL,
         replaceByIndex: (spineIndex: Int, blockIndex: Int) -> String?,
     ): ExportValidationReport {
         require(originalFile.canonicalPath != outputFile.canonicalPath) {
@@ -171,13 +182,15 @@ object EpubExporter {
             val untranslatedBlocks: Int
 
             Epub.open(originalFile).use { originalBook ->
-                stats = originalBook.rewriteToFileWithStats(staged, replaceByIndex)
+                stats = originalBook.rewriteToFileWithStats(staged, mode, replaceByIndex)
                 snapshot = OriginalStructureSnapshot(
                     spine = originalBook.spine,
                     declaredSpine = originalBook.declaredSpine,
                     tocWarnings = originalBook.tocWarnings,
                     blockCountsBySpine = stats.blockCountsBySpine,
                     totalBlocks = stats.totalBlocks,
+                    expectedExportedBlockCountsBySpine = stats.expectedExportedBlockCountsBySpine,
+                    expectedExportedTotalBlocks = stats.expectedExportedBlockCountsBySpine.sum(),
                 )
                 translatedBlocks = stats.replacedBlocks
                 untranslatedBlocks = stats.totalBlocks - stats.replacedBlocks
@@ -226,14 +239,18 @@ object EpubExporter {
         exportedBook: Epub,
         translatedBlocks: Int = -1,
         untranslatedBlocks: Int = -1,
+        expectedExportedBlockCountsBySpine: IntArray? = null,
     ): ExportValidationReport {
         val blockCountsBySpine = originalBook.countBlocksBySpine()
+        val expectedCounts = expectedExportedBlockCountsBySpine ?: blockCountsBySpine
         val snapshot = OriginalStructureSnapshot(
             spine = originalBook.spine,
             declaredSpine = originalBook.declaredSpine,
             tocWarnings = originalBook.tocWarnings,
             blockCountsBySpine = blockCountsBySpine,
             totalBlocks = blockCountsBySpine.sum(),
+            expectedExportedBlockCountsBySpine = expectedCounts,
+            expectedExportedTotalBlocks = expectedCounts.sum(),
         )
         return validateAgainstSnapshot(
             original = snapshot,
@@ -301,18 +318,20 @@ object EpubExporter {
             }
         }
 
-        if (exportedTotalBlocks != totalBlocks) {
-            issues.add("Contagem total de blocos divergente: original=$totalBlocks, exportado=$exportedTotalBlocks")
+        val expectedTotalBlocks = original.expectedExportedTotalBlocks
+        if (exportedTotalBlocks != expectedTotalBlocks) {
+            issues.add("Contagem total de blocos divergente: esperado=$expectedTotalBlocks, exportado=$exportedTotalBlocks")
         }
 
         for (i in original.spine.indices) {
             val origCount = original.blockCountsBySpine[i]
+            val expectedCount = original.expectedExportedBlockCountsBySpine[i]
             val expCount = exportedBlockCountsBySpine[i]
             val path = original.spine.getOrNull(i).orEmpty()
             if (origCount > 0 && expCount == 0) {
                 issues.add("Capítulo $i ($path) ficou inesperadamente vazio após exportação")
-            } else if (origCount != expCount) {
-                issues.add("Capítulo $i ($path) divergiu na contagem de blocos: original=$origCount, exportado=$expCount")
+            } else if (expectedCount != expCount) {
+                issues.add("Capítulo $i ($path) divergiu na contagem de blocos: esperado=$expectedCount, exportado=$expCount")
             }
         }
 

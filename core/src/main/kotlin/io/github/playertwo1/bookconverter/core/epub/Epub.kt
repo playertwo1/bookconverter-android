@@ -5,6 +5,7 @@ import org.jsoup.Jsoup
 import org.jsoup.nodes.Document
 import org.jsoup.nodes.Element
 import org.jsoup.parser.Parser
+import org.jsoup.parser.Tag
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.Closeable
@@ -109,6 +110,7 @@ internal class RewritePassStats(
   val totalBlocks: Int,
   val replacedBlocks: Int,
   val modifiedSpineIndices: BooleanArray,
+  val expectedExportedBlockCountsBySpine: IntArray = blockCountsBySpine,
 )
 
 /** What the Verification screen shows; computed in one pass over the spine. */
@@ -351,32 +353,68 @@ class Epub private constructor(
    */
   internal fun rewriteToFileWithStats(
     outputFile: File,
+    mode: EpubExportMode = EpubExportMode.MONOLINGUAL,
     replaceByIndex: (spineIndex: Int, blockIndex: Int) -> String?,
   ): RewritePassStats {
     val overrides = LinkedHashMap<String, ByteArray>()
     val blockCountsBySpine = IntArray(spine.size)
+    val expectedExportedBlockCountsBySpine = IntArray(spine.size)
     var totalBlocks = 0
     var replacedBlocks = 0
+    val isEpub2 = version?.startsWith("2") == true
 
     spine.forEachIndexed { i, path ->
       val doc = parse(path)
       val bodyEl = bodyOf(doc)
       var blockIdx = 0
+      var addedSiblingBlocks = 0
       var changed = false
       if (bodyEl != null) {
+        val pendingReplacements = ArrayList<Pair<Element, String>>()
         forEachLeafBlock(bodyEl) { el, _ ->
           val replacement = replaceByIndex(i, blockIdx)
-          if (replacement != null) {
-            el.html(replacement)
-            changed = true
-            replacedBlocks++
+          if (!replacement.isNullOrBlank()) {
+            pendingReplacements.add(el to replacement)
           }
           blockIdx++
         }
+        for ((el, replacement) in pendingReplacements) {
+          when (mode) {
+            EpubExportMode.MONOLINGUAL -> {
+              el.html(replacement)
+            }
+            EpubExportMode.BILINGUAL -> {
+              if (el.normalName() in INLINE_BILINGUAL_TAGS) {
+                el.appendElement("br")
+                val span = el.appendElement("span")
+                  .attr("class", BILINGUAL_CLASS)
+                applyBilingualLang(span, isEpub2)
+                span.html(replacement)
+              } else {
+                val sibling = Element(Tag.valueOf("p"), "")
+                  .attr("class", BILINGUAL_CLASS)
+                applyBilingualLang(sibling, isEpub2)
+                sibling.html(replacement)
+                el.after(sibling)
+                var siblingLeafCount = 0
+                forEachLeafBlock(sibling) { _, _ -> siblingLeafCount++ }
+                addedSiblingBlocks += siblingLeafCount
+              }
+            }
+          }
+          changed = true
+          replacedBlocks++
+        }
       }
       blockCountsBySpine[i] = blockIdx
+      expectedExportedBlockCountsBySpine[i] = blockIdx + addedSiblingBlocks
       totalBlocks += blockIdx
-      if (changed) overrides[path] = serialize(doc)
+      if (changed) {
+        if (mode == EpubExportMode.BILINGUAL) {
+          injectBilingualStyle(doc)
+        }
+        overrides[path] = serialize(doc)
+      }
     }
 
     val overlay = OverlayEpubArchive(archive, overrides)
@@ -393,6 +431,7 @@ class Epub private constructor(
       totalBlocks = totalBlocks,
       replacedBlocks = replacedBlocks,
       modifiedSpineIndices = modifiedSpineIndices,
+      expectedExportedBlockCountsBySpine = expectedExportedBlockCountsBySpine,
     )
   }
 
@@ -428,6 +467,12 @@ class Epub private constructor(
     private const val STREAM_BUFFER_BYTES = 64 * 1024
     // "div" counts only as a leaf: some books (Gutenberg boilerplate, cheap conversions) put prose in bare divs.
     private val BLOCK_TAGS = setOf("p", "div", "h1", "h2", "h3", "h4", "h5", "h6", "li", "blockquote", "dt", "dd", "figcaption", "td", "th")
+    private val INLINE_BILINGUAL_TAGS = setOf("li", "td", "th", "dt", "dd", "figcaption")
+    internal const val BILINGUAL_CLASS = "bc-bilingual-trans"
+    internal const val BILINGUAL_LANG = "pt-BR"
+    private const val BILINGUAL_CSS =
+      ".$BILINGUAL_CLASS { color: inherit; opacity: 0.82; } " +
+        "p.$BILINGUAL_CLASS { margin-top: 0.25em; margin-bottom: 0.85em; padding-left: 0.65em; border-left: 2px solid #888888; }"
     private val FONT_OBFUSCATION = setOf("http://www.idpf.org/2008/embedding", "http://ns.adobe.com/pdf/enc#RC")
     private val XHTML_TYPES = setOf("application/xhtml+xml", "text/html")
 
@@ -894,18 +939,43 @@ class Epub private constructor(
     // OPF/container tags may carry a namespace prefix (opf:item, dc:title), so match on the local name.
     private fun byLocal(doc: Element, local: String) = doc.allElements.filter { it.tagName().substringAfter(':') == local }
 
-    private fun bodyOf(doc: Document): Element? {
+    private fun bodyOf(doc: Document): Element? = firstElementByLocalName(doc, "body")
+
+    private fun headOf(doc: Document): Element? = firstElementByLocalName(doc, "head")
+
+    private fun firstElementByLocalName(doc: Document, localName: String): Element? {
       val stack = ArrayDeque<Element>()
       stack.addLast(doc)
       while (stack.isNotEmpty()) {
         val el = stack.removeLast()
-        if (el.normalName().substringAfter(':') == "body") return el
+        if (el.normalName().substringAfter(':') == localName) return el
         for (i in el.childNodeSize() - 1 downTo 0) {
           val child = el.childNode(i)
           if (child is Element) stack.addLast(child)
         }
       }
       return null
+    }
+
+    private fun applyBilingualLang(el: Element, isEpub2: Boolean) {
+      if (isEpub2) {
+        el.attr("xml:lang", BILINGUAL_LANG)
+      } else {
+        el.attr("lang", BILINGUAL_LANG)
+      }
+    }
+
+    private fun injectBilingualStyle(doc: Document) {
+      val head = headOf(doc) ?: firstElementByLocalName(doc, "html")?.prependElement("head") ?: return
+      val alreadyInjected = head.children().any { child ->
+        child.normalName().substringAfter(':') == "style" &&
+          (child.text().contains(BILINGUAL_CLASS) || child.data().contains(BILINGUAL_CLASS))
+      }
+      if (!alreadyInjected) {
+        head.appendElement("style")
+          .attr("type", "text/css")
+          .text(BILINGUAL_CSS)
+      }
     }
 
     private fun resolve(dir: String, href: String): String {
