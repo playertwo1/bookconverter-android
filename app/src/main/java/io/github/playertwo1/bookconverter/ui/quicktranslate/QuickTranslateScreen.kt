@@ -44,19 +44,28 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.ClipEntry
 import androidx.compose.ui.platform.LocalClipboard
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import io.github.playertwo1.bookconverter.core.provider.Provider
+import io.github.playertwo1.bookconverter.data.label
+import io.github.playertwo1.bookconverter.data.privacyUrl
+import io.github.playertwo1.bookconverter.data.shortLabel
 import io.github.playertwo1.bookconverter.ui.components.AdaptiveControlsDefaults
+import io.github.playertwo1.bookconverter.ui.components.AdaptiveFormDialog
 import io.github.playertwo1.bookconverter.ui.components.AdaptiveInsetContainer
+import io.github.playertwo1.bookconverter.ui.count
 import io.github.playertwo1.bookconverter.ui.theme.BookconverterTheme
 import io.github.playertwo1.bookconverter.ui.theme.PrimaryButton
 import io.github.playertwo1.bookconverter.ui.theme.bookconverterTextFieldColors
@@ -71,6 +80,7 @@ fun QuickTranslateScreen(
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     val clipboard = LocalClipboard.current
+    val uriHandler = LocalUriHandler.current
     val coroutineScope = rememberCoroutineScope()
     val snackbarHostState = remember { SnackbarHostState() }
 
@@ -210,7 +220,7 @@ fun QuickTranslateScreen(
             )
         }
 
-        // Seletor compacto de Série + Indicação do Provedor
+        // Seletor de Provedor, Modelo e Série
         Spacer(Modifier.height(16.dp))
         M3Surface(
             shape = RoundedCornerShape(16.dp),
@@ -219,21 +229,215 @@ fun QuickTranslateScreen(
             modifier = Modifier.fillMaxWidth(),
         ) {
             Column(Modifier.padding(16.dp)) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text("Provedor ativo", color = BookconverterTheme.colors.textSecondary, fontSize = 13.sp)
-                    Text(
-                        text = state.providerLabel.ifBlank { "Nenhum provedor" },
-                        color = if (state.hasCredentials) BookconverterTheme.colors.textPrimary else BookconverterTheme.colors.danger,
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.Medium,
-                    )
+                var providerMenuExpanded by remember { mutableStateOf(false) }
+                val canSelectProvider = !state.isTranslating && state.availableProviders.isNotEmpty()
+
+                Box {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .defaultMinSize(minHeight = AdaptiveControlsDefaults.MinTouchTargetHeight)
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable(
+                                enabled = canSelectProvider,
+                                role = Role.Button,
+                                onClickLabel = "Selecionar provedor",
+                            ) { providerMenuExpanded = true }
+                            .padding(vertical = 4.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(Modifier.weight(1f).padding(end = 8.dp)) {
+                            Text("Provedor ativo", color = BookconverterTheme.colors.textSecondary, fontSize = 13.sp)
+                            Text(
+                                text = state.selectedProvider?.shortLabel
+                                    ?: state.providerLabel.ifBlank { "Nenhum provedor" },
+                                color = if (state.hasCredentials) {
+                                    if (state.isTranslating) BookconverterTheme.colors.textTertiary else BookconverterTheme.colors.textPrimary
+                                } else {
+                                    BookconverterTheme.colors.danger
+                                },
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        if (state.availableProviders.isNotEmpty()) {
+                            Text(
+                                "Trocar ▾",
+                                color = if (canSelectProvider) BookconverterTheme.colors.accentText else BookconverterTheme.colors.textTertiary,
+                                fontSize = 13.sp,
+                            )
+                        }
+                    }
+
+                    DropdownMenu(
+                        expanded = providerMenuExpanded && canSelectProvider,
+                        onDismissRequest = { providerMenuExpanded = false },
+                        modifier = Modifier.background(BookconverterTheme.colors.surface),
+                    ) {
+                        state.availableProviders.forEach { provider ->
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        provider.label,
+                                        color = if (provider == state.selectedProvider) {
+                                            BookconverterTheme.colors.accentText
+                                        } else {
+                                            BookconverterTheme.colors.textPrimary
+                                        },
+                                        fontWeight = if (provider == state.selectedProvider) FontWeight.SemiBold else FontWeight.Normal,
+                                    )
+                                },
+                                onClick = {
+                                    viewModel.selectProvider(provider)
+                                    providerMenuExpanded = false
+                                },
+                            )
+                        }
+                    }
                 }
 
-                Spacer(Modifier.height(12.dp))
+                if (state.hasCredentials) {
+                    Spacer(Modifier.height(8.dp))
+
+                    var modelMenuExpanded by remember { mutableStateOf(false) }
+                    val canSelectModel = !state.isTranslating && !state.isLoadingModels && state.availableModels.isNotEmpty()
+
+                    Box {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .defaultMinSize(minHeight = AdaptiveControlsDefaults.MinTouchTargetHeight)
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable(
+                                    enabled = canSelectModel,
+                                    role = Role.Button,
+                                    onClickLabel = "Selecionar modelo",
+                                ) { modelMenuExpanded = true }
+                                .padding(vertical = 4.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(Modifier.weight(1f).padding(end = 8.dp)) {
+                                Text("Modelo", color = BookconverterTheme.colors.textSecondary, fontSize = 13.sp)
+                                if (state.isLoadingModels) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    ) {
+                                        CircularProgressIndicator(
+                                            modifier = Modifier.size(14.dp),
+                                            color = BookconverterTheme.colors.accent,
+                                            strokeWidth = 2.dp,
+                                        )
+                                        Text(
+                                            text = "Carregando modelos…",
+                                            color = BookconverterTheme.colors.textSecondary,
+                                            fontSize = 14.sp,
+                                        )
+                                    }
+                                } else {
+                                    Text(
+                                        text = state.selectedModel ?: "Padrão do provedor",
+                                        color = if (state.isTranslating) {
+                                            BookconverterTheme.colors.textTertiary
+                                        } else {
+                                            BookconverterTheme.colors.textPrimary
+                                        },
+                                        fontSize = 14.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                            }
+                            if (state.availableModels.isNotEmpty()) {
+                                Text(
+                                    "Trocar ▾",
+                                    color = if (canSelectModel) BookconverterTheme.colors.accentText else BookconverterTheme.colors.textTertiary,
+                                    fontSize = 13.sp,
+                                )
+                            }
+                        }
+
+                        DropdownMenu(
+                            expanded = modelMenuExpanded && canSelectModel,
+                            onDismissRequest = { modelMenuExpanded = false },
+                            modifier = Modifier.background(BookconverterTheme.colors.surface),
+                        ) {
+                            state.availableModels.forEach { modelId ->
+                                DropdownMenuItem(
+                                    text = {
+                                        Text(
+                                            modelId,
+                                            color = if (modelId == state.selectedModel) {
+                                                BookconverterTheme.colors.accentText
+                                            } else {
+                                                BookconverterTheme.colors.textPrimary
+                                            },
+                                            fontWeight = if (modelId == state.selectedModel) FontWeight.SemiBold else FontWeight.Normal,
+                                        )
+                                    },
+                                    onClick = {
+                                        viewModel.selectModel(modelId)
+                                        modelMenuExpanded = false
+                                    },
+                                )
+                            }
+                        }
+                    }
+
+                    state.modelsError?.let { modelsError ->
+                        if (!state.isLoadingModels) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(top = 4.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    text = modelsError,
+                                    color = BookconverterTheme.colors.danger,
+                                    fontSize = 12.sp,
+                                    modifier = Modifier.weight(1f).padding(end = 8.dp),
+                                )
+                                TextButton(
+                                    onClick = viewModel::retryModels,
+                                    enabled = !state.isTranslating,
+                                    modifier = Modifier.defaultMinSize(minHeight = AdaptiveControlsDefaults.MinTouchTargetHeight),
+                                ) {
+                                    Text(
+                                        "Tentar novamente",
+                                        color = if (!state.isTranslating) BookconverterTheme.colors.accentText else BookconverterTheme.colors.textTertiary,
+                                        fontSize = 13.sp,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.End,
+                ) {
+                    TextButton(
+                        onClick = onOpenProviders,
+                        modifier = Modifier.defaultMinSize(minHeight = AdaptiveControlsDefaults.MinTouchTargetHeight),
+                    ) {
+                        Text(
+                            "Configurar provedores",
+                            color = BookconverterTheme.colors.accentText,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Medium,
+                        )
+                    }
+                }
+
+                Spacer(Modifier.height(4.dp))
 
                 var seriesMenuExpanded by remember { mutableStateOf(false) }
                 val selectedSeries = state.seriesList.find { it.id == state.selectedSeriesId }
@@ -328,6 +532,29 @@ fun QuickTranslateScreen(
                     "Traduzir",
                     fontSize = 15.sp,
                     fontWeight = FontWeight.SemiBold,
+                    textAlign = TextAlign.Center,
+                )
+            }
+        }
+
+        if (state.isTranslating) {
+            Spacer(Modifier.height(10.dp))
+            OutlinedButton(
+                onClick = viewModel::cancelTranslation,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .defaultMinSize(minHeight = AdaptiveControlsDefaults.MinTouchTargetHeight),
+                shape = RoundedCornerShape(12.dp),
+                border = BorderStroke(1.dp, BookconverterTheme.colors.stroke),
+                colors = ButtonDefaults.outlinedButtonColors(
+                    containerColor = BookconverterTheme.colors.surface,
+                    contentColor = BookconverterTheme.colors.textPrimary,
+                ),
+            ) {
+                Text(
+                    "Cancelar",
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.Medium,
                     textAlign = TextAlign.Center,
                 )
             }
@@ -621,6 +848,59 @@ fun QuickTranslateScreen(
                 containerColor = BookconverterTheme.colors.surface,
                 contentColor = BookconverterTheme.colors.textPrimary,
             )
+        }
+
+        val consentProvider = state.selectedProvider
+        if (state.askConsent && consentProvider != null) {
+            AdaptiveFormDialog(
+                title = "Enviar texto para ${consentProvider.label}?",
+                onDismissRequest = viewModel::dismissConsent,
+                confirmButton = {
+                    TextButton(
+                        onClick = viewModel::acceptConsent,
+                        modifier = Modifier.defaultMinSize(
+                            minHeight = AdaptiveControlsDefaults.MinTouchTargetHeight,
+                        ),
+                    ) {
+                        Text("Enviar", color = BookconverterTheme.colors.accentText)
+                    }
+                },
+            ) {
+                Text(
+                    "Para traduzir, o app envia o texto colado (${count(state.sourceText.trim().length)} caracteres) " +
+                        "ao provedor ${consentProvider.label} usando a sua " +
+                        (if (consentProvider == Provider.CHATGPT) "conta do ChatGPT" else "chave") +
+                        ". O provedor processa e pode reter o texto conforme a política dele:",
+                    fontSize = 13.sp,
+                )
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 4.dp)
+                        .defaultMinSize(minHeight = AdaptiveControlsDefaults.MinTouchTargetHeight)
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable(
+                            role = Role.Button,
+                            onClickLabel = "Abrir política de privacidade",
+                        ) { uriHandler.openUri(consentProvider.privacyUrl) }
+                        .padding(vertical = 8.dp),
+                    contentAlignment = Alignment.CenterStart,
+                ) {
+                    Text(
+                        consentProvider.privacyUrl,
+                        color = BookconverterTheme.colors.accentText,
+                        fontSize = 13.sp,
+                        textDecoration = TextDecoration.Underline,
+                    )
+                }
+                if (consentProvider == Provider.GEMINI) {
+                    Text(
+                        "No nível gratuito da API Gemini, o Google pode usar o conteúdo para melhorar os produtos.",
+                        fontSize = 13.sp,
+                        modifier = Modifier.padding(top = 8.dp),
+                    )
+                }
+            }
         }
         }
     }
