@@ -11,6 +11,8 @@ import io.github.playertwo1.bookconverter.data.Book
 import io.github.playertwo1.bookconverter.data.BookTranslationSummary
 import io.github.playertwo1.bookconverter.data.JobStatus
 import io.github.playertwo1.bookconverter.data.importEpub
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -18,6 +20,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
 
 enum class LibraryFilter { ALL, TRANSLATED, PENDING }
@@ -114,13 +117,16 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             _importing.value = true
             try {
-                val resolver = getApplication<Application>().contentResolver
-                val name = resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
-                    if (c.moveToFirst()) c.getString(0) else null
-                } ?: "livro.epub"
-                val stream = resolver.openInputStream(uri) ?: error("não consegui abrir o arquivo")
-                val result = stream.use {
-                    importEpub(it, name, File(getApplication<Application>().filesDir, "books"), dao, seriesDao = seriesDao)
+                val app = getApplication<Application>()
+                val result = withContext(Dispatchers.IO) {
+                    val resolver = app.contentResolver
+                    val name = resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+                        if (c.moveToFirst()) c.getString(0) else null
+                    } ?: "livro.epub"
+                    val stream = resolver.openInputStream(uri) ?: error("não consegui abrir o arquivo")
+                    stream.use {
+                        importEpub(it, name, File(app.filesDir, "books"), dao, seriesDao = seriesDao)
+                    }
                 }
                 _message.value = when {
                     result.alreadyInLibrary -> "“${result.book.title}” já está na biblioteca"
@@ -128,6 +134,8 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
                     else -> "“${result.book.title}” importado"
                 }
                 if (!result.alreadyInLibrary) onImported(result.book.id)
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: EpubException) {
                 _message.value = e.message
             } catch (e: Exception) {

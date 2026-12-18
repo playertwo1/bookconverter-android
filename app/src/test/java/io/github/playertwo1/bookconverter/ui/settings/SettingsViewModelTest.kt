@@ -10,9 +10,11 @@ import io.github.playertwo1.bookconverter.core.update.UpdateCheckResult
 import io.github.playertwo1.bookconverter.data.BackupSummary
 import io.github.playertwo1.bookconverter.data.RestoreResult
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -24,16 +26,19 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.net.ServerSocket
 import java.net.SocketException
+import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 
 class SettingsViewModelTest {
 
     private class FakeDriveStore(
-        override var isConnected: Boolean = false,
-        override var accountEmail: String? = null,
+        isConnected: Boolean = false,
+        accountEmail: String? = null,
         override var selectedFolderName: String = DRIVE_ROOT_FOLDER_NAME,
         override var selectedFolderId: String = DRIVE_ROOT_FOLDER_ID,
         override var autoUploadOnComplete: Boolean = false,
@@ -41,26 +46,44 @@ class SettingsViewModelTest {
         var storedSecret: String = "",
         var listFoldersBlock: suspend (String) -> List<DriveFolder> = { emptyList() },
         var createFolderBlock: suspend (String, String) -> DriveFolder = { name, _ -> DriveFolder("new-id", name) },
+        var onBlockingCall: (String) -> Unit = {},
     ) : DriveSettingsGateway {
+        private var connectedBacking: Boolean = isConnected
+        private var emailBacking: String? = accountEmail
         var readClientSecretCalls: Int = 0
         var savedTokens: GoogleDriveTokens? = null
+
+        override val isConnected: Boolean
+            get() {
+                onBlockingCall("isConnected")
+                return connectedBacking
+            }
+
+        override val accountEmail: String?
+            get() {
+                onBlockingCall("accountEmail")
+                return emailBacking
+            }
 
         override val hasClientSecret: Boolean
             get() = storedSecret.isNotBlank()
 
         override fun readClientSecret(): String {
+            onBlockingCall("readClientSecret")
             readClientSecretCalls++
             return storedSecret
         }
 
         override fun writeClientSecret(secret: String) {
+            onBlockingCall("writeClientSecret")
             storedSecret = secret.trim()
         }
 
         override fun saveTokens(tokens: GoogleDriveTokens) {
+            onBlockingCall("saveTokens")
             savedTokens = tokens
-            isConnected = true
-            accountEmail = tokens.email
+            connectedBacking = true
+            emailBacking = tokens.email
         }
 
         override fun setFolder(id: String, name: String) {
@@ -69,18 +92,27 @@ class SettingsViewModelTest {
         }
 
         override fun clearAuth() {
+            onBlockingCall("clearAuth")
             savedTokens = null
-            isConnected = false
-            accountEmail = null
+            connectedBacking = false
+            emailBacking = null
         }
 
         override suspend fun listFolders(parentId: String): List<DriveFolder> = listFoldersBlock(parentId)
         override suspend fun createFolder(name: String, parentId: String): DriveFolder = createFolderBlock(name, parentId)
     }
 
-    private class FakeHardcoverStore(var storedToken: String? = null) : HardcoverTokenGateway {
-        override fun hasToken(): Boolean = !storedToken.isNullOrBlank()
+    private class FakeHardcoverStore(
+        var storedToken: String? = null,
+        var onCall: (String) -> Unit = {},
+    ) : HardcoverTokenGateway {
+        override fun hasToken(): Boolean {
+            onCall("hasToken")
+            return !storedToken.isNullOrBlank()
+        }
+
         override fun setToken(token: String?) {
+            onCall("setToken")
             storedToken = token?.trim()?.ifEmpty { null }
         }
     }
@@ -143,6 +175,7 @@ class SettingsViewModelTest {
         backupGateway: FakeBackupGateway = FakeBackupGateway(),
         updateGateway: FakeUpdateGateway = FakeUpdateGateway(),
         openExternalBrowser: (String) -> Unit = {},
+        ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
     ): SettingsController = SettingsController(
         scope = scope,
         appVersion = "1.2.1",
@@ -152,7 +185,7 @@ class SettingsViewModelTest {
         backupGateway = backupGateway,
         updateGateway = updateGateway,
         openExternalBrowser = openExternalBrowser,
-        ioDispatcher = Dispatchers.IO,
+        ioDispatcher = ioDispatcher,
         mainDispatcher = Dispatchers.Unconfined,
     )
 
@@ -165,7 +198,7 @@ class SettingsViewModelTest {
     }
 
     @Test
-    fun initialStateExposesHasDriveClientSecretWithoutDecryptingSecret() {
+    fun initialStateExposesHasDriveClientSecretWithoutDecryptingSecret() = runBlocking {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
         try {
             val driveStore = FakeDriveStore(
@@ -173,6 +206,7 @@ class SettingsViewModelTest {
                 storedSecret = "super-secret-value",
             )
             val controller = createController(scope, driveStore = driveStore)
+            waitUntil { controller.uiState.value.driveClientId == "cid-123" }
 
             val state = controller.uiState.value
             assertTrue("hasDriveClientSecret must be true when a secret is stored", state.hasDriveClientSecret)
@@ -191,7 +225,7 @@ class SettingsViewModelTest {
     }
 
     @Test
-    fun hardcoverTokenSaveClearAndRemoveTransitions() {
+    fun hardcoverTokenSaveClearAndRemoveTransitions() = runBlocking {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
         try {
             val hardcoverStore = FakeHardcoverStore()
@@ -202,6 +236,7 @@ class SettingsViewModelTest {
             assertFalse(controller.uiState.value.hasHardcoverToken)
 
             assertTrue(controller.saveHardcoverToken("  hc_token_123  "))
+            waitUntil { controller.uiState.value.hasHardcoverToken }
             assertEquals("hc_token_123", hardcoverStore.storedToken)
             assertTrue(controller.uiState.value.hasHardcoverToken)
             assertEquals("Token da Hardcover salvo.", controller.uiState.value.hardcoverStatusMessage)
@@ -210,6 +245,7 @@ class SettingsViewModelTest {
             assertNull(controller.uiState.value.hardcoverStatusMessage)
 
             controller.removeHardcoverToken()
+            waitUntil { !controller.uiState.value.hasHardcoverToken && controller.uiState.value.hardcoverStatusMessage != null }
             assertNull(hardcoverStore.storedToken)
             assertFalse(controller.uiState.value.hasHardcoverToken)
             assertEquals("Token da Hardcover removido.", controller.uiState.value.hardcoverStatusMessage)
@@ -241,6 +277,7 @@ class SettingsViewModelTest {
                 },
             )
             val controller = createController(scope, driveStore = driveStore, driveOAuth = oauth)
+            waitUntil { controller.uiState.value.driveClientId == "client-1.apps.googleusercontent.com" }
 
             controller.connectGoogleDrive(typedClientSecret = "")
             waitUntil { controller.uiState.value.isDriveConnected && !controller.uiState.value.isDriveLoading }
@@ -279,6 +316,7 @@ class SettingsViewModelTest {
                 },
             )
             val controller = createController(scope, driveStore = driveStore, driveOAuth = oauth)
+            waitUntil { controller.uiState.value.driveClientId == "client-1.apps.googleusercontent.com" }
 
             controller.connectGoogleDrive(typedClientSecret = "  new-secret-999  ")
             waitUntil { controller.uiState.value.isDriveConnected && !controller.uiState.value.isDriveLoading }
@@ -313,6 +351,7 @@ class SettingsViewModelTest {
                 },
             )
             val controller = createController(scope, driveStore = driveStore, driveOAuth = oauth)
+            waitUntil { controller.uiState.value.driveClientId == "client-1.apps.googleusercontent.com" }
 
             controller.connectGoogleDrive("")
             assertTrue("OAuth listener should start accepting", socketOpened.await(3, TimeUnit.SECONDS))
@@ -345,6 +384,7 @@ class SettingsViewModelTest {
                 },
             )
             val controller = createController(scope, driveStore = driveStore, driveOAuth = oauth)
+            waitUntil { controller.uiState.value.driveClientId == "client-1.apps.googleusercontent.com" }
 
             controller.connectGoogleDrive("")
             assertTrue(socketOpened.await(3, TimeUnit.SECONDS))
@@ -369,6 +409,7 @@ class SettingsViewModelTest {
                 },
             )
             val controller1 = createController(scope, driveStore = driveStore, driveOAuth = openListenerOAuth)
+            waitUntil { controller1.uiState.value.driveClientId == "client-1.apps.googleusercontent.com" }
 
             controller1.connectGoogleDrive("")
             waitUntil { !controller1.uiState.value.isDriveLoading && controller1.uiState.value.driveErrorMessage != null }
@@ -380,6 +421,7 @@ class SettingsViewModelTest {
                 finishBlock = { _, _ -> throw SocketException("Connection reset") },
             )
             val controller2 = createController(scope, driveStore = driveStore, driveOAuth = finishSocketErrorOAuth)
+            waitUntil { controller2.uiState.value.driveClientId == "client-1.apps.googleusercontent.com" }
 
             controller2.connectGoogleDrive("")
             waitUntil { !controller2.uiState.value.isDriveLoading && controller2.uiState.value.driveErrorMessage != null }
@@ -432,6 +474,7 @@ class SettingsViewModelTest {
                 },
             )
             val controller = createController(scope, driveStore = driveStore, driveOAuth = oauth)
+            waitUntil { controller.uiState.value.driveClientId == "client-1.apps.googleusercontent.com" }
 
             controller.connectGoogleDrive("")
             waitUntil { !controller.uiState.value.isDriveLoading }
@@ -564,12 +607,14 @@ class SettingsViewModelTest {
                 finishBlock = { _, _ -> throw providerError },
             )
             val controller = createController(scope, driveStore = driveStore, driveOAuth = oauth)
+            waitUntil { controller.uiState.value.isDriveConnected && controller.uiState.value.driveClientId == "cid-1" }
 
             controller.setDriveAutoUpload(true)
             assertTrue(controller.uiState.value.driveAutoUpload)
             assertTrue(driveStore.autoUploadOnComplete)
 
             controller.disconnectDrive()
+            waitUntil { !controller.uiState.value.isDriveConnected && controller.uiState.value.driveStatusMessage != null }
             assertFalse(controller.uiState.value.isDriveConnected)
             assertEquals("", controller.uiState.value.driveEmail)
             assertEquals("Google Drive desconectado.", controller.uiState.value.driveStatusMessage)
@@ -579,6 +624,92 @@ class SettingsViewModelTest {
             assertEquals(providerError.userMessage, controller.uiState.value.driveErrorMessage)
         } finally {
             scope.cancel()
+        }
+    }
+
+    @Test
+    fun initTokenWritesAndDriveAuthPersistenceRunOnIoDispatcher() = runBlocking {
+        val ioExecutor = Executors.newSingleThreadExecutor { r -> Thread(r, "test-settings-io") }
+        val ioDispatcher = ioExecutor.asCoroutineDispatcher()
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        try {
+            val recorded = CopyOnWriteArrayList<Pair<String, String>>()
+            val driveStore = FakeDriveStore(
+                isConnected = true,
+                accountEmail = "user@example.com",
+                clientId = "cid-io",
+                storedSecret = "init-secret",
+                onBlockingCall = { op -> recorded += op to Thread.currentThread().name },
+            )
+            val hardcoverStore = FakeHardcoverStore(
+                storedToken = "initial-hc",
+                onCall = { op -> recorded += op to Thread.currentThread().name },
+            )
+
+            val controller = createController(
+                scope = scope,
+                driveStore = driveStore,
+                hardcoverStore = hardcoverStore,
+                ioDispatcher = ioDispatcher,
+            )
+            waitUntil { controller.uiState.value.isDriveConnected && controller.uiState.value.hasHardcoverToken }
+
+            assertTrue(controller.saveHardcoverToken("new-hc"))
+            waitUntil { hardcoverStore.storedToken == "new-hc" }
+
+            controller.removeHardcoverToken()
+            waitUntil { hardcoverStore.storedToken == null && !controller.uiState.value.hasHardcoverToken }
+
+            controller.disconnectDrive()
+            waitUntil { !controller.uiState.value.isDriveConnected }
+
+            controller.connectGoogleDrive("new-drive-secret")
+            waitUntil { controller.uiState.value.isDriveConnected && !controller.uiState.value.isDriveLoading }
+
+            assertTrue(recorded.isNotEmpty())
+            assertTrue(
+                "Expected all store operations to run on test-settings-io, got: $recorded",
+                recorded.all { (_, threadName) -> threadName.startsWith("test-settings-io") },
+            )
+        } finally {
+            scope.cancel()
+            ioExecutor.shutdownNow()
+        }
+    }
+
+    @Test
+    fun disconnectDriveDeduplicatesConcurrentCalls() = runBlocking {
+        val ioExecutor = Executors.newSingleThreadExecutor { r -> Thread(r, "test-disconnect-io") }
+        val ioDispatcher = ioExecutor.asCoroutineDispatcher()
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        try {
+            val entered = CountDownLatch(1)
+            val release = CountDownLatch(1)
+            val clearCalls = AtomicInteger(0)
+            val driveStore = FakeDriveStore(
+                isConnected = true,
+                accountEmail = "user@example.com",
+                onBlockingCall = { op ->
+                    if (op == "clearAuth") {
+                        clearCalls.incrementAndGet()
+                        entered.countDown()
+                        release.await(3, TimeUnit.SECONDS)
+                    }
+                },
+            )
+            val controller = createController(scope, driveStore = driveStore, ioDispatcher = ioDispatcher)
+            waitUntil { controller.uiState.value.isDriveConnected }
+
+            controller.disconnectDrive()
+            assertTrue(entered.await(3, TimeUnit.SECONDS))
+            controller.disconnectDrive()
+            release.countDown()
+
+            waitUntil { !controller.uiState.value.isDriveConnected }
+            assertEquals("Duplicate disconnectDrive while in-flight must be ignored", 1, clearCalls.get())
+        } finally {
+            scope.cancel()
+            ioExecutor.shutdownNow()
         }
     }
 

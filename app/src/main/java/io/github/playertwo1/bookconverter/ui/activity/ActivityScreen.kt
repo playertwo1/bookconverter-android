@@ -451,6 +451,9 @@ private fun QueuedJobCard(
                         "${job.provider} · ${job.modelId} · ${count(job.blockTotal)} blocos",
                         color = BookconverterTheme.colors.textSecondary,
                         fontSize = 12.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
                     )
                     if (job.executionMode == "BATCH") {
                         BatchPill()

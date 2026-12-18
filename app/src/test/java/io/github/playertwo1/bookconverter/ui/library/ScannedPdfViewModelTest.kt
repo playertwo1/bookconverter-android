@@ -12,12 +12,15 @@ import io.github.playertwo1.bookconverter.data.ScannedPdfSessionStore
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -29,9 +32,11 @@ import org.junit.rules.TemporaryFolder
 import java.io.File
 import java.io.IOException
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 
 class ScannedPdfViewModelTest {
@@ -223,8 +228,8 @@ class ScannedPdfViewModelTest {
             )
             controller.flushPendingSave()
 
-            // 2 per-page callbacks + 1 single post-batch save = 3 writes (not 2*3 + 1 = 7)
-            assertEquals(3, saveCount.get())
+            // Coalescing collapses rapid back-to-back immediate saves to 1..3 writes while persisting all pages
+            assertTrue("Expected 1..3 coalesced writes, got ${saveCount.get()}", saveCount.get() in 1..3)
             val loaded = store.load("a1b2c3d4e5f6")
             assertNotNull(loaded)
             assertTrue(loaded!!.previewCompleted)
@@ -312,7 +317,7 @@ class ScannedPdfViewModelTest {
             val beforeClear = sampleSession(docHash = docHash, title = "Antes de sair")
             controller.scheduleDebouncedSave { beforeClear }
             scope.cancel()
-            controller.flushPendingOnCleared()
+            controller.flushPendingOnCleared().join()
             assertEquals(beforeClear, store.load(docHash))
         } finally {
             scope.cancel()
@@ -320,7 +325,7 @@ class ScannedPdfViewModelTest {
     }
 
     @Test
-    fun flushPendingOnClearedDrainsQueuedImmediateSaveAfterScopeCancel() {
+    fun flushPendingOnClearedDrainsQueuedImmediateSaveAfterScopeCancel() = runBlocking {
         val store = ScannedPdfSessionStore(tempFolder.newFolder("clear-queued-save"))
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         val docHash = "a1b2c3d4e5f6"
@@ -356,10 +361,10 @@ class ScannedPdfViewModelTest {
             // Simulate Android cancelling viewModelScope before calling onCleared()
             scope.cancel()
             allowInFlightToFinish.countDown()
-            controller.flushPendingOnCleared()
+            controller.flushPendingOnCleared().join()
 
             // Repeated call must remain a safe no-op
-            controller.flushPendingOnCleared()
+            controller.flushPendingOnCleared().join()
 
             assertEquals(2, saveCount.get())
             assertEquals(latest, store.load(docHash))
@@ -370,18 +375,18 @@ class ScannedPdfViewModelTest {
     }
 
     @Test
-    fun flushPendingOnClearedDrainsQueuedDeleteAndSkipsStaleSaveAfterScopeCancel() {
+    fun flushPendingOnClearedDrainsQueuedDeleteAndSkipsStaleSaveAfterScopeCancel() = runBlocking {
         val store = ScannedPdfSessionStore(tempFolder.newFolder("clear-queued-delete"))
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         val docHash = "a1b2c3d4e5f6"
-        val events = mutableListOf<String>()
+        val events = java.util.Collections.synchronizedList(mutableListOf<String>())
 
         try {
             val initial = sampleSession(docHash = docHash, title = "Existente")
             store.save(initial)
             assertNotNull(store.load(docHash))
 
-            // Cancel scope before enqueuing so operations remain buffered in the channel
+            // Cancel scope before enqueuing so operations remain buffered in the queue
             scope.cancel()
             val controller = SessionPersistenceController(
                 scope = scope,
@@ -405,7 +410,7 @@ class ScannedPdfViewModelTest {
                 afterDelete = { events += "after" },
             )
 
-            controller.flushPendingOnCleared()
+            controller.flushPendingOnCleared().join()
 
             assertNull(store.load(docHash))
             assertEquals(listOf("before", "delete:$docHash", "after"), events)
@@ -415,13 +420,12 @@ class ScannedPdfViewModelTest {
     }
 
     @Test
-    fun flushPendingOnClearedWaitsForInFlightSaveBeforeRunningQueuedDelete() {
+    fun flushPendingOnClearedWaitsForInFlightSaveBeforeRunningQueuedDelete() = runBlocking {
         val store = ScannedPdfSessionStore(tempFolder.newFolder("clear-inflight-save-then-delete"))
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         val docHash = "a1b2c3d4e5f6"
         val inFlightStarted = CountDownLatch(1)
         val allowInFlightToFinish = CountDownLatch(1)
-        val flushFinished = CountDownLatch(1)
         val order = java.util.Collections.synchronizedList(mutableListOf<String>())
 
         try {
@@ -449,21 +453,22 @@ class ScannedPdfViewModelTest {
             controller.cancelPendingAndDelete(docHash = docHash)
             scope.cancel()
 
-            val clearThread = Thread {
-                controller.flushPendingOnCleared()
-                flushFinished.countDown()
-            }
-            clearThread.start()
+            // flushPendingOnCleared must return immediately without blocking the caller
+            val teardownJob = controller.flushPendingOnCleared(
+                afterFlush = { order += "after-flush" },
+            )
+            assertFalse("flushPendingOnCleared must not block while in-flight save holds ioLock", teardownJob.isCompleted)
 
-            // flushPendingOnCleared must wait on ioLock while the in-flight save is still running
-            assertFalse(flushFinished.await(150, TimeUnit.MILLISECONDS))
+            // Background teardown must wait on ioLock while the in-flight save is still running
+            delay(150L)
+            assertFalse(teardownJob.isCompleted)
+            assertEquals(listOf("save-start"), order.toList())
 
             allowInFlightToFinish.countDown()
-            assertTrue(flushFinished.await(5, TimeUnit.SECONDS))
-            clearThread.join(5_000)
+            teardownJob.join()
 
             assertNull(store.load(docHash))
-            assertEquals(listOf("save-start", "save-end", "delete"), order)
+            assertEquals(listOf("save-start", "save-end", "delete", "after-flush"), order.toList())
         } finally {
             allowInFlightToFinish.countDown()
             scope.cancel()
@@ -471,11 +476,11 @@ class ScannedPdfViewModelTest {
     }
 
     @Test
-    fun flushPendingOnClearedCatchesIoExceptionWithoutCrashing() {
+    fun flushPendingOnClearedCatchesIoExceptionWithoutCrashing() = runBlocking {
         val store = ScannedPdfSessionStore(tempFolder.newFolder("clear-io-error"))
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         val docHash = "a1b2c3d4e5f6"
-        val failFirst = AtomicBoolean(true)
+        val afterFlushRan = AtomicBoolean(false)
 
         try {
             scope.cancel()
@@ -483,24 +488,394 @@ class ScannedPdfViewModelTest {
                 scope = scope,
                 ioDispatcher = Dispatchers.IO,
                 debounceMs = 5_000L,
-                saveAction = { session ->
-                    if (failFirst.compareAndSet(true, false)) {
-                        throw IOException("Disco cheio")
-                    }
-                    store.save(session)
-                },
+                saveAction = { throw IOException("Disco cheio") },
                 deleteAction = store::delete,
                 onSaveError = { throw AssertionError("onSaveError should not be called on clear", it) },
             )
 
-            val first = sampleSession(docHash = docHash, title = "Falha")
-            val second = sampleSession(docHash = docHash, title = "Recuperado")
-            controller.saveImmediate(first)
-            controller.saveImmediate(second)
+            controller.saveImmediate(sampleSession(docHash = docHash, title = "Falha"))
+            controller.flushPendingOnCleared(afterFlush = { afterFlushRan.set(true) }).join()
 
-            controller.flushPendingOnCleared()
+            assertTrue("afterFlush cleanup must still run after a save IOException during clear", afterFlushRan.get())
+            assertNull(store.load(docHash))
+        } finally {
+            scope.cancel()
+        }
+    }
 
-            assertEquals(second, store.load(docHash))
+    @Test
+    fun burstSaveImmediateCallsCoalesceSupersededSnapshotsAndPersistAllPages() = runBlocking {
+        val store = ScannedPdfSessionStore(tempFolder.newFolder("burst-coalesce"))
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val docHash = "a1b2c3d4e5f6"
+        val totalPages = 50
+        val saveCount = AtomicInteger(0)
+        val inFlightStarted = CountDownLatch(1)
+        val allowInFlightToFinish = CountDownLatch(1)
+        val blockFirst = AtomicBoolean(true)
+
+        try {
+            val controller = SessionPersistenceController(
+                scope = scope,
+                ioDispatcher = Dispatchers.IO,
+                debounceMs = 5_000L,
+                saveAction = { session ->
+                    if (blockFirst.compareAndSet(true, false)) {
+                        inFlightStarted.countDown()
+                        allowInFlightToFinish.await(5, TimeUnit.SECONDS)
+                    }
+                    saveCount.incrementAndGet()
+                    store.save(session)
+                },
+                deleteAction = store::delete,
+                onSaveError = { throw AssertionError("Unexpected save error", it) },
+            )
+
+            fun sessionWithCompletedPages(count: Int) = ScannedPdfSession(
+                docHash = docHash,
+                displayName = "livro.pdf",
+                title = "Burst",
+                pageCount = totalPages,
+                selectedPages = (1..totalPages).toList(),
+                pages = (1..totalPages).map { n ->
+                    SavedScannedPage(
+                        pageNumber = n,
+                        stableId = "p$n",
+                        status = if (n <= count) ScannedPageStatus.TRANSCRIBED else ScannedPageStatus.PENDING,
+                        text = if (n <= count) "Texto da página $n" else "",
+                    )
+                },
+            )
+
+            // Hold worker on page 1 so pages 2..50 arrive as a burst
+            controller.saveImmediate(sessionWithCompletedPages(1))
+            assertTrue(inFlightStarted.await(5, TimeUnit.SECONDS))
+
+            for (completed in 2..totalPages) {
+                controller.saveImmediate(sessionWithCompletedPages(completed))
+            }
+
+            allowInFlightToFinish.countDown()
+            controller.flushPendingSave()
+
+            assertEquals(2, saveCount.get())
+            val loaded = store.load(docHash)
+            assertNotNull(loaded)
+            assertEquals(totalPages, loaded!!.pages.size)
+            for (n in 1..totalPages) {
+                assertEquals(ScannedPageStatus.TRANSCRIBED, loaded.pages[n - 1].status)
+                assertEquals("Texto da página $n", loaded.pages[n - 1].text)
+            }
+        } finally {
+            allowInFlightToFinish.countDown()
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun flushPendingOnClearedReturnsWithoutBlockingAndRunsCleanupOnIoDispatcher() = runBlocking {
+        val store = ScannedPdfSessionStore(tempFolder.newFolder("async-teardown"))
+        val ioExecutor = Executors.newSingleThreadExecutor { runnable ->
+            Thread(runnable, "test-persistence-io")
+        }
+        val ioDispatcher = ioExecutor.asCoroutineDispatcher()
+        val scope = CoroutineScope(SupervisorJob() + ioDispatcher)
+        val docHash = "a1b2c3d4e5f6"
+        val inFlightStarted = CountDownLatch(1)
+        val allowInFlightToFinish = CountDownLatch(1)
+        val blockFirst = AtomicBoolean(true)
+        val saveThreads = java.util.Collections.synchronizedList(mutableListOf<Pair<Thread, String>>())
+        val afterFlushThread = AtomicReference<Pair<Thread, String>?>(null)
+        val stagedDeleted = AtomicBoolean(false)
+
+        try {
+            val controller = SessionPersistenceController(
+                scope = scope,
+                ioDispatcher = ioDispatcher,
+                debounceMs = 5_000L,
+                saveAction = { session ->
+                    saveThreads += Thread.currentThread() to Thread.currentThread().name
+                    if (blockFirst.compareAndSet(true, false)) {
+                        inFlightStarted.countDown()
+                        allowInFlightToFinish.await(5, TimeUnit.SECONDS)
+                    }
+                    store.save(session)
+                },
+                deleteAction = store::delete,
+                onSaveError = { throw AssertionError("Unexpected save error", it) },
+            )
+
+            // Start an in-flight save and queue both a superseded save and a pending debounced save
+            controller.saveImmediate(sampleSession(docHash = docHash, title = "Em andamento"))
+            assertTrue(inFlightStarted.await(5, TimeUnit.SECONDS))
+
+            controller.saveImmediate(sampleSession(docHash = docHash, title = "Superseded"))
+            val finalSnapshot = sampleSession(docHash = docHash, title = "Final ao sair", pageText = "Preservado")
+            controller.scheduleDebouncedSave { finalSnapshot }
+            scope.cancel()
+
+            val callerThread = Thread.currentThread()
+            val startNanos = System.nanoTime()
+            val teardownJob = controller.flushPendingOnCleared(
+                afterFlush = {
+                    afterFlushThread.set(Thread.currentThread() to Thread.currentThread().name)
+                    stagedDeleted.set(true)
+                },
+            )
+            val elapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startNanos)
+
+            assertFalse("Teardown must still be waiting for in-flight save", teardownJob.isCompleted)
+            assertFalse("Staged cleanup must wait for flush to finish", stagedDeleted.get())
+            assertTrue("flushPendingOnCleared must return without blocking caller (took ${elapsedMs}ms)", elapsedMs < 500L)
+
+            allowInFlightToFinish.countDown()
+            teardownJob.join()
+
+            assertTrue(stagedDeleted.get())
+            assertEquals(finalSnapshot, store.load(docHash))
+            // Only the initial in-flight save + 1 coalesced teardown save should have executed
+            assertEquals(2, saveThreads.size)
+            assertTrue(
+                "Expected saves on test-persistence-io off caller thread, got $saveThreads",
+                saveThreads.all { (thread, name) -> thread !== callerThread && name.startsWith("test-persistence-io") },
+            )
+            val afterThread = afterFlushThread.get()
+            assertNotNull(afterThread)
+            assertTrue(
+                "Expected afterFlush on test-persistence-io off caller thread, got $afterThread",
+                afterThread!!.first !== callerThread && afterThread.second.startsWith("test-persistence-io"),
+            )
+        } finally {
+            allowInFlightToFinish.countDown()
+            scope.cancel()
+            ioDispatcher.close()
+            ioExecutor.shutdownNow()
+        }
+    }
+
+    @Test
+    fun debouncedTranscriptionFlushPreservesCompletedPagesOnEarlyStop() = runBlocking {
+        val store = ScannedPdfSessionStore(tempFolder.newFolder("early-stop-flush"))
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val docHash = "earlystop1234"
+        val saveCount = AtomicInteger(0)
+
+        try {
+            val controller = SessionPersistenceController(
+                scope = scope,
+                ioDispatcher = Dispatchers.IO,
+                debounceMs = 5_000L,
+                saveAction = { session ->
+                    saveCount.incrementAndGet()
+                    store.save(session)
+                },
+                deleteAction = store::delete,
+                onSaveError = { throw AssertionError("Unexpected save error", it) },
+            )
+
+            val uiState = MutableStateFlow(
+                ScannedPdfUiState(
+                    displayName = "livro.pdf",
+                    title = "Parcial",
+                    pageCount = 10,
+                    selectedModel = "gpt-5",
+                    step = ScannedPdfStep.TRANSCRIBING,
+                    progressTotal = 10,
+                    pages = (1..10).map { ScannedPageUi(it, "p$it", selected = true) },
+                ),
+            )
+            val completed = AtomicInteger(0)
+            val applied = java.util.Collections.synchronizedSet(mutableSetOf<Int>())
+
+            val buildSession = {
+                val cur = uiState.value
+                ScannedPdfSession(
+                    docHash = docHash,
+                    displayName = cur.displayName,
+                    title = cur.title,
+                    pageCount = cur.pageCount,
+                    selectedPages = cur.pages.filter { it.selected }.map { it.pageNumber },
+                    selectedModel = cur.selectedModel,
+                    pages = cur.pages.map {
+                        SavedScannedPage(it.pageNumber, it.stableId, it.status, it.text, it.unreadableMarker.ifBlank { null })
+                    },
+                )
+            }
+
+            // Transcribe 5 pages with debounced checkpoints, then stop early before debounce fires
+            for (pageNum in 1..5) {
+                recordTranscribedPage(
+                    uiState = uiState,
+                    transcript = PdfPageTranscript(
+                        pageId = "p$pageNum",
+                        pageNumber = pageNum,
+                        blocks = listOf(PdfTranscriptBlock("p$pageNum-b0", 0, "Conteúdo $pageNum")),
+                    ),
+                    totalTargets = 10,
+                    completed = completed,
+                    appliedPageNumbers = applied,
+                    onPersist = { controller.scheduleDebouncedSave(buildSession) },
+                )
+            }
+
+            // Simulate catch (CancellationException / ProviderError / Exception) flushing immediately
+            controller.flushPendingSaveAsync()
+            controller.flushPendingSave()
+
+            assertEquals(1, saveCount.get())
+            val loaded = store.load(docHash)
+            assertNotNull(loaded)
+            for (pageNum in 1..5) {
+                assertEquals(ScannedPageStatus.TRANSCRIBED, loaded!!.pages[pageNum - 1].status)
+                assertEquals("Conteúdo $pageNum", loaded.pages[pageNum - 1].text)
+            }
+            for (pageNum in 6..10) {
+                assertEquals(ScannedPageStatus.PENDING, loaded!!.pages[pageNum - 1].status)
+            }
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun hundredPageTranscriptionReducesWriteCountAndSerializedBytesByOrderOfMagnitude() = runBlocking {
+        val totalPages = 100
+        val pageBody = "Parágrafo transcrito com fidelidade do livro digitalizado. ".repeat(50) // ~3 KB per page
+        val baselineDir = tempFolder.newFolder("amp-baseline")
+        val optimizedDir = tempFolder.newFolder("amp-optimized")
+        val baselineStore = ScannedPdfSessionStore(baselineDir)
+        val optimizedStore = ScannedPdfSessionStore(optimizedDir)
+        val docHash = "abcdef1234567890"
+        val baselineFile = File(baselineDir, "$docHash.json")
+        val optimizedFile = File(optimizedDir, "$docHash.json")
+
+        // Measure uncoalesced per-page immediate writes (prior behavior: 1 full rewrite per page)
+        var baselineWrites = 0
+        var baselineBytes = 0L
+        var baselinePages = (1..totalPages).map { ScannedPageUi(it, "p$it", selected = true) }
+        for (pageNum in 1..totalPages) {
+            baselinePages = applyTranscriptsToPages(
+                baselinePages,
+                listOf(
+                    PdfPageTranscript(
+                        pageId = "p$pageNum",
+                        pageNumber = pageNum,
+                        blocks = listOf(PdfTranscriptBlock("p$pageNum-b0", 0, "P$pageNum: $pageBody")),
+                    ),
+                ),
+            )
+            baselineStore.save(
+                ScannedPdfSession(
+                    docHash = docHash,
+                    displayName = "livro.pdf",
+                    title = "Livro 100 Páginas",
+                    pageCount = totalPages,
+                    selectedPages = (1..totalPages).toList(),
+                    selectedModel = "gpt-5",
+                    pages = baselinePages.map {
+                        SavedScannedPage(it.pageNumber, it.stableId, it.status, it.text, it.unreadableMarker.ifBlank { null })
+                    },
+                ),
+            )
+            baselineWrites++
+            baselineBytes += baselineFile.length()
+        }
+
+        // Measure debounced + coalesced transcription checkpoints with 4 concurrent workers
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val optimizedWrites = AtomicInteger(0)
+        val optimizedBytes = AtomicLong(0L)
+        try {
+            val controller = SessionPersistenceController(
+                scope = scope,
+                ioDispatcher = Dispatchers.IO,
+                debounceMs = SessionPersistenceController.DEFAULT_SAVE_DEBOUNCE_MS,
+                saveAction = { session ->
+                    optimizedStore.save(session)
+                    optimizedWrites.incrementAndGet()
+                    optimizedBytes.addAndGet(optimizedFile.length())
+                },
+                deleteAction = optimizedStore::delete,
+                onSaveError = { throw AssertionError("Unexpected save error", it) },
+            )
+
+            val uiState = MutableStateFlow(
+                ScannedPdfUiState(
+                    displayName = "livro.pdf",
+                    title = "Livro 100 Páginas",
+                    pageCount = totalPages,
+                    selectedModel = "gpt-5",
+                    step = ScannedPdfStep.TRANSCRIBING,
+                    progressTotal = totalPages,
+                    pages = (1..totalPages).map { ScannedPageUi(it, "p$it", selected = true) },
+                ),
+            )
+            val completed = AtomicInteger(0)
+            val applied = java.util.Collections.synchronizedSet(mutableSetOf<Int>())
+
+            val buildSession = {
+                val cur = uiState.value
+                ScannedPdfSession(
+                    docHash = docHash,
+                    displayName = cur.displayName,
+                    title = cur.title,
+                    pageCount = cur.pageCount,
+                    selectedPages = cur.pages.filter { it.selected }.map { it.pageNumber },
+                    selectedModel = cur.selectedModel,
+                    pages = cur.pages.map {
+                        SavedScannedPage(it.pageNumber, it.stableId, it.status, it.text, it.unreadableMarker.ifBlank { null })
+                    },
+                )
+            }
+
+            val semaphore = Semaphore(4)
+            coroutineScope {
+                val jobs = (1..totalPages).map { pageNum ->
+                    async(Dispatchers.Default) {
+                        semaphore.withPermit {
+                            delay(2L)
+                            recordTranscribedPage(
+                                uiState = uiState,
+                                transcript = PdfPageTranscript(
+                                    pageId = "p$pageNum",
+                                    pageNumber = pageNum,
+                                    blocks = listOf(PdfTranscriptBlock("p$pageNum-b0", 0, "P$pageNum: $pageBody")),
+                                ),
+                                totalTargets = totalPages,
+                                completed = completed,
+                                appliedPageNumbers = applied,
+                                onPersist = { controller.scheduleDebouncedSave(buildSession) },
+                            )
+                        }
+                    }
+                }
+                jobs.forEach { it.await() }
+            }
+
+            // Final post-batch immediate persist
+            controller.saveImmediate(buildSession())
+            controller.flushPendingSave()
+
+            val actualWrites = optimizedWrites.get()
+            val actualBytes = optimizedBytes.get()
+            assertEquals(totalPages, baselineWrites)
+            assertTrue(
+                "Expected >=10x fewer writes (baseline=$baselineWrites, optimized=$actualWrites)",
+                actualWrites in 1..(baselineWrites / 10),
+            )
+            assertTrue(
+                "Expected >=10x fewer serialized bytes (baseline=$baselineBytes, optimized=$actualBytes)",
+                actualBytes in 1L..(baselineBytes / 10L),
+            )
+
+            val loaded = optimizedStore.load(docHash)
+            assertNotNull(loaded)
+            assertEquals(totalPages, loaded!!.pages.size)
+            for (pageNum in 1..totalPages) {
+                val page = loaded.pages[pageNum - 1]
+                assertEquals(ScannedPageStatus.TRANSCRIBED, page.status)
+                assertEquals("P$pageNum: $pageBody", page.text)
+            }
         } finally {
             scope.cancel()
         }

@@ -38,8 +38,10 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -51,6 +53,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import io.github.playertwo1.bookconverter.core.provider.Provider
 import io.github.playertwo1.bookconverter.data.defaultBase
 import io.github.playertwo1.bookconverter.data.label
+import io.github.playertwo1.bookconverter.ui.components.AdaptiveControlsDefaults
 import io.github.playertwo1.bookconverter.ui.components.AdaptiveInsetContainer
 import io.github.playertwo1.bookconverter.ui.count
 import io.github.playertwo1.bookconverter.ui.theme.BookconverterTheme
@@ -188,7 +191,10 @@ private fun ProviderCard(
         Row(
             Modifier
                 .fillMaxWidth()
-                .defaultMinSize(minHeight = 48.dp)
+                .defaultMinSize(minHeight = AdaptiveControlsDefaults.MinTouchTargetHeight)
+                .semantics {
+                    stateDescription = if (open) "Expandido" else "Recolhido"
+                }
                 .clickable(
                     role = Role.Button,
                     onClickLabel = if (open) "Recolher" else "Expandir",
@@ -204,6 +210,13 @@ private fun ProviderCard(
                 Text(line, color = color, fontSize = 13.sp)
                 row.baseUrl?.let { Text("Gateway: $it", color = BookconverterTheme.colors.textTertiary, fontSize = 12.sp) }
             }
+            Spacer(Modifier.width(12.dp))
+            Text(
+                text = if (open) "▴" else "▾",
+                color = BookconverterTheme.colors.textSecondary,
+                fontSize = 16.sp,
+                modifier = Modifier.clearAndSetSemantics {},
+            )
         }
         if (open) {
             if (p == Provider.CHATGPT) {
@@ -228,7 +241,10 @@ private fun ChatGptFields(row: ProviderRow, vm: ProvidersViewModel, onRequestSig
     when {
         row.signingIn -> {
             Text("Aguardando o login no navegador…", color = BookconverterTheme.colors.textPrimary, fontSize = 15.sp)
-            TextButton(onClick = vm::cancelSignIn) { Text("Cancelar", color = BookconverterTheme.colors.textSecondary, fontSize = 15.sp) }
+            TextButton(
+                onClick = vm::cancelSignIn,
+                modifier = Modifier.defaultMinSize(minHeight = AdaptiveControlsDefaults.MinTouchTargetHeight),
+            ) { Text("Cancelar", color = BookconverterTheme.colors.textSecondary, fontSize = 15.sp) }
         }
         !row.hasKey -> AppButton("Entrar com ChatGPT", modifier = Modifier.fillMaxWidth()) { vm.signInChatGpt() }
         else -> {
@@ -243,6 +259,7 @@ private fun ChatGptFields(row: ProviderRow, vm: ProvidersViewModel, onRequestSig
             }
             TextButton(
                 onClick = onRequestSignOut,
+                modifier = Modifier.defaultMinSize(minHeight = AdaptiveControlsDefaults.MinTouchTargetHeight),
                 colors = ButtonDefaults.textButtonColors(contentColor = BookconverterTheme.colors.danger),
             ) { Text("Sair da conta", fontSize = 15.sp) }
         }
@@ -323,6 +340,7 @@ private fun ProviderFields(row: ProviderRow, vm: ProvidersViewModel, onRequestRe
     if (row.hasKey) {
         TextButton(
             onClick = onRequestRemoveKey,
+            modifier = Modifier.defaultMinSize(minHeight = AdaptiveControlsDefaults.MinTouchTargetHeight),
             colors = ButtonDefaults.textButtonColors(contentColor = BookconverterTheme.colors.danger),
         ) { Text("Remover chave", fontSize = 15.sp) }
     }

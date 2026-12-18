@@ -469,15 +469,22 @@ class SeriesViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    private sealed interface MemoryExtractionPreflight {
+        data class Ready(val provider: Provider, val client: ProviderClient) : MemoryExtractionPreflight
+        data class Failed(val message: String) : MemoryExtractionPreflight
+    }
+
     fun importGlossaryTxt(seriesId: Long, uri: Uri) {
         viewModelScope.launch {
             try {
-                val resolver = getApplication<Application>().contentResolver
-                val content = resolver.openInputStream(uri)?.use { stream ->
-                    stream.bufferedReader(Charsets.UTF_8).readText()
-                } ?: error("Não foi possível abrir o arquivo.")
-
-                val result = Glossary.parseDesktopTxt(content)
+                val app = getApplication<Application>()
+                val result = withContext(Dispatchers.IO) {
+                    val resolver = app.contentResolver
+                    val content = resolver.openInputStream(uri)?.use { stream ->
+                        stream.bufferedReader(Charsets.UTF_8).readText()
+                    } ?: error("Não foi possível abrir o arquivo.")
+                    Glossary.parseDesktopTxt(content)
+                }
                 if (result.terms.isEmpty()) {
                     _message.value = "Nenhum termo válido encontrado no arquivo TXT."
                     return@launch
@@ -505,6 +512,8 @@ class SeriesViewModel(app: Application) : AndroidViewModel(app) {
                 } else ""
 
                 _message.value = "$countMsg$conflictsMsg$skippedMsg com sucesso."
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 _message.value = "Erro na importação: ${e.message ?: e.javaClass.simpleName}"
             }
@@ -514,22 +523,27 @@ class SeriesViewModel(app: Application) : AndroidViewModel(app) {
     fun exportGlossaryTxt(seriesId: Long, uri: Uri) {
         viewModelScope.launch {
             try {
-                val resolver = getApplication<Application>().contentResolver
+                val app = getApplication<Application>()
                 val entries = seriesDao.glossaryForSeries(seriesId)
-                val terms = entries.map {
-                    GlossaryTerm(source = it.sourceTerm, target = it.targetTerm, notes = it.notes)
+                val (termCount, hashWarning) = withContext(Dispatchers.IO) {
+                    val resolver = app.contentResolver
+                    val terms = entries.map {
+                        GlossaryTerm(source = it.sourceTerm, target = it.targetTerm, notes = it.notes)
+                    }
+                    val text = Glossary.formatDesktopTxt(terms)
+                    resolver.openOutputStream(uri)?.use { stream ->
+                        stream.write(text.toByteArray(Charsets.UTF_8))
+                    } ?: error("Não foi possível gravar no arquivo.")
+                    terms.size to Glossary.literalHashExportWarning(terms)
                 }
-                val text = Glossary.formatDesktopTxt(terms)
-                resolver.openOutputStream(uri)?.use { stream ->
-                    stream.write(text.toByteArray(Charsets.UTF_8))
-                } ?: error("Não foi possível gravar no arquivo.")
-                val countMsg = if (terms.size == 1) "1 termo exportado" else "${terms.size} termos exportados"
-                val hashWarning = Glossary.literalHashExportWarning(terms)
+                val countMsg = if (termCount == 1) "1 termo exportado" else "$termCount termos exportados"
                 _message.value = if (hashWarning == null) {
                     "Glossário exportado ($countMsg)."
                 } else {
                     "Glossário exportado ($countMsg). $hashWarning"
                 }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 _message.value = "Erro na exportação: ${e.message ?: e.javaClass.simpleName}"
             }
@@ -537,38 +551,48 @@ class SeriesViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun extractMemoryFromBook(seriesId: Long, book: Book) {
-        if (_isExtractingMemory.value) return
+        if (_isExtractingMemory.value || extractionJob?.isActive == true) return
 
-        val file = File(book.privatePath)
-        if (!file.exists()) {
-            _message.value = "Arquivo do livro não encontrado: ${book.title}"
-            return
-        }
-
-        val provider = settings.lastProvider?.takeIf { settings.hasKey(it) }
-            ?: Provider.entries.firstOrNull { settings.hasKey(it) }
-
-        if (provider == null) {
-            _message.value = "Nenhum provedor configurado. Configure uma chave ou login em Ajustes."
-            return
-        }
-
-        val client: ProviderClient = try {
-            settings.client(provider)
-        } catch (_: Exception) {
-            null
-        } ?: run {
-            _message.value = "Credencial ausente ou expirada para ${provider.label}. Configure em Ajustes."
-            return
-        }
-
-        extractionJob?.cancel()
         _isExtractingMemory.value = true
         _extractionProgress.value = "Iniciando análise de \"${book.title}\"…"
 
-        extractionJob = viewModelScope.launch {
+        lateinit var currentJob: Job
+        currentJob = viewModelScope.launch {
             try {
-                var model = settings.lastModel(provider)
+                val file = File(book.privatePath)
+                val preflight = withContext(Dispatchers.IO) {
+                    if (!file.exists()) {
+                        return@withContext MemoryExtractionPreflight.Failed(
+                            "Arquivo do livro não encontrado: ${book.title}",
+                        )
+                    }
+
+                    val provider = settings.lastProvider?.takeIf { settings.hasKey(it) }
+                        ?: Provider.entries.firstOrNull { settings.hasKey(it) }
+                        ?: return@withContext MemoryExtractionPreflight.Failed(
+                            "Nenhum provedor configurado. Configure uma chave ou login em Ajustes.",
+                        )
+
+                    val client = try {
+                        settings.client(provider)
+                    } catch (_: Exception) {
+                        null
+                    } ?: return@withContext MemoryExtractionPreflight.Failed(
+                        "Credencial ausente ou expirada para ${provider.label}. Configure em Ajustes.",
+                    )
+
+                    MemoryExtractionPreflight.Ready(provider, client)
+                }
+
+                val (provider, client) = when (preflight) {
+                    is MemoryExtractionPreflight.Failed -> {
+                        _message.value = preflight.message
+                        return@launch
+                    }
+                    is MemoryExtractionPreflight.Ready -> preflight.provider to preflight.client
+                }
+
+                var model = withContext(Dispatchers.IO) { settings.lastModel(provider) }
                 if (model.isNullOrBlank()) {
                     val availableModels = withContext(Dispatchers.IO) {
                         try {
@@ -584,7 +608,7 @@ class SeriesViewModel(app: Application) : AndroidViewModel(app) {
                         Provider.GEMINI -> "gemini-1.5-flash"
                         Provider.OPENROUTER -> "deepseek/deepseek-chat"
                     }
-                    settings.setLastModel(provider, model)
+                    withContext(Dispatchers.IO) { settings.setLastModel(provider, model) }
                 }
 
                 val existingEntries = withContext(Dispatchers.IO) {
@@ -636,14 +660,19 @@ class SeriesViewModel(app: Application) : AndroidViewModel(app) {
             } catch (e: Exception) {
                 _message.value = "Erro ao extrair memória: ${e.message ?: e.javaClass.simpleName}"
             } finally {
-                _isExtractingMemory.value = false
-                _extractionProgress.value = null
+                if (extractionJob === currentJob) {
+                    _isExtractingMemory.value = false
+                    _extractionProgress.value = null
+                    extractionJob = null
+                }
             }
         }
+        extractionJob = currentJob
     }
 
     fun cancelMemoryExtraction() {
         extractionJob?.cancel()
+        extractionJob = null
         _isExtractingMemory.value = false
         _extractionProgress.value = null
         _message.value = "Extração de memória cancelada."
