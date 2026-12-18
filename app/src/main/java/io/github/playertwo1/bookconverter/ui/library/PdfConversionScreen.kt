@@ -7,30 +7,45 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.BackHandler
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface as M3Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
@@ -38,6 +53,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import io.github.playertwo1.bookconverter.data.PdfTextSourceFactory
 import io.github.playertwo1.bookconverter.ui.components.AdaptiveCheckboxRow
+import io.github.playertwo1.bookconverter.ui.components.AdaptiveControlsDefaults
 import io.github.playertwo1.bookconverter.ui.components.AdaptiveInsetContainer
 import io.github.playertwo1.bookconverter.ui.components.AdaptiveOutlinedButton
 import io.github.playertwo1.bookconverter.ui.theme.BookconverterTheme
@@ -147,21 +163,28 @@ fun PdfConversionScreen(
                     }
                 }
                 item {
+                    val pageValidation = validatePreviewPageInput(state.previewPageInput, state.pageCount)
                     Row(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
+                        verticalAlignment = Alignment.Top,
                     ) {
                         OutlinedTextField(
                             value = state.previewPageInput,
                             onValueChange = vm::setPreviewPageInput,
                             label = { Text("Conferir página") },
                             singleLine = true,
+                            isError = pageValidation.isError,
+                            supportingText = pageValidation.supportingText?.let { hint ->
+                                { Text(hint) }
+                            },
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                             modifier = Modifier.weight(1f),
                         )
                         AdaptiveOutlinedButton(
                             onClick = vm::inspectPage,
-                            enabled = !state.busy && state.previewPageInput.toIntOrNull()?.let { it in 1..state.pageCount } == true,
+                            enabled = !state.busy && pageValidation.validPageNumber != null,
                             minHeight = 56.dp,
+                            modifier = Modifier.padding(top = 8.dp),
                         ) { Text("Ler") }
                     }
                     Spacer(Modifier.height(4.dp))
@@ -178,7 +201,46 @@ fun PdfConversionScreen(
             }
             if (state.incompletePages.isNotEmpty()) {
                 item {
-                    Text("Páginas sem texto: ${state.incompletePages.joinToString()}", style = MaterialTheme.typography.bodyMedium)
+                    val incompleteSummary = remember(state.incompletePages) {
+                        summarizeIncompletePages(state.incompletePages)
+                    }
+                    var expandIncompletePages by rememberSaveable(state.incompletePages) {
+                        mutableStateOf(false)
+                    }
+                    val displayedRanges = if (expandIncompletePages) {
+                        incompleteSummary.fullText
+                    } else {
+                        incompleteSummary.collapsedText
+                    }
+                    Text(
+                        text = "Páginas sem texto (${state.incompletePages.size}): $displayedRanges",
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                    if (incompleteSummary.isTruncated) {
+                        TextButton(
+                            onClick = { expandIncompletePages = !expandIncompletePages },
+                            modifier = Modifier
+                                .defaultMinSize(minHeight = AdaptiveControlsDefaults.MinTouchTargetHeight)
+                                .semantics {
+                                    contentDescription = if (expandIncompletePages) {
+                                        "Recolher lista de páginas sem texto"
+                                    } else {
+                                        "Mostrar todas as páginas sem texto"
+                                    }
+                                },
+                            colors = ButtonDefaults.textButtonColors(
+                                contentColor = BookconverterTheme.colors.accentText,
+                            ),
+                        ) {
+                            Text(
+                                if (expandIncompletePages) {
+                                    "Mostrar menos"
+                                } else {
+                                    "Mostrar todas (+${incompleteSummary.hiddenRangeCount})"
+                                },
+                            )
+                        }
+                    }
                     AdaptiveCheckboxRow(
                         checked = state.allowIncomplete,
                         onCheckedChange = vm::setIncompleteAllowed,
@@ -251,8 +313,13 @@ fun PdfConversionScreen(
                     ) { Text("Cancelar operação", textAlign = TextAlign.Center) }
                 }
             }
-            state.message?.let { message ->
-                item { Text(message, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium) }
+            state.feedback?.let { feedback ->
+                item {
+                    PdfConversionFeedbackBanner(
+                        feedback = feedback,
+                        onDismiss = vm::dismissFeedback,
+                    )
+                }
             }
             if (state.analysisComplete && state.outputFile == null && (state.incompletePages.isEmpty() || state.allowIncomplete)) {
                 item {
@@ -301,6 +368,90 @@ fun PdfConversionScreen(
                         shape = RoundedCornerShape(14.dp),
                     ) { Text("Compartilhar EPUB", textAlign = TextAlign.Center) }
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PdfConversionFeedbackBanner(
+    feedback: PdfConversionFeedback,
+    onDismiss: () -> Unit,
+) {
+    val containerColor = when (feedback) {
+        is PdfConversionFeedback.Error -> MaterialTheme.colorScheme.errorContainer
+        is PdfConversionFeedback.Success -> BookconverterTheme.colors.positiveSoft
+        is PdfConversionFeedback.Info -> BookconverterTheme.colors.accentSoft
+    }
+    val contentColor = when (feedback) {
+        is PdfConversionFeedback.Error -> MaterialTheme.colorScheme.onErrorContainer
+        is PdfConversionFeedback.Success -> BookconverterTheme.colors.positive
+        is PdfConversionFeedback.Info -> BookconverterTheme.colors.accentText
+    }
+    val borderColor = when (feedback) {
+        is PdfConversionFeedback.Error -> MaterialTheme.colorScheme.error
+        is PdfConversionFeedback.Success -> BookconverterTheme.colors.positive
+        is PdfConversionFeedback.Info -> BookconverterTheme.colors.accent
+    }
+    val dismissDescription = when (feedback) {
+        is PdfConversionFeedback.Error -> "Fechar mensagem de erro"
+        is PdfConversionFeedback.Success -> "Fechar mensagem de sucesso"
+        is PdfConversionFeedback.Info -> "Fechar aviso informativo"
+    }
+    val prefixLabel = when (feedback) {
+        is PdfConversionFeedback.Error -> "Erro"
+        is PdfConversionFeedback.Success -> "Concluído"
+        is PdfConversionFeedback.Info -> "Aviso"
+    }
+
+    M3Surface(
+        modifier = Modifier.fillMaxWidth(),
+        color = containerColor,
+        contentColor = contentColor,
+        shape = RoundedCornerShape(12.dp),
+        border = BorderStroke(1.dp, borderColor),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 14.dp, top = 8.dp, bottom = 8.dp, end = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(vertical = 4.dp),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                Text(
+                    text = prefixLabel,
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = contentColor,
+                )
+                Text(
+                    text = feedback.message,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = contentColor,
+                )
+            }
+            Box(
+                modifier = Modifier
+                    .size(AdaptiveControlsDefaults.MinTouchTargetHeight)
+                    .clickable(
+                        role = Role.Button,
+                        onClickLabel = "Fechar",
+                        onClick = onDismiss,
+                    )
+                    .semantics { contentDescription = dismissDescription },
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = "✕",
+                    color = contentColor,
+                    fontWeight = FontWeight.Bold,
+                )
             }
         }
     }
