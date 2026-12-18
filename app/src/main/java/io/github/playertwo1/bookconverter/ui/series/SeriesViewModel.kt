@@ -20,7 +20,6 @@ import io.github.playertwo1.bookconverter.core.metadata.SourceSearchResult
 import io.github.playertwo1.bookconverter.core.metadata.WikidataMetadataProvider
 import io.github.playertwo1.bookconverter.core.provider.Provider
 import io.github.playertwo1.bookconverter.core.provider.ProviderClient
-import io.github.playertwo1.bookconverter.core.provider.translationModels
 import io.github.playertwo1.bookconverter.core.translate.Glossary
 import io.github.playertwo1.bookconverter.core.translate.GlossaryTerm
 import io.github.playertwo1.bookconverter.core.translate.ExtractionResult
@@ -592,23 +591,8 @@ class SeriesViewModel(app: Application) : AndroidViewModel(app) {
                     is MemoryExtractionPreflight.Ready -> preflight.provider to preflight.client
                 }
 
-                var model = withContext(Dispatchers.IO) { settings.lastModel(provider) }
-                if (model.isNullOrBlank()) {
-                    val availableModels = withContext(Dispatchers.IO) {
-                        try {
-                            translationModels(client.listModels())
-                        } catch (_: Exception) {
-                            emptyList()
-                        }
-                    }
-                    model = availableModels.firstOrNull() ?: when (provider) {
-                        Provider.OPENAI -> "gpt-4o-mini"
-                        Provider.CHATGPT -> "gpt-4o"
-                        Provider.ANTHROPIC -> "claude-3-5-haiku-20241022"
-                        Provider.GEMINI -> "gemini-1.5-flash"
-                        Provider.OPENROUTER -> "deepseek/deepseek-chat"
-                    }
-                    withContext(Dispatchers.IO) { settings.setLastModel(provider, model) }
+                val model = withContext(Dispatchers.IO) {
+                    settings.resolveModel(provider, client)
                 }
 
                 val existingEntries = withContext(Dispatchers.IO) {
