@@ -6,9 +6,11 @@ import androidx.core.content.FileProvider
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import io.github.playertwo1.bookconverter.core.epub.ChunkTranslationInput
+import io.github.playertwo1.bookconverter.core.epub.Epub
 import io.github.playertwo1.bookconverter.core.epub.EpubExportMode
 import io.github.playertwo1.bookconverter.core.epub.ExportValidationReport
 import io.github.playertwo1.bookconverter.core.epub.EpubExporter
+import io.github.playertwo1.bookconverter.core.epub.TocEntry
 import io.github.playertwo1.bookconverter.core.provider.ErrorKind
 import io.github.playertwo1.bookconverter.core.provider.Provider
 import io.github.playertwo1.bookconverter.core.provider.ProviderClient
@@ -27,8 +29,10 @@ import io.github.playertwo1.bookconverter.data.TranslationChunk
 import io.github.playertwo1.bookconverter.data.TranslationJob
 import io.github.playertwo1.bookconverter.data.label
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
@@ -37,6 +41,7 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.conflate
+import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
@@ -51,6 +56,7 @@ import java.io.File
 data class ReviewBlockItem(
     val chunkId: Long,
     val chunkIndex: Int,
+    val spineIndex: Int = 0,
     val blockInChunkIndex: Int,
     val globalIndex: Int,
     val originalText: String,
@@ -61,13 +67,26 @@ data class ReviewBlockItem(
 enum class ReviewFilter {
     TODOS,
     PENDENTES,
+    TRADUZIDOS,
 }
+
+data class ReviewChapterOption(
+    val spineIndex: Int,
+    val title: String,
+    val blockCount: Int,
+)
 
 data class ReviewExportUiState(
     val isLoading: Boolean = true,
     val book: Book? = null,
     val job: TranslationJob? = null,
     val blocks: List<ReviewBlockItem> = emptyList(),
+    val filteredBlocks: List<ReviewBlockItem> = emptyList(),
+    val chapters: List<ReviewChapterOption> = emptyList(),
+    val chapterTitlesBySpine: Map<Int, String> = emptyMap(),
+    val searchQuery: String = "",
+    val filter: ReviewFilter = ReviewFilter.TODOS,
+    val selectedSpineIndex: Int? = null,
     val totalBlocksCount: Int = 0,
     val translatedBlocksCount: Int = 0,
     val exportMode: EpubExportMode = EpubExportMode.MONOLINGUAL,
@@ -77,16 +96,183 @@ data class ReviewExportUiState(
     val exportReport: ExportValidationReport? = null,
     val statusMessage: String? = null,
     val errorMessage: String? = null,
-)
+) {
+    val hasActiveFilters: Boolean
+        get() = filter != ReviewFilter.TODOS || selectedSpineIndex != null || searchQuery.isNotBlank()
+}
 
 internal data class DecodedChunksSnapshot(
     val isLoading: Boolean = true,
     val book: Book? = null,
     val job: TranslationJob? = null,
     val blocks: List<ReviewBlockItem> = emptyList(),
+    val chapters: List<ReviewChapterOption> = emptyList(),
+    val chapterTitlesBySpine: Map<Int, String> = emptyMap(),
     val totalBlocksCount: Int = 0,
     val translatedBlocksCount: Int = 0,
 )
+
+internal data class FilteredReviewSnapshot(
+    val data: DecodedChunksSnapshot = DecodedChunksSnapshot(),
+    val filteredBlocks: List<ReviewBlockItem> = emptyList(),
+)
+
+internal const val REVIEW_SEARCH_DEBOUNCE_MS = 200L
+
+internal fun fallbackChapterLabel(spineIndex: Int): String = "Capítulo ${spineIndex + 1}"
+
+internal fun chapterLabelFor(
+    spineIndex: Int,
+    chapterTitlesBySpine: Map<Int, String>,
+): String = chapterTitlesBySpine[spineIndex]?.takeIf { it.isNotBlank() } ?: fallbackChapterLabel(spineIndex)
+
+internal fun resolveChapterTitles(
+    spine: List<String>,
+    toc: List<TocEntry>,
+): Map<Int, String> {
+    if (spine.isEmpty() || toc.isEmpty()) return emptyMap()
+
+    val fragmentlessTitlesByPath = HashMap<String, String>()
+    val firstTitlesByPath = HashMap<String, String>()
+
+    fun visit(entries: List<TocEntry>) {
+        for (entry in entries) {
+            val cleanTitle = entry.title.trim()
+            if (cleanTitle.isNotEmpty() && entry.path.isNotBlank()) {
+                firstTitlesByPath.putIfAbsent(entry.path, cleanTitle)
+                if (entry.fragment.isNullOrBlank()) {
+                    fragmentlessTitlesByPath.putIfAbsent(entry.path, cleanTitle)
+                }
+            }
+            if (entry.children.isNotEmpty()) {
+                visit(entry.children)
+            }
+        }
+    }
+
+    visit(toc)
+
+    val result = LinkedHashMap<Int, String>(spine.size)
+    spine.forEachIndexed { spineIndex, path ->
+        val title = fragmentlessTitlesByPath[path] ?: firstTitlesByPath[path]
+        if (!title.isNullOrBlank()) {
+            result[spineIndex] = title
+        }
+    }
+    return result
+}
+
+internal fun resolveChapterTitlesFromFile(file: File?): Map<Int, String> {
+    if (file == null || !file.isFile) return emptyMap()
+    return runCatching {
+        Epub.open(file).use { epub ->
+            resolveChapterTitles(epub.spine, epub.toc)
+        }
+    }.getOrDefault(emptyMap())
+}
+
+internal fun buildChapterOptions(
+    blocks: List<ReviewBlockItem>,
+    chapterTitlesBySpine: Map<Int, String>,
+): List<ReviewChapterOption> {
+    if (blocks.isEmpty()) return emptyList()
+    val countsBySpine = LinkedHashMap<Int, Int>()
+    for (block in blocks) {
+        countsBySpine[block.spineIndex] = (countsBySpine[block.spineIndex] ?: 0) + 1
+    }
+    return countsBySpine.entries
+        .sortedBy { it.key }
+        .map { (spineIndex, count) ->
+            ReviewChapterOption(
+                spineIndex = spineIndex,
+                title = chapterLabelFor(spineIndex, chapterTitlesBySpine),
+                blockCount = count,
+            )
+        }
+}
+
+internal fun filterReviewBlocks(
+    blocks: List<ReviewBlockItem>,
+    filter: ReviewFilter,
+    selectedSpineIndex: Int?,
+    searchQuery: String,
+): List<ReviewBlockItem> {
+    val normalizedQuery = searchQuery.trim()
+    if (filter == ReviewFilter.TODOS && selectedSpineIndex == null && normalizedQuery.isEmpty()) {
+        return blocks
+    }
+    return blocks.filter { block ->
+        val matchesStatus = when (filter) {
+            ReviewFilter.TODOS -> true
+            ReviewFilter.PENDENTES -> block.translatedText.isNullOrBlank()
+            ReviewFilter.TRADUZIDOS -> !block.translatedText.isNullOrBlank()
+        }
+        if (!matchesStatus) return@filter false
+        if (selectedSpineIndex != null && block.spineIndex != selectedSpineIndex) return@filter false
+        if (normalizedQuery.isEmpty()) return@filter true
+        block.originalText.contains(normalizedQuery, ignoreCase = true) ||
+            (block.translatedText?.contains(normalizedQuery, ignoreCase = true) == true)
+    }
+}
+
+internal fun buildFullBookText(blocks: List<ReviewBlockItem>): String =
+    blocks.joinToString("\n\n") { item ->
+        (item.translatedText?.takeIf { it.isNotBlank() } ?: item.originalText).trim()
+    }
+
+@OptIn(FlowPreview::class)
+internal class ReviewFilterController(
+    private val debounceMs: Long = REVIEW_SEARCH_DEBOUNCE_MS,
+    private val filterDispatcher: CoroutineDispatcher = Dispatchers.Default,
+) {
+    val searchQueryFlow = MutableStateFlow("")
+    val filterFlow = MutableStateFlow(ReviewFilter.TODOS)
+    val selectedSpineIndexFlow = MutableStateFlow<Int?>(null)
+
+    private val debouncedSearchQueryFlow: Flow<String> = searchQueryFlow
+        .debounce { query -> if (query.isBlank()) 0L else debounceMs }
+        .distinctUntilChanged()
+
+    fun setSearchQuery(query: String) {
+        searchQueryFlow.value = query
+    }
+
+    fun setFilter(filter: ReviewFilter) {
+        filterFlow.value = filter
+    }
+
+    fun setSelectedSpineIndex(spineIndex: Int?) {
+        selectedSpineIndexFlow.value = spineIndex
+    }
+
+    fun resetFilters() {
+        searchQueryFlow.value = ""
+        filterFlow.value = ReviewFilter.TODOS
+        selectedSpineIndexFlow.value = null
+    }
+
+    fun filteredSnapshotFlow(
+        dataFlow: Flow<DecodedChunksSnapshot>,
+        onFilterEvaluated: () -> Unit = {},
+    ): Flow<FilteredReviewSnapshot> =
+        combine(
+            dataFlow,
+            debouncedSearchQueryFlow,
+            filterFlow,
+            selectedSpineIndexFlow,
+        ) { data, debouncedQuery, filter, selectedSpine ->
+            onFilterEvaluated()
+            FilteredReviewSnapshot(
+                data = data,
+                filteredBlocks = filterReviewBlocks(
+                    blocks = data.blocks,
+                    filter = filter,
+                    selectedSpineIndex = selectedSpine,
+                    searchQuery = debouncedQuery,
+                ),
+            )
+        }.flowOn(filterDispatcher)
+}
 
 internal data class ReviewActionState(
     val exportMode: EpubExportMode = EpubExportMode.MONOLINGUAL,
@@ -210,6 +396,7 @@ class ReviewExportViewModel(private val app: Application) : AndroidViewModel(app
     private val settings = ProviderSettings(app)
 
     private val jobIdFlow = MutableStateFlow<Long?>(null)
+    private val filterController = ReviewFilterController()
     private val actionRunner = ReviewExportActionRunner()
     private val actionState = actionRunner.state
 
@@ -218,22 +405,36 @@ class ReviewExportViewModel(private val app: Application) : AndroidViewModel(app
             flowOf(DecodedChunksSnapshot(isLoading = true))
         } else {
             val chunkMapper = ReviewChunkBlockMapper()
+            var cachedBookPath: String? = null
+            var cachedChapterTitles: Map<Int, String> = emptyMap()
             dao.observeChunksForJob(jobId)
                 .distinctUntilChanged()
                 .conflate()
                 .mapLatest { chunks ->
                     val context = currentCoroutineContext()
                     val snapshot = chunkMapper.map(chunks) { context.ensureActive() }
-                    val (currentJob, currentBook) = withContext(Dispatchers.IO) {
+                    val (currentJob, currentBook, chapterTitles) = withContext(Dispatchers.IO) {
                         val currentJob = dao.jobById(jobId)
                         val currentBook = currentJob?.let { bookDao.byId(it.bookId) }
-                        currentJob to currentBook
+                        val bookPath = currentBook?.privatePath
+                        val titles = if (bookPath != null && bookPath == cachedBookPath) {
+                            cachedChapterTitles
+                        } else {
+                            val resolved = bookPath?.let { resolveChapterTitlesFromFile(File(it)) } ?: emptyMap()
+                            cachedBookPath = bookPath
+                            cachedChapterTitles = resolved
+                            resolved
+                        }
+                        Triple(currentJob, currentBook, titles)
                     }
+                    val chapters = buildChapterOptions(snapshot.blocks, chapterTitles)
                     DecodedChunksSnapshot(
                         isLoading = false,
                         book = currentBook,
                         job = currentJob,
                         blocks = snapshot.blocks,
+                        chapters = chapters,
+                        chapterTitlesBySpine = chapterTitles,
                         totalBlocksCount = snapshot.totalBlocksCount,
                         translatedBlocksCount = snapshot.translatedBlocksCount,
                     )
@@ -242,12 +443,28 @@ class ReviewExportViewModel(private val app: Application) : AndroidViewModel(app
         }
     }
 
-    val uiState: StateFlow<ReviewExportUiState> = combine(observedDataFlow, actionState) { data, action ->
+    private val filteredSnapshotFlow: Flow<FilteredReviewSnapshot> =
+        filterController.filteredSnapshotFlow(observedDataFlow)
+
+    val uiState: StateFlow<ReviewExportUiState> = combine(
+        filteredSnapshotFlow,
+        filterController.searchQueryFlow,
+        filterController.filterFlow,
+        filterController.selectedSpineIndexFlow,
+        actionState,
+    ) { filtered, rawSearchQuery, rawFilter, rawSelectedSpine, action ->
+        val data = filtered.data
         ReviewExportUiState(
             isLoading = data.isLoading,
             book = data.book,
             job = data.job,
             blocks = data.blocks,
+            filteredBlocks = filtered.filteredBlocks,
+            chapters = data.chapters,
+            chapterTitlesBySpine = data.chapterTitlesBySpine,
+            searchQuery = rawSearchQuery,
+            filter = rawFilter,
+            selectedSpineIndex = rawSelectedSpine,
             totalBlocksCount = data.totalBlocksCount,
             translatedBlocksCount = data.translatedBlocksCount,
             exportMode = action.exportMode,
@@ -268,8 +485,25 @@ class ReviewExportViewModel(private val app: Application) : AndroidViewModel(app
         actionState.update { it.copy(exportMode = mode) }
     }
 
+    fun setSearchQuery(query: String) {
+        filterController.setSearchQuery(query)
+    }
+
+    fun setFilter(filter: ReviewFilter) {
+        filterController.setFilter(filter)
+    }
+
+    fun setSelectedSpineIndex(spineIndex: Int?) {
+        filterController.setSelectedSpineIndex(spineIndex)
+    }
+
+    fun resetFilters() {
+        filterController.resetFilters()
+    }
+
     fun load(jobId: Long) {
         if (jobIdFlow.value == jobId) return
+        filterController.resetFilters()
         actionState.update { it.copy(errorMessage = null) }
         jobIdFlow.value = jobId
     }
@@ -704,9 +938,7 @@ class ReviewExportViewModel(private val app: Application) : AndroidViewModel(app
         val book = uiState.value.book ?: error("Livro não carregado")
         val blocks = uiState.value.blocks
         val fullText = if (blocks.isNotEmpty()) {
-            blocks.joinToString("\n\n") { item ->
-                (item.translatedText?.takeIf { it.isNotBlank() } ?: item.originalText).trim()
-            }
+            buildFullBookText(blocks)
         } else {
             val job = uiState.value.job ?: error("Tradução não carregada")
             val chunks = dao.chunksForJob(job.id)
