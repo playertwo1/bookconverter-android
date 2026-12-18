@@ -21,7 +21,6 @@ import io.github.playertwo1.bookconverter.core.translate.Estimate
 import io.github.playertwo1.bookconverter.core.translate.Glossary
 import io.github.playertwo1.bookconverter.core.translate.GlossaryTerm
 import io.github.playertwo1.bookconverter.core.translate.PreviewResult
-import io.github.playertwo1.bookconverter.core.translate.Prompt
 import io.github.playertwo1.bookconverter.core.translate.chunk
 import io.github.playertwo1.bookconverter.core.translate.estimate
 import io.github.playertwo1.bookconverter.core.translate.preview
@@ -30,12 +29,10 @@ import io.github.playertwo1.bookconverter.data.AppDatabase
 import io.github.playertwo1.bookconverter.data.Book
 import io.github.playertwo1.bookconverter.data.BookContextBuilder
 import io.github.playertwo1.bookconverter.data.BookMetadataReviewSelection
-import io.github.playertwo1.bookconverter.data.ChunkStatus
 import io.github.playertwo1.bookconverter.data.JobStatus
 import io.github.playertwo1.bookconverter.data.MemoryCategory
 import io.github.playertwo1.bookconverter.data.ProviderSettings
 import io.github.playertwo1.bookconverter.data.SeriesSummary
-import io.github.playertwo1.bookconverter.data.TranslationChunk
 import io.github.playertwo1.bookconverter.data.TranslationJob
 import io.github.playertwo1.bookconverter.data.applyMetadataToBook
 import io.github.playertwo1.bookconverter.data.buildNewGlossaryEntries
@@ -97,6 +94,9 @@ data class NewTranslationState(
     val book: Book? = null,
     /** Null while the EPUB is being read. */
     val chunks: List<Chunk>? = null,
+    val chapters: List<TranslationChapter> = emptyList(),
+    /** Null means all translatable chunks are selected; emptySet means zero chapters selected. */
+    val selectedSpineIndices: Set<Int>? = null,
     val loadError: String? = null,
     /** Providers with a saved key, in enum order. */
     val available: List<Provider> = emptyList(),
@@ -131,10 +131,25 @@ data class NewTranslationState(
         }
     val selectedSeries: SeriesSummary?
         get() = seriesList.firstOrNull { it.series.id == selectedSeriesId }
-    val sample: Chunk? get() = chunks?.let { if (it.isEmpty()) null else sampleChunk(it) }
-    val bookChars: Int get() = chunks?.sumOf { it.htmlChars } ?: 0
+    val effectiveSelectedSpineIndices: Set<Int>
+        get() = selectedSpineIndices ?: chapters.mapTo(linkedSetOf()) { it.spineIndex }
+    val selectedChunks: List<Chunk>
+        get() {
+            val all = chunks ?: return emptyList()
+            val selected = selectedSpineIndices ?: return all
+            if (selected.isEmpty()) return emptyList()
+            return all.filter { it.blocks.first().spineIndex in selected }
+        }
+    val selectedChapterCount: Int
+        get() = chapters.count { it.spineIndex in effectiveSelectedSpineIndices }
+    val allChaptersSelected: Boolean
+        get() = chapters.isNotEmpty() && selectedChapterCount == chapters.size
+    val isPartialSelection: Boolean
+        get() = chapters.isNotEmpty() && selectedChapterCount in 1 until chapters.size
+    val sample: Chunk? get() = selectedChunks.let { if (it.isEmpty()) null else sampleChunk(it) }
+    val bookChars: Int get() = selectedChunks.sumOf { it.htmlChars }
     val canPreview: Boolean get() = provider != null && model != null && sample != null && preview != PreviewState.Running
-    val canStart: Boolean get() = provider != null && model != null && !chunks.isNullOrEmpty() && preview != PreviewState.Running && !starting && !batchCeilingConflict
+    val canStart: Boolean get() = provider != null && model != null && selectedChunks.isNotEmpty() && preview != PreviewState.Running && !starting && !batchCeilingConflict
     val batchMode: Boolean get() = useBatchMode && supportsBatch
     /** Batch sends every pending block at once and cannot stop at the ceiling: the user must choose. */
     val batchCeilingConflict: Boolean
@@ -145,14 +160,28 @@ data class NewTranslationState(
             val high = ((preview as? PreviewState.Done)?.estimate ?: return false).high.total
             return budget.toLongOrNull()?.let { high > it } ?: false
         }
+
+    fun withRecalculatedPreview(): NewTranslationState {
+        val done = preview as? PreviewState.Done ?: return this
+        val selected = selectedChunks
+        val nextEstimate = if (selected.isEmpty()) null else estimate(done.result, selected)
+        return copy(preview = done.copy(estimate = nextEstimate))
+    }
 }
+
+internal data class LoadedBookContent(
+    val book: Book,
+    val chunks: List<Chunk>,
+    val chapters: List<TranslationChapter>,
+)
 
 internal class BookLoadRunner(
     private val scope: CoroutineScope,
     private val state: MutableStateFlow<NewTranslationState>,
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
-    private val loadAction: suspend () -> Pair<Book, List<Chunk>>,
+    private val loadAction: suspend () -> Pair<Book, List<Chunk>> = { error("loadAction not provided") },
     private val onLoadedNeedingMetadata: (Book) -> Unit = {},
+    private val loadContentAction: (suspend () -> LoadedBookContent)? = null,
 ) {
     private var loadJob: Job? = null
 
@@ -163,26 +192,45 @@ internal class BookLoadRunner(
                 loadError = null,
                 book = null,
                 chunks = null,
+                chapters = emptyList(),
+                selectedSpineIndices = null,
             )
         }
         loadJob = scope.launch {
             val loaded = withContext(ioDispatcher) {
                 try {
-                    Result.success(loadAction())
+                    val content = if (loadContentAction != null) {
+                        loadContentAction()
+                    } else {
+                        val (book, chunks) = loadAction()
+                        LoadedBookContent(
+                            book = book,
+                            chunks = chunks,
+                            chapters = buildTranslationChapters(
+                                spine = emptyList(),
+                                toc = emptyList(),
+                                chunks = chunks,
+                            ),
+                        )
+                    }
+                    Result.success(content)
                 } catch (ce: CancellationException) {
                     throw ce
                 } catch (e: Exception) {
                     Result.failure(e)
                 }
             }
-            loaded.onSuccess { (book, chunks) ->
+            loaded.onSuccess { (book, chunks, chapters) ->
                 if (state.value.loadError != null) return@onSuccess
                 val alreadyEnriched = book.hasEnrichedMetadata()
+                val defaultSelection = chapters.mapTo(linkedSetOf()) { it.spineIndex }
                 state.update { st ->
                     val selectedId = if (!st.seriesSelectionInitialized) book.seriesId else st.selectedSeriesId
                     st.copy(
                         book = book,
                         chunks = chunks,
+                        chapters = chapters,
+                        selectedSpineIndices = defaultSelection,
                         selectedSeriesId = selectedId,
                         seriesSelectionInitialized = true,
                         metadataFetch = if (alreadyEnriched) {
@@ -270,12 +318,20 @@ class NewTranslationViewModel internal constructor(
     private val bookLoadRunner = BookLoadRunner(
         scope = viewModelScope,
         state = _state,
-        loadAction = {
-            val book = db.books().byId(bookId) ?: throw Exception("Livro não encontrado")
-            val blocks = Epub.open(File(book.privatePath)).use { it.blocks() }
-            book to chunk(blocks)
-        },
         onLoadedNeedingMetadata = ::autoFetchBookMetadata,
+        loadContentAction = {
+            val book = db.books().byId(bookId) ?: throw Exception("Livro não encontrado")
+            Epub.open(File(book.privatePath)).use { epub ->
+                val blocks = epub.blocks()
+                val chunks = chunk(blocks)
+                val chapters = buildTranslationChapters(
+                    spine = epub.spine,
+                    toc = epub.toc,
+                    chunks = chunks,
+                )
+                LoadedBookContent(book = book, chunks = chunks, chapters = chapters)
+            }
+        },
     )
 
     init {
@@ -345,6 +401,36 @@ class NewTranslationViewModel internal constructor(
 
     fun selectSeries(seriesId: Long?) {
         _state.update { it.copy(selectedSeriesId = seriesId, seriesSelectionInitialized = true) }
+    }
+
+    fun toggleChapter(spineIndex: Int) {
+        _state.update { st ->
+            val current = st.effectiveSelectedSpineIndices.toMutableSet()
+            if (!current.add(spineIndex)) {
+                current.remove(spineIndex)
+            }
+            st.copy(selectedSpineIndices = current).withRecalculatedPreview()
+        }
+    }
+
+    fun selectAllChapters() {
+        _state.update { st ->
+            val all = st.chapters.mapTo(linkedSetOf()) { it.spineIndex }
+            st.copy(selectedSpineIndices = all).withRecalculatedPreview()
+        }
+    }
+
+    fun clearAllChapters() {
+        _state.update { st ->
+            st.copy(selectedSpineIndices = emptySet()).withRecalculatedPreview()
+        }
+    }
+
+    fun selectChapterRange(fromOneBased: Int, toOneBased: Int) {
+        _state.update { st ->
+            val rangeSelection = resolveChapterRange(st.chapters, fromOneBased, toOneBased)
+            st.copy(selectedSpineIndices = rangeSelection).withRecalculatedPreview()
+        }
     }
 
     fun setUseBatchMode(enabled: Boolean) {
@@ -664,8 +750,8 @@ class NewTranslationViewModel internal constructor(
         val p = s.provider ?: return
         val model = s.model ?: return
         val sample = s.sample ?: return
-        val chunks = s.chunks ?: return
-        if (!s.canPreview) return
+        val selectedChunks = s.selectedChunks
+        if (selectedChunks.isEmpty() || !s.canPreview) return
         _state.update { it.copy(preview = PreviewState.Running) }
         viewModelScope.launch {
             val next = withContext(Dispatchers.IO) {
@@ -707,7 +793,7 @@ class NewTranslationViewModel internal constructor(
                         bookContext = bookContext,
                     )
                     if (r.effortRejected && s.effort != null) settings.rejectEffort(p, model, s.effort)
-                    PreviewState.Done(r, estimate(r, chunks))
+                    PreviewState.Done(r, estimate(r, selectedChunks))
                 } catch (e: ProviderError) {
                     PreviewState.Failed(e.userMessage)
                 } catch (e: Exception) {
@@ -718,12 +804,19 @@ class NewTranslationViewModel internal constructor(
                 // Selection changed while waiting: drop the stale answer.
                 if (st.provider != p || st.model != model) return@update st
                 val done = next as? PreviewState.Done
+                val recalculated = if (done != null) {
+                    val currentSelected = st.selectedChunks
+                    done.copy(estimate = if (currentSelected.isEmpty()) null else estimate(done.result, currentSelected))
+                } else {
+                    next
+                }
+                val recalculatedDone = recalculated as? PreviewState.Done
                 val rejected = if (done?.result?.effortRejected == true) settings.rejectedEfforts(p, model) else st.rejectedEfforts
                 st.copy(
-                    preview = next,
+                    preview = recalculated,
                     rejectedEfforts = rejected,
                     effort = if (done?.result?.effortRejected == true) null else st.effort,
-                    budget = st.budget.ifEmpty { done?.estimate?.high?.total?.toString().orEmpty() },
+                    budget = st.budget.ifEmpty { recalculatedDone?.estimate?.high?.total?.toString().orEmpty() },
                 )
             }
         }
@@ -732,10 +825,10 @@ class NewTranslationViewModel internal constructor(
     fun startTranslation(onStarted: () -> Unit) {
         val s = _state.value
         val book = s.book ?: return
-        val chunks = s.chunks ?: return
+        val selectedChunks = s.selectedChunks
         val provider = s.provider ?: return
         val model = s.model ?: return
-        if (s.starting || s.batchCeilingConflict) return
+        if (selectedChunks.isEmpty() || s.starting || s.batchCeilingConflict) return
 
         _state.update { it.copy(starting = true, startError = null) }
         viewModelScope.launch {
@@ -776,7 +869,7 @@ class NewTranslationViewModel internal constructor(
                         modelId = model,
                         effort = s.effort,
                         tokenBudget = tokenBudget,
-                        blockTotal = chunks.size,
+                        blockTotal = selectedChunks.size,
                         blockDone = 0,
                         inputTokens = 0,
                         outputTokens = 0,
@@ -790,24 +883,7 @@ class NewTranslationViewModel internal constructor(
                         executionMode = if (s.batchMode) "BATCH" else "SYNC",
                     )
 
-                    val chunkEntities = chunks.mapIndexed { index, chunk ->
-                        TranslationChunk(
-                            jobId = 0,
-                            chunkIndex = index,
-                            spineIndex = chunk.blocks.first().spineIndex,
-                            startBlockIndex = chunk.blocks.first().index,
-                            endBlockIndex = chunk.blocks.last().index,
-                            blockCount = chunk.blocks.size,
-                            sourceText = Prompt.encode(chunk),
-                            translatedText = null,
-                            status = ChunkStatus.PENDING,
-                            attemptCount = 0,
-                            inputTokens = 0,
-                            outputTokens = 0,
-                            errorMessage = null,
-                            updatedAt = now,
-                        )
-                    }
+                    val chunkEntities = buildTranslationChunkEntities(selectedChunks, now)
 
                     val dao = db.translations()
                     dao.createJobWithChunks(job, chunkEntities)
