@@ -5,6 +5,7 @@ import androidx.room.Embedded
 import androidx.room.Insert
 import androidx.room.Query
 import androidx.room.Transaction
+import io.github.playertwo1.bookconverter.core.epub.EpubExporter
 import kotlinx.coroutines.flow.Flow
 
 data class JobWithBook(
@@ -42,9 +43,31 @@ data class BookTranslationSummary(
 data class ChunkProgressSnapshot(
     val jobId: Long,
     val status: String,
+    val blockCount: Int,
+    val translatedText: String?,
     val inputTokens: Long,
     val outputTokens: Long,
 )
+
+internal fun mergePreservingEditedBlocks(
+    existingTranslatedText: String?,
+    incomingTranslatedText: String,
+    blockCount: Int,
+): String {
+    if (existingTranslatedText.isNullOrBlank()) return incomingTranslatedText
+    val count = maxOf(1, blockCount)
+    val existingBlocks = EpubExporter.decodeChunkBlocks(existingTranslatedText, count)
+        ?: return incomingTranslatedText
+    if (existingBlocks.none { it.isNotBlank() }) return incomingTranslatedText
+    val incomingBlocks = EpubExporter.decodeChunkBlocks(incomingTranslatedText, count)
+        ?: return incomingTranslatedText
+    val merged = (0 until count).map { i ->
+        existingBlocks.getOrNull(i)?.takeIf { it.isNotBlank() }
+            ?: incomingBlocks.getOrNull(i)
+            ?: ""
+    }
+    return EpubExporter.encodeEditedBlocks(merged)
+}
 
 data class BatchChunkMeta(
     val id: Long,
@@ -221,7 +244,7 @@ interface TranslationDao {
         updatedAt: Long,
     )
 
-    @Query("SELECT jobId, status, inputTokens, outputTokens FROM TranslationChunk WHERE id = :chunkId")
+    @Query("SELECT jobId, status, blockCount, translatedText, inputTokens, outputTokens FROM TranslationChunk WHERE id = :chunkId")
     suspend fun chunkProgressSnapshot(chunkId: Long): ChunkProgressSnapshot?
 
     @Query("""
@@ -260,7 +283,16 @@ interface TranslationDao {
         updatedAt: Long,
     ) {
         val previous = chunkProgressSnapshot(chunkId) ?: return
-        updateChunkCompleted(chunkId, translatedText, inputTokens, outputTokens, updatedAt)
+        val finalTranslatedText = if (previous.status != ChunkStatus.COMPLETED) {
+            mergePreservingEditedBlocks(
+                existingTranslatedText = previous.translatedText,
+                incomingTranslatedText = translatedText,
+                blockCount = previous.blockCount,
+            )
+        } else {
+            translatedText
+        }
+        updateChunkCompleted(chunkId, finalTranslatedText, inputTokens, outputTokens, updatedAt)
         val deltaDone = if (previous.status == ChunkStatus.COMPLETED) 0 else 1
         val deltaInputTokens = inputTokens - previous.inputTokens
         val deltaOutputTokens = outputTokens - previous.outputTokens
@@ -309,9 +341,19 @@ interface TranslationDao {
             )
         }
         for (item in completed) {
+            val previous = chunkProgressSnapshot(item.chunkId)
+            val finalTranslatedText = if (previous != null && previous.status != ChunkStatus.COMPLETED) {
+                mergePreservingEditedBlocks(
+                    existingTranslatedText = previous.translatedText,
+                    incomingTranslatedText = item.translatedText,
+                    blockCount = previous.blockCount,
+                )
+            } else {
+                item.translatedText
+            }
             updateChunkCompleted(
                 chunkId = item.chunkId,
-                translatedText = item.translatedText,
+                translatedText = finalTranslatedText,
                 inputTokens = item.inputTokens,
                 outputTokens = item.outputTokens,
                 updatedAt = item.updatedAt,
@@ -335,7 +377,21 @@ interface TranslationDao {
     """)
     suspend fun updateChunkEdited(
         chunkId: Long,
-        translatedText: String,
+        translatedText: String?,
+        updatedAt: Long,
+    )
+
+    @Query("""
+        UPDATE TranslationChunk
+        SET status = :status,
+            translatedText = :translatedText,
+            updatedAt = :updatedAt
+        WHERE id = :chunkId
+    """)
+    suspend fun updateChunkPartialEdit(
+        chunkId: Long,
+        status: String,
+        translatedText: String?,
         updatedAt: Long,
     )
 
@@ -343,12 +399,23 @@ interface TranslationDao {
     suspend fun saveEditedChunkAndSyncJob(
         jobId: Long,
         chunkId: Long,
-        translatedText: String,
+        translatedText: String?,
         updatedAt: Long,
+        markCompleted: Boolean = true,
     ) {
         val previous = chunkProgressSnapshot(chunkId) ?: return
-        updateChunkEdited(chunkId, translatedText, updatedAt)
-        val deltaDone = if (previous.status == ChunkStatus.COMPLETED) 0 else 1
+        val deltaDone = if (markCompleted) {
+            updateChunkEdited(chunkId, translatedText, updatedAt)
+            if (previous.status == ChunkStatus.COMPLETED) 0 else 1
+        } else {
+            val nextStatus = if (previous.status == ChunkStatus.COMPLETED) {
+                ChunkStatus.PENDING
+            } else {
+                previous.status
+            }
+            updateChunkPartialEdit(chunkId, nextStatus, translatedText, updatedAt)
+            if (previous.status == ChunkStatus.COMPLETED) -1 else 0
+        }
         applyJobProgressDelta(
             jobId = previous.jobId,
             deltaDone = deltaDone,

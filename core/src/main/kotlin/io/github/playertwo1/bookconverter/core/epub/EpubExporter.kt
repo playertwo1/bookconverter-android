@@ -83,9 +83,11 @@ object EpubExporter {
             if (blocks.size == chunk.blockCount) {
                 val spineBlockCount = blockCountsBySpine.getOrNull(chunk.spineIndex) ?: continue
                 for (offset in 0 until chunk.blockCount) {
+                    val blockText = blocks[offset]
+                    if (blockText.isBlank()) continue
                     val blockIndex = chunk.startBlockIndex + offset
                     if (blockIndex in 0 until spineBlockCount) {
-                        result["${chunk.spineIndex}:$blockIndex"] = blocks[offset]
+                        result["${chunk.spineIndex}:$blockIndex"] = blockText
                     }
                 }
             }

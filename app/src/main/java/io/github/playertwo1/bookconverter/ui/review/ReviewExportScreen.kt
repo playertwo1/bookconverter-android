@@ -625,7 +625,7 @@ fun ReviewExportScreen(
                             editingChunkId = blockItem.chunkId
                             editingBlockIndex = blockItem.blockInChunkIndex
                             editingGlobalIndex = blockItem.globalIndex
-                            editingText = blockItem.translatedText ?: blockItem.originalText
+                            editingText = blockItem.translatedText?.takeIf { it.isNotBlank() } ?: blockItem.originalText
                         },
                         onRetranslate = {
                             vm.retranslateBlock(blockItem.chunkId, blockItem.blockInChunkIndex)
