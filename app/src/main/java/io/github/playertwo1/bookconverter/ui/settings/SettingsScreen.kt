@@ -1098,10 +1098,9 @@ private fun DriveFolderPickerDialog(
 
                 Text("Criar nova subpasta:", color = BookconverterTheme.colors.textSecondary, fontSize = 12.sp)
                 Spacer(Modifier.height(6.dp))
-                Row(
+                Column(
                     modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     OutlinedTextField(
                         value = newFolderNameInput,
@@ -1110,7 +1109,7 @@ private fun DriveFolderPickerDialog(
                         singleLine = true,
                         colors = bookconverterTextFieldColors(),
                         modifier = Modifier
-                            .weight(1f)
+                            .fillMaxWidth()
                             .defaultMinSize(minHeight = 48.dp),
                     )
                     PrimaryButton(
@@ -1120,6 +1119,9 @@ private fun DriveFolderPickerDialog(
                             }
                         },
                         enabled = newFolderNameInput.isNotBlank() && !isCreatingFolder,
+                        modifier = Modifier
+                            .align(Alignment.End)
+                            .defaultMinSize(minHeight = 48.dp),
                     ) {
                         if (isCreatingFolder) {
                             CircularProgressIndicator(
