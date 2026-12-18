@@ -297,23 +297,8 @@ class QuickTranslateViewModel(app: Application) : AndroidViewModel(app) {
             }
 
             try {
-                var model = settings.lastModel(provider)
-                if (model.isNullOrBlank()) {
-                    val availableModels = withContext(Dispatchers.IO) {
-                        try {
-                            translationModels(client.listModels())
-                        } catch (_: Exception) {
-                            emptyList()
-                        }
-                    }
-                    model = availableModels.firstOrNull() ?: when (provider) {
-                        Provider.OPENAI -> "gpt-4o-mini"
-                        Provider.CHATGPT -> "gpt-4o"
-                        Provider.ANTHROPIC -> "claude-3-5-haiku-20241022"
-                        Provider.GEMINI -> "gemini-1.5-flash"
-                        Provider.OPENROUTER -> "deepseek/deepseek-chat"
-                    }
-                    settings.setLastModel(provider, model)
+                val model = withContext(Dispatchers.IO) {
+                    settings.resolveModel(provider, client)
                 }
 
                 val seriesId = _uiState.value.selectedSeriesId
