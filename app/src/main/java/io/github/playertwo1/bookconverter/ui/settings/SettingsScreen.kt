@@ -10,6 +10,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.defaultMinSize
@@ -30,14 +31,15 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import io.github.playertwo1.bookconverter.ui.theme.bookconverterTextFieldColors
 import io.github.playertwo1.bookconverter.ui.theme.bookconverterSwitchColors
+import io.github.playertwo1.bookconverter.ui.components.AdaptiveControlsDefaults
 import io.github.playertwo1.bookconverter.ui.components.AdaptiveSelectableOptionRow
+import io.github.playertwo1.bookconverter.ui.components.AdaptiveSwitchRow
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -51,8 +53,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -623,17 +624,18 @@ private fun GoogleDriveSettingsCard(
                     }
                 }
 
-                Row(
+                AdaptiveSwitchRow(
+                    checked = state.driveAutoUpload,
+                    onCheckedChange = onAutoUploadChange,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .defaultMinSize(minHeight = 48.dp)
                         .clip(RoundedCornerShape(12.dp))
-                        .background(BookconverterTheme.colors.field)
-                        .padding(horizontal = 16.dp, vertical = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
+                        .background(BookconverterTheme.colors.field),
+                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+                    spacing = 12.dp,
+                    switchColors = bookconverterSwitchColors(),
                 ) {
-                    Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                    Column(modifier = Modifier.weight(1f)) {
                         Text(
                             "Enviar automaticamente ao concluir tradução",
                             color = BookconverterTheme.colors.textPrimary,
@@ -646,16 +648,6 @@ private fun GoogleDriveSettingsCard(
                             fontSize = 12.sp,
                         )
                     }
-                    Switch(
-                        checked = state.driveAutoUpload,
-                        onCheckedChange = onAutoUploadChange,
-                        colors = bookconverterSwitchColors(),
-                        modifier = Modifier
-                            .defaultMinSize(minHeight = 48.dp)
-                            .semantics {
-                                contentDescription = "Enviar automaticamente ao concluir tradução"
-                            },
-                    )
                 }
             }
         }
@@ -994,23 +986,35 @@ private fun DriveFolderPickerDialog(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .defaultMinSize(minHeight = 48.dp)
                             .clip(RoundedCornerShape(8.dp))
                             .background(BookconverterTheme.colors.field)
-                            .clickable(onClick = onNavigateBack)
-                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                            .padding(horizontal = 4.dp),
                         verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
                     ) {
-                        Text(
-                            "← Voltar",
-                            color = BookconverterTheme.colors.accentText,
-                            fontSize = 14.sp,
-                            fontWeight = FontWeight.SemiBold,
-                        )
-                        Spacer(Modifier.weight(1f))
+                        Row(
+                            modifier = Modifier
+                                .weight(1f)
+                                .defaultMinSize(minHeight = AdaptiveControlsDefaults.MinTouchTargetHeight)
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable(
+                                    role = Role.Button,
+                                    onClickLabel = "Voltar para a pasta anterior",
+                                    onClick = onNavigateBack,
+                                )
+                                .padding(horizontal = 8.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                "← Voltar",
+                                color = BookconverterTheme.colors.accentText,
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                        }
                         TextButton(
                             onClick = onNavigateRoot,
-                            modifier = Modifier.defaultMinSize(minHeight = 48.dp),
+                            modifier = Modifier.defaultMinSize(minHeight = AdaptiveControlsDefaults.MinTouchTargetHeight),
                         ) {
                             Text("Ir para raiz", color = BookconverterTheme.colors.textTertiary, fontSize = 12.sp)
                         }
@@ -1073,14 +1077,21 @@ private fun DriveFolderPickerDialog(
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .defaultMinSize(minHeight = 48.dp)
+                                    .defaultMinSize(minHeight = AdaptiveControlsDefaults.MinTouchTargetHeight)
                                     .clip(RoundedCornerShape(8.dp))
                                     .background(BookconverterTheme.colors.field)
-                                    .clickable { onOpenFolder(folder) }
+                                    .clickable(
+                                        role = Role.Button,
+                                        onClickLabel = "Abrir pasta ${folder.name}",
+                                    ) { onOpenFolder(folder) }
                                     .padding(horizontal = 12.dp, vertical = 10.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
-                                Text("📁", fontSize = 16.sp)
+                                Text(
+                                    "📁",
+                                    fontSize = 16.sp,
+                                    modifier = Modifier.clearAndSetSemantics {},
+                                )
                                 Spacer(Modifier.width(8.dp))
                                 Text(
                                     folder.name,
@@ -1088,7 +1099,12 @@ private fun DriveFolderPickerDialog(
                                     fontSize = 14.sp,
                                     modifier = Modifier.weight(1f),
                                 )
-                                Text("›", color = BookconverterTheme.colors.textSecondary, fontSize = 16.sp)
+                                Text(
+                                    "›",
+                                    color = BookconverterTheme.colors.textSecondary,
+                                    fontSize = 16.sp,
+                                    modifier = Modifier.clearAndSetSemantics {},
+                                )
                             }
                         }
                     }

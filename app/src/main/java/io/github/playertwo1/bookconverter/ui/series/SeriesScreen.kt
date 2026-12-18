@@ -74,6 +74,7 @@ import io.github.playertwo1.bookconverter.data.formatSourceAttribution
 import io.github.playertwo1.bookconverter.data.hasLinkedMetadata
 import io.github.playertwo1.bookconverter.data.suggestSeriesName
 import io.github.playertwo1.bookconverter.ui.components.AdaptiveCheckboxRow
+import io.github.playertwo1.bookconverter.ui.components.AdaptiveControlsDefaults
 import io.github.playertwo1.bookconverter.ui.components.AdaptiveFormDialog
 import io.github.playertwo1.bookconverter.ui.components.AdaptiveInsetContainer
 import io.github.playertwo1.bookconverter.ui.components.AdaptiveSelectablePill
@@ -1470,19 +1471,28 @@ private fun SeriesDetailScreen(
     if (showUnlinkMetadata) {
         AlertDialog(
             onDismissRequest = { showUnlinkMetadata = false },
+            containerColor = BookconverterTheme.colors.surface,
+            titleContentColor = BookconverterTheme.colors.textPrimary,
+            textContentColor = BookconverterTheme.colors.textSecondary,
             title = { Text("Desvincular informações") },
             text = {
                 val target = if (unlinkBookId == null) "da série" else "do livro"
                 Text("Remover os dados da busca $target? O título do livro e o nome da série permanecem, assim como dados manuais e termos do glossário.")
             },
             confirmButton = {
-                TextButton(onClick = {
-                    showUnlinkMetadata = false
-                    onUnlinkMetadata(unlinkBookId)
-                }) { Text("Desvincular informações") }
+                TextButton(
+                    onClick = {
+                        showUnlinkMetadata = false
+                        onUnlinkMetadata(unlinkBookId)
+                    },
+                    modifier = Modifier.defaultMinSize(minHeight = AdaptiveControlsDefaults.MinTouchTargetHeight),
+                ) { Text("Desvincular informações") }
             },
             dismissButton = {
-                TextButton(onClick = { showUnlinkMetadata = false }) { Text("Cancelar") }
+                TextButton(
+                    onClick = { showUnlinkMetadata = false },
+                    modifier = Modifier.defaultMinSize(minHeight = AdaptiveControlsDefaults.MinTouchTargetHeight),
+                ) { Text("Cancelar") }
             },
         )
     }

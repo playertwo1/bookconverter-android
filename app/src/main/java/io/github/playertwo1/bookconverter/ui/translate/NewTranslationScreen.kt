@@ -54,6 +54,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -301,7 +302,10 @@ fun NewTranslationScreen(
                         )
                     }
                 }
-                TextButton(onClick = onOpenProviders) {
+                TextButton(
+                    onClick = onOpenProviders,
+                    modifier = Modifier.defaultMinSize(minHeight = AdaptiveControlsDefaults.MinTouchTargetHeight),
+                ) {
                     Text("Configurar provedores", color = BookconverterTheme.colors.textSecondary, fontSize = 13.sp)
                 }
             }
@@ -320,7 +324,10 @@ fun NewTranslationScreen(
                     }
                     is Models.Failed -> {
                         Text(m.message, color = BookconverterTheme.colors.danger, fontSize = 13.sp, modifier = Modifier.padding(top = 8.dp))
-                        TextButton(onClick = vm::retryModels) {
+                        TextButton(
+                            onClick = vm::retryModels,
+                            modifier = Modifier.defaultMinSize(minHeight = AdaptiveControlsDefaults.MinTouchTargetHeight),
+                        ) {
                             Text("Tentar de novo", color = BookconverterTheme.colors.accentText, fontSize = 13.sp)
                         }
                     }
@@ -512,13 +519,26 @@ fun NewTranslationScreen(
                                 "(≈ ${count(state.bookChars)} caracteres). O provedor processa e pode reter o texto conforme a política dele:",
                             fontSize = 13.sp,
                         )
-                        Text(
-                            provider.privacyUrl,
-                            color = BookconverterTheme.colors.accentText,
-                            fontSize = 13.sp,
-                            textDecoration = TextDecoration.Underline,
-                            modifier = Modifier.padding(top = 8.dp).clickable { uriHandler.openUri(provider.privacyUrl) },
-                        )
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(top = 4.dp)
+                                .defaultMinSize(minHeight = AdaptiveControlsDefaults.MinTouchTargetHeight)
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable(
+                                    role = Role.Button,
+                                    onClickLabel = "Abrir política de privacidade",
+                                ) { uriHandler.openUri(provider.privacyUrl) }
+                                .padding(vertical = 8.dp),
+                            contentAlignment = Alignment.CenterStart,
+                        ) {
+                            Text(
+                                provider.privacyUrl,
+                                color = BookconverterTheme.colors.accentText,
+                                fontSize = 13.sp,
+                                textDecoration = TextDecoration.Underline,
+                            )
+                        }
                         if (provider == Provider.GEMINI) {
                             Text(
                                 "No nível gratuito da API Gemini, o Google pode usar o conteúdo para melhorar os produtos.",
@@ -536,18 +556,22 @@ fun NewTranslationScreen(
     val ready = state.models as? Models.Ready
     if (showSheet && ready != null) {
         ModalBottomSheet(onDismissRequest = { showSheet = false }, containerColor = BookconverterTheme.colors.surface) {
-            LazyColumn {
+            LazyColumn(modifier = Modifier.selectableGroup()) {
                 items(ready.ids) { id ->
                     val selected = id == state.model
                     Row(
                         Modifier
                             .fillMaxWidth()
-                            .defaultMinSize(minHeight = 48.dp)
-                            .clickable {
-                                vm.selectModel(id)
-                                showSheet = false
-                            }
-                            .padding(horizontal = 24.dp),
+                            .defaultMinSize(minHeight = AdaptiveControlsDefaults.MinTouchTargetHeight)
+                            .selectable(
+                                selected = selected,
+                                role = Role.RadioButton,
+                                onClick = {
+                                    vm.selectModel(id)
+                                    showSheet = false
+                                },
+                            )
+                            .padding(horizontal = 24.dp, vertical = 8.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Text(
@@ -556,7 +580,14 @@ fun NewTranslationScreen(
                             fontSize = 15.sp,
                             modifier = Modifier.weight(1f),
                         )
-                        if (selected) Text("✓", color = BookconverterTheme.colors.accentText, fontSize = 17.sp)
+                        if (selected) {
+                            Text(
+                                "✓",
+                                color = BookconverterTheme.colors.accentText,
+                                fontSize = 17.sp,
+                                modifier = Modifier.clearAndSetSemantics {},
+                            )
+                        }
                     }
                 }
             }
@@ -565,17 +596,21 @@ fun NewTranslationScreen(
 
     if (showSeriesSheet) {
         ModalBottomSheet(onDismissRequest = { showSeriesSheet = false }, containerColor = BookconverterTheme.colors.surface) {
-            LazyColumn(Modifier.padding(bottom = 24.dp)) {
+            LazyColumn(Modifier.selectableGroup().padding(bottom = 24.dp)) {
                 item {
                     val isNoneSelected = state.selectedSeriesId == null
                     Row(
                         Modifier
                             .fillMaxWidth()
-                            .defaultMinSize(minHeight = 48.dp)
-                            .clickable {
-                                vm.selectSeries(null)
-                                showSeriesSheet = false
-                            }
+                            .defaultMinSize(minHeight = AdaptiveControlsDefaults.MinTouchTargetHeight)
+                            .selectable(
+                                selected = isNoneSelected,
+                                role = Role.RadioButton,
+                                onClick = {
+                                    vm.selectSeries(null)
+                                    showSeriesSheet = false
+                                },
+                            )
                             .padding(horizontal = 24.dp, vertical = 8.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
@@ -592,7 +627,14 @@ fun NewTranslationScreen(
                                 fontSize = 12.sp,
                             )
                         }
-                        if (isNoneSelected) Text("✓", color = BookconverterTheme.colors.accentText, fontSize = 17.sp)
+                        if (isNoneSelected) {
+                            Text(
+                                "✓",
+                                color = BookconverterTheme.colors.accentText,
+                                fontSize = 17.sp,
+                                modifier = Modifier.clearAndSetSemantics {},
+                            )
+                        }
                     }
                 }
 
@@ -601,11 +643,15 @@ fun NewTranslationScreen(
                     Row(
                         Modifier
                             .fillMaxWidth()
-                            .defaultMinSize(minHeight = 48.dp)
-                            .clickable {
-                                vm.selectSeries(summary.series.id)
-                                showSeriesSheet = false
-                            }
+                            .defaultMinSize(minHeight = AdaptiveControlsDefaults.MinTouchTargetHeight)
+                            .selectable(
+                                selected = selected,
+                                role = Role.RadioButton,
+                                onClick = {
+                                    vm.selectSeries(summary.series.id)
+                                    showSeriesSheet = false
+                                },
+                            )
                             .padding(horizontal = 24.dp, vertical = 8.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
@@ -629,7 +675,14 @@ fun NewTranslationScreen(
                                 fontSize = 12.sp,
                             )
                         }
-                        if (selected) Text("✓", color = BookconverterTheme.colors.accentText, fontSize = 17.sp)
+                        if (selected) {
+                            Text(
+                                "✓",
+                                color = BookconverterTheme.colors.accentText,
+                                fontSize = 17.sp,
+                                modifier = Modifier.clearAndSetSemantics {},
+                            )
+                        }
                     }
                 }
             }
