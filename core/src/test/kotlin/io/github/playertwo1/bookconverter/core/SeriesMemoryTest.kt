@@ -21,6 +21,10 @@ import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 
@@ -32,7 +36,7 @@ class SeriesMemoryTest {
   private class FakeProviderClient(
     val cannedResponse: (model: String, system: String, text: String, effort: String?) -> Translation,
   ) : ProviderClient {
-    val calls = mutableListOf<String>()
+    val calls = CopyOnWriteArrayList<String>()
 
     override fun listModels(): List<String> = listOf("fake-model")
 
@@ -470,10 +474,9 @@ class SeriesMemoryTest {
   @Test
   fun partialFailureKeepsValidProposals() = runBlocking {
     val epub = createSyntheticEpub(chapters = paragraphs(2000, 2000, 2000, 2000))
-    var n = 0
+    val n = AtomicInteger(0)
     val client = FakeProviderClient { _, _, _, _ ->
-      n++
-      if (n == 2) throw java.io.IOException("falha") else Translation(validJson, "fake-model", 1L, 1L)
+      if (n.incrementAndGet() == 2) throw java.io.IOException("falha") else Translation(validJson, "fake-model", 1L, 1L)
     }
     val r = SeriesMemoryExtractor.extractFromEpub(epub, "Livro", client, "fake-model")
     assertEquals(ExtractionStatus.PARTIAL, r.status)
@@ -489,7 +492,13 @@ class SeriesMemoryTest {
     val client = FakeProviderClient { _, _, _, _ -> throw CancellationException("cancelado") }
     var thrown: Throwable? = null
     try {
-      SeriesMemoryExtractor.extractFromEpub(epub, "Livro", client, "fake-model")
+      SeriesMemoryExtractor.extractFromEpub(
+        epubFile = epub,
+        sourceBookTitle = "Livro",
+        client = client,
+        model = "fake-model",
+        maxConcurrency = 1,
+      )
     } catch (e: CancellationException) {
       thrown = e
     }
@@ -508,11 +517,152 @@ class SeriesMemoryTest {
     // LAZY: o corpo só começa depois de `job` estar atribuído; sem isso o cliente
     // falso podia chamar job.cancel() antes da atribuição (corrida no Dispatchers.Default).
     job = launch(kotlinx.coroutines.Dispatchers.Default, start = kotlinx.coroutines.CoroutineStart.LAZY) {
-      SeriesMemoryExtractor.extractFromEpub(epub, "Livro", client, "fake-model")
+      SeriesMemoryExtractor.extractFromEpub(
+        epubFile = epub,
+        sourceBookTitle = "Livro",
+        client = client,
+        model = "fake-model",
+        maxConcurrency = 1,
+      )
     }
     job.start()
     job.join()
     assertTrue(job.isCancelled)
     assertEquals(1, client.calls.size)
+  }
+
+  @Test
+  fun preservesDeterministicOrderAndConflictWarningsWhenLaterSampleFinishesFirst() = runBlocking {
+    val epub = createSyntheticEpub(
+      chapters = listOf(
+        "<p>SAMPLE_ZERO_MARKER " + "a".repeat(2000) + "</p>",
+        "<p>SAMPLE_ONE_MARKER " + "b".repeat(2000) + "</p>",
+      )
+    )
+    val sampleOneFinished = CountDownLatch(1)
+
+    val client = FakeProviderClient { _, _, text, _ ->
+      if (text.contains("SAMPLE_ZERO_MARKER")) {
+        assertTrue("sample 1 should complete first", sampleOneFinished.await(5, TimeUnit.SECONDS))
+        Translation(
+          """[{"category":"TERM","source":"Skaa","target":"Skaa","excerpt":"SAMPLE_ZERO_MARKER"}]""",
+          "fake-model",
+          inputTokens = 10L,
+          outputTokens = 5L,
+        )
+      } else {
+        try {
+          Translation(
+            """[{"category":"TERM","source":"Skaa","target":"Escravos","excerpt":"SAMPLE_ONE_MARKER"}]""",
+            "fake-model",
+            inputTokens = 20L,
+            outputTokens = 7L,
+          )
+        } finally {
+          sampleOneFinished.countDown()
+        }
+      }
+    }
+
+    val progressEvents = mutableListOf<Pair<Int, Int>>()
+    val result = SeriesMemoryExtractor.extractFromEpub(
+      epubFile = epub,
+      sourceBookTitle = "The Final Empire",
+      client = client,
+      model = "fake-model",
+      maxSamples = 2,
+      maxConcurrency = 2,
+      onProgress = { cur, tot -> progressEvents.add(cur to tot) },
+    )
+
+    assertEquals(ExtractionStatus.SUCCESS, result.status)
+    assertEquals(30L, result.inputTokens)
+    assertEquals(12L, result.outputTokens)
+    assertEquals(listOf(1 to 2, 2 to 2), progressEvents)
+    assertEquals(2, result.proposals.size)
+
+    val first = result.proposals[0]
+    val second = result.proposals[1]
+    assertEquals("Skaa", first.target)
+    assertNull("First sample in book order must set the baseline target", first.conflictWarning)
+    assertEquals("Escravos", second.target)
+    assertEquals("Conflito: já traduzido como 'Skaa'", second.conflictWarning)
+  }
+
+  @Test
+  fun runsSamplesConcurrentlyWithinBoundedConcurrencyAndAchievesSpeedup() = runBlocking {
+    val epub = createSyntheticEpub(chapters = paragraphs(2000, 2000, 2000, 2000))
+    val inFlight = AtomicInteger(0)
+    val maxObservedInFlight = AtomicInteger(0)
+    val delayMs = 200L
+
+    val client = FakeProviderClient { _, _, _, _ ->
+      val current = inFlight.incrementAndGet()
+      maxObservedInFlight.accumulateAndGet(current, ::maxOf)
+      try {
+        Thread.sleep(delayMs)
+      } finally {
+        inFlight.decrementAndGet()
+      }
+      Translation(validJson, "fake-model", inputTokens = 10L, outputTokens = 5L)
+    }
+
+    val progressEvents = mutableListOf<Pair<Int, Int>>()
+    val startNanos = System.nanoTime()
+    val result = SeriesMemoryExtractor.extractFromEpub(
+      epubFile = epub,
+      sourceBookTitle = "Livro",
+      client = client,
+      model = "fake-model",
+      maxSamples = 4,
+      maxConcurrency = 2,
+      onProgress = { cur, tot -> progressEvents.add(cur to tot) },
+    )
+    val elapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startNanos)
+
+    assertEquals(ExtractionStatus.SUCCESS, result.status)
+    assertEquals(4, result.chunksScanned)
+    assertEquals(4, result.chunksTotal)
+    assertEquals(4, result.chunksSucceeded)
+    assertEquals(0, result.chunksFailed)
+    assertEquals(40L, result.inputTokens)
+    assertEquals(20L, result.outputTokens)
+    assertEquals(listOf(1 to 4, 2 to 4, 3 to 4, 4 to 4), progressEvents)
+    assertEquals("Concurrency must be bounded to maxConcurrency=2", 2, maxObservedInFlight.get())
+    assertTrue(
+      "Expected 4 x ${delayMs}ms samples with maxConcurrency=2 to finish faster than sequential (${4 * delayMs}ms), took ${elapsedMs}ms",
+      elapsedMs < 4 * delayMs - 100L,
+    )
+  }
+
+  @Test
+  fun nonPositiveMaxConcurrencyCoercesToOne() = runBlocking {
+    val epub = createSyntheticEpub(chapters = paragraphs(2000, 2000))
+    val inFlight = AtomicInteger(0)
+    val maxObservedInFlight = AtomicInteger(0)
+
+    val client = FakeProviderClient { _, _, _, _ ->
+      val current = inFlight.incrementAndGet()
+      maxObservedInFlight.accumulateAndGet(current, ::maxOf)
+      try {
+        Thread.sleep(25L)
+      } finally {
+        inFlight.decrementAndGet()
+      }
+      Translation(validJson, "fake-model", inputTokens = 5L, outputTokens = 3L)
+    }
+
+    val result = SeriesMemoryExtractor.extractFromEpub(
+      epubFile = epub,
+      sourceBookTitle = "Livro",
+      client = client,
+      model = "fake-model",
+      maxSamples = 2,
+      maxConcurrency = 0,
+    )
+
+    assertEquals(ExtractionStatus.SUCCESS, result.status)
+    assertEquals(2, result.chunksSucceeded)
+    assertEquals(1, maxObservedInFlight.get())
   }
 }
