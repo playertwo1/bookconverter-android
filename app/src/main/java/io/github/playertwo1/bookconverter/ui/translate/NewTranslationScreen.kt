@@ -12,6 +12,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -55,11 +56,15 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.semantics.toggleableState
+import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
@@ -525,17 +530,20 @@ fun NewTranslationScreen(
                             color = BookconverterTheme.colors.textPrimary,
                             fontSize = 13.sp,
                         )
-                        Row(
-                            Modifier.fillMaxWidth().padding(top = 12.dp),
+                        FlowRow(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(top = 12.dp),
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            OutlinedButton(
+                            AdaptiveOutlinedButton(
                                 onClick = { vm.setUseBatchMode(false) },
-                                modifier = Modifier.weight(1f).defaultMinSize(minHeight = 48.dp),
+                                minHeight = AdaptiveControlsDefaults.MinTouchTargetHeight,
                             ) { Text("Modo normal com teto", fontSize = 13.sp) }
-                            OutlinedButton(
+                            AdaptiveOutlinedButton(
                                 onClick = vm::confirmBatchWithoutCeiling,
-                                modifier = Modifier.weight(1f).defaultMinSize(minHeight = 48.dp),
+                                minHeight = AdaptiveControlsDefaults.MinTouchTargetHeight,
                             ) { Text("Batch sem teto", fontSize = 13.sp) }
                         }
                     }
@@ -1000,20 +1008,51 @@ private fun ChapterChecklistSheet(
     onSelectRange: (Int, Int) -> Unit,
     onDismiss: () -> Unit,
 ) {
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        containerColor = BookconverterTheme.colors.surface,
+    ) {
+        ChapterChecklistSheetContent(
+            chapters = chapters,
+            selectedSpineIndices = selectedSpineIndices,
+            selectedChapterCount = selectedChapterCount,
+            allChaptersSelected = allChaptersSelected,
+            selectedChunkCount = selectedChunkCount,
+            selectedCharCount = selectedCharCount,
+            onToggleChapter = onToggleChapter,
+            onSelectAll = onSelectAll,
+            onClearAll = onClearAll,
+            onSelectRange = onSelectRange,
+            onDismiss = onDismiss,
+        )
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun ChapterChecklistSheetContent(
+    chapters: List<TranslationChapter>,
+    selectedSpineIndices: Set<Int>,
+    selectedChapterCount: Int,
+    allChaptersSelected: Boolean,
+    selectedChunkCount: Int,
+    selectedCharCount: Int,
+    onToggleChapter: (Int) -> Unit,
+    onSelectAll: () -> Unit,
+    onClearAll: () -> Unit,
+    onSelectRange: (Int, Int) -> Unit,
+    onDismiss: () -> Unit,
+) {
     var showRangePicker by remember { mutableStateOf(false) }
     var rangeFrom by remember(chapters.size) { mutableStateOf("1") }
     var rangeTo by remember(chapters.size) { mutableStateOf(chapters.size.toString()) }
     var rangeError by remember { mutableStateOf<String?>(null) }
 
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        containerColor = BookconverterTheme.colors.surface,
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 24.dp),
     ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 24.dp),
-        ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
@@ -1049,11 +1088,12 @@ private fun ChapterChecklistSheet(
                 )
             }
 
-            Row(
+            FlowRow(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(top = 12.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 AdaptiveOutlinedButton(
                     onClick = {
@@ -1061,11 +1101,10 @@ private fun ChapterChecklistSheet(
                         onSelectAll()
                     },
                     enabled = !allChaptersSelected,
-                    modifier = Modifier.weight(1f),
                     shape = RoundedCornerShape(12.dp),
-                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 10.dp),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
                 ) {
-                    Text("Todos", fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text("Todos", fontSize = 13.sp)
                 }
                 AdaptiveOutlinedButton(
                     onClick = {
@@ -1073,11 +1112,10 @@ private fun ChapterChecklistSheet(
                         onClearAll()
                     },
                     enabled = selectedChapterCount > 0,
-                    modifier = Modifier.weight(1f),
                     shape = RoundedCornerShape(12.dp),
-                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 10.dp),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
                 ) {
-                    Text("Limpar", fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text("Limpar", fontSize = 13.sp)
                 }
                 if (chapters.size >= 2) {
                     AdaptiveOutlinedButton(
@@ -1085,7 +1123,10 @@ private fun ChapterChecklistSheet(
                             showRangePicker = !showRangePicker
                             rangeError = null
                         },
-                        modifier = Modifier.weight(1f),
+                        modifier = Modifier.semantics {
+                            toggleableState = if (showRangePicker) ToggleableState.On else ToggleableState.Off
+                            stateDescription = if (showRangePicker) "Expandido" else "Recolhido"
+                        },
                         shape = RoundedCornerShape(12.dp),
                         border = BorderStroke(
                             1.dp,
@@ -1095,45 +1136,46 @@ private fun ChapterChecklistSheet(
                             containerColor = if (showRangePicker) BookconverterTheme.colors.accentSoft else BookconverterTheme.colors.surface,
                             contentColor = if (showRangePicker) BookconverterTheme.colors.accentText else BookconverterTheme.colors.textPrimary,
                         ),
-                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 10.dp),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
                     ) {
-                        Text("Intervalo", fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text("Intervalo", fontSize = 13.sp)
                     }
                 }
             }
 
             if (showRangePicker && chapters.size >= 2) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(top = 12.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    OutlinedTextField(
-                        value = rangeFrom,
-                        onValueChange = {
-                            rangeFrom = it.filter(Char::isDigit).take(4)
-                            rangeError = null
-                        },
-                        label = { Text("De") },
-                        singleLine = true,
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                        colors = bookconverterTextFieldColors(),
-                        modifier = Modifier.weight(1f),
-                    )
-                    OutlinedTextField(
-                        value = rangeTo,
-                        onValueChange = {
-                            rangeTo = it.filter(Char::isDigit).take(4)
-                            rangeError = null
-                        },
-                        label = { Text("Até") },
-                        singleLine = true,
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                        colors = bookconverterTextFieldColors(),
-                        modifier = Modifier.weight(1f),
-                    )
+                val rangeFields: @Composable (Modifier) -> Unit = { rowModifier ->
+                    Row(
+                        modifier = rowModifier,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        OutlinedTextField(
+                            value = rangeFrom,
+                            onValueChange = {
+                                rangeFrom = it.filter(Char::isDigit).take(4)
+                                rangeError = null
+                            },
+                            label = { Text("De") },
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            colors = bookconverterTextFieldColors(),
+                            modifier = Modifier.weight(1f),
+                        )
+                        OutlinedTextField(
+                            value = rangeTo,
+                            onValueChange = {
+                                rangeTo = it.filter(Char::isDigit).take(4)
+                                rangeError = null
+                            },
+                            label = { Text("Até") },
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            colors = bookconverterTextFieldColors(),
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                }
+                val applyButton: @Composable () -> Unit = {
                     AdaptiveOutlinedButton(
                         onClick = {
                             val from = rangeFrom.toIntOrNull()
@@ -1145,6 +1187,7 @@ private fun ChapterChecklistSheet(
                                 onSelectRange(from, to)
                             }
                         },
+                        minHeight = AdaptiveControlsDefaults.MinTouchTargetHeight,
                         shape = RoundedCornerShape(12.dp),
                         border = BorderStroke(1.dp, BookconverterTheme.colors.accent),
                         colors = ButtonDefaults.outlinedButtonColors(
@@ -1154,6 +1197,31 @@ private fun ChapterChecklistSheet(
                         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 12.dp),
                     ) {
                         Text("Aplicar", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                    }
+                }
+                BoxWithConstraints(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 12.dp),
+                ) {
+                    val stackApplyButton = maxWidth < 300.dp * LocalDensity.current.fontScale
+                    if (stackApplyButton) {
+                        Column(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            rangeFields(Modifier.fillMaxWidth())
+                            applyButton()
+                        }
+                    } else {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            rangeFields(Modifier.weight(1f))
+                            applyButton()
+                        }
                     }
                 }
                 if (rangeError != null) {
@@ -1204,7 +1272,6 @@ private fun ChapterChecklistSheet(
                 }
             }
         }
-    }
 }
 
 @Composable
