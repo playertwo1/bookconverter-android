@@ -143,6 +143,39 @@ internal class ReviewExportActionRunner(
     }
 }
 
+internal data class MergedChunkBlocks(
+    val encodedText: String?,
+    val allBlocksTranslated: Boolean,
+)
+
+internal fun mergeEditedBlock(
+    existingTranslatedText: String?,
+    blockCount: Int,
+    blockInChunkIndex: Int,
+    newBlockText: String,
+): MergedChunkBlocks? {
+    val count = maxOf(1, blockCount)
+    if (blockInChunkIndex !in 0 until count) return null
+    val existingBlocks = EpubExporter.decodeChunkBlocks(existingTranslatedText, count)
+    val blocks = (0 until count).map { i ->
+        if (i == blockInChunkIndex) {
+            newBlockText.trim()
+        } else {
+            existingBlocks?.getOrNull(i)?.trim() ?: ""
+        }
+    }
+    val allBlocksTranslated = blocks.all { it.isNotBlank() }
+    val encodedText = if (blocks.any { it.isNotBlank() }) {
+        EpubExporter.encodeEditedBlocks(blocks)
+    } else {
+        null
+    }
+    return MergedChunkBlocks(
+        encodedText = encodedText,
+        allBlocksTranslated = allBlocksTranslated,
+    )
+}
+
 @OptIn(ExperimentalCoroutinesApi::class)
 class ReviewExportViewModel(private val app: Application) : AndroidViewModel(app) {
 
@@ -215,24 +248,22 @@ class ReviewExportViewModel(private val app: Application) : AndroidViewModel(app
         viewModelScope.launch(Dispatchers.IO) {
             try {
                 val chunk = dao.chunkById(chunkId) ?: return@launch
-                val existingBlocks = EpubExporter.decodeChunkBlocks(chunk.translatedText, chunk.blockCount)
-                val sourceBlocks = EpubExporter.decodeChunkBlocks(chunk.sourceText, chunk.blockCount) ?: emptyList()
-                val count = maxOf(1, chunk.blockCount)
+                val merged = mergeEditedBlock(
+                    existingTranslatedText = chunk.translatedText,
+                    blockCount = chunk.blockCount,
+                    blockInChunkIndex = blockInChunkIndex,
+                    newBlockText = newText,
+                ) ?: return@launch
 
-                val blocks = (0 until count).map { i ->
-                    if (i == blockInChunkIndex) {
-                        newText.trim()
-                    } else {
-                        existingBlocks?.getOrNull(i)
-                            ?: sourceBlocks.getOrNull(i)
-                            ?: ""
-                    }
-                }
-
-                val encoded = EpubExporter.encodeEditedBlocks(blocks)
                 val now = System.currentTimeMillis()
                 val targetJobId = uiState.value.job?.id ?: chunk.jobId
-                dao.saveEditedChunkAndSyncJob(targetJobId, chunkId, encoded, now)
+                dao.saveEditedChunkAndSyncJob(
+                    jobId = targetJobId,
+                    chunkId = chunkId,
+                    translatedText = merged.encodedText,
+                    updatedAt = now,
+                    markCompleted = merged.allBlocksTranslated,
+                )
 
                 actionState.update { it.copy(statusMessage = "Bloco atualizado com sucesso!") }
             } catch (e: Exception) {
@@ -246,8 +277,10 @@ class ReviewExportViewModel(private val app: Application) : AndroidViewModel(app
         viewModelScope.launch {
             actionState.update { it.copy(retranslatingBlockKey = blockKey, errorMessage = null) }
             try {
-                withContext(Dispatchers.IO) {
+                val updated = withContext(Dispatchers.IO) {
                     val chunk = dao.chunkById(chunkId) ?: error("Bloco não encontrado (chunk $chunkId)")
+                    val count = maxOf(1, chunk.blockCount)
+                    if (blockInChunkIndex !in 0 until count) return@withContext false
                     val currentJob = uiState.value.job ?: dao.jobById(chunk.jobId) ?: error("Tradução não encontrada")
 
                     val sourceBlocks = EpubExporter.decodeChunkBlocks(chunk.sourceText, chunk.blockCount)
@@ -313,27 +346,29 @@ class ReviewExportViewModel(private val app: Application) : AndroidViewModel(app
                         reply.text.replace(Regex("^⟦1⟧\\s*"), "").trim()
                     }
 
-                    val existingBlocks = EpubExporter.decodeChunkBlocks(chunk.translatedText, chunk.blockCount)
-                    val count = maxOf(1, chunk.blockCount)
-                    val updatedBlocks = (0 until count).map { i ->
-                        if (i == blockInChunkIndex) {
-                            decodedBlock
-                        } else {
-                            existingBlocks?.getOrNull(i)
-                                ?: sourceBlocks?.getOrNull(i)
-                                ?: ""
-                        }
-                    }
+                    val latestChunk = dao.chunkById(chunkId) ?: chunk
+                    val merged = mergeEditedBlock(
+                        existingTranslatedText = latestChunk.translatedText,
+                        blockCount = latestChunk.blockCount,
+                        blockInChunkIndex = blockInChunkIndex,
+                        newBlockText = decodedBlock,
+                    ) ?: return@withContext false
 
-                    val encoded = EpubExporter.encodeEditedBlocks(updatedBlocks)
                     val now = System.currentTimeMillis()
-                    dao.saveEditedChunkAndSyncJob(currentJob.id, chunkId, encoded, now)
+                    dao.saveEditedChunkAndSyncJob(
+                        jobId = currentJob.id,
+                        chunkId = chunkId,
+                        translatedText = merged.encodedText,
+                        updatedAt = now,
+                        markCompleted = merged.allBlocksTranslated,
+                    )
+                    true
                 }
 
                 actionState.update {
                     it.copy(
                         retranslatingBlockKey = null,
-                        statusMessage = "Bloco retraduzido com sucesso!",
+                        statusMessage = if (updated) "Bloco retraduzido com sucesso!" else it.statusMessage,
                     )
                 }
             } catch (e: ProviderError) {

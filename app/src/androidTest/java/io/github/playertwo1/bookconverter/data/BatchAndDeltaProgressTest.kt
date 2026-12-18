@@ -5,6 +5,7 @@ import androidx.room.RoomDatabase
 import androidx.room.withTransaction
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import io.github.playertwo1.bookconverter.core.epub.EpubExporter
 import io.github.playertwo1.bookconverter.core.provider.BatchItemResult
 import io.github.playertwo1.bookconverter.worker.TranslationRunner
 import kotlinx.coroutines.Dispatchers
@@ -468,6 +469,143 @@ class BatchAndDeltaProgressTest {
             assertNull(updated.remoteBatchId)
             assertEquals(JobStatus.FAILED, updated.status)
             assertEquals("Lote Batch expirado pelo provedor.", updated.failureReason)
+        } finally {
+            db.close()
+        }
+    }
+
+    @Test
+    fun partialEditKeepsPendingOrFailedStatusAndPreservesEditsOnResume() = runBlocking {
+        val db = openInMemoryDb()
+        try {
+            val dao = db.translations()
+            val bookId = insertBook(db)
+            val now = 1000L
+            val chunksToInsert = (0 until 3).map { i ->
+                TranslationChunk(
+                    chunkIndex = i,
+                    spineIndex = 0,
+                    startBlockIndex = i * 3,
+                    endBlockIndex = i * 3 + 2,
+                    blockCount = 3,
+                    sourceText = EpubExporter.encodeEditedBlocks(
+                        listOf("S$i-1", "S$i-2", "S$i-3"),
+                    ),
+                    updatedAt = now,
+                )
+            }
+            val jobId = dao.createJobWithChunks(
+                TranslationJob(
+                    bookId = bookId,
+                    status = JobStatus.RUNNING,
+                    provider = TranslationProvider.OPENAI,
+                    modelId = "gpt-4o",
+                    blockTotal = 3,
+                    createdAt = now,
+                    updatedAt = now,
+                ),
+                chunksToInsert,
+            )
+            val chunks = dao.chunksForJob(jobId)
+
+            // 1. Partial edit on PENDING chunk 0 keeps PENDING, blockDone=0, and remains eligible for nextPendingChunk
+            val partialChunk0 = EpubExporter.encodeEditedBlocks(listOf("Manual 0-1", "", ""))
+            dao.saveEditedChunkAndSyncJob(
+                jobId = jobId,
+                chunkId = chunks[0].id,
+                translatedText = partialChunk0,
+                updatedAt = 1100L,
+                markCompleted = false,
+            )
+            val chunk0AfterPartial = requireNotNull(dao.chunkById(chunks[0].id))
+            assertEquals(ChunkStatus.PENDING, chunk0AfterPartial.status)
+            assertEquals(partialChunk0, chunk0AfterPartial.translatedText)
+            assertEquals(0, dao.jobById(jobId)!!.blockDone)
+            assertEquals(chunks[0].id, dao.nextPendingChunk(jobId)?.id)
+            assertMatchesSyncJobProgress(dao, jobId)
+
+            // 2. Partial edit on FAILED chunk 1 keeps FAILED, preserves errorMessage, and keeps blockDone=0
+            dao.markChunkFailed(chunks[1].id, attemptCount = 1, errorMessage = "Timeout", updatedAt = 1200L)
+            val partialChunk1 = EpubExporter.encodeEditedBlocks(listOf("", "Manual 1-2", ""))
+            dao.saveEditedChunkAndSyncJob(
+                jobId = jobId,
+                chunkId = chunks[1].id,
+                translatedText = partialChunk1,
+                updatedAt = 1300L,
+                markCompleted = false,
+            )
+            val chunk1AfterPartial = requireNotNull(dao.chunkById(chunks[1].id))
+            assertEquals(ChunkStatus.FAILED, chunk1AfterPartial.status)
+            assertEquals("Timeout", chunk1AfterPartial.errorMessage)
+            assertEquals(partialChunk1, chunk1AfterPartial.translatedText)
+            assertEquals(0, dao.jobById(jobId)!!.blockDone)
+            assertMatchesSyncJobProgress(dao, jobId)
+
+            // 3. Resumed live completion on chunk 0 preserves manual block 0 and fills blank siblings
+            val aiChunk0 = EpubExporter.encodeEditedBlocks(listOf("IA 0-1", "IA 0-2", "IA 0-3"))
+            dao.markChunkCompletedAndSyncJob(
+                jobId = jobId,
+                chunkId = chunks[0].id,
+                translatedText = aiChunk0,
+                inputTokens = 100L,
+                outputTokens = 120L,
+                updatedAt = 1400L,
+            )
+            val chunk0Completed = requireNotNull(dao.chunkById(chunks[0].id))
+            assertEquals(ChunkStatus.COMPLETED, chunk0Completed.status)
+            assertEquals(
+                listOf("Manual 0-1", "IA 0-2", "IA 0-3"),
+                EpubExporter.decodeChunkBlocks(chunk0Completed.translatedText, 3),
+            )
+            assertEquals(1, dao.jobById(jobId)!!.blockDone)
+            assertMatchesSyncJobProgress(dao, jobId)
+
+            // 4. Clearing a block in COMPLETED chunk 0 downgrades to PENDING and decrements blockDone
+            val downgradedChunk0 = EpubExporter.encodeEditedBlocks(listOf("Manual 0-1", "", "IA 0-3"))
+            dao.saveEditedChunkAndSyncJob(
+                jobId = jobId,
+                chunkId = chunks[0].id,
+                translatedText = downgradedChunk0,
+                updatedAt = 1500L,
+                markCompleted = false,
+            )
+            val chunk0Downgraded = requireNotNull(dao.chunkById(chunks[0].id))
+            assertEquals(ChunkStatus.PENDING, chunk0Downgraded.status)
+            assertEquals(0, dao.jobById(jobId)!!.blockDone)
+            assertEquals(chunks[0].id, dao.nextPendingChunk(jobId)?.id)
+            assertMatchesSyncJobProgress(dao, jobId)
+
+            // 5. Partial edit on PENDING chunk 2 followed by batch completion preserves manual edit
+            val partialChunk2 = EpubExporter.encodeEditedBlocks(listOf("", "", "Manual 2-3"))
+            dao.saveEditedChunkAndSyncJob(
+                jobId = jobId,
+                chunkId = chunks[2].id,
+                translatedText = partialChunk2,
+                updatedAt = 1600L,
+                markCompleted = false,
+            )
+            dao.applyBatchResultsAndSyncJob(
+                jobId = jobId,
+                completed = listOf(
+                    BatchChunkCompletion(
+                        chunkId = chunks[2].id,
+                        translatedText = EpubExporter.encodeEditedBlocks(listOf("IA 2-1", "IA 2-2", "IA 2-3")),
+                        inputTokens = 50L,
+                        outputTokens = 60L,
+                        updatedAt = 1700L,
+                    )
+                ),
+                failed = emptyList(),
+                updatedAt = 1700L,
+            )
+            val chunk2Completed = requireNotNull(dao.chunkById(chunks[2].id))
+            assertEquals(ChunkStatus.COMPLETED, chunk2Completed.status)
+            assertEquals(
+                listOf("IA 2-1", "IA 2-2", "Manual 2-3"),
+                EpubExporter.decodeChunkBlocks(chunk2Completed.translatedText, 3),
+            )
+            assertEquals(1, dao.jobById(jobId)!!.blockDone)
+            assertMatchesSyncJobProgress(dao, jobId)
         } finally {
             db.close()
         }

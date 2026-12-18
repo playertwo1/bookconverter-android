@@ -210,6 +210,33 @@ class EpubExporterTest {
     }
 
     @Test
+    fun buildBlockMapFromChunksSkipsBlankDecodedBlocks() {
+        val originalFile = tmp.newFile("map_partial_test.epub")
+        val outputFile = tmp.newFile("map_partial_out.epub")
+        createSyntheticEpub(originalFile, byteArrayOf(1, 2, 3), "p { color: red; }")
+        val originalBook = Epub.read(originalFile.readBytes())
+
+        val partialChunk = ChunkTranslationInput(
+            spineIndex = 0,
+            startBlockIndex = 0,
+            endBlockIndex = 2,
+            blockCount = 3,
+            translatedText = EpubExporter.encodeEditedBlocks(listOf("Capítulo Um", "", "   ")),
+        )
+
+        val blockMap = EpubExporter.buildBlockMapFromChunks(originalBook, listOf(partialChunk))
+        assertEquals(1, blockMap.size)
+        assertEquals("Capítulo Um", blockMap["0:0"])
+        assertNull(blockMap["0:1"])
+        assertNull(blockMap["0:2"])
+
+        val report = EpubExporter.exportPtBrFromChunks(originalFile, outputFile, listOf(partialChunk))
+        assertTrue("Exportação deve ser válida: issues=${report.issues}", report.valid)
+        assertEquals(1, report.translatedBlocks)
+        assertEquals(report.totalBlocks - 1, report.untranslatedBlocks)
+    }
+
+    @Test
     fun exportPtBrFullBookPreservesAssetsAndValidatesCleanly() {
         val originalFile = tmp.newFile("original.epub")
         val outputFile = tmp.newFile("exported_ptbr.epub")
