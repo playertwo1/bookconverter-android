@@ -131,19 +131,18 @@ internal class SettingsController(
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
     private val mainDispatcher: CoroutineDispatcher = Dispatchers.Main,
 ) {
-    private val _uiState = MutableStateFlow(
-        SettingsUiState(
-            appVersion = appVersion,
-            hasHardcoverToken = hardcoverStore.hasToken(),
-            isDriveConnected = driveStore.isConnected,
-            driveEmail = if (driveStore.isConnected) driveStore.accountEmail ?: "Conectado" else "",
-            driveFolderName = driveStore.selectedFolderName,
-            driveFolderId = driveStore.selectedFolderId,
-            driveAutoUpload = driveStore.autoUploadOnComplete,
-            driveClientId = driveStore.clientId,
-            hasDriveClientSecret = driveStore.hasClientSecret,
-        ),
+    private data class InitialSettingsSnapshot(
+        val hasHardcoverToken: Boolean,
+        val isDriveConnected: Boolean,
+        val driveEmail: String,
+        val driveFolderName: String,
+        val driveFolderId: String,
+        val driveAutoUpload: Boolean,
+        val driveClientId: String,
+        val hasDriveClientSecret: Boolean,
     )
+
+    private val _uiState = MutableStateFlow(SettingsUiState(appVersion = appVersion))
     val uiState: StateFlow<SettingsUiState> = _uiState.asStateFlow()
 
     private val _restoreCompletedEvents = Channel<String>(Channel.BUFFERED)
@@ -152,18 +151,60 @@ internal class SettingsController(
     @Volatile
     private var driveServerListener: ServerSocket? = null
     private var driveSignInJob: Job? = null
+    private var driveDisconnectJob: Job? = null
     private var folderLoadJob: Job? = null
     private var folderLoadSeq: Long = 0L
+
+    private var hardcoverDirty = false
+    private var driveAuthDirty = false
+    private var driveClientIdDirty = false
+    private var driveAutoUploadDirty = false
+    private var driveFolderDirty = false
+
+    init {
+        scope.launch {
+            val loaded = withContext(ioDispatcher) {
+                val connected = driveStore.isConnected
+                InitialSettingsSnapshot(
+                    hasHardcoverToken = hardcoverStore.hasToken(),
+                    isDriveConnected = connected,
+                    driveEmail = if (connected) driveStore.accountEmail ?: "Conectado" else "",
+                    driveFolderName = driveStore.selectedFolderName,
+                    driveFolderId = driveStore.selectedFolderId,
+                    driveAutoUpload = driveStore.autoUploadOnComplete,
+                    driveClientId = driveStore.clientId,
+                    hasDriveClientSecret = driveStore.hasClientSecret,
+                )
+            }
+            _uiState.update { state ->
+                state.copy(
+                    hasHardcoverToken = if (hardcoverDirty) state.hasHardcoverToken else loaded.hasHardcoverToken,
+                    isDriveConnected = if (driveAuthDirty) state.isDriveConnected else loaded.isDriveConnected,
+                    driveEmail = if (driveAuthDirty) state.driveEmail else loaded.driveEmail,
+                    driveFolderName = if (driveFolderDirty) state.driveFolderName else loaded.driveFolderName,
+                    driveFolderId = if (driveFolderDirty) state.driveFolderId else loaded.driveFolderId,
+                    driveAutoUpload = if (driveAutoUploadDirty) state.driveAutoUpload else loaded.driveAutoUpload,
+                    driveClientId = if (driveClientIdDirty) state.driveClientId else loaded.driveClientId,
+                    hasDriveClientSecret = if (driveAuthDirty) state.hasDriveClientSecret else loaded.hasDriveClientSecret,
+                )
+            }
+        }
+    }
 
     fun saveHardcoverToken(rawToken: String): Boolean {
         val trimmed = rawToken.trim()
         if (trimmed.isEmpty()) return false
-        hardcoverStore.setToken(trimmed)
-        _uiState.update {
-            it.copy(
-                hasHardcoverToken = true,
-                hardcoverStatusMessage = "Token da Hardcover salvo.",
-            )
+        hardcoverDirty = true
+        scope.launch {
+            withContext(ioDispatcher) {
+                hardcoverStore.setToken(trimmed)
+            }
+            _uiState.update {
+                it.copy(
+                    hasHardcoverToken = true,
+                    hardcoverStatusMessage = "Token da Hardcover salvo.",
+                )
+            }
         }
         return true
     }
@@ -173,16 +214,22 @@ internal class SettingsController(
     }
 
     fun removeHardcoverToken() {
-        hardcoverStore.setToken(null)
-        _uiState.update {
-            it.copy(
-                hasHardcoverToken = false,
-                hardcoverStatusMessage = "Token da Hardcover removido.",
-            )
+        hardcoverDirty = true
+        scope.launch {
+            withContext(ioDispatcher) {
+                hardcoverStore.setToken(null)
+            }
+            _uiState.update {
+                it.copy(
+                    hasHardcoverToken = false,
+                    hardcoverStatusMessage = "Token da Hardcover removido.",
+                )
+            }
         }
     }
 
     fun updateDriveClientId(value: String) {
+        driveClientIdDirty = true
         driveStore.clientId = value.trim()
         _uiState.update { it.copy(driveClientId = value) }
     }
@@ -198,15 +245,13 @@ internal class SettingsController(
         }
 
         val trimmedSecret = typedClientSecret.trim()
-        driveStore.clientId = trimmedId
-        if (trimmedSecret.isNotEmpty()) {
-            driveStore.writeClientSecret(trimmedSecret)
-        }
+        driveClientIdDirty = true
+        driveAuthDirty = true
 
         _uiState.update {
             it.copy(
                 driveClientId = trimmedId,
-                hasDriveClientSecret = driveStore.hasClientSecret,
+                hasDriveClientSecret = it.hasDriveClientSecret || trimmedSecret.isNotEmpty(),
                 driveErrorMessage = null,
                 driveStatusMessage = null,
                 isDriveLoading = true,
@@ -216,12 +261,16 @@ internal class SettingsController(
         driveSignInJob = scope.launch {
             var server: ServerSocket? = null
             try {
-                server = withContext(ioDispatcher) { driveOAuth.listen() }
-                driveServerListener = server
-
                 val effectiveSecret = withContext(ioDispatcher) {
+                    driveStore.clientId = trimmedId
+                    if (trimmedSecret.isNotEmpty()) {
+                        driveStore.writeClientSecret(trimmedSecret)
+                    }
                     trimmedSecret.ifEmpty { driveStore.readClientSecret().trim() }.ifEmpty { null }
                 }
+
+                server = withContext(ioDispatcher) { driveOAuth.listen() }
+                driveServerListener = server
 
                 val pending = driveOAuth.start(server.localPort, trimmedId, effectiveSecret)
                 driveOAuth.openBrowser(pending.url)
@@ -243,14 +292,21 @@ internal class SettingsController(
                     driveOAuth.finish(pending, callback)
                 }
 
-                driveStore.saveTokens(tokens)
+                val (folderName, folderId, hasSecret) = withContext(ioDispatcher) {
+                    driveStore.saveTokens(tokens)
+                    Triple(
+                        driveStore.selectedFolderName,
+                        driveStore.selectedFolderId,
+                        driveStore.hasClientSecret,
+                    )
+                }
                 _uiState.update {
                     it.copy(
                         isDriveConnected = true,
                         driveEmail = tokens.email ?: "Conectado",
-                        driveFolderName = driveStore.selectedFolderName,
-                        driveFolderId = driveStore.selectedFolderId,
-                        hasDriveClientSecret = driveStore.hasClientSecret,
+                        driveFolderName = folderName,
+                        driveFolderId = folderId,
+                        hasDriveClientSecret = hasSecret,
                         driveStatusMessage = "Google Drive conectado com sucesso!",
                         driveErrorMessage = null,
                     )
@@ -288,22 +344,33 @@ internal class SettingsController(
     }
 
     fun disconnectDrive() {
+        if (driveDisconnectJob?.isActive == true) return
+        driveAuthDirty = true
         folderLoadJob?.cancel()
         folderLoadJob = null
-        driveStore.clearAuth()
-        _uiState.update {
-            it.copy(
-                isDriveConnected = false,
-                driveEmail = "",
-                driveStatusMessage = "Google Drive desconectado.",
-                driveErrorMessage = null,
-                showFolderDialog = false,
-                isFoldersLoading = false,
-            )
+        driveDisconnectJob = scope.launch {
+            try {
+                withContext(ioDispatcher) {
+                    driveStore.clearAuth()
+                }
+                _uiState.update {
+                    it.copy(
+                        isDriveConnected = false,
+                        driveEmail = "",
+                        driveStatusMessage = "Google Drive desconectado.",
+                        driveErrorMessage = null,
+                        showFolderDialog = false,
+                        isFoldersLoading = false,
+                    )
+                }
+            } finally {
+                driveDisconnectJob = null
+            }
         }
     }
 
     fun setDriveAutoUpload(enabled: Boolean) {
+        driveAutoUploadDirty = true
         driveStore.autoUploadOnComplete = enabled
         _uiState.update { it.copy(driveAutoUpload = enabled) }
     }
@@ -420,6 +487,7 @@ internal class SettingsController(
             }
             try {
                 val created = driveStore.createFolder(name, parentId)
+                driveFolderDirty = true
                 driveStore.setFolder(created.id, created.name)
                 _uiState.update {
                     it.copy(
@@ -443,6 +511,7 @@ internal class SettingsController(
 
     fun confirmSelectedFolder() {
         val current = _uiState.value
+        driveFolderDirty = true
         driveStore.setFolder(current.currentBrowseId, current.currentBrowseName)
         folderLoadJob?.cancel()
         folderLoadJob = null
@@ -566,6 +635,8 @@ internal class SettingsController(
         driveServerListener = null
         driveSignInJob?.cancel()
         driveSignInJob = null
+        driveDisconnectJob?.cancel()
+        driveDisconnectJob = null
         folderLoadJob?.cancel()
         folderLoadJob = null
     }
