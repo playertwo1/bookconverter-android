@@ -5,7 +5,15 @@ import io.github.playertwo1.bookconverter.core.epub.Epub
 import io.github.playertwo1.bookconverter.core.provider.ProviderClient
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
@@ -78,6 +86,14 @@ object SeriesMemoryExtractor {
     Do NOT include markdown formatting or commentary outside the JSON array.
   """.trimIndent()
 
+  const val DEFAULT_MAX_CONCURRENCY = 4
+
+  private data class SampleOutcome(
+    val inputTokens: Long = 0L,
+    val outputTokens: Long = 0L,
+    val proposals: List<MemoryProposal>? = null,
+  )
+
   suspend fun extractFromEpub(
     epubFile: File,
     sourceBookTitle: String,
@@ -86,6 +102,7 @@ object SeriesMemoryExtractor {
     effort: String? = null,
     existingTerms: List<GlossaryTerm> = emptyList(),
     maxSamples: Int = 4,
+    maxConcurrency: Int = DEFAULT_MAX_CONCURRENCY,
     onProgress: (Int, Int) -> Unit = { _, _ -> },
   ): ExtractionResult = withContext(Dispatchers.IO) {
     val blocks = try {
@@ -105,54 +122,77 @@ object SeriesMemoryExtractor {
       return@withContext ExtractionResult(emptyList(), 0L, 0L, 0, status = ExtractionStatus.NO_TEXT)
     }
 
+    val semaphore = Semaphore(maxConcurrency.coerceAtLeast(1))
+    val progressMutex = Mutex()
+    var chunksScanned = 0
+
+    val outcomes = coroutineScope {
+      samples.map { sampleText ->
+        async {
+          semaphore.withPermit {
+            ensureActive()
+            val userPrompt = """
+              Livro: "$sourceBookTitle"
+
+              Trecho do livro para análise:
+              $sampleText
+
+              Retorne o array JSON com os termos extraídos.
+            """.trimIndent()
+
+            val translation = try {
+              client.translate(
+                model = model,
+                system = SYSTEM_PROMPT,
+                text = userPrompt,
+                effort = effort,
+              )
+            } catch (e: CancellationException) {
+              this@coroutineScope.cancel(e)
+              throw e
+            } catch (_: Exception) {
+              null
+            }
+            ensureActive()
+
+            val outcome = if (translation == null) {
+              SampleOutcome()
+            } else {
+              val parsed = parseProposalsOrNull(translation.text, sourceBookTitle, sampleText)
+              SampleOutcome(
+                inputTokens = translation.inputTokens ?: 0L,
+                outputTokens = translation.outputTokens ?: 0L,
+                proposals = parsed,
+              )
+            }
+
+            progressMutex.withLock {
+              ensureActive()
+              chunksScanned++
+              onProgress(chunksScanned, samples.size)
+            }
+
+            outcome
+          }
+        }
+      }.awaitAll()
+    }
+
     var totalInputTokens = 0L
     var totalOutputTokens = 0L
-    var chunksScanned = 0
     var succeeded = 0
     var failed = 0
     val rawProposals = mutableListOf<MemoryProposal>()
 
-    for (sampleText in samples) {
-      ensureActive()
-      val userPrompt = """
-        Livro: "$sourceBookTitle"
-
-        Trecho do livro para análise:
-        $sampleText
-
-        Retorne o array JSON com os termos extraídos.
-      """.trimIndent()
-
-      val translation = try {
-        client.translate(
-          model = model,
-          system = SYSTEM_PROMPT,
-          text = userPrompt,
-          effort = effort,
-        )
-      } catch (e: CancellationException) {
-        throw e
-      } catch (_: Exception) {
-        null
-      }
-      ensureActive()
-
-      if (translation == null) {
+    for (outcome in outcomes) {
+      totalInputTokens += outcome.inputTokens
+      totalOutputTokens += outcome.outputTokens
+      if (outcome.proposals == null) {
         failed++
       } else {
-        totalInputTokens += (translation.inputTokens ?: 0L)
-        totalOutputTokens += (translation.outputTokens ?: 0L)
-        val parsed = parseProposalsOrNull(translation.text, sourceBookTitle, sampleText)
-        if (parsed == null) {
-          failed++
-        } else {
-          succeeded++
-          rawProposals.addAll(parsed)
-        }
+        succeeded++
+        rawProposals.addAll(outcome.proposals)
       }
-
-      chunksScanned++
-      onProgress(chunksScanned, samples.size)
     }
 
     val finalized = applyConflictWarnings(rawProposals, existingTerms)
