@@ -3,10 +3,14 @@ package io.github.playertwo1.bookconverter.core
 import com.adobe.epubcheck.api.EpubCheck
 import com.adobe.epubcheck.util.DefaultReportImpl
 import io.github.playertwo1.bookconverter.core.epub.Epub
+import io.github.playertwo1.bookconverter.core.epub.EpubExportMode
 import io.github.playertwo1.bookconverter.core.epub.EpubExporter
 import io.github.playertwo1.bookconverter.core.epub.MobiEpubPackager
 import io.github.playertwo1.bookconverter.core.epub.PdfEpubPackager
+import org.jsoup.Jsoup
+import org.jsoup.parser.Parser
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -112,6 +116,101 @@ class EpubCheckTest {
     val original = book("epub2.epub", "2.0")
     assertEquals(0, errors(original))
     exportAndAssertOrderAndNavigation(original)
+  }
+
+  private fun assertBilingualExportValid(original: File, isEpub3: Boolean) {
+    assertEquals("Original fixture must be valid before export", 0, errors(original))
+    val translations = Epub.open(original).use { src ->
+      src.blocks().associate { block ->
+        block.id to "Tradução ${block.id}: ${block.text}"
+      }
+    }
+    val output = File(tmp.root, "bilingual-${original.name}")
+    val report = EpubExporter.exportPtBr(original, output, translations, mode = EpubExportMode.BILINGUAL)
+    assertTrue("Bilingual validation issues: ${report.issues}", report.valid)
+    assertEquals("W3C EPUBCheck errors for ${original.name}", 0, errors(output))
+
+    Epub.open(output).use { exported ->
+      assertEquals(chapters.map { "OEBPS/$it.xhtml" }, exported.spine)
+      assertEquals(chapters.map { "OEBPS/$it.xhtml" }, exported.toc.map { it.path })
+      assertEquals(chapters, exported.toc.map { it.fragment })
+
+      val c1Doc = Jsoup.parse(String(exported.readEntry("OEBPS/c1.xhtml")!!, Charsets.UTF_8), "", Parser.xmlParser())
+      assertEquals(1, c1Doc.select("#c1").size)
+      val c1Heading = c1Doc.selectFirst("h1#c1")!!
+      assertEquals("Chapter c1", c1Heading.text())
+      val c1HeadingTrans = c1Heading.nextElementSibling()!!
+      assertEquals("p", c1HeadingTrans.normalName())
+      assertTrue(c1HeadingTrans.hasClass("bc-bilingual-trans"))
+      assertFalse("Sibling translation must not copy id", c1HeadingTrans.hasAttr("id"))
+      assertEquals("pt-BR", if (isEpub3) c1HeadingTrans.attr("lang") else c1HeadingTrans.attr("xml:lang"))
+      assertTrue(c1HeadingTrans.text().startsWith("Tradução 0:0:"))
+      assertTrue(c1Doc.select("head style[type=text/css]").any {
+        it.text().contains(".bc-bilingual-trans") || it.data().contains(".bc-bilingual-trans")
+      })
+
+      val c2Doc = Jsoup.parse(String(exported.readEntry("OEBPS/c2.xhtml")!!, Charsets.UTF_8), "", Parser.xmlParser())
+      assertEquals(1, c2Doc.select("#c2").size)
+      // Container-bound tags must append translation inline rather than adding invalid sibling tags
+      assertTrue(c2Doc.select("ul > p.bc-bilingual-trans, ol > p.bc-bilingual-trans, tr > p.bc-bilingual-trans, dl > p.bc-bilingual-trans, figure > p.bc-bilingual-trans").isEmpty())
+      assertTrue(c2Doc.select("li > span.bc-bilingual-trans").isNotEmpty())
+      assertTrue(c2Doc.select("th > span.bc-bilingual-trans").isNotEmpty())
+      assertTrue(c2Doc.select("td > span.bc-bilingual-trans").isNotEmpty())
+      assertTrue(c2Doc.select("dt > span.bc-bilingual-trans").isNotEmpty())
+      assertTrue(c2Doc.select("dd > span.bc-bilingual-trans").isNotEmpty())
+      if (isEpub3) {
+        assertTrue(c2Doc.select("figcaption > span.bc-bilingual-trans").isNotEmpty())
+      }
+    }
+  }
+
+  @Test
+  fun bilingualEpub3PassesEpubCheckWithComplexMarkupAndTocAnchors() {
+    val complexExtra = """
+      <h2 id="sub2">Subsection</h2>
+      <div>Bare div prose.</div>
+      <blockquote><p>Quoted paragraph.</p></blockquote>
+      <ul><li>Bullet one</li><li>Bullet two</li></ul>
+      <ol><li>Numbered one</li></ol>
+      <dl><dt>Term</dt><dd>Definition</dd></dl>
+      <table><tr><th>Header</th></tr><tr><td>Cell value</td></tr></table>
+      <figure><figcaption>Figure caption</figcaption></figure>
+    """.trimIndent()
+    val original = book("bilingual-epub3.epub", "3.0", extra = complexExtra)
+    assertBilingualExportValid(original, isEpub3 = true)
+  }
+
+  @Test
+  fun bilingualEpub2PassesEpubCheckWithComplexMarkupAndTocAnchors() {
+    val complexExtra = """
+      <h2 id="sub2">Subsection</h2>
+      <div>Bare div prose.</div>
+      <blockquote><p>Quoted paragraph.</p></blockquote>
+      <ul><li>Bullet one</li><li>Bullet two</li></ul>
+      <ol><li>Numbered one</li></ol>
+      <dl><dt>Term</dt><dd>Definition</dd></dl>
+      <table><tr><th>Header</th></tr><tr><td>Cell value</td></tr></table>
+    """.trimIndent()
+    val original = book("bilingual-epub2.epub", "2.0", extra = complexExtra)
+    assertBilingualExportValid(original, isEpub3 = false)
+  }
+
+  @Test
+  fun exportingRealFixturesBilingualAddsNoValidationErrors() {
+    val fixtures = File(System.getProperty("books.dir")).listFiles { f -> f.extension == "epub" }.orEmpty()
+    assertTrue("sem livros de teste", fixtures.isNotEmpty())
+    for (original in fixtures.sortedBy { it.name }) {
+      val sampleTranslations = Epub.open(original).use { src ->
+        src.blocks().take(5).associate { it.id to "Tradução: ${it.text}" }
+      }
+      val output = File(tmp.root, "bilingual-out-${original.name}")
+      val report = EpubExporter.exportPtBr(original, output, sampleTranslations, mode = EpubExportMode.BILINGUAL)
+      assertTrue("${original.name}: ${report.issues}", report.valid)
+      val before = errors(original)
+      val after = errors(output)
+      println("EPUBCheck bilingual ${original.name}: original=$before exportado=$after")
+      assertTrue("${original.name}: original=$before exportado=$after", after <= before)
+    }
   }
 
   @Test

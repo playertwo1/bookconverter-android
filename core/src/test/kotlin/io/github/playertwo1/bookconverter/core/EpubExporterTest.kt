@@ -3,6 +3,7 @@ package io.github.playertwo1.bookconverter.core
 import io.github.playertwo1.bookconverter.core.epub.ChunkTranslationInput
 import io.github.playertwo1.bookconverter.core.epub.Epub
 import io.github.playertwo1.bookconverter.core.epub.EpubException
+import io.github.playertwo1.bookconverter.core.epub.EpubExportMode
 import io.github.playertwo1.bookconverter.core.epub.EpubExporter
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
@@ -986,6 +987,90 @@ class EpubExporterTest {
             }
         } finally {
             Epub.anchorParseHook = null
+        }
+    }
+
+    @Test
+    fun exportBilingualPartialAndBlankTranslationsPreserveOriginalAndSkipUntranslated() {
+        val originalFile = tmp.newFile("bilingual_partial_orig.epub")
+        val outputFile = tmp.newFile("bilingual_partial_out.epub")
+        createSyntheticEpub(originalFile, byteArrayOf(1, 2, 3), "body { margin: 0; }")
+        val shaBefore = fileSha256(originalFile)
+
+        // Translate chapter 0 block 0 and block 1; leave block 2 blank and chapter 1 & 2 untranslated.
+        val chunks = listOf(
+            ChunkTranslationInput(
+                spineIndex = 0,
+                startBlockIndex = 0,
+                endBlockIndex = 2,
+                blockCount = 3,
+                translatedText = EpubExporter.encodeEditedBlocks(
+                    listOf("Capítulo Um", "Era uma noite escura e tempestuosa.", "   "),
+                ),
+            ),
+        )
+
+        val report = EpubExporter.exportPtBrFromChunks(
+            originalFile = originalFile,
+            outputFile = outputFile,
+            chunkTranslations = chunks,
+            mode = EpubExportMode.BILINGUAL,
+        )
+
+        assertEquals("Original EPUB must remain untouched", shaBefore, fileSha256(originalFile))
+        assertTrue("Bilingual export should validate cleanly: ${report.issues}", report.valid)
+        assertEquals(7, report.totalBlocks)
+        assertEquals(2, report.translatedBlocks)
+        assertEquals(5, report.untranslatedBlocks)
+
+        Epub.open(outputFile).use { exported ->
+            // Chapter 0 had 3 original blocks + 2 translated sibling <p> blocks = 5 leaf blocks
+            val c1Blocks = exported.blocks().filter { it.spineIndex == 0 }
+            assertEquals(5, c1Blocks.size)
+            assertEquals("Chapter One", c1Blocks[0].text)
+            assertEquals("Capítulo Um", c1Blocks[1].text)
+            assertEquals("It was a dark and stormy night.", c1Blocks[2].text)
+            assertEquals("Era uma noite escura e tempestuosa.", c1Blocks[3].text)
+            assertEquals("The wind was howling fiercely.", c1Blocks[4].text)
+
+            val c1Html = String(exported.readEntry("OEBPS/text/c1.xhtml")!!, Charsets.UTF_8)
+            assertTrue("Modified chapter should include bilingual CSS", c1Html.contains(".bc-bilingual-trans"))
+
+            // Unmodified chapter 1 should not have bilingual CSS injected
+            val c2Html = String(exported.readEntry("OEBPS/text/c2.xhtml")!!, Charsets.UTF_8)
+            assertFalse("Unmodified chapter must keep original bytes without injected CSS", c2Html.contains(".bc-bilingual-trans"))
+        }
+    }
+
+    @Test
+    fun validateCatchesMismatchedBlockCountsForBilingualExport() {
+        val originalFile = tmp.newFile("bilingual_val_orig.epub")
+        val bilingualFile = tmp.newFile("bilingual_val_out.epub")
+        createSyntheticEpub(originalFile, byteArrayOf(1, 2, 3), "body { margin: 0; }")
+
+        val report = EpubExporter.exportPtBr(
+            originalFile = originalFile,
+            outputFile = bilingualFile,
+            translatedByBlockId = mapOf("0:0" to "Capítulo Um", "0:1" to "Noite escura."),
+            mode = EpubExportMode.BILINGUAL,
+        )
+        assertTrue(report.valid)
+
+        Epub.open(originalFile).use { orig ->
+            Epub.open(bilingualFile).use { exp ->
+                // Expected counts match bilingual output: [5, 2, 2]
+                val validReport = EpubExporter.validate(
+                    orig,
+                    exp,
+                    expectedExportedBlockCountsBySpine = intArrayOf(5, 2, 2),
+                )
+                assertTrue(validReport.issues.toString(), validReport.valid)
+
+                // Wrong expected counts (e.g., monolingual [3, 2, 2]) must fail validation
+                val mismatchReport = EpubExporter.validate(orig, exp)
+                assertFalse(mismatchReport.valid)
+                assertTrue(mismatchReport.issues.any { it.contains("Capítulo 0") || it.contains("Contagem total") })
+            }
         }
     }
 }

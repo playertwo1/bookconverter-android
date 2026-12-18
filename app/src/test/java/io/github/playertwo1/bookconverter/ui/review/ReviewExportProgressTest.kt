@@ -1,5 +1,6 @@
 package io.github.playertwo1.bookconverter.ui.review
 
+import io.github.playertwo1.bookconverter.core.epub.EpubExportMode
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -81,5 +82,23 @@ class ReviewExportProgressTest {
         assertFalse(runner.state.value.isExporting)
         assertNull(runner.state.value.exportProgressLabel)
         assertEquals("Falha ao enviar para o Google Drive: Sem conexão", runner.state.value.errorMessage)
+    }
+
+    @Test
+    fun epubExportNamingReflectsMonolingualAndBilingualModes() {
+        assertEquals(EpubExportMode.MONOLINGUAL, ReviewExportUiState().exportMode)
+        assertEquals(EpubExportMode.MONOLINGUAL, ReviewActionState().exportMode)
+
+        assertEquals("Dom_Casmurro-pt-BR.epub", ReviewEpubExportNaming.fileName("Dom_Casmurro", EpubExportMode.MONOLINGUAL))
+        assertEquals("Dom_Casmurro-bilingual.epub", ReviewEpubExportNaming.fileName("Dom_Casmurro", EpubExportMode.BILINGUAL))
+
+        assertEquals("pt-BR", ReviewEpubExportNaming.badgeLabel(EpubExportMode.MONOLINGUAL))
+        assertEquals("Bilíngue", ReviewEpubExportNaming.badgeLabel(EpubExportMode.BILINGUAL))
+
+        assertEquals("Compartilhar EPUB pt-BR", ReviewEpubExportNaming.shareChooserTitle(EpubExportMode.MONOLINGUAL))
+        assertEquals("Compartilhar EPUB bilíngue", ReviewEpubExportNaming.shareChooserTitle(EpubExportMode.BILINGUAL))
+
+        assertEquals("EPUB pt-BR", ReviewEpubExportNaming.exportedLabel(EpubExportMode.MONOLINGUAL))
+        assertEquals("EPUB bilíngue", ReviewEpubExportNaming.exportedLabel(EpubExportMode.BILINGUAL))
     }
 }

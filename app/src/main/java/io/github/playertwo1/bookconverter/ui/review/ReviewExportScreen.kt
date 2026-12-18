@@ -61,6 +61,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import io.github.playertwo1.bookconverter.core.epub.EpubExportMode
 import io.github.playertwo1.bookconverter.ui.components.AdaptiveControlsDefaults
 import io.github.playertwo1.bookconverter.ui.components.AdaptiveFilterPill
 import io.github.playertwo1.bookconverter.ui.components.AdaptiveFormDialog
@@ -228,7 +229,7 @@ fun ReviewExportScreen(
                                     .padding(horizontal = 8.dp, vertical = 4.dp),
                             ) {
                                 Text(
-                                    text = "pt-BR",
+                                    text = ReviewEpubExportNaming.badgeLabel(uiState.exportMode),
                                     fontSize = 11.sp,
                                     color = BookconverterTheme.colors.accentText,
                                     fontWeight = FontWeight.Bold,
@@ -272,7 +273,40 @@ fun ReviewExportScreen(
                             trackColor = BookconverterTheme.colors.field,
                         )
 
-                        Spacer(Modifier.height(16.dp))
+                        Spacer(Modifier.height(14.dp))
+
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .selectableGroup(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            AdaptiveFilterPill(
+                                label = "Apenas pt-BR",
+                                selected = uiState.exportMode == EpubExportMode.MONOLINGUAL,
+                                onClick = { vm.setExportMode(EpubExportMode.MONOLINGUAL) },
+                                enabled = !uiState.isExporting,
+                                modifier = Modifier.weight(1f),
+                                shape = RoundedCornerShape(10.dp),
+                                unselectedContainerColor = BookconverterTheme.colors.field,
+                                selectedContentColor = BookconverterTheme.colors.textPrimary,
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                            )
+
+                            AdaptiveFilterPill(
+                                label = "Bilíngue",
+                                selected = uiState.exportMode == EpubExportMode.BILINGUAL,
+                                onClick = { vm.setExportMode(EpubExportMode.BILINGUAL) },
+                                enabled = !uiState.isExporting,
+                                modifier = Modifier.weight(1f),
+                                shape = RoundedCornerShape(10.dp),
+                                unselectedContainerColor = BookconverterTheme.colors.field,
+                                selectedContentColor = BookconverterTheme.colors.textPrimary,
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                            )
+                        }
+
+                        Spacer(Modifier.height(14.dp))
 
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -280,7 +314,9 @@ fun ReviewExportScreen(
                         ) {
                             PrimaryButton(
                                 onClick = {
-                                    createDocumentLauncher.launch("$safeTitle-pt-BR.epub")
+                                    createDocumentLauncher.launch(
+                                        ReviewEpubExportNaming.fileName(safeTitle, uiState.exportMode),
+                                    )
                                 },
                                 modifier = Modifier
                                     .weight(1f)
@@ -294,6 +330,7 @@ fun ReviewExportScreen(
                             OutlinedButton(
                                 onClick = {
                                     coroutineScope.launch {
+                                        val shareMode = uiState.exportMode
                                         val shareResult = vm.prepareShareExport()
                                         if (shareResult != null) {
                                             val (uri, _) = shareResult
@@ -302,7 +339,10 @@ fun ReviewExportScreen(
                                                 putExtra(Intent.EXTRA_STREAM, uri)
                                                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                                             }
-                                            val chooser = Intent.createChooser(sendIntent, "Compartilhar EPUB pt-BR").apply {
+                                            val chooser = Intent.createChooser(
+                                                sendIntent,
+                                                ReviewEpubExportNaming.shareChooserTitle(shareMode),
+                                            ).apply {
                                                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                                             }
                                             context.startActivity(chooser)
