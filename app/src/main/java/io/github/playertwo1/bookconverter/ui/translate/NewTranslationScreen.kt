@@ -28,6 +28,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
@@ -79,6 +80,7 @@ import io.github.playertwo1.bookconverter.data.formatSourceAttribution
 import io.github.playertwo1.bookconverter.data.label
 import io.github.playertwo1.bookconverter.data.privacyUrl
 import io.github.playertwo1.bookconverter.data.shortLabel
+import io.github.playertwo1.bookconverter.ui.components.AdaptiveCheckboxRow
 import io.github.playertwo1.bookconverter.ui.components.AdaptiveControlsDefaults
 import io.github.playertwo1.bookconverter.ui.components.AdaptiveFormDialog
 import io.github.playertwo1.bookconverter.ui.components.AdaptiveInsetContainer
@@ -109,6 +111,7 @@ fun NewTranslationScreen(
     }
     var showSheet by remember { mutableStateOf(false) }
     var showSeriesSheet by remember { mutableStateOf(false) }
+    var showChaptersSheet by remember { mutableStateOf(false) }
     val uriHandler = LocalUriHandler.current
 
     val context = LocalContext.current
@@ -231,6 +234,41 @@ fun NewTranslationScreen(
                         color = BookconverterTheme.colors.textSecondary,
                         fontSize = 13.sp,
                     )
+                }
+            }
+
+            SectionTitle("Capítulos")
+            val totalChapters = state.chapters.size
+            val selectedChaptersCount = state.selectedChapterCount
+            val selectedChunksCount = state.selectedChunks.size
+            Card(onClick = if (totalChapters > 0) { { showChaptersSheet = true } } else null) {
+                Column(Modifier.weight(1f)) {
+                    val chapterTitle = when {
+                        totalChapters == 0 -> "Nenhum capítulo traduzível"
+                        selectedChaptersCount == 0 -> "Nenhum capítulo selecionado (0/${count(totalChapters)})"
+                        state.allChaptersSelected -> "Todos os capítulos (${count(selectedChaptersCount)}/${count(totalChapters)})"
+                        else -> "${count(selectedChaptersCount)} de ${count(totalChapters)} capítulos"
+                    }
+                    Text(
+                        chapterTitle,
+                        color = if (selectedChaptersCount == 0 && totalChapters > 0) {
+                            BookconverterTheme.colors.danger
+                        } else {
+                            BookconverterTheme.colors.textPrimary
+                        },
+                        fontSize = 17.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    val chunkWord = if (selectedChunksCount == 1) "trecho" else "trechos"
+                    Text(
+                        "${count(selectedChunksCount)} $chunkWord · ${count(state.bookChars)} caracteres",
+                        color = BookconverterTheme.colors.textSecondary,
+                        fontSize = 13.sp,
+                        modifier = Modifier.padding(top = 2.dp),
+                    )
+                }
+                if (totalChapters > 0) {
+                    Text("›", color = BookconverterTheme.colors.textSecondary, fontSize = 17.sp)
                 }
             }
 
@@ -416,12 +454,26 @@ fun NewTranslationScreen(
             }
 
             SectionTitle("Prévia e custo estimado")
-            state.sample?.let { sample ->
+            if (state.selectedChapterCount == 0 && state.chapters.isNotEmpty()) {
                 Text(
-                    "Traduz um trecho de ${count(sample.htmlChars)} caracteres para você conferir a qualidade e estimar os tokens do livro inteiro.",
-                    color = BookconverterTheme.colors.textSecondary,
+                    "Selecione ao menos 1 capítulo para gerar uma prévia e estimar os tokens.",
+                    color = BookconverterTheme.colors.danger,
                     fontSize = 13.sp,
                 )
+            } else {
+                state.sample?.let { sample ->
+                    val scopeDescription = if (state.isPartialSelection) {
+                        val capWord = if (state.selectedChapterCount == 1) "capítulo selecionado" else "capítulos selecionados"
+                        "dos ${count(state.selectedChapterCount)} $capWord (${count(state.bookChars)} caracteres)"
+                    } else {
+                        "do livro inteiro (${count(state.bookChars)} caracteres)"
+                    }
+                    Text(
+                        "Traduz um trecho de ${count(sample.htmlChars)} caracteres para você conferir a qualidade e estimar os tokens $scopeDescription.",
+                        color = BookconverterTheme.colors.textSecondary,
+                        fontSize = 13.sp,
+                    )
+                }
             }
             AppButton(
                 "Gerar prévia",
@@ -449,6 +501,9 @@ fun NewTranslationScreen(
                     budget = state.budget,
                     overBudget = state.overBudget,
                     batchMode = state.batchMode,
+                    isPartialSelection = state.isPartialSelection,
+                    selectedChapterCount = state.selectedChapterCount,
+                    hasSelectedChapters = state.selectedChunks.isNotEmpty(),
                     onBudget = vm::setBudget,
                 )
             }
@@ -513,12 +568,17 @@ fun NewTranslationScreen(
                             }
                         },
                     ) {
+                        val scopeSentence = if (state.isPartialSelection) {
+                            "A tradução enviaria os ${count(state.selectedChapterCount)} de ${count(state.chapters.size)} capítulos selecionados " +
+                                "(≈ ${count(state.bookChars)} caracteres)."
+                        } else {
+                            "A tradução completa enviaria o livro todo (≈ ${count(state.bookChars)} caracteres)."
+                        }
                         Text(
                             "Para gerar a prévia, o app envia um trecho do livro (${count(sample.htmlChars)} caracteres) " +
                                 "ao provedor ${provider.label} usando a sua " +
                                 (if (provider == Provider.CHATGPT) "conta do ChatGPT" else "chave") +
-                                ". A tradução completa enviaria o livro todo " +
-                                "(≈ ${count(state.bookChars)} caracteres). O provedor processa e pode reter o texto conforme a política dele:",
+                                ". $scopeSentence O provedor processa e pode reter o texto conforme a política dele:",
                             fontSize = 13.sp,
                         )
                         Box(
@@ -689,6 +749,22 @@ fun NewTranslationScreen(
                 }
             }
         }
+    }
+
+    if (showChaptersSheet && state.chapters.isNotEmpty()) {
+        ChapterChecklistSheet(
+            chapters = state.chapters,
+            selectedSpineIndices = state.effectiveSelectedSpineIndices,
+            selectedChapterCount = state.selectedChapterCount,
+            allChaptersSelected = state.allChaptersSelected,
+            selectedChunkCount = state.selectedChunks.size,
+            selectedCharCount = state.bookChars,
+            onToggleChapter = vm::toggleChapter,
+            onSelectAll = vm::selectAllChapters,
+            onClearAll = vm::clearAllChapters,
+            onSelectRange = vm::selectChapterRange,
+            onDismiss = { showChaptersSheet = false },
+        )
     }
 
     if (state.showMetadataLookup && book != null) {
@@ -909,6 +985,228 @@ private fun BookMetadataCard(
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun ChapterChecklistSheet(
+    chapters: List<TranslationChapter>,
+    selectedSpineIndices: Set<Int>,
+    selectedChapterCount: Int,
+    allChaptersSelected: Boolean,
+    selectedChunkCount: Int,
+    selectedCharCount: Int,
+    onToggleChapter: (Int) -> Unit,
+    onSelectAll: () -> Unit,
+    onClearAll: () -> Unit,
+    onSelectRange: (Int, Int) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    var showRangePicker by remember { mutableStateOf(false) }
+    var rangeFrom by remember(chapters.size) { mutableStateOf("1") }
+    var rangeTo by remember(chapters.size) { mutableStateOf(chapters.size.toString()) }
+    var rangeError by remember { mutableStateOf<String?>(null) }
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        containerColor = BookconverterTheme.colors.surface,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 24.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Text(
+                    text = "Selecionar capítulos",
+                    color = BookconverterTheme.colors.textPrimary,
+                    fontSize = 18.sp,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                TextButton(
+                    onClick = onDismiss,
+                    modifier = Modifier.defaultMinSize(minHeight = AdaptiveControlsDefaults.MinTouchTargetHeight),
+                ) {
+                    Text("Concluir", color = BookconverterTheme.colors.accentText, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                }
+            }
+
+            val chunkWord = if (selectedChunkCount == 1) "trecho" else "trechos"
+            Text(
+                text = "${count(selectedChapterCount)}/${count(chapters.size)} capítulos · ${count(selectedChunkCount)} $chunkWord · ${count(selectedCharCount)} caracteres",
+                color = BookconverterTheme.colors.textSecondary,
+                fontSize = 13.sp,
+            )
+
+            if (selectedChapterCount == 0) {
+                Text(
+                    text = "Selecione ao menos 1 capítulo para gerar prévia ou iniciar a tradução.",
+                    color = BookconverterTheme.colors.danger,
+                    fontSize = 13.sp,
+                    modifier = Modifier.padding(top = 6.dp),
+                )
+            }
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 12.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                AdaptiveOutlinedButton(
+                    onClick = {
+                        rangeError = null
+                        onSelectAll()
+                    },
+                    enabled = !allChaptersSelected,
+                    modifier = Modifier.weight(1f),
+                    shape = RoundedCornerShape(12.dp),
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 10.dp),
+                ) {
+                    Text("Todos", fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+                AdaptiveOutlinedButton(
+                    onClick = {
+                        rangeError = null
+                        onClearAll()
+                    },
+                    enabled = selectedChapterCount > 0,
+                    modifier = Modifier.weight(1f),
+                    shape = RoundedCornerShape(12.dp),
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 10.dp),
+                ) {
+                    Text("Limpar", fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+                if (chapters.size >= 2) {
+                    AdaptiveOutlinedButton(
+                        onClick = {
+                            showRangePicker = !showRangePicker
+                            rangeError = null
+                        },
+                        modifier = Modifier.weight(1f),
+                        shape = RoundedCornerShape(12.dp),
+                        border = BorderStroke(
+                            1.dp,
+                            if (showRangePicker) BookconverterTheme.colors.accent else BookconverterTheme.colors.stroke,
+                        ),
+                        colors = ButtonDefaults.outlinedButtonColors(
+                            containerColor = if (showRangePicker) BookconverterTheme.colors.accentSoft else BookconverterTheme.colors.surface,
+                            contentColor = if (showRangePicker) BookconverterTheme.colors.accentText else BookconverterTheme.colors.textPrimary,
+                        ),
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 10.dp),
+                    ) {
+                        Text("Intervalo", fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                }
+            }
+
+            if (showRangePicker && chapters.size >= 2) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    OutlinedTextField(
+                        value = rangeFrom,
+                        onValueChange = {
+                            rangeFrom = it.filter(Char::isDigit).take(4)
+                            rangeError = null
+                        },
+                        label = { Text("De") },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        colors = bookconverterTextFieldColors(),
+                        modifier = Modifier.weight(1f),
+                    )
+                    OutlinedTextField(
+                        value = rangeTo,
+                        onValueChange = {
+                            rangeTo = it.filter(Char::isDigit).take(4)
+                            rangeError = null
+                        },
+                        label = { Text("Até") },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        colors = bookconverterTextFieldColors(),
+                        modifier = Modifier.weight(1f),
+                    )
+                    AdaptiveOutlinedButton(
+                        onClick = {
+                            val from = rangeFrom.toIntOrNull()
+                            val to = rangeTo.toIntOrNull()
+                            if (from == null || to == null || from < 1 || to < 1 || from > chapters.size || to > chapters.size) {
+                                rangeError = "Informe números entre 1 e ${count(chapters.size)}."
+                            } else {
+                                rangeError = null
+                                onSelectRange(from, to)
+                            }
+                        },
+                        shape = RoundedCornerShape(12.dp),
+                        border = BorderStroke(1.dp, BookconverterTheme.colors.accent),
+                        colors = ButtonDefaults.outlinedButtonColors(
+                            containerColor = BookconverterTheme.colors.surface,
+                            contentColor = BookconverterTheme.colors.accentText,
+                        ),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 12.dp),
+                    ) {
+                        Text("Aplicar", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                    }
+                }
+                if (rangeError != null) {
+                    Text(
+                        text = rangeError.orEmpty(),
+                        color = BookconverterTheme.colors.danger,
+                        fontSize = 12.sp,
+                        modifier = Modifier.padding(top = 4.dp),
+                    )
+                }
+            }
+
+            Spacer(Modifier.height(8.dp))
+
+            LazyColumn(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f, fill = false),
+                contentPadding = PaddingValues(bottom = 24.dp),
+            ) {
+                itemsIndexed(chapters, key = { _, chapter -> chapter.spineIndex }) { index, chapter ->
+                    val checked = chapter.spineIndex in selectedSpineIndices
+                    AdaptiveCheckboxRow(
+                        checked = checked,
+                        onCheckedChange = { onToggleChapter(chapter.spineIndex) },
+                        modifier = Modifier.fillMaxWidth(),
+                        contentPadding = PaddingValues(vertical = 8.dp),
+                        spacing = 12.dp,
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                text = "${index + 1}. ${chapter.title}",
+                                color = if (checked) BookconverterTheme.colors.textPrimary else BookconverterTheme.colors.textSecondary,
+                                fontSize = 15.sp,
+                                fontWeight = if (checked) FontWeight.Medium else FontWeight.Normal,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            val itemChunkWord = if (chapter.chunkCount == 1) "trecho" else "trechos"
+                            Text(
+                                text = "${count(chapter.chunkCount)} $itemChunkWord · ${count(chapter.charCount)} caracteres",
+                                color = BookconverterTheme.colors.textTertiary,
+                                fontSize = 12.sp,
+                                modifier = Modifier.padding(top = 2.dp),
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 @Composable
 private fun PreviewDone(
     result: PreviewResult,
@@ -916,6 +1214,9 @@ private fun PreviewDone(
     budget: String,
     overBudget: Boolean,
     batchMode: Boolean,
+    isPartialSelection: Boolean,
+    selectedChapterCount: Int,
+    hasSelectedChapters: Boolean,
     onBudget: (String) -> Unit,
 ) {
     if (result.effortRejected) {
@@ -976,9 +1277,15 @@ private fun PreviewDone(
     }
 
     if (estimate != null) {
+        val estimateHeading = if (isPartialSelection) {
+            val capWord = if (selectedChapterCount == 1) "capítulo" else "capítulos"
+            "Seleção atual (${count(selectedChapterCount)} $capWord · estimado)"
+        } else {
+            "Livro inteiro (estimado)"
+        }
         Card(Modifier.padding(top = 8.dp)) {
             Column(Modifier.weight(1f)) {
-                Text("Livro inteiro (estimado)", color = BookconverterTheme.colors.textPrimary, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
+                Text(estimateHeading, color = BookconverterTheme.colors.textPrimary, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
                 Text(
                     "≈ ${count(estimate.total)} tokens",
                     color = BookconverterTheme.colors.textPrimary,
@@ -1000,7 +1307,11 @@ private fun PreviewDone(
         }
     } else {
         Text(
-            "Sem dados de uso para estimar o livro.",
+            if (!hasSelectedChapters && inTok != null && outTok != null) {
+                "Selecione ao menos 1 capítulo para estimar os tokens."
+            } else {
+                "Sem dados de uso para estimar os tokens."
+            },
             color = BookconverterTheme.colors.textSecondary,
             fontSize = 13.sp,
             modifier = Modifier.padding(top = 8.dp),

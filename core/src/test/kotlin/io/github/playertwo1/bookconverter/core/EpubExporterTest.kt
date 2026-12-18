@@ -988,4 +988,40 @@ class EpubExporterTest {
             Epub.anchorParseHook = null
         }
     }
+
+    @Test
+    fun partialChapterExportTranslatesOnlySelectedChaptersAndPreservesUnselectedHtmlBytes() {
+        val originalFile = tmp.newFile("partial_chapters_orig.epub")
+        val outputFile = tmp.newFile("partial_chapters_out.epub")
+        createSyntheticEpub(originalFile, byteArrayOf(1, 2, 3), "p { color: black; }")
+
+        // Only spineIndex 1 (Chapter Two) was selected and translated; spine 0 and 2 were skipped.
+        val selectedChunks = listOf(
+            ChunkTranslationInput(
+                spineIndex = 1,
+                startBlockIndex = 0,
+                endBlockIndex = 1,
+                blockCount = 2,
+                translatedText = "⟦1⟧\nCapítulo Dois\n\n⟦2⟧\nA manhã chegou com sol brilhante.",
+            ),
+        )
+
+        val report = EpubExporter.exportPtBrFromChunks(originalFile, outputFile, selectedChunks)
+        assertTrue("Exportação parcial deve ser válida: ${report.issues}", report.valid)
+        assertEquals(2, report.translatedBlocks)
+        assertTrue(report.untranslatedBlocks > 0)
+
+        Epub.open(originalFile).use { orig ->
+            Epub.open(outputFile).use { exp ->
+                // Unselected spine chapters 0 and 2 keep their original HTML bytes untouched.
+                assertArrayEquals(orig.readEntry("OEBPS/text/c1.xhtml"), exp.readEntry("OEBPS/text/c1.xhtml"))
+                assertArrayEquals(orig.readEntry("OEBPS/text/c3.xhtml"), exp.readEntry("OEBPS/text/c3.xhtml"))
+
+                // Selected spine chapter 1 contains translated text.
+                val c2Exported = exp.readEntry("OEBPS/text/c2.xhtml")!!.decodeToString()
+                assertTrue(c2Exported.contains("Capítulo Dois"))
+                assertTrue(c2Exported.contains("A manhã chegou com sol brilhante."))
+            }
+        }
+    }
 }
