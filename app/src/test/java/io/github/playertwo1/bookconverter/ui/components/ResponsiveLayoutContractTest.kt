@@ -181,4 +181,118 @@ class ResponsiveLayoutContractTest {
             metadataRow.contains("TextOverflow.Ellipsis"),
         )
     }
+
+    @Test
+    fun chapterChecklistSheetUsesFlowRowToggleSemanticsAndResponsiveRangePicker() {
+        val src = resolveSource("io/github/playertwo1/bookconverter/ui/translate/NewTranslationScreen.kt")
+        val sheetContent = src
+            .substringAfter("internal fun ChapterChecklistSheetContent(")
+            .substringBefore("@Composable\nprivate fun PreviewDone(")
+
+        val actionBar = sheetContent
+            .substringAfter("Selecione ao menos 1 capítulo")
+            .substringBefore("if (showRangePicker && chapters.size >= 2)")
+        assertTrue(
+            "ChapterChecklistSheet action bar must use FlowRow",
+            actionBar.contains("FlowRow("),
+        )
+        assertFalse(
+            "ChapterChecklistSheet action buttons must not force Modifier.weight(1f)",
+            actionBar.contains("Modifier.weight(1f)"),
+        )
+        assertFalse(
+            "ChapterChecklistSheet action buttons must not truncate with maxLines = 1",
+            actionBar.contains("maxLines = 1"),
+        )
+        assertTrue(
+            "Intervalo button must expose ToggleableState semantics",
+            actionBar.contains("toggleableState =") && actionBar.contains("ToggleableState"),
+        )
+        assertTrue(
+            "Intervalo button must expose Expandido/Recolhido stateDescription",
+            actionBar.contains("stateDescription =") &&
+                actionBar.contains("\"Expandido\"") &&
+                actionBar.contains("\"Recolhido\""),
+        )
+
+        val rangePicker = sheetContent
+            .substringAfter("if (showRangePicker && chapters.size >= 2)")
+            .substringBefore("LazyColumn(")
+        assertTrue(
+            "Range picker must adaptively stack Aplicar on compact widths",
+            rangePicker.contains("BoxWithConstraints(") || rangePicker.contains("FlowRow("),
+        )
+        assertTrue(
+            "Range picker Aplicar button must enforce MinTouchTargetHeight",
+            rangePicker.contains("minHeight = AdaptiveControlsDefaults.MinTouchTargetHeight"),
+        )
+    }
+
+    @Test
+    fun batchCeilingConflictCardUsesFlowRowAndAdaptiveOutlinedButton() {
+        val src = resolveSource("io/github/playertwo1/bookconverter/ui/translate/NewTranslationScreen.kt")
+        val conflictSection = src
+            .substringAfter("if (state.batchCeilingConflict)")
+            .substringBefore("Iniciar tradução")
+
+        assertTrue(
+            "batchCeilingConflict card must use FlowRow",
+            conflictSection.contains("FlowRow("),
+        )
+        assertTrue(
+            "batchCeilingConflict card must use AdaptiveOutlinedButton",
+            conflictSection.contains("AdaptiveOutlinedButton("),
+        )
+        assertFalse(
+            "batchCeilingConflict action buttons must not force Modifier.weight(1f)",
+            conflictSection.substringAfter("FlowRow(").contains("Modifier.weight(1f)"),
+        )
+    }
+
+    @Test
+    fun activityPausedBudgetCardUsesWrappingFlowRow() {
+        val src = resolveSource("io/github/playertwo1/bookconverter/ui/activity/ActivityScreen.kt")
+        val pausedBudgetSection = src
+            .substringAfter("// Action Buttons")
+            .substringAfter("JobStatus.PAUSED_BUDGET -> {")
+            .substringBefore("if (job.blockDone > 0)")
+
+        assertTrue(
+            "PAUSED_BUDGET actions must use FlowRow",
+            pausedBudgetSection.contains("FlowRow("),
+        )
+        assertFalse(
+            "PAUSED_BUDGET actions must not hardcode fixed weights",
+            pausedBudgetSection.contains(".weight("),
+        )
+        assertTrue(
+            "PAUSED_BUDGET Cancelar button must use AdaptiveOutlinedButton",
+            pausedBudgetSection.contains("AdaptiveOutlinedButton("),
+        )
+    }
+
+    @Test
+    fun quickTranslateActiveProviderRowUsesWeightEndAlignAndEllipsis() {
+        val src = resolveSource("io/github/playertwo1/bookconverter/ui/quicktranslate/QuickTranslateScreen.kt")
+        val providerRow = src
+            .substringAfter("Text(\"Provedor ativo\"")
+            .substringBefore("var seriesMenuExpanded")
+
+        assertTrue(
+            "Active provider value must use Modifier.weight(1f)",
+            providerRow.contains("Modifier.weight(1f)"),
+        )
+        assertTrue(
+            "Active provider value must align to end",
+            providerRow.contains("TextAlign.End"),
+        )
+        assertTrue(
+            "Active provider value must cap at maxLines = 1",
+            providerRow.contains("maxLines = 1"),
+        )
+        assertTrue(
+            "Active provider value must truncate with TextOverflow.Ellipsis",
+            providerRow.contains("TextOverflow.Ellipsis"),
+        )
+    }
 }

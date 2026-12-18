@@ -5,6 +5,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -50,7 +52,9 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import io.github.playertwo1.bookconverter.worker.TranslationWorker
 import io.github.playertwo1.bookconverter.data.JobStatus
 import io.github.playertwo1.bookconverter.data.JobWithBook
+import io.github.playertwo1.bookconverter.ui.components.AdaptiveControlsDefaults
 import io.github.playertwo1.bookconverter.ui.components.AdaptiveInsetContainer
+import io.github.playertwo1.bookconverter.ui.components.AdaptiveOutlinedButton
 import io.github.playertwo1.bookconverter.ui.count
 import io.github.playertwo1.bookconverter.ui.theme.BookconverterTheme
 import io.github.playertwo1.bookconverter.ui.theme.DangerButton
@@ -185,6 +189,7 @@ private fun SectionHeader(title: String) {
     )
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun ActiveJobCard(
     job: JobWithBook,
@@ -316,15 +321,15 @@ private fun ActiveJobCard(
             Spacer(Modifier.height(16.dp))
 
             // Action Buttons
-            Row(
-                Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                when (job.status) {
-                    JobStatus.RUNNING,
-                    JobStatus.WAITING_BATCH,
-                    JobStatus.WAITING_NETWORK,
-                    JobStatus.WAITING_RATE_LIMIT -> {
+            when (job.status) {
+                JobStatus.RUNNING,
+                JobStatus.WAITING_BATCH,
+                JobStatus.WAITING_NETWORK,
+                JobStatus.WAITING_RATE_LIMIT -> {
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
                         Button(
                             onClick = onPause,
                             modifier = Modifier.weight(1f).defaultMinSize(minHeight = 48.dp),
@@ -346,7 +351,12 @@ private fun ActiveJobCard(
                             Text("Cancelar", fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
                         }
                     }
-                    JobStatus.PAUSED -> {
+                }
+                JobStatus.PAUSED -> {
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
                         PrimaryButton(
                             onClick = { onResume(false) },
                             modifier = Modifier.weight(1f),
@@ -363,16 +373,22 @@ private fun ActiveJobCard(
                             Text("Cancelar", fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
                         }
                     }
-                    JobStatus.PAUSED_BUDGET -> {
+                }
+                JobStatus.PAUSED_BUDGET -> {
+                    FlowRow(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
                         PrimaryButton(
                             onClick = { onResume(true) },
-                            modifier = Modifier.weight(1.3f),
+                            minHeight = AdaptiveControlsDefaults.MinTouchTargetHeight,
                         ) {
                             Text("Continuar sem teto", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
                         }
-                        OutlinedButton(
+                        AdaptiveOutlinedButton(
                             onClick = onCancel,
-                            modifier = Modifier.weight(0.9f).defaultMinSize(minHeight = 48.dp),
+                            minHeight = AdaptiveControlsDefaults.MinTouchTargetHeight,
                             shape = RoundedCornerShape(12.dp),
                             border = BorderStroke(1.dp, BookconverterTheme.colors.danger),
                             colors = ButtonDefaults.outlinedButtonColors(contentColor = BookconverterTheme.colors.danger),
