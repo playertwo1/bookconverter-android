@@ -3,12 +3,16 @@ package io.github.playertwo1.bookconverter.ui.verify
 import io.github.playertwo1.bookconverter.core.epub.EpubException
 import io.github.playertwo1.bookconverter.core.epub.Verification
 import io.github.playertwo1.bookconverter.data.Book
+import io.github.playertwo1.bookconverter.data.JobStatus
+import io.github.playertwo1.bookconverter.data.TranslationJob
+import io.github.playertwo1.bookconverter.data.TranslationProvider
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -16,6 +20,24 @@ import org.junit.Test
 import java.util.concurrent.atomic.AtomicInteger
 
 class VerificationViewModelTest {
+
+    private fun sampleJob(
+        id: Long,
+        status: String,
+        blockDone: Int = 0,
+        blockTotal: Int = 100,
+        updatedAt: Long = 1_000L,
+    ) = TranslationJob(
+        id = id,
+        bookId = 1L,
+        status = status,
+        provider = TranslationProvider.OPENAI,
+        modelId = "gpt-4o",
+        blockTotal = blockTotal,
+        blockDone = blockDone,
+        createdAt = updatedAt - 100L,
+        updatedAt = updatedAt,
+    )
 
     private fun sampleBook() = Book(
         id = 1L,
@@ -106,6 +128,82 @@ class VerificationViewModelTest {
             waitUntil { runner.state.value is VerifyState.Failed }
             val failed = runner.state.value as VerifyState.Failed
             assertEquals("Falha na verificação: Disco indisponível", failed.message)
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun jobsEmittedBeforeAndAfterVerifyPropagateIntoReadyState() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        val book = sampleBook()
+        val verification = sampleVerification()
+        val initialJob = sampleJob(id = 10L, status = JobStatus.COMPLETED, blockDone = 100, blockTotal = 100, updatedAt = 1_000L)
+        val jobsFlow = MutableStateFlow(listOf(initialJob))
+        val verifyGate = CompletableDeferred<Unit>()
+
+        try {
+            val runner = VerificationRunner(
+                scope = scope,
+                ioDispatcher = Dispatchers.IO,
+                jobsFlow = jobsFlow,
+                verifyAction = {
+                    verifyGate.await()
+                    VerifyState.Ready(book = book, v = verification, series = null)
+                },
+            )
+
+            assertEquals(listOf(initialJob), runner.jobs.value)
+            runner.verify()
+            assertEquals(VerifyState.Loading, runner.state.value)
+
+            verifyGate.complete(Unit)
+            waitUntil { runner.state.value is VerifyState.Ready }
+            val readyInitial = runner.state.value as VerifyState.Ready
+            assertEquals(listOf(initialJob), readyInitial.jobs)
+
+            val activeJob = sampleJob(id = 20L, status = JobStatus.RUNNING, blockDone = 15, blockTotal = 100, updatedAt = 2_000L)
+            jobsFlow.value = listOf(activeJob, initialJob)
+            waitUntil { (runner.state.value as? VerifyState.Ready)?.jobs == listOf(activeJob, initialJob) }
+            assertEquals(listOf(activeJob, initialJob), runner.jobs.value)
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun jobsEmittedDuringFailureArePreservedAfterRetrySucceeds() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        val book = sampleBook()
+        val verification = sampleVerification()
+        val attempts = AtomicInteger(0)
+        val jobsFlow = MutableStateFlow<List<TranslationJob>>(emptyList())
+
+        try {
+            val runner = VerificationRunner(
+                scope = scope,
+                ioDispatcher = Dispatchers.IO,
+                jobsFlow = jobsFlow,
+                verifyAction = {
+                    if (attempts.incrementAndGet() == 1) {
+                        throw EpubException("Erro temporário")
+                    }
+                    VerifyState.Ready(book = book, v = verification, series = null)
+                },
+            )
+
+            runner.verify()
+            waitUntil { runner.state.value is VerifyState.Failed }
+
+            val queuedJob = sampleJob(id = 30L, status = JobStatus.QUEUED, blockDone = 0, blockTotal = 50, updatedAt = 3_000L)
+            jobsFlow.value = listOf(queuedJob)
+            assertTrue(runner.state.value is VerifyState.Failed)
+            assertEquals(listOf(queuedJob), runner.jobs.value)
+
+            runner.retry()
+            waitUntil { runner.state.value is VerifyState.Ready }
+            val ready = runner.state.value as VerifyState.Ready
+            assertEquals(listOf(queuedJob), ready.jobs)
         } finally {
             scope.cancel()
         }

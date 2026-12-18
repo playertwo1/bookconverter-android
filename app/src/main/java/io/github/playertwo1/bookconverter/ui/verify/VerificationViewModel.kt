@@ -9,40 +9,64 @@ import io.github.playertwo1.bookconverter.core.epub.Verification
 import io.github.playertwo1.bookconverter.data.AppDatabase
 import io.github.playertwo1.bookconverter.data.Book
 import io.github.playertwo1.bookconverter.data.Series
+import io.github.playertwo1.bookconverter.data.TranslationJob
 import io.github.playertwo1.bookconverter.data.matchExistingSeriesForAuthor
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.emptyFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 
 sealed interface VerifyState {
     data object Loading : VerifyState
-    data class Ready(val book: Book, val v: Verification, val series: Series? = null) : VerifyState
+    data class Ready(
+        val book: Book,
+        val v: Verification,
+        val series: Series? = null,
+        val jobs: List<TranslationJob> = emptyList(),
+    ) : VerifyState
     data class Failed(val message: String) : VerifyState
 }
 
 internal class VerificationRunner(
     private val scope: CoroutineScope,
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+    private val jobsFlow: Flow<List<TranslationJob>> = emptyFlow(),
     private val verifyAction: suspend () -> VerifyState,
 ) {
     private val _state = MutableStateFlow<VerifyState>(VerifyState.Loading)
     val state: StateFlow<VerifyState> = _state.asStateFlow()
 
+    private val _jobs = MutableStateFlow<List<TranslationJob>>(emptyList())
+    val jobs: StateFlow<List<TranslationJob>> = _jobs.asStateFlow()
+
     private var verifyJob: Job? = null
+
+    init {
+        scope.launch {
+            jobsFlow.collect { latestJobs ->
+                _jobs.value = latestJobs
+                _state.update { current ->
+                    if (current is VerifyState.Ready) current.copy(jobs = latestJobs) else current
+                }
+            }
+        }
+    }
 
     fun verify() {
         verifyJob?.cancel()
         _state.value = VerifyState.Loading
         verifyJob = scope.launch {
-            _state.value = withContext(ioDispatcher) {
+            val result = withContext(ioDispatcher) {
                 try {
                     verifyAction()
                 } catch (ce: CancellationException) {
@@ -53,6 +77,11 @@ internal class VerificationRunner(
                     VerifyState.Failed("Falha na verificação: " + (e.message ?: e.javaClass.simpleName))
                 }
             }
+            _state.value = if (result is VerifyState.Ready) {
+                result.copy(jobs = _jobs.value)
+            } else {
+                result
+            }
         }
     }
 
@@ -61,9 +90,8 @@ internal class VerificationRunner(
     }
 
     fun updateIfReady(transform: (VerifyState.Ready) -> VerifyState.Ready) {
-        val current = _state.value
-        if (current is VerifyState.Ready) {
-            _state.value = transform(current)
+        _state.update { current ->
+            if (current is VerifyState.Ready) transform(current) else current
         }
     }
 }
@@ -75,6 +103,7 @@ class VerificationViewModel(app: Application, private val bookId: Long) : Androi
 
     private val runner = VerificationRunner(
         scope = viewModelScope,
+        jobsFlow = db.translations().observeJobsForBook(bookId),
         verifyAction = {
             val book = dao.byId(bookId) ?: return@VerificationRunner VerifyState.Failed("Livro não encontrado")
             val v = Epub.open(File(book.privatePath)).use { it.verify() }
@@ -83,6 +112,7 @@ class VerificationViewModel(app: Application, private val bookId: Long) : Androi
         },
     )
     val state: StateFlow<VerifyState> = runner.state
+    val jobs: StateFlow<List<TranslationJob>> = runner.jobs
 
     init {
         verify()
