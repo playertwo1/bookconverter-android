@@ -62,6 +62,7 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import io.github.playertwo1.bookconverter.core.epub.EpubExportMode
+import io.github.playertwo1.bookconverter.data.EpubExportPipeline
 import io.github.playertwo1.bookconverter.ui.components.AdaptiveControlsDefaults
 import io.github.playertwo1.bookconverter.ui.components.AdaptiveFilterPill
 import io.github.playertwo1.bookconverter.ui.components.AdaptiveFormDialog
@@ -99,11 +100,7 @@ fun ReviewExportScreen(
     var editingText by rememberSaveable { mutableStateOf("") }
 
     val safeTitle = remember(uiState.book?.title) {
-        (uiState.book?.title ?: "livro")
-            .replace(Regex("[^a-zA-Z0-9._-]"), "_")
-            .trim('_')
-            .take(50)
-            .ifBlank { "livro" }
+        EpubExportPipeline.sanitizeTitle(uiState.book?.title)
     }
 
     val createDocumentLauncher = rememberLauncherForActivityResult(
