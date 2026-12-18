@@ -339,6 +339,7 @@ class TranslationRunner(private val applicationContext: Context) {
                             }
                         },
                         bookContext = bookContext,
+                        customInstructions = job.customInstructionsSnapshot,
                     )
                 } catch (ce: CancellationException) {
                     throw ce
@@ -471,6 +472,7 @@ class TranslationRunner(private val applicationContext: Context) {
             .filter { it.category == MemoryCategory.PAIR }
             .map { GlossaryTerm(it.sourceTerm, it.targetTerm, it.notes) }
         val styleNotes = job.styleNotesSnapshot
+        val customInstructions = job.customInstructionsSnapshot
 
         return executeBatchJobStep(
             job = job,
@@ -486,6 +488,7 @@ class TranslationRunner(private val applicationContext: Context) {
                 examplePairs = examplePairs,
                 styleNotes = styleNotes,
                 bookContext = bookContext,
+                customInstructions = customInstructions,
             ),
             batchChunkMeta = { dao.batchChunkMetaForJob(job.id).associateBy { it.id } },
             applyBatchResults = { completed, failed, commitTime ->
@@ -701,6 +704,7 @@ class TranslationRunner(private val applicationContext: Context) {
             examplePairs: List<GlossaryTerm>,
             styleNotes: String?,
             bookContext: BookContext?,
+            customInstructions: String? = null,
         ): (TranslationChunk) -> BatchRequestItem {
             val glossaryIndex by lazy {
                 if (glossary.isNotEmpty()) Glossary.buildIndex(glossary) else null
@@ -721,6 +725,7 @@ class TranslationRunner(private val applicationContext: Context) {
                     characters = matchedChars,
                     examplePairs = rankedPairs,
                     bookContext = bookContext,
+                    customInstructions = customInstructions,
                 )
                 BatchRequestItem(
                     customId = chunk.id.toString(),
@@ -737,6 +742,7 @@ class TranslationRunner(private val applicationContext: Context) {
             examplePairs: List<GlossaryTerm>,
             styleNotes: String?,
             bookContext: BookContext?,
+            customInstructions: String? = null,
         ): List<BatchRequestItem> {
             val buildItem = createBatchRequestItemBuilder(
                 glossary = glossary,
@@ -744,6 +750,7 @@ class TranslationRunner(private val applicationContext: Context) {
                 examplePairs = examplePairs,
                 styleNotes = styleNotes,
                 bookContext = bookContext,
+                customInstructions = customInstructions,
             )
             return pending.map(buildItem)
         }

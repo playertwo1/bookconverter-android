@@ -29,6 +29,7 @@ fun preview(
   characters: List<GlossaryTerm> = emptyList(),
   examplePairs: List<GlossaryTerm> = emptyList(),
   bookContext: BookContext? = null,
+  customInstructions: String? = null,
 ): PreviewResult {
   val request = Prompt.encode(sample)
   val rankedPairs = if (examplePairs.isNotEmpty()) {
@@ -42,6 +43,7 @@ fun preview(
     characters = characters,
     examplePairs = rankedPairs,
     bookContext = bookContext,
+    customInstructions = customInstructions,
   )
   var rejected = false
   val t = try {
@@ -68,11 +70,16 @@ data class Estimate(val calls: Int, val inputTokens: Long, val outputTokens: Lon
  * with size; output scales with size (reasoning tokens included, since providers bill them as output).
  * Null when the provider did not report usage.
  */
-fun estimate(result: PreviewResult, chunks: List<Chunk>): Estimate? {
+fun estimate(
+  result: PreviewResult,
+  chunks: List<Chunk>,
+  customInstructions: String? = null,
+): Estimate? {
   val input = result.inputTokens ?: return null
   val output = result.outputTokens ?: return null
   val ratio = chunks.sumOf { it.htmlChars }.toDouble() / result.sample.htmlChars
-  val fixed = minOf(input, (Prompt.SYSTEM.length / CHARS_PER_TOKEN).toLong())
+  val fixedPromptChars = Prompt.systemPrompt(customInstructions = customInstructions).length
+  val fixed = minOf(input, (fixedPromptChars / CHARS_PER_TOKEN).toLong())
   return Estimate(
     calls = chunks.size,
     inputTokens = (chunks.size * fixed + ratio * (input - fixed)).toLong(),

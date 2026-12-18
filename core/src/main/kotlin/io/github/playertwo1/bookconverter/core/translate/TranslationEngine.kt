@@ -198,6 +198,7 @@ class TranslationEngine(
     onProgress: suspend (JobProgress) -> Unit = {},
     bookContext: BookContext? = null,
     maxConcurrency: Int = DEFAULT_MAX_CONCURRENCY,
+    customInstructions: String? = null,
   ): JobOutcome = coroutineScope {
     val concurrency = maxConcurrency.coerceAtLeast(1)
     val storeMutex = Mutex()
@@ -320,6 +321,7 @@ class TranslationEngine(
           characters = matchedCharacters,
           examplePairs = rankedPairs,
           bookContext = bookContext,
+          customInstructions = customInstructions,
         )
         chunkLoop@ while (true) {
           currentCoroutineContext().ensureActive()
