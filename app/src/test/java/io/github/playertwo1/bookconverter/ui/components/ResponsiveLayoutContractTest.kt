@@ -87,7 +87,7 @@ class ResponsiveLayoutContractTest {
         // Req 6: Provider and effort selectors use FlowRow with selectableGroup() and natural chip widths
         val providerSection = src
             .substringAfter("SectionTitle(\"Provedor de IA\")")
-            .substringBefore("TextButton(onClick = onOpenProviders)")
+            .substringBefore("Configurar provedores")
         assertTrue(
             "Provider selector must use FlowRow",
             providerSection.contains("FlowRow("),
