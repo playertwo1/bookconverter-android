@@ -9,6 +9,8 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -36,6 +38,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -57,6 +61,8 @@ import io.github.playertwo1.bookconverter.ui.theme.Serif
 @Composable
 fun LibraryScreen(
     onOpenBook: (Long) -> Unit,
+    onReviewExport: (Long) -> Unit = {},
+    onOpenActivity: () -> Unit = {},
     onOpenQuickTranslate: () -> Unit = {},
     onConvertPdf: () -> Unit = {},
     onOpenScannedPdf: () -> Unit = {},
@@ -245,7 +251,14 @@ fun LibraryScreen(
                         )
                     }
                 } else {
-                    items(visibleItems, key = { it.book.id }) { item -> BookRow(item, onOpenBook) }
+                    items(visibleItems, key = { it.book.id }) { item ->
+                        BookRow(
+                            item = item,
+                            onOpen = onOpenBook,
+                            onReviewExport = onReviewExport,
+                            onOpenActivity = onOpenActivity,
+                        )
+                    }
                 }
             } else {
                 item {
@@ -257,8 +270,14 @@ fun LibraryScreen(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun BookRow(item: LibraryBookItem, onOpen: (Long) -> Unit) {
+private fun BookRow(
+    item: LibraryBookItem,
+    onOpen: (Long) -> Unit,
+    onReviewExport: (Long) -> Unit,
+    onOpenActivity: () -> Unit,
+) {
     val book = item.book
     val details = listOfNotNull(book.author, book.format, sizeLabel(book.sizeBytes), languageLabel(book.language))
         .joinToString(" · ")
@@ -270,38 +289,107 @@ private fun BookRow(item: LibraryBookItem, onOpen: (Long) -> Unit) {
         BookTranslationStatus.NotTranslated -> BookconverterTheme.colors.textTertiary
     }
     val borderColor = if (item.hasCompletedTranslation) BookconverterTheme.colors.positive.copy(alpha = 0.35f) else BookconverterTheme.colors.stroke
+    val actions = resolveBookRowActions(item)
+    val hasInlineActions = actions.reviewJobId != null || actions.showOpenActivity
 
     M3Surface(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(bottom = 8.dp)
-            .clip(RoundedCornerShape(16.dp))
-            .clickable(onClickLabel = "Ver verificação", role = Role.Button) { onOpen(book.id) },
+            .padding(bottom = 8.dp),
         color = BookconverterTheme.colors.surface,
         shape = RoundedCornerShape(16.dp),
         border = BorderStroke(1.dp, borderColor),
     ) {
-        Row(
-            Modifier.defaultMinSize(minHeight = 64.dp).padding(16.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Box(Modifier.size(8.dp).clip(CircleShape).background(indicatorColor))
-            Spacer(Modifier.width(16.dp))
-            Column(Modifier.weight(1f)) {
-                Text(
-                    book.title,
-                    color = BookconverterTheme.colors.textPrimary,
-                    fontSize = 17.sp,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Text(details, color = BookconverterTheme.colors.textSecondary, fontSize = 13.sp)
-                TranslationStatusBadge(
-                    status = item.translationStatus,
-                    hasCompletedTranslation = item.hasCompletedTranslation,
-                )
+        Column(Modifier.fillMaxWidth()) {
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .clickable(onClickLabel = "Ver verificação", role = Role.Button) { onOpen(book.id) }
+                    .defaultMinSize(minHeight = 64.dp)
+                    .padding(
+                        start = 16.dp,
+                        top = 16.dp,
+                        end = 16.dp,
+                        bottom = if (hasInlineActions) 12.dp else 16.dp,
+                    ),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Box(Modifier.size(8.dp).clip(CircleShape).background(indicatorColor))
+                Spacer(Modifier.width(16.dp))
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        book.title,
+                        color = BookconverterTheme.colors.textPrimary,
+                        fontSize = 17.sp,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(details, color = BookconverterTheme.colors.textSecondary, fontSize = 13.sp)
+                    TranslationStatusBadge(
+                        status = item.translationStatus,
+                        hasCompletedTranslation = item.hasCompletedTranslation,
+                    )
+                }
+                Text("›", color = BookconverterTheme.colors.textSecondary, fontSize = 20.sp, modifier = Modifier.padding(start = 8.dp))
             }
-            Text("›", color = BookconverterTheme.colors.textSecondary, fontSize = 20.sp, modifier = Modifier.padding(start = 8.dp))
+            if (hasInlineActions) {
+                FlowRow(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 16.dp, end = 16.dp, bottom = 12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    actions.reviewJobId?.let { reviewId ->
+                        val isCompleted = item.hasCompletedTranslation
+                        AdaptiveOutlinedButton(
+                            onClick = { onReviewExport(reviewId) },
+                            modifier = Modifier.semantics {
+                                contentDescription = "Revisar ou exportar ${book.title}"
+                            },
+                            minHeight = AdaptiveControlsDefaults.MinTouchTargetHeight,
+                            shape = RoundedCornerShape(12.dp),
+                            border = BorderStroke(
+                                1.dp,
+                                if (isCompleted) BookconverterTheme.colors.positive.copy(alpha = 0.45f) else BookconverterTheme.colors.stroke,
+                            ),
+                            colors = ButtonDefaults.outlinedButtonColors(
+                                containerColor = if (isCompleted) BookconverterTheme.colors.positiveSoft else BookconverterTheme.colors.field,
+                                contentColor = if (isCompleted) BookconverterTheme.colors.positive else BookconverterTheme.colors.textPrimary,
+                            ),
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
+                        ) {
+                            Text(
+                                text = "Revisar / Exportar",
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                        }
+                    }
+                    if (actions.showOpenActivity) {
+                        AdaptiveOutlinedButton(
+                            onClick = onOpenActivity,
+                            modifier = Modifier.semantics {
+                                contentDescription = "Ver atividade de ${book.title}"
+                            },
+                            minHeight = AdaptiveControlsDefaults.MinTouchTargetHeight,
+                            shape = RoundedCornerShape(12.dp),
+                            border = BorderStroke(1.dp, BookconverterTheme.colors.stroke),
+                            colors = ButtonDefaults.outlinedButtonColors(
+                                containerColor = BookconverterTheme.colors.field,
+                                contentColor = BookconverterTheme.colors.textPrimary,
+                            ),
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
+                        ) {
+                            Text(
+                                text = "Ver atividade",
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                        }
+                    }
+                }
+            }
         }
     }
 }

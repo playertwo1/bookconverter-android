@@ -168,6 +168,11 @@ fun AppScaffold(
                         verifying,
                         onBack = { openBookId = null },
                         onStartTranslation = { translateBookId = it },
+                        onReviewExport = { reviewJobId = it },
+                        onOpenActivity = {
+                            openBookId = null
+                            tab = Tab.Atividade
+                        },
                     )
                 }
             }
@@ -175,6 +180,11 @@ fun AppScaffold(
                 when (tab) {
                     Tab.Biblioteca -> LibraryScreen(
                         onOpenBook = { openBookId = it },
+                        onReviewExport = { reviewJobId = it },
+                        onOpenActivity = {
+                            openBookId = null
+                            tab = Tab.Atividade
+                        },
                         onOpenQuickTranslate = { showQuickTranslate = true },
                         onConvertPdf = { showPdfConversion = true },
                         onOpenScannedPdf = {

@@ -463,6 +463,9 @@ interface TranslationDao {
     @Query("SELECT * FROM TranslationChunk WHERE id = :chunkId")
     suspend fun chunkById(chunkId: Long): TranslationChunk?
 
+    @Query("SELECT * FROM TranslationJob WHERE bookId = :bookId ORDER BY updatedAt DESC")
+    fun observeJobsForBook(bookId: Long): Flow<List<TranslationJob>>
+
     @Query(
         "SELECT id AS jobId, bookId, status, blockDone, blockTotal, updatedAt " +
             "FROM TranslationJob ORDER BY updatedAt DESC"
