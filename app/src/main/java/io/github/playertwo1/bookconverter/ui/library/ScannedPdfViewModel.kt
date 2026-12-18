@@ -32,6 +32,7 @@ import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
@@ -365,7 +366,7 @@ class ScannedPdfViewModel(app: Application) : AndroidViewModel(app) {
                             totalTargets = targets.size,
                             completed = completed,
                             appliedPageNumbers = appliedPageNumbers,
-                            onPersist = ::persistCurrentSession,
+                            onPersist = ::persistCurrentSessionDebounced,
                         )
                     },
                 )
@@ -394,6 +395,7 @@ class ScannedPdfViewModel(app: Application) : AndroidViewModel(app) {
                 persistCurrentSession()
                 loadPreviewBitmap(firstPage)
             } catch (_: CancellationException) {
+                persistence.flushPendingSaveAsync()
                 _uiState.update {
                     it.copy(
                         step = ScannedPdfStep.CONFIGURE,
@@ -401,6 +403,7 @@ class ScannedPdfViewModel(app: Application) : AndroidViewModel(app) {
                     )
                 }
             } catch (e: ProviderError) {
+                persistence.flushPendingSaveAsync()
                 _uiState.update {
                     it.copy(
                         step = if (it.pages.any { p -> p.status == ScannedPageStatus.TRANSCRIBED || p.status == ScannedPageStatus.APPROVED }) {
@@ -413,6 +416,7 @@ class ScannedPdfViewModel(app: Application) : AndroidViewModel(app) {
                     )
                 }
             } catch (e: Exception) {
+                persistence.flushPendingSaveAsync()
                 _uiState.update {
                     it.copy(
                         step = if (it.pages.any { p -> p.status == ScannedPageStatus.TRANSCRIBED || p.status == ScannedPageStatus.APPROVED }) {
@@ -659,8 +663,10 @@ class ScannedPdfViewModel(app: Application) : AndroidViewModel(app) {
         modelsController.cancel()
         bitmapJob?.cancel()
         replacePreviewBitmap(_previewBitmap, null)
-        persistence.flushPendingOnCleared()
-        repository.cleanupStaged(currentDocHash)
+        val docHash = currentDocHash
+        persistence.flushPendingOnCleared(
+            afterFlush = { repository.cleanupStaged(docHash) },
+        )
     }
 }
 
@@ -857,17 +863,43 @@ internal class SessionPersistenceController(
 
     private val stateLock = Any()
     private val ioLock = Any()
-    private val queue = Channel<PersistenceOp>(Channel.UNLIMITED)
+    private val pendingOps = ArrayDeque<PersistenceOp>()
+    private val wakeup = Channel<Unit>(Channel.CONFLATED)
     private var debounceJob: Job? = null
     private var pendingSnapshotProvider: (() -> ScannedPdfSession?)? = null
     private var generation: Long = 0L
+    private var closed: Boolean = false
+    private var teardownJob: Job? = null
 
     init {
         scope.launch(ioDispatcher) {
-            for (op in queue) {
-                executeOp(op, reportSaveErrors = true)
+            for (signal in wakeup) {
+                while (true) {
+                    val op = synchronized(stateLock) {
+                        if (closed) null else pendingOps.removeFirstOrNull()
+                    } ?: break
+                    executeOp(op, reportSaveErrors = true)
+                }
             }
         }
+    }
+
+    private fun enqueueSaveLocked(session: ScannedPdfSession, targetGeneration: Long) {
+        if (targetGeneration != generation) return
+        val op = PersistenceOp.Save(session, targetGeneration)
+        for (index in pendingOps.lastIndex downTo 0) {
+            when (pendingOps[index]) {
+                is PersistenceOp.Delete -> break
+                is PersistenceOp.Save -> {
+                    pendingOps[index] = op
+                    wakeup.trySend(Unit)
+                    return
+                }
+                is PersistenceOp.Barrier -> continue
+            }
+        }
+        pendingOps.addLast(op)
+        wakeup.trySend(Unit)
     }
 
     private fun executeOp(op: PersistenceOp, reportSaveErrors: Boolean) {
@@ -902,74 +934,97 @@ internal class SessionPersistenceController(
 
     fun scheduleDebouncedSave(snapshotProvider: () -> ScannedPdfSession?) {
         synchronized(stateLock) {
+            if (closed) return
             debounceJob?.cancel()
             pendingSnapshotProvider = snapshotProvider
             val targetGeneration = generation
             debounceJob = scope.launch(ioDispatcher) {
                 delay(debounceMs)
-                val snapshot = synchronized(stateLock) {
-                    if (generation != targetGeneration) return@synchronized null
-                    val provider = pendingSnapshotProvider ?: return@synchronized null
+                synchronized(stateLock) {
+                    if (closed || generation != targetGeneration) return@synchronized
+                    val provider = pendingSnapshotProvider ?: return@synchronized
                     pendingSnapshotProvider = null
                     debounceJob = null
-                    provider()
-                } ?: return@launch
-                queue.trySend(PersistenceOp.Save(snapshot, targetGeneration))
+                    val snapshot = provider() ?: return@synchronized
+                    enqueueSaveLocked(snapshot, targetGeneration)
+                }
             }
         }
     }
 
     fun saveImmediate(session: ScannedPdfSession) {
-        val targetGeneration = synchronized(stateLock) {
+        synchronized(stateLock) {
+            if (closed) return
             debounceJob?.cancel()
             debounceJob = null
             pendingSnapshotProvider = null
-            generation
+            enqueueSaveLocked(session, generation)
         }
-        queue.trySend(PersistenceOp.Save(session, targetGeneration))
     }
 
     fun flushPendingSaveAsync() {
-        val pending = synchronized(stateLock) {
+        synchronized(stateLock) {
+            if (closed) return
             debounceJob?.cancel()
             debounceJob = null
-            val provider = pendingSnapshotProvider
+            val provider = pendingSnapshotProvider ?: return
             pendingSnapshotProvider = null
-            if (provider != null) provider() to generation else null
-        }
-        if (pending != null) {
-            val (snapshot, targetGeneration) = pending
-            if (snapshot != null) {
-                queue.trySend(PersistenceOp.Save(snapshot, targetGeneration))
-            }
+            val snapshot = provider() ?: return
+            enqueueSaveLocked(snapshot, generation)
         }
     }
 
     suspend fun flushPendingSave() {
-        flushPendingSaveAsync()
         val ack = CompletableDeferred<Unit>()
-        if (queue.trySend(PersistenceOp.Barrier(ack)).isSuccess) {
+        val enqueued = synchronized(stateLock) {
+            if (closed) {
+                false
+            } else {
+                debounceJob?.cancel()
+                debounceJob = null
+                val provider = pendingSnapshotProvider
+                pendingSnapshotProvider = null
+                val snapshot = provider?.invoke()
+                if (snapshot != null) {
+                    enqueueSaveLocked(snapshot, generation)
+                }
+                pendingOps.addLast(PersistenceOp.Barrier(ack))
+                wakeup.trySend(Unit)
+                true
+            }
+        }
+        if (enqueued) {
             ack.await()
         }
     }
 
-    fun flushPendingOnCleared() {
+    fun flushPendingOnCleared(afterFlush: () -> Unit = {}): Job {
         synchronized(stateLock) {
+            if (closed) {
+                return teardownJob ?: CompletableDeferred(Unit)
+            }
+            closed = true
             debounceJob?.cancel()
             debounceJob = null
             val provider = pendingSnapshotProvider
             pendingSnapshotProvider = null
             val snapshot = provider?.invoke()
             if (snapshot != null) {
-                queue.trySend(PersistenceOp.Save(snapshot, generation))
+                enqueueSaveLocked(snapshot, generation)
             }
-            queue.close()
+            wakeup.close()
+            val job = CoroutineScope(SupervisorJob() + ioDispatcher).launch {
+                while (true) {
+                    val op = synchronized(stateLock) { pendingOps.removeFirstOrNull() } ?: break
+                    executeOp(op, reportSaveErrors = false)
+                }
+                synchronized(ioLock) {
+                    runCatching { afterFlush() }
+                }
+            }
+            teardownJob = job
+            return job
         }
-        while (true) {
-            val op = queue.tryReceive().getOrNull() ?: break
-            executeOp(op, reportSaveErrors = false)
-        }
-        synchronized(ioLock) {}
     }
 
     fun cancelPendingAndDelete(
@@ -978,11 +1033,14 @@ internal class SessionPersistenceController(
         afterDelete: () -> Unit = {},
     ) {
         synchronized(stateLock) {
+            if (closed) return
             generation++
             debounceJob?.cancel()
             debounceJob = null
             pendingSnapshotProvider = null
+            pendingOps.removeAll { it is PersistenceOp.Save && it.generation != generation }
+            pendingOps.addLast(PersistenceOp.Delete(docHash, beforeDelete, afterDelete))
+            wakeup.trySend(Unit)
         }
-        queue.trySend(PersistenceOp.Delete(docHash, beforeDelete, afterDelete))
     }
 }
