@@ -13,8 +13,7 @@ import androidx.core.app.NotificationCompat
 import androidx.work.CoroutineWorker
 import androidx.work.ForegroundInfo
 import androidx.work.WorkerParameters
-import io.github.playertwo1.bookconverter.core.epub.ChunkTranslationInput
-import io.github.playertwo1.bookconverter.core.epub.EpubExporter
+import io.github.playertwo1.bookconverter.core.epub.EpubExportMode
 import io.github.playertwo1.bookconverter.core.provider.BatchItemResult
 import io.github.playertwo1.bookconverter.core.provider.BatchJobState
 import io.github.playertwo1.bookconverter.core.provider.BatchProviderClient
@@ -43,6 +42,7 @@ import io.github.playertwo1.bookconverter.data.BatchChunkFailure
 import io.github.playertwo1.bookconverter.data.BatchChunkMeta
 import io.github.playertwo1.bookconverter.data.BookContextBuilder
 import io.github.playertwo1.bookconverter.data.ChunkStatus
+import io.github.playertwo1.bookconverter.data.EpubExportPipeline
 import io.github.playertwo1.bookconverter.data.ExportCacheDirs
 import io.github.playertwo1.bookconverter.data.GoogleDriveSettings
 import io.github.playertwo1.bookconverter.data.JobStatus
@@ -625,32 +625,17 @@ class TranslationRunner(private val applicationContext: Context) {
             }
 
             val chunks = db.translations().chunksForJob(job.id)
-            val chunkInputs = chunks.map { c ->
-                ChunkTranslationInput(
-                    spineIndex = c.spineIndex,
-                    startBlockIndex = c.startBlockIndex,
-                    endBlockIndex = c.endBlockIndex,
-                    blockCount = c.blockCount,
-                    translatedText = c.translatedText,
-                )
-            }
-            val exportsDir = ExportCacheDirs.driveUploads(applicationContext.cacheDir).apply { mkdirs() }
-            val tempOut = File(exportsDir, "tmp_drive_${job.id}_${System.currentTimeMillis()}.epub")
-            try {
-                val rep = EpubExporter.exportPtBrFromChunks(originalFile, tempOut, chunkInputs)
-                if (!rep.valid) {
-                    error("EPUB não aprovado na validação: ${rep.issues.joinToString("; ")}")
-                }
-                val safeTitle = book.title
-                    .replace(Regex("[^a-zA-Z0-9._-]"), "_")
-                    .trim('_')
-                    .take(50)
-                    .ifBlank { "livro" }
-                val fileName = "$safeTitle-pt-BR.epub"
+            EpubExportPipeline.withTempExport(
+                originalFile = originalFile,
+                exportsDir = ExportCacheDirs.driveUploads(applicationContext.cacheDir),
+                tempFileName = "tmp_drive_${job.id}_${System.currentTimeMillis()}.epub",
+                chunks = chunks,
+                mode = EpubExportMode.MONOLINGUAL,
+            ) { tempOut, _ ->
+                val safeTitle = EpubExportPipeline.sanitizeTitle(book.title)
+                val fileName = EpubExportPipeline.epubFileName(safeTitle, EpubExportMode.MONOLINGUAL)
                 driveSettings.uploadToConfiguredFolder(fileName, "application/epub+zip", tempOut)
                 Log.i(TAG, "Auto-upload para o Google Drive concluído: $fileName")
-            } finally {
-                tempOut.delete()
             }
         } catch (e: Exception) {
             Log.w(TAG, "Falha no auto-upload para o Google Drive: ${e.message}")
