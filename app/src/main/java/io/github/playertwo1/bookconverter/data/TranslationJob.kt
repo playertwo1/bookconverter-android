@@ -97,6 +97,7 @@ data class TranslationJob(
     val glossaryVersion: Int? = null,
     val glossarySnapshot: String? = null,
     val styleNotesSnapshot: String? = null,
+    val customInstructionsSnapshot: String? = null,
     @ColumnInfo(defaultValue = "'SYNC'")
     val executionMode: String = "SYNC",
     val remoteBatchId: String? = null,
