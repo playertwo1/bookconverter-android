@@ -9,6 +9,7 @@ import io.github.playertwo1.bookconverter.core.provider.Provider
 import io.github.playertwo1.bookconverter.core.provider.ProviderClient
 import io.github.playertwo1.bookconverter.core.provider.ProviderError
 import io.github.playertwo1.bookconverter.core.provider.providerClient
+import io.github.playertwo1.bookconverter.core.provider.resolveModel as resolveProviderModel
 import java.util.UUID
 
 /**
@@ -102,8 +103,15 @@ class ProviderSettings(context: Context) {
         get() = prefs.getString("last.provider", null)?.let { runCatching { Provider.valueOf(it) }.getOrNull() }
         set(v) = prefs.edit().putString("last.provider", v?.name).apply()
 
-    fun lastModel(p: Provider): String? = prefs.getString("last.model.$p", null)
+    fun lastModel(p: Provider): String? = prefs.getString("last.model.$p", null)?.takeIf { it.isNotBlank() }
     fun setLastModel(p: Provider, model: String) = prefs.edit().putString("last.model.$p", model).apply()
+
+    fun resolveModel(provider: Provider, client: ProviderClient): String = resolveProviderModel(
+        provider = provider,
+        savedModel = lastModel(provider),
+        fetchAvailableModels = { client.listModels() },
+        onResolved = { setLastModel(provider, it) },
+    )
 
     fun client(p: Provider): ProviderClient? = when (p) {
         Provider.CHATGPT -> chatGptTokens()?.let { ChatGptClient(::chatGptAccessToken) }
