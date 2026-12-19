@@ -489,13 +489,14 @@ class TranslationRunner(private val applicationContext: Context) {
             ),
             batchChunkMeta = { dao.batchChunkMetaForJob(job.id).associateBy { it.id } },
             applyBatchResults = { completed, failed, commitTime ->
-                dao.applyBatchResultsAndSyncJob(
+                dao.applyBatchResultsWindowAndSyncJob(
                     jobId = job.id,
                     completed = completed,
                     failed = failed,
                     updatedAt = commitTime,
                 )
             },
+            loadBatchSummary = { dao.batchApplySummary(job.id) },
             updateJobStatus = { status, reason, timestamp ->
                 dao.updateJobStatus(job.id, status, reason, timestamp)
             },
@@ -781,7 +782,8 @@ class TranslationRunner(private val applicationContext: Context) {
             totalChunkCount: suspend () -> Int,
             buildRequestItem: (TranslationChunk) -> BatchRequestItem,
             batchChunkMeta: suspend () -> Map<Long, BatchChunkMeta>,
-            applyBatchResults: suspend (List<BatchChunkCompletion>, List<BatchChunkFailure>, Long) -> BatchApplySummary,
+            applyBatchResults: suspend (List<BatchChunkCompletion>, List<BatchChunkFailure>, Long) -> Unit,
+            loadBatchSummary: suspend () -> BatchApplySummary,
             updateJobStatus: suspend (String, String?, Long) -> Unit,
             updateJobBatchId: suspend (String?, String, Long) -> Unit,
             clearJobBatchIdAndUpdateStatus: suspend (String, String?, Long) -> Unit,
@@ -872,13 +874,12 @@ class TranslationRunner(private val applicationContext: Context) {
                             updatedAt = commitTime,
                             windowSize = commitWindowSize,
                         )
-                        var lastSummary: BatchApplySummary? = null
 
                         try {
                             batchClient.fetchResults(batchId) { item ->
                                 val window = accumulator.accept(item)
                                 if (window != null) {
-                                    lastSummary = applyBatchResults(
+                                    applyBatchResults(
                                         window.completed,
                                         window.failed,
                                         commitTime,
@@ -887,7 +888,7 @@ class TranslationRunner(private val applicationContext: Context) {
                             }
                             val remaining = accumulator.drainRemaining()
                             if (remaining != null) {
-                                lastSummary = applyBatchResults(
+                                applyBatchResults(
                                     remaining.completed,
                                     remaining.failed,
                                     commitTime,
@@ -902,11 +903,7 @@ class TranslationRunner(private val applicationContext: Context) {
                             return BatchRunResult.DONE
                         }
 
-                        val summary = lastSummary ?: applyBatchResults(
-                            emptyList(),
-                            emptyList(),
-                            commitTime,
-                        )
+                        val summary = loadBatchSummary()
                         val finishTime = nowProvider()
 
                         if (summary.pendingChunks == 0 && summary.failedChunks == 0) {
