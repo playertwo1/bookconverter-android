@@ -9,6 +9,7 @@ import io.github.playertwo1.bookconverter.core.epub.ChunkTranslationInput
 import io.github.playertwo1.bookconverter.core.epub.EpubExportMode
 import io.github.playertwo1.bookconverter.core.epub.ExportValidationReport
 import io.github.playertwo1.bookconverter.core.epub.EpubExporter
+import io.github.playertwo1.bookconverter.core.provider.DriveUploadedFile
 import io.github.playertwo1.bookconverter.core.provider.ErrorKind
 import io.github.playertwo1.bookconverter.core.provider.Provider
 import io.github.playertwo1.bookconverter.core.provider.ProviderClient
@@ -27,8 +28,11 @@ import io.github.playertwo1.bookconverter.data.TranslationChunk
 import io.github.playertwo1.bookconverter.data.TranslationJob
 import io.github.playertwo1.bookconverter.data.label
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
@@ -201,6 +205,65 @@ internal fun mergeEditedBlock(
     )
 }
 
+internal data class ReviewDriveUploadOutcome(
+    val uploadedFileName: String,
+    val folderName: String,
+)
+
+internal interface ReviewDriveGateway {
+    val isConnected: Boolean
+    val selectedFolderName: String
+    suspend fun uploadToConfiguredFolder(fileName: String, mimeType: String, file: File): DriveUploadedFile
+    suspend fun uploadToConfiguredFolder(fileName: String, mimeType: String, bytes: ByteArray): DriveUploadedFile
+}
+
+private class ReviewDriveNotConnectedException :
+    Exception("Conecte o Google Drive em Ajustes primeiro.")
+
+internal class ReviewDriveUploadController(
+    private val scope: CoroutineScope,
+    private val actionRunner: ReviewExportActionRunner,
+    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+    private val createDriveGateway: () -> ReviewDriveGateway,
+) {
+    fun uploadToDrive(
+        format: String,
+        performUpload: suspend (ReviewDriveGateway) -> DriveUploadedFile,
+    ): Job? {
+        if (actionRunner.state.value.isExporting) return null
+        return scope.launch {
+            val outcome = actionRunner.runExport(
+                progressLabel = ReviewExportProgressLabels.uploadToDrive(format),
+                onError = { e ->
+                    if (e is ReviewDriveNotConnectedException) {
+                        e.message ?: "Conecte o Google Drive em Ajustes primeiro."
+                    } else {
+                        "Falha ao enviar para o Google Drive: ${e.message ?: e.javaClass.simpleName}"
+                    }
+                },
+            ) {
+                withContext(ioDispatcher) {
+                    val driveSettings = createDriveGateway()
+                    if (!driveSettings.isConnected) {
+                        throw ReviewDriveNotConnectedException()
+                    }
+                    val uploaded = performUpload(driveSettings)
+                    ReviewDriveUploadOutcome(
+                        uploadedFileName = uploaded.name,
+                        folderName = driveSettings.selectedFolderName,
+                    )
+                }
+            } ?: return@launch
+
+            actionRunner.state.update {
+                it.copy(
+                    statusMessage = "Enviado para o Google Drive (${outcome.folderName}): ${outcome.uploadedFileName}",
+                )
+            }
+        }
+    }
+}
+
 @OptIn(ExperimentalCoroutinesApi::class)
 class ReviewExportViewModel(private val app: Application) : AndroidViewModel(app) {
 
@@ -212,6 +275,22 @@ class ReviewExportViewModel(private val app: Application) : AndroidViewModel(app
     private val jobIdFlow = MutableStateFlow<Long?>(null)
     private val actionRunner = ReviewExportActionRunner()
     private val actionState = actionRunner.state
+    private val driveUploadController = ReviewDriveUploadController(
+        scope = viewModelScope,
+        actionRunner = actionRunner,
+        ioDispatcher = Dispatchers.IO,
+        createDriveGateway = {
+            val driveSettings = GoogleDriveSettings(app)
+            object : ReviewDriveGateway {
+                override val isConnected: Boolean get() = driveSettings.isConnected
+                override val selectedFolderName: String get() = driveSettings.selectedFolderName
+                override suspend fun uploadToConfiguredFolder(fileName: String, mimeType: String, file: File): DriveUploadedFile =
+                    driveSettings.uploadToConfiguredFolder(fileName, mimeType, file)
+                override suspend fun uploadToConfiguredFolder(fileName: String, mimeType: String, bytes: ByteArray): DriveUploadedFile =
+                    driveSettings.uploadToConfiguredFolder(fileName, mimeType, bytes)
+            }
+        },
+    )
 
     private val observedDataFlow: Flow<DecodedChunksSnapshot> = jobIdFlow.flatMapLatest { jobId ->
         if (jobId == null) {
@@ -613,89 +692,70 @@ class ReviewExportViewModel(private val app: Application) : AndroidViewModel(app
     fun uploadToDrive(format: String = "EPUB") {
         if (actionState.value.isExporting) return
         val mode = actionState.value.exportMode
-        val driveSettings = GoogleDriveSettings(app)
-        if (!driveSettings.isConnected) {
-            actionState.update { it.copy(errorMessage = "Conecte o Google Drive em Ajustes primeiro.") }
-            return
-        }
 
-        viewModelScope.launch {
-            val uploaded = actionRunner.runExport(
-                progressLabel = ReviewExportProgressLabels.uploadToDrive(format),
-                onError = { e -> "Falha ao enviar para o Google Drive: ${e.message ?: e.javaClass.simpleName}" },
-            ) {
-                withContext(Dispatchers.IO) {
-                    val book = uiState.value.book ?: error("Livro não carregado")
-                    val job = uiState.value.job ?: error("Tradução não carregada")
-                    val safeTitle = book.title
-                        .replace(Regex("[^a-zA-Z0-9._-]"), "_")
-                        .trim('_')
-                        .take(50)
-                        .ifBlank { "livro" }
+        driveUploadController.uploadToDrive(format) { driveSettings ->
+            val book = uiState.value.book ?: error("Livro não carregado")
+            val job = uiState.value.job ?: error("Tradução não carregada")
+            val safeTitle = book.title
+                .replace(Regex("[^a-zA-Z0-9._-]"), "_")
+                .trim('_')
+                .take(50)
+                .ifBlank { "livro" }
 
-                    when (format.uppercase()) {
-                        "EPUB" -> {
-                            val chunks = dao.chunksForJob(job.id)
-                            val originalFile = File(book.privatePath)
-                            if (!originalFile.exists()) {
-                                error("Arquivo original não encontrado: ${book.privatePath}")
-                            }
-                            val chunkInputs = chunks.map { c ->
-                                ChunkTranslationInput(
-                                    spineIndex = c.spineIndex,
-                                    startBlockIndex = c.startBlockIndex,
-                                    endBlockIndex = c.endBlockIndex,
-                                    blockCount = c.blockCount,
-                                    translatedText = c.translatedText,
-                                )
-                            }
-                            val exportsDir = ExportCacheDirs.review(app.cacheDir).apply { mkdirs() }
-                            val tempOut = File(exportsDir, "tmp_drive_${System.currentTimeMillis()}.epub")
-                            try {
-                                val rep = EpubExporter.exportPtBrFromChunks(originalFile, tempOut, chunkInputs, mode = mode)
-                                if (!rep.valid) {
-                                    error("EPUB não aprovado na validação: ${rep.issues.joinToString("; ")}")
-                                }
-                                val fileName = ReviewEpubExportNaming.fileName(safeTitle, mode)
-                                driveSettings.uploadToConfiguredFolder(fileName, "application/epub+zip", tempOut)
-                            } finally {
-                                tempOut.delete()
-                            }
+            when (format.uppercase()) {
+                "EPUB" -> {
+                    val chunks = dao.chunksForJob(job.id)
+                    val originalFile = File(book.privatePath)
+                    if (!originalFile.exists()) {
+                        error("Arquivo original não encontrado: ${book.privatePath}")
+                    }
+                    val chunkInputs = chunks.map { c ->
+                        ChunkTranslationInput(
+                            spineIndex = c.spineIndex,
+                            startBlockIndex = c.startBlockIndex,
+                            endBlockIndex = c.endBlockIndex,
+                            blockCount = c.blockCount,
+                            translatedText = c.translatedText,
+                        )
+                    }
+                    val exportsDir = ExportCacheDirs.review(app.cacheDir).apply { mkdirs() }
+                    val tempOut = File(exportsDir, "tmp_drive_${System.currentTimeMillis()}.epub")
+                    try {
+                        val rep = EpubExporter.exportPtBrFromChunks(originalFile, tempOut, chunkInputs, mode = mode)
+                        if (!rep.valid) {
+                            error("EPUB não aprovado na validação: ${rep.issues.joinToString("; ")}")
                         }
-                        "DOCX" -> {
-                            val (fullText, bookTitle) = getFullBookTextAndTitle()
-                            val bytes = TextExporter.toDocx(fullText, bookTitle)
-                            val fileName = "$safeTitle-pt-BR.docx"
-                            driveSettings.uploadToConfiguredFolder(
-                                fileName,
-                                "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-                                bytes,
-                            )
-                        }
-                        "PDF" -> {
-                            val (fullText, bookTitle) = getFullBookTextAndTitle()
-                            val exportsDir = ExportCacheDirs.review(app.cacheDir).apply { mkdirs() }
-                            val tempOut = File.createTempFile("tmp_drive_", ".pdf", exportsDir)
-                            try {
-                                tempOut.outputStream().use { outStream ->
-                                    PdfExporter.writeTo(fullText, outStream, bookTitle)
-                                }
-                                val fileName = "$safeTitle-pt-BR.pdf"
-                                driveSettings.uploadToConfiguredFolder(fileName, "application/pdf", tempOut)
-                            } finally {
-                                tempOut.delete()
-                            }
-                        }
-                        else -> error("Formato não suportado para Google Drive: $format")
+                        val fileName = ReviewEpubExportNaming.fileName(safeTitle, mode)
+                        driveSettings.uploadToConfiguredFolder(fileName, "application/epub+zip", tempOut)
+                    } finally {
+                        tempOut.delete()
                     }
                 }
-            } ?: return@launch
-
-            val folderName = driveSettings.selectedFolderName
-            actionState.update {
-                it.copy(
-                    statusMessage = "Enviado para o Google Drive ($folderName): ${uploaded.name}",
-                )
+                "DOCX" -> {
+                    val (fullText, bookTitle) = getFullBookTextAndTitle()
+                    val bytes = TextExporter.toDocx(fullText, bookTitle)
+                    val fileName = "$safeTitle-pt-BR.docx"
+                    driveSettings.uploadToConfiguredFolder(
+                        fileName,
+                        "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                        bytes,
+                    )
+                }
+                "PDF" -> {
+                    val (fullText, bookTitle) = getFullBookTextAndTitle()
+                    val exportsDir = ExportCacheDirs.review(app.cacheDir).apply { mkdirs() }
+                    val tempOut = File.createTempFile("tmp_drive_", ".pdf", exportsDir)
+                    try {
+                        tempOut.outputStream().use { outStream ->
+                            PdfExporter.writeTo(fullText, outStream, bookTitle)
+                        }
+                        val fileName = "$safeTitle-pt-BR.pdf"
+                        driveSettings.uploadToConfiguredFolder(fileName, "application/pdf", tempOut)
+                    } finally {
+                        tempOut.delete()
+                    }
+                }
+                else -> error("Formato não suportado para Google Drive: $format")
             }
         }
     }
