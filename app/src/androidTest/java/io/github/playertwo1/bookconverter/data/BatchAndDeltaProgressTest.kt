@@ -610,4 +610,214 @@ class BatchAndDeltaProgressTest {
             db.close()
         }
     }
+
+    @Test
+    fun windowedBatchCommitHandlesMultiWindowDuplicatesTransitionsEditsAndOver500Ids() = runBlocking {
+        val db = openInMemoryDb()
+        try {
+            val dao = db.translations()
+            val bookId = insertBook(db)
+            val now = 1000L
+            val chunkCount = 550
+            val chunksToInsert = (0 until chunkCount).map { i ->
+                TranslationChunk(
+                    chunkIndex = i,
+                    spineIndex = 0,
+                    startBlockIndex = i * 2,
+                    endBlockIndex = i * 2 + 1,
+                    blockCount = 2,
+                    sourceText = EpubExporter.encodeEditedBlocks(listOf("S$i-1", "S$i-2")),
+                    updatedAt = now,
+                )
+            }
+            val jobId = dao.createJobWithChunks(
+                TranslationJob(
+                    bookId = bookId,
+                    status = JobStatus.RUNNING,
+                    provider = TranslationProvider.OPENAI,
+                    modelId = "gpt-4o",
+                    blockTotal = chunkCount,
+                    createdAt = now,
+                    updatedAt = now,
+                ),
+                chunksToInsert,
+            )
+            val chunks = dao.chunksForJob(jobId)
+
+            // Pre-seed a manual partial edit on chunk 0
+            val partialChunk0 = EpubExporter.encodeEditedBlocks(listOf("Manual 0-1", ""))
+            dao.saveEditedChunkAndSyncJob(
+                jobId = jobId,
+                chunkId = chunks[0].id,
+                translatedText = partialChunk0,
+                updatedAt = 1050L,
+                markCompleted = false,
+            )
+
+            // 1. Multi-window commits (first 64 chunks in two 32-chunk windows)
+            for (window in chunks.subList(0, 64).chunked(32)) {
+                dao.applyBatchResultsWindowAndSyncJob(
+                    jobId = jobId,
+                    completed = window.map { c ->
+                        BatchChunkCompletion(
+                            chunkId = c.id,
+                            translatedText = EpubExporter.encodeEditedBlocks(listOf("IA ${c.chunkIndex}-1", "IA ${c.chunkIndex}-2")),
+                            inputTokens = 20L,
+                            outputTokens = 30L,
+                            updatedAt = 1100L,
+                        )
+                    },
+                    failed = emptyList(),
+                    updatedAt = 1100L,
+                )
+            }
+            // Manual edit on chunk 0 was preserved
+            assertEquals(
+                listOf("Manual 0-1", "IA 0-2"),
+                EpubExporter.decodeChunkBlocks(dao.chunkById(chunks[0].id)?.translatedText, 2),
+            )
+            assertEquals(64, dao.jobById(jobId)!!.blockDone)
+            assertMatchesSyncJobProgress(dao, jobId)
+
+            // 2. Duplicate chunkIds, COMPLETED -> FAILED transition, and failed + completed overlap
+            dao.applyBatchResultsWindowAndSyncJob(
+                jobId = jobId,
+                failed = listOf(
+                    // COMPLETED -> FAILED (must decrement blockDone once, even when duplicated)
+                    BatchChunkFailure(chunks[1].id, attemptCount = 1, errorMessage = "Err 1", updatedAt = 1200L),
+                    BatchChunkFailure(chunks[1].id, attemptCount = 2, errorMessage = "Err 1 dup", updatedAt = 1201L),
+                    // Overlap: COMPLETED chunk 2 appears in both failed and completed (net blockDone delta = 0)
+                    BatchChunkFailure(chunks[2].id, attemptCount = 1, errorMessage = "Transient", updatedAt = 1200L),
+                    // PENDING chunk 64 fails
+                    BatchChunkFailure(chunks[64].id, attemptCount = 1, errorMessage = "Fail 64", updatedAt = 1200L),
+                ),
+                completed = listOf(
+                    // Overlap completion for chunk 2 with updated token counts
+                    BatchChunkCompletion(
+                        chunkId = chunks[2].id,
+                        translatedText = EpubExporter.encodeEditedBlocks(listOf("IA 2-1 new", "IA 2-2 new")),
+                        inputTokens = 45L,
+                        outputTokens = 55L,
+                        updatedAt = 1202L,
+                    ),
+                    // Duplicate completion for PENDING chunk 65 (must increment blockDone once and use final tokens)
+                    BatchChunkCompletion(
+                        chunkId = chunks[65].id,
+                        translatedText = EpubExporter.encodeEditedBlocks(listOf("IA 65-1a", "IA 65-2a")),
+                        inputTokens = 10L,
+                        outputTokens = 15L,
+                        updatedAt = 1202L,
+                    ),
+                    BatchChunkCompletion(
+                        chunkId = chunks[65].id,
+                        translatedText = EpubExporter.encodeEditedBlocks(listOf("IA 65-1b", "IA 65-2b")),
+                        inputTokens = 25L,
+                        outputTokens = 35L,
+                        updatedAt = 1203L,
+                    ),
+                ),
+                updatedAt = 1203L,
+            )
+            assertEquals(ChunkStatus.FAILED, dao.chunkById(chunks[1].id)?.status)
+            assertEquals(ChunkStatus.COMPLETED, dao.chunkById(chunks[2].id)?.status)
+            assertEquals(ChunkStatus.FAILED, dao.chunkById(chunks[64].id)?.status)
+            assertEquals(ChunkStatus.COMPLETED, dao.chunkById(chunks[65].id)?.status)
+            assertEquals(64, dao.jobById(jobId)!!.blockDone) // 64 - 1 (chunk1) + 1 (chunk65)
+            assertMatchesSyncJobProgress(dao, jobId)
+
+            // 3. Batch exceeding 500 IDs (all 550 chunks in one call -> sliced IN (:chunkIds) lookup)
+            dao.applyBatchResultsWindowAndSyncJob(
+                jobId = jobId,
+                completed = chunks.map { c ->
+                    BatchChunkCompletion(
+                        chunkId = c.id,
+                        translatedText = EpubExporter.encodeEditedBlocks(listOf("Final ${c.chunkIndex}-1", "Final ${c.chunkIndex}-2")),
+                        inputTokens = 100L,
+                        outputTokens = 120L,
+                        updatedAt = 1300L,
+                    )
+                },
+                failed = emptyList(),
+                updatedAt = 1300L,
+            )
+            val summary = dao.batchApplySummary(jobId)
+            assertEquals(chunkCount, summary.totalChunks)
+            assertEquals(0, summary.pendingChunks)
+            assertEquals(0, summary.failedChunks)
+            val finalJob = requireNotNull(dao.jobById(jobId))
+            assertEquals(chunkCount, finalJob.blockDone)
+            assertEquals(chunkCount * 100L, finalJob.inputTokens)
+            assertEquals(chunkCount * 120L, finalJob.outputTokens)
+            assertMatchesSyncJobProgress(dao, jobId)
+        } finally {
+            db.close()
+        }
+    }
+
+    @Test
+    fun windowedBatchCommitUsesBatchedSnapshotReadsAndCoveringSummaryIndex() = runBlocking {
+        val capturedSql = CopyOnWriteArrayList<String>()
+        val recording = AtomicInteger(0)
+        val db = openInMemoryDb(
+            queryCallback = RoomDatabase.QueryCallback { sqlQuery, _ ->
+                if (recording.get() == 1) {
+                    capturedSql.add(sqlQuery)
+                }
+            }
+        )
+        try {
+            val dao = db.translations()
+            val jobId = createJob(db, chunkCount = 100)
+            val chunks = dao.chunksForJob(jobId)
+            val window = chunks.take(32).map { c ->
+                BatchChunkCompletion(c.id, "⟦1⟧\nWindow ${c.chunkIndex}", 50L, 60L, 2000L)
+            }
+
+            capturedSql.clear()
+            recording.set(1)
+            dao.applyBatchResultsWindowAndSyncJob(jobId, window, emptyList(), 2000L)
+            recording.set(0)
+
+            assertTrue("Expected SQL statements to be captured", capturedSql.isNotEmpty())
+            var batchedSnapshotQueries = 0
+            for (sql in capturedSql) {
+                val normalized = sql.uppercase()
+                assertFalse("Window commit must not run SUM() aggregate: $sql", normalized.contains("SUM("))
+                assertFalse("Window commit must not run COUNT() aggregate: $sql", normalized.contains("COUNT("))
+                assertFalse(
+                    "Window commit must not query TranslationChunk by jobId: $sql",
+                    normalized.contains("FROM TRANSLATIONCHUNK") && normalized.contains("WHERE JOBID"),
+                )
+                if (normalized.contains("FROM TRANSLATIONCHUNK") && normalized.contains("WHERE ID IN (")) {
+                    batchedSnapshotQueries++
+                }
+            }
+            assertEquals("Expected 1 batched snapshot query for 32-chunk window", 1, batchedSnapshotQueries)
+
+            // Verify batchApplySummary uses COVERING INDEX index_TranslationChunk_jobId_status
+            val sqliteDb = db.openHelper.writableDatabase
+            val summarySql = """
+                SELECT
+                    COUNT(*) AS totalChunks,
+                    COALESCE(SUM(CASE WHEN status = 'PENDING' THEN 1 ELSE 0 END), 0) AS pendingChunks,
+                    COALESCE(SUM(CASE WHEN status = 'FAILED' THEN 1 ELSE 0 END), 0) AS failedChunks
+                FROM TranslationChunk
+                WHERE jobId = $jobId
+            """.trimIndent()
+            val details = mutableListOf<String>()
+            sqliteDb.query("EXPLAIN QUERY PLAN $summarySql").use { cursor ->
+                while (cursor.moveToNext()) {
+                    details.add(cursor.getString(3))
+                }
+            }
+            val plan = details.joinToString(" | ")
+            assertTrue(
+                "Expected covering index index_TranslationChunk_jobId_status for batchApplySummary, got: $plan",
+                plan.contains("COVERING INDEX", ignoreCase = true) &&
+                    plan.contains("index_TranslationChunk_jobId_status", ignoreCase = true),
+            )
+        } finally {
+            db.close()
+        }
+    }
 }
