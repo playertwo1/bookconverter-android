@@ -11,6 +11,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -67,11 +69,14 @@ import io.github.playertwo1.bookconverter.ui.components.AdaptiveControlsDefaults
 import io.github.playertwo1.bookconverter.ui.components.AdaptiveFilterPill
 import io.github.playertwo1.bookconverter.ui.components.AdaptiveFormDialog
 import io.github.playertwo1.bookconverter.ui.components.AdaptiveInsetContainer
+import io.github.playertwo1.bookconverter.ui.components.AdaptiveOutlinedButton
+import io.github.playertwo1.bookconverter.ui.components.AdaptiveSelectableOptionRow
 import io.github.playertwo1.bookconverter.ui.theme.BookconverterTheme
 import io.github.playertwo1.bookconverter.ui.theme.PrimaryButton
 import io.github.playertwo1.bookconverter.ui.theme.bookconverterTextFieldColors
 import kotlinx.coroutines.launch
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun ReviewExportScreen(
     jobId: Long,
@@ -92,7 +97,7 @@ fun ReviewExportScreen(
 
     val uiState by vm.uiState.collectAsStateWithLifecycle()
 
-    var filter by rememberSaveable { mutableStateOf(ReviewFilter.TODOS) }
+    var showChapterDialog by rememberSaveable { mutableStateOf(false) }
 
     var editingChunkId by rememberSaveable { mutableStateOf<Long?>(null) }
     var editingBlockIndex by rememberSaveable { mutableIntStateOf(0) }
@@ -127,10 +132,9 @@ fun ReviewExportScreen(
         }
     }
 
-    val filteredBlocks = remember(uiState.blocks, filter) {
-        when (filter) {
-            ReviewFilter.TODOS -> uiState.blocks
-            ReviewFilter.PENDENTES -> uiState.blocks.filter { it.translatedText.isNullOrBlank() }
+    val selectedChapterTitle = remember(uiState.selectedSpineIndex, uiState.chapterTitlesBySpine) {
+        uiState.selectedSpineIndex?.let { spineIdx ->
+            chapterLabelFor(spineIdx, uiState.chapterTitlesBySpine)
         }
     }
 
@@ -198,6 +202,16 @@ fun ReviewExportScreen(
                             fontSize = 14.sp,
                         )
                     }
+                }
+            } else if (isReviewResourceMissing(uiState)) {
+                item(key = "missing_resource") {
+                    MissingReviewResourceCard(
+                        copy = missingReviewResourceCopy(
+                            jobMissing = uiState.job == null,
+                            bookMissing = uiState.book == null,
+                        ),
+                        onBack = onBack,
+                    )
                 }
             } else {
             // Export Card (D7)
@@ -561,20 +575,63 @@ fun ReviewExportScreen(
                 }
             }
 
-            // Filters
+            // Inline keyword search
+            item(key = "search_bar") {
+                OutlinedTextField(
+                    value = uiState.searchQuery,
+                    onValueChange = vm::setSearchQuery,
+                    singleLine = true,
+                    placeholder = {
+                        Text(
+                            text = "Buscar no original ou na tradução…",
+                            fontSize = 13.sp,
+                            color = BookconverterTheme.colors.textTertiary,
+                        )
+                    },
+                    trailingIcon = if (uiState.searchQuery.isNotEmpty()) {
+                        {
+                            Box(
+                                modifier = Modifier
+                                    .size(AdaptiveControlsDefaults.MinTouchTargetHeight)
+                                    .clickable(role = Role.Button, onClickLabel = "Limpar busca") {
+                                        vm.setSearchQuery("")
+                                    }
+                                    .semantics { contentDescription = "Limpar busca" },
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    text = "✕",
+                                    color = BookconverterTheme.colors.textSecondary,
+                                    fontSize = 14.sp,
+                                )
+                            }
+                        }
+                    } else {
+                        null
+                    },
+                    colors = bookconverterTextFieldColors(containerColor = BookconverterTheme.colors.field),
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .defaultMinSize(minHeight = AdaptiveControlsDefaults.MinTouchTargetHeight)
+                        .semantics { contentDescription = "Buscar blocos por palavra-chave" },
+                )
+            }
+
+            // Status filter pills
             item(key = "filter_row") {
-                val pendingCount = uiState.totalBlocksCount - uiState.translatedBlocksCount
-                Row(
+                val pendingCount = (uiState.totalBlocksCount - uiState.translatedBlocksCount).coerceAtLeast(0)
+                FlowRow(
                     modifier = Modifier
                         .fillMaxWidth()
                         .selectableGroup(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     AdaptiveFilterPill(
                         label = "Todos (${uiState.totalBlocksCount})",
-                        selected = filter == ReviewFilter.TODOS,
-                        onClick = { filter = ReviewFilter.TODOS },
-                        modifier = Modifier.weight(1f),
+                        selected = uiState.filter == ReviewFilter.TODOS,
+                        onClick = { vm.setFilter(ReviewFilter.TODOS) },
                         shape = RoundedCornerShape(12.dp),
                         unselectedContainerColor = BookconverterTheme.colors.field,
                         selectedContentColor = BookconverterTheme.colors.textPrimary,
@@ -583,9 +640,18 @@ fun ReviewExportScreen(
 
                     AdaptiveFilterPill(
                         label = "Pendentes ($pendingCount)",
-                        selected = filter == ReviewFilter.PENDENTES,
-                        onClick = { filter = ReviewFilter.PENDENTES },
-                        modifier = Modifier.weight(1f),
+                        selected = uiState.filter == ReviewFilter.PENDENTES,
+                        onClick = { vm.setFilter(ReviewFilter.PENDENTES) },
+                        shape = RoundedCornerShape(12.dp),
+                        unselectedContainerColor = BookconverterTheme.colors.field,
+                        selectedContentColor = BookconverterTheme.colors.textPrimary,
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
+                    )
+
+                    AdaptiveFilterPill(
+                        label = "Traduzidos (${uiState.translatedBlocksCount})",
+                        selected = uiState.filter == ReviewFilter.TRADUZIDOS,
+                        onClick = { vm.setFilter(ReviewFilter.TRADUZIDOS) },
                         shape = RoundedCornerShape(12.dp),
                         unselectedContainerColor = BookconverterTheme.colors.field,
                         selectedContentColor = BookconverterTheme.colors.textPrimary,
@@ -594,29 +660,149 @@ fun ReviewExportScreen(
                 }
             }
 
+            // Chapter selector button
+            if (uiState.chapters.isNotEmpty()) {
+                item(key = "chapter_selector") {
+                    val isChapterSelected = uiState.selectedSpineIndex != null
+                    AdaptiveOutlinedButton(
+                        onClick = { showChapterDialog = true },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .semantics {
+                                contentDescription = if (selectedChapterTitle != null) {
+                                    "Filtrar por capítulo. Selecionado: $selectedChapterTitle"
+                                } else {
+                                    "Filtrar por capítulo. Todos os capítulos"
+                                }
+                            },
+                        minHeight = AdaptiveControlsDefaults.MinTouchTargetHeight,
+                        shape = RoundedCornerShape(12.dp),
+                        border = BorderStroke(
+                            1.dp,
+                            if (isChapterSelected) BookconverterTheme.colors.accent else BookconverterTheme.colors.stroke,
+                        ),
+                        colors = ButtonDefaults.outlinedButtonColors(
+                            containerColor = if (isChapterSelected) BookconverterTheme.colors.accentSoft else BookconverterTheme.colors.field,
+                            contentColor = BookconverterTheme.colors.textPrimary,
+                        ),
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = if (selectedChapterTitle != null) {
+                                    "Capítulo: $selectedChapterTitle"
+                                } else {
+                                    "Capítulo: Todos (${uiState.chapters.size})"
+                                },
+                                color = if (isChapterSelected) BookconverterTheme.colors.textPrimary else BookconverterTheme.colors.textSecondary,
+                                fontSize = 13.sp,
+                                fontWeight = if (isChapterSelected) FontWeight.SemiBold else FontWeight.Medium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .padding(end = 8.dp),
+                            )
+                            Text(
+                                text = "▾",
+                                color = BookconverterTheme.colors.textSecondary,
+                                fontSize = 14.sp,
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Match count summary & reset action
+            if (uiState.totalBlocksCount > 0) {
+                item(key = "filter_summary") {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = "Mostrando ${uiState.filteredBlocks.size} de ${uiState.totalBlocksCount} blocos",
+                            fontSize = 13.sp,
+                            color = BookconverterTheme.colors.textSecondary,
+                            modifier = Modifier
+                                .weight(1f)
+                                .padding(end = 8.dp),
+                        )
+                        if (uiState.hasActiveFilters) {
+                            TextButton(
+                                onClick = vm::resetFilters,
+                                modifier = Modifier
+                                    .defaultMinSize(minHeight = AdaptiveControlsDefaults.MinTouchTargetHeight)
+                                    .semantics { contentDescription = "Limpar todos os filtros" },
+                            ) {
+                                Text(
+                                    text = "Limpar filtros",
+                                    color = BookconverterTheme.colors.accentText,
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
             // Blocks list
-            if (filteredBlocks.isEmpty()) {
+            if (uiState.filteredBlocks.isEmpty()) {
                 item(key = "empty_blocks") {
-                    Box(
+                    val hasSearchOrChapterFilter = uiState.searchQuery.isNotBlank() || uiState.selectedSpineIndex != null
+                    val emptyMessage = when {
+                        uiState.searchQuery.isNotBlank() && uiState.selectedSpineIndex != null ->
+                            "Nenhum bloco encontrado neste capítulo para \"${uiState.searchQuery.trim()}\"."
+                        uiState.searchQuery.isNotBlank() ->
+                            "Nenhum bloco encontrado para \"${uiState.searchQuery.trim()}\"."
+                        uiState.selectedSpineIndex != null ->
+                            "Nenhum bloco encontrado neste capítulo com o filtro selecionado."
+                        uiState.filter == ReviewFilter.PENDENTES -> "Nenhum bloco pendente!"
+                        uiState.filter == ReviewFilter.TRADUZIDOS -> "Nenhum bloco traduzido ainda."
+                        else -> "Nenhum bloco disponível."
+                    }
+                    Column(
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(vertical = 40.dp),
-                        contentAlignment = Alignment.Center,
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
                         Text(
-                            text = if (filter == ReviewFilter.PENDENTES) "Nenhum bloco pendente!" else "Nenhum bloco disponível.",
+                            text = emptyMessage,
                             color = BookconverterTheme.colors.textSecondary,
                             fontSize = 14.sp,
                         )
+                        if (hasSearchOrChapterFilter || uiState.hasActiveFilters) {
+                            TextButton(
+                                onClick = vm::resetFilters,
+                                modifier = Modifier
+                                    .defaultMinSize(minHeight = AdaptiveControlsDefaults.MinTouchTargetHeight)
+                                    .semantics { contentDescription = "Limpar filtros e mostrar todos os blocos" },
+                            ) {
+                                Text(
+                                    text = "Limpar filtros",
+                                    color = BookconverterTheme.colors.accentText,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                            }
+                        }
                     }
                 }
             } else {
                 items(
-                    items = filteredBlocks,
+                    items = uiState.filteredBlocks,
                     key = { "${it.chunkId}_${it.blockInChunkIndex}" },
                 ) { blockItem ->
                     ReviewBlockCard(
                         item = blockItem,
+                        chapterLabel = chapterLabelFor(blockItem.spineIndex, uiState.chapterTitlesBySpine),
                         isRetranslating = uiState.retranslatingBlockKey == "${blockItem.chunkId}:${blockItem.blockInChunkIndex}",
                         onEdit = {
                             editingChunkId = blockItem.chunkId
@@ -633,8 +819,53 @@ fun ReviewExportScreen(
             }
         }
 
+        // Chapter Selector Dialog
+        if (showChapterDialog) {
+            AdaptiveFormDialog(
+                title = "Selecionar capítulo",
+                onDismissRequest = { showChapterDialog = false },
+                confirmButton = {
+                    TextButton(
+                        onClick = { showChapterDialog = false },
+                        modifier = Modifier
+                            .defaultMinSize(minHeight = AdaptiveControlsDefaults.MinTouchTargetHeight)
+                            .semantics { contentDescription = "Fechar seletor de capítulos" },
+                    ) {
+                        Text("Fechar", color = BookconverterTheme.colors.accentText, fontWeight = FontWeight.SemiBold)
+                    }
+                },
+                dismissButton = null,
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .selectableGroup(),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    AdaptiveSelectableOptionRow(
+                        label = "Todos os capítulos (${uiState.totalBlocksCount})",
+                        selected = uiState.selectedSpineIndex == null,
+                        onClick = {
+                            vm.setSelectedSpineIndex(null)
+                            showChapterDialog = false
+                        },
+                    )
+                    uiState.chapters.forEach { chapter ->
+                        AdaptiveSelectableOptionRow(
+                            label = "${chapter.title} (${chapter.blockCount})",
+                            selected = uiState.selectedSpineIndex == chapter.spineIndex,
+                            onClick = {
+                                vm.setSelectedSpineIndex(chapter.spineIndex)
+                                showChapterDialog = false
+                            },
+                        )
+                    }
+                }
+            }
+        }
+
         // Edit Dialog
-        if (editingChunkId != null) {
+        if (editingChunkId != null && !isReviewResourceMissing(uiState)) {
             AdaptiveFormDialog(
                 title = "Editar Bloco #$editingGlobalIndex",
                 onDismissRequest = { editingChunkId = null },
@@ -685,8 +916,80 @@ fun ReviewExportScreen(
 }
 
 @Composable
+private fun MissingReviewResourceCard(
+    copy: MissingReviewResourceCopy,
+    onBack: () -> Unit,
+) {
+    M3Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(top = 24.dp),
+        shape = RoundedCornerShape(16.dp),
+        color = BookconverterTheme.colors.surface,
+        border = BorderStroke(1.dp, BookconverterTheme.colors.stroke),
+    ) {
+        Column(
+            modifier = Modifier.padding(20.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Text(
+                text = copy.title,
+                style = MaterialTheme.typography.titleMedium,
+                color = BookconverterTheme.colors.textPrimary,
+                fontWeight = FontWeight.SemiBold,
+            )
+            Text(
+                text = copy.message,
+                style = MaterialTheme.typography.bodyMedium,
+                color = BookconverterTheme.colors.textSecondary,
+            )
+            Spacer(Modifier.height(4.dp))
+            PrimaryButton(
+                onClick = onBack,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .semantics { contentDescription = copy.actionLabel },
+                shape = RoundedCornerShape(12.dp),
+            ) {
+                Text(copy.actionLabel, fontWeight = FontWeight.SemiBold)
+            }
+        }
+    }
+}
+
+internal data class MissingReviewResourceCopy(
+    val title: String,
+    val message: String,
+    val actionLabel: String = "Voltar à biblioteca",
+)
+
+internal fun isReviewResourceMissing(state: ReviewExportUiState): Boolean =
+    !state.isLoading && (state.job == null || state.book == null)
+
+internal fun missingReviewResourceCopy(
+    jobMissing: Boolean,
+    bookMissing: Boolean,
+): MissingReviewResourceCopy = if (jobMissing) {
+    MissingReviewResourceCopy(
+        title = "Tradução não encontrada",
+        message = "Esta tradução foi removida ou não está mais disponível no aparelho. Volte à biblioteca para abrir outro livro ou iniciar uma nova tradução.",
+    )
+} else if (bookMissing) {
+    MissingReviewResourceCopy(
+        title = "Livro não encontrado",
+        message = "O livro associado a esta tradução foi removido ou não está mais disponível no aparelho. Volte à biblioteca para escolher outro título.",
+    )
+} else {
+    MissingReviewResourceCopy(
+        title = "Registro indisponível",
+        message = "Não foi possível carregar os dados desta tradução. Volte à biblioteca para continuar.",
+    )
+}
+
+@Composable
 private fun ReviewBlockCard(
     item: ReviewBlockItem,
+    chapterLabel: String,
     isRetranslating: Boolean,
     onEdit: () -> Unit,
     onRetranslate: () -> Unit,
@@ -700,18 +1003,34 @@ private fun ReviewBlockCard(
         border = BorderStroke(1.dp, BookconverterTheme.colors.stroke),
     ) {
         Column(modifier = Modifier.padding(16.dp)) {
-            // Header: Block Index and Status Badge
+            // Header: Block Index, Chapter Label, and Status Badge
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text(
-                    text = "Bloco #${item.globalIndex}",
-                    fontSize = 14.sp,
-                    color = BookconverterTheme.colors.textPrimary,
-                    fontWeight = FontWeight.SemiBold,
-                )
+                Row(
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(end = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Text(
+                        text = "Bloco #${item.globalIndex}",
+                        fontSize = 14.sp,
+                        color = BookconverterTheme.colors.textPrimary,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                    )
+                    Text(
+                        text = "· $chapterLabel",
+                        fontSize = 12.sp,
+                        color = BookconverterTheme.colors.textSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
 
                 if (isTranslated) {
                     Box(

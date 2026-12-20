@@ -383,6 +383,7 @@ class QueueCoordinationTest {
 
         val pageQueries = mutableListOf<Pair<Int, Int>>()
         val commitWindows = mutableListOf<Pair<Int, Int>>()
+        var summaryQueries = 0
 
         suspend fun step(
             client: BatchProviderClient,
@@ -437,6 +438,9 @@ class QueueCoordinationTest {
                             )
                         }
                     }
+                },
+                loadBatchSummary = {
+                    summaryQueries++
                     BatchApplySummary(
                         totalChunks = chunks.size,
                         pendingChunks = chunks.count { it.status == ChunkStatus.PENDING },
@@ -732,8 +736,53 @@ class QueueCoordinationTest {
         assertEquals(1, harness.autoUploadCalls)
         // Only the 1 remaining chunk was committed on retry
         assertEquals(listOf(1 to 0), harness.commitWindows)
+        assertEquals(1, harness.summaryQueries)
         assertEquals("⟦1⟧\nPrimeiro 1", harness.chunks[0].translatedText)
         assertEquals("⟦1⟧\nPrimeiro 4", harness.chunks[3].translatedText)
         assertEquals("⟦1⟧\nQuinto 5", harness.chunks[4].translatedText)
+    }
+
+    @Test
+    fun batchResultIngestionLoadsSummaryOnceAcrossMultiWindowAndEmptyStreams() = runBlocking {
+        // 1. Multi-window stream: 7 chunks with commitWindowSize = 2 -> 4 commit windows, 1 summary load
+        val multiWindowHarness = InMemoryBatchHarness(
+            initialBatchId = "batch_multi",
+            initialChunks = (1L..7L).map { id -> sampleChunk(id, (id - 1).toInt()) },
+        )
+        val multiClient = object : BatchProviderClient {
+            override suspend fun submitBatch(model: String, effort: String?, items: Sequence<BatchRequestItem>) = error("unused")
+            override suspend fun pollBatch(batchId: String) = BatchStatus(batchId, BatchJobState.COMPLETED, 7, 7)
+            override suspend fun fetchResults(batchId: String, onItem: suspend (BatchItemResult) -> Unit) {
+                for (id in 1L..7L) {
+                    onItem(BatchItemResult("$id", "⟦1⟧\nTraduzido $id", 10L, 12L))
+                }
+            }
+        }
+
+        val multiResult = multiWindowHarness.step(multiClient, commitWindowSize = 2)
+        assertEquals(BatchRunResult.DONE, multiResult)
+        assertEquals(JobStatus.COMPLETED, multiWindowHarness.job.status)
+        assertEquals(listOf(2 to 0, 2 to 0, 2 to 0, 1 to 0), multiWindowHarness.commitWindows)
+        assertEquals(1, multiWindowHarness.summaryQueries)
+
+        // 2. Empty stream: 0 commit windows (no empty write transaction), still loads summary once
+        val emptyStreamHarness = InMemoryBatchHarness(
+            initialBatchId = "batch_empty",
+            initialChunks = listOf(sampleChunk(1L, 0, ChunkStatus.PENDING)),
+        )
+        val emptyClient = object : BatchProviderClient {
+            override suspend fun submitBatch(model: String, effort: String?, items: Sequence<BatchRequestItem>) = error("unused")
+            override suspend fun pollBatch(batchId: String) = BatchStatus(batchId, BatchJobState.COMPLETED, 0, 1)
+            override suspend fun fetchResults(batchId: String, onItem: suspend (BatchItemResult) -> Unit) {
+                // Emits nothing
+            }
+        }
+
+        val emptyResult = emptyStreamHarness.step(emptyClient, commitWindowSize = 2)
+        assertEquals(BatchRunResult.DONE, emptyResult)
+        assertEquals(JobStatus.FAILED, emptyStreamHarness.job.status)
+        assertNull(emptyStreamHarness.job.remoteBatchId)
+        assertEquals(emptyList<Pair<Int, Int>>(), emptyStreamHarness.commitWindows)
+        assertEquals(1, emptyStreamHarness.summaryQueries)
     }
 }

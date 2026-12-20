@@ -41,6 +41,7 @@ data class BookTranslationSummary(
 )
 
 data class ChunkProgressSnapshot(
+    val id: Long,
     val jobId: Long,
     val status: String,
     val blockCount: Int,
@@ -48,6 +49,8 @@ data class ChunkProgressSnapshot(
     val inputTokens: Long,
     val outputTokens: Long,
 )
+
+private const val SNAPSHOT_BATCH_QUERY_SIZE = 500
 
 internal fun mergePreservingEditedBlocks(
     existingTranslatedText: String?,
@@ -244,8 +247,23 @@ interface TranslationDao {
         updatedAt: Long,
     )
 
-    @Query("SELECT jobId, status, blockCount, translatedText, inputTokens, outputTokens FROM TranslationChunk WHERE id = :chunkId")
+    @Query("SELECT id, jobId, status, blockCount, translatedText, inputTokens, outputTokens FROM TranslationChunk WHERE id = :chunkId")
     suspend fun chunkProgressSnapshot(chunkId: Long): ChunkProgressSnapshot?
+
+    @Query("SELECT id, jobId, status, blockCount, translatedText, inputTokens, outputTokens FROM TranslationChunk WHERE id IN (:chunkIds)")
+    suspend fun chunkProgressSnapshots(chunkIds: List<Long>): List<ChunkProgressSnapshot>
+
+    @Query(
+        """
+        SELECT
+            COUNT(*) AS totalChunks,
+            COALESCE(SUM(CASE WHEN status = 'PENDING' THEN 1 ELSE 0 END), 0) AS pendingChunks,
+            COALESCE(SUM(CASE WHEN status = 'FAILED' THEN 1 ELSE 0 END), 0) AS failedChunks
+        FROM TranslationChunk
+        WHERE jobId = :jobId
+        """
+    )
+    suspend fun batchApplySummary(jobId: Long): BatchApplySummary
 
     @Query("""
         UPDATE TranslationJob
@@ -326,12 +344,29 @@ interface TranslationDao {
     }
 
     @Transaction
-    suspend fun applyBatchResultsAndSyncJob(
+    suspend fun applyBatchResultsWindowAndSyncJob(
         jobId: Long,
         completed: List<BatchChunkCompletion>,
         failed: List<BatchChunkFailure>,
         updatedAt: Long,
-    ): BatchApplySummary {
+    ) {
+        if (failed.isEmpty() && completed.isEmpty()) return
+
+        val distinctIds = LinkedHashSet<Long>(failed.size + completed.size)
+        for (item in failed) distinctIds.add(item.chunkId)
+        for (item in completed) distinctIds.add(item.chunkId)
+
+        val snapshotsById = HashMap<Long, ChunkProgressSnapshot>(distinctIds.size)
+        for (slice in distinctIds.chunked(SNAPSHOT_BATCH_QUERY_SIZE)) {
+            for (snapshot in chunkProgressSnapshots(slice)) {
+                snapshotsById[snapshot.id] = snapshot
+            }
+        }
+
+        var deltaDone = 0
+        var deltaInputTokens = 0L
+        var deltaOutputTokens = 0L
+
         for (item in failed) {
             markChunkFailed(
                 chunkId = item.chunkId,
@@ -339,9 +374,16 @@ interface TranslationDao {
                 errorMessage = item.errorMessage,
                 updatedAt = item.updatedAt,
             )
+            val previous = snapshotsById[item.chunkId]
+            if (previous != null) {
+                if (previous.jobId == jobId && previous.status == ChunkStatus.COMPLETED) {
+                    deltaDone -= 1
+                }
+                snapshotsById[item.chunkId] = previous.copy(status = ChunkStatus.FAILED)
+            }
         }
         for (item in completed) {
-            val previous = chunkProgressSnapshot(item.chunkId)
+            val previous = snapshotsById[item.chunkId]
             val finalTranslatedText = if (previous != null && previous.status != ChunkStatus.COMPLETED) {
                 mergePreservingEditedBlocks(
                     existingTranslatedText = previous.translatedText,
@@ -358,13 +400,46 @@ interface TranslationDao {
                 outputTokens = item.outputTokens,
                 updatedAt = item.updatedAt,
             )
+            if (previous != null) {
+                if (previous.jobId == jobId) {
+                    if (previous.status != ChunkStatus.COMPLETED) {
+                        deltaDone += 1
+                    }
+                    deltaInputTokens += item.inputTokens - previous.inputTokens
+                    deltaOutputTokens += item.outputTokens - previous.outputTokens
+                }
+                snapshotsById[item.chunkId] = previous.copy(
+                    status = ChunkStatus.COMPLETED,
+                    translatedText = finalTranslatedText,
+                    inputTokens = item.inputTokens,
+                    outputTokens = item.outputTokens,
+                )
+            }
         }
-        syncJobProgress(jobId, updatedAt)
-        return BatchApplySummary(
-            totalChunks = countChunksForJob(jobId),
-            pendingChunks = countChunksByStatus(jobId, ChunkStatus.PENDING),
-            failedChunks = countChunksByStatus(jobId, ChunkStatus.FAILED),
+
+        applyJobProgressDelta(
+            jobId = jobId,
+            deltaDone = deltaDone,
+            deltaInputTokens = deltaInputTokens,
+            deltaOutputTokens = deltaOutputTokens,
+            updatedAt = updatedAt,
         )
+    }
+
+    @Transaction
+    suspend fun applyBatchResultsAndSyncJob(
+        jobId: Long,
+        completed: List<BatchChunkCompletion>,
+        failed: List<BatchChunkFailure>,
+        updatedAt: Long,
+    ): BatchApplySummary {
+        applyBatchResultsWindowAndSyncJob(
+            jobId = jobId,
+            completed = completed,
+            failed = failed,
+            updatedAt = updatedAt,
+        )
+        return batchApplySummary(jobId)
     }
 
     @Query("""
@@ -462,6 +537,9 @@ interface TranslationDao {
 
     @Query("SELECT * FROM TranslationChunk WHERE id = :chunkId")
     suspend fun chunkById(chunkId: Long): TranslationChunk?
+
+    @Query("SELECT * FROM TranslationJob WHERE bookId = :bookId ORDER BY updatedAt DESC")
+    fun observeJobsForBook(bookId: Long): Flow<List<TranslationJob>>
 
     @Query(
         "SELECT id AS jobId, bookId, status, blockDone, blockTotal, updatedAt " +

@@ -1182,7 +1182,6 @@ class ScannedPdfViewModelTest {
             assertTrue(uiState.value.codexConnected)
             assertEquals("user@example.com", uiState.value.codexAccount)
             assertEquals(ScannedPdfModelsState.Failed(providerError.userMessage), uiState.value.modelsState)
-            assertTrue(uiState.value.availableModels.isEmpty())
 
             // Retry recovers to Ready and picks saved model
             shouldFail.set(false)
@@ -1190,7 +1189,6 @@ class ScannedPdfViewModelTest {
             awaitCondition { uiState.value.modelsState is ScannedPdfModelsState.Ready }
 
             assertEquals(ScannedPdfModelsState.Ready(listOf("gpt-5", "gpt-4.1")), uiState.value.modelsState)
-            assertEquals(listOf("gpt-5", "gpt-4.1"), uiState.value.availableModels)
             assertEquals("gpt-4.1", uiState.value.selectedModel)
         } finally {
             scope.cancel()
@@ -1219,7 +1217,6 @@ class ScannedPdfViewModelTest {
             val failed = uiState.value.modelsState as ScannedPdfModelsState.Failed
             assertTrue(failed.message.contains("Falha ao listar modelos"))
             assertTrue(failed.message.contains("timeout"))
-            assertTrue(uiState.value.availableModels.isEmpty())
         } finally {
             scope.cancel()
         }
@@ -1245,7 +1242,6 @@ class ScannedPdfViewModelTest {
             awaitCondition { uiState.value.modelsState is ScannedPdfModelsState.Ready }
 
             assertEquals(ScannedPdfModelsState.Ready(emptyList()), uiState.value.modelsState)
-            assertTrue(uiState.value.availableModels.isEmpty())
             assertNull(uiState.value.selectedModel)
         } finally {
             scope.cancel()
@@ -1281,7 +1277,7 @@ class ScannedPdfViewModelTest {
             // Initial connected fetch succeeds
             controller.refresh(forceReload = false)
             awaitCondition { uiState.value.modelsState is ScannedPdfModelsState.Ready }
-            assertEquals(listOf("gpt-5", "gpt-4.1"), uiState.value.availableModels)
+            assertEquals(ScannedPdfModelsState.Ready(listOf("gpt-5", "gpt-4.1")), uiState.value.modelsState)
             assertEquals("gpt-5", uiState.value.selectedModel)
 
             // Start a slow reload, then disconnect while it is in flight
@@ -1297,7 +1293,6 @@ class ScannedPdfViewModelTest {
             assertFalse(uiState.value.codexConnected)
             assertNull(uiState.value.codexAccount)
             assertEquals(ScannedPdfModelsState.Disconnected, uiState.value.modelsState)
-            assertTrue(uiState.value.availableModels.isEmpty())
             assertNull(uiState.value.selectedModel)
 
             // Unblock the cancelled in-flight fetch and confirm it cannot clobber Disconnected
@@ -1306,7 +1301,6 @@ class ScannedPdfViewModelTest {
 
             assertFalse(uiState.value.codexConnected)
             assertEquals(ScannedPdfModelsState.Disconnected, uiState.value.modelsState)
-            assertTrue(uiState.value.availableModels.isEmpty())
             assertNull(uiState.value.selectedModel)
         } finally {
             allowInFlightToFinish.countDown()

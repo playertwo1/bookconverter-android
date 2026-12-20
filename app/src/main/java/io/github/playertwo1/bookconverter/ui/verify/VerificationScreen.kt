@@ -7,6 +7,9 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
@@ -37,6 +40,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -50,9 +54,12 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import io.github.playertwo1.bookconverter.core.epub.Verification
 import io.github.playertwo1.bookconverter.data.Book
+import io.github.playertwo1.bookconverter.data.JobStatus
 import io.github.playertwo1.bookconverter.data.Series
+import io.github.playertwo1.bookconverter.data.TranslationJob
 import io.github.playertwo1.bookconverter.data.suggestSeriesName
 import io.github.playertwo1.bookconverter.ui.PtBr
+import io.github.playertwo1.bookconverter.ui.components.AdaptiveControlsDefaults
 import io.github.playertwo1.bookconverter.ui.components.AdaptiveFormDialog
 import io.github.playertwo1.bookconverter.ui.components.AdaptiveInsetContainer
 import io.github.playertwo1.bookconverter.ui.components.AdaptiveOutlinedButton
@@ -65,7 +72,13 @@ import io.github.playertwo1.bookconverter.ui.theme.Serif
 import io.github.playertwo1.bookconverter.ui.theme.bookconverterTextFieldColors
 
 @Composable
-fun VerificationScreen(bookId: Long, onBack: () -> Unit, onStartTranslation: (Long) -> Unit) {
+fun VerificationScreen(
+    bookId: Long,
+    onBack: () -> Unit,
+    onStartTranslation: (Long) -> Unit,
+    onReviewExport: (Long) -> Unit = {},
+    onOpenActivity: () -> Unit = {},
+) {
     val app = LocalContext.current.applicationContext as Application
     val vm: VerificationViewModel = viewModel(key = "verify-$bookId") { VerificationViewModel(app, bookId) }
     val state by vm.state.collectAsStateWithLifecycle()
@@ -151,7 +164,10 @@ fun VerificationScreen(bookId: Long, onBack: () -> Unit, onStartTranslation: (Lo
                 book = s.book,
                 v = s.v,
                 series = s.series,
+                jobs = s.jobs,
                 onStartTranslation = onStartTranslation,
+                onReviewExport = onReviewExport,
+                onOpenActivity = onOpenActivity,
                 onCreateSeries = vm::createSeriesForBook,
             )
         }
@@ -164,7 +180,10 @@ private fun ReadyContent(
     book: Book,
     v: Verification,
     series: Series?,
+    jobs: List<TranslationJob>,
     onStartTranslation: (Long) -> Unit,
+    onReviewExport: (Long) -> Unit,
+    onOpenActivity: () -> Unit,
     onCreateSeries: (String, String?) -> Unit,
 ) {
     var showCreateSeriesDialog by rememberSaveable(book.id) { mutableStateOf(false) }
@@ -225,6 +244,23 @@ private fun ReadyContent(
             title = "Série vinculada",
             detail = listOfNotNull(series.name, series.author?.takeIf { it.isNotBlank() }).joinToString(" · "),
         )
+    }
+    if (jobs.isNotEmpty()) {
+        Text(
+            "Traduções",
+            color = BookconverterTheme.colors.textPrimary,
+            fontFamily = Serif,
+            fontWeight = FontWeight.Bold,
+            fontSize = 24.sp,
+            modifier = Modifier.padding(top = 24.dp, bottom = 12.dp),
+        )
+        jobs.forEach { job ->
+            BookTranslationJobCard(
+                job = job,
+                onReviewExport = { onReviewExport(job.id) },
+                onOpenActivity = onOpenActivity,
+            )
+        }
     }
     PrimaryButton(
         onClick = { onStartTranslation(book.id) },
@@ -320,6 +356,152 @@ private fun CreateBookSeriesDialog(
                 modifier = Modifier.padding(top = 8.dp),
             )
         }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun BookTranslationJobCard(
+    job: TranslationJob,
+    onReviewExport: () -> Unit,
+    onOpenActivity: () -> Unit,
+) {
+    val isCompleted = job.status == JobStatus.COMPLETED
+    val borderColor = if (isCompleted) {
+        BookconverterTheme.colors.positive.copy(alpha = 0.35f)
+    } else {
+        BookconverterTheme.colors.stroke
+    }
+    val progressDetail = when (job.status) {
+        JobStatus.COMPLETED -> "${count(job.blockTotal)} blocos concluídos"
+        else -> "${count(job.blockDone)} / ${count(job.blockTotal)} blocos"
+    }
+
+    M3Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(bottom = 8.dp),
+        color = BookconverterTheme.colors.surface,
+        shape = RoundedCornerShape(16.dp),
+        border = BorderStroke(1.dp, borderColor),
+    ) {
+        Column(Modifier.padding(16.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(Modifier.weight(1f).padding(end = 8.dp)) {
+                    Text(
+                        text = "${job.provider} · ${job.modelId}",
+                        color = BookconverterTheme.colors.textPrimary,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        text = progressDetail,
+                        color = BookconverterTheme.colors.textSecondary,
+                        fontSize = 13.sp,
+                    )
+                }
+                TranslationJobStatusBadge(status = job.status)
+            }
+
+            val showReview = job.blockDone > 0
+            val showActivity = !isCompleted
+            if (showReview || showActivity) {
+                Spacer(Modifier.height(12.dp))
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    if (showReview) {
+                        AdaptiveOutlinedButton(
+                            onClick = onReviewExport,
+                            modifier = Modifier.semantics {
+                                contentDescription = "Revisar ou exportar tradução ${job.modelId}"
+                            },
+                            minHeight = AdaptiveControlsDefaults.MinTouchTargetHeight,
+                            shape = RoundedCornerShape(12.dp),
+                            border = BorderStroke(
+                                1.dp,
+                                if (isCompleted) BookconverterTheme.colors.positive.copy(alpha = 0.45f) else BookconverterTheme.colors.stroke,
+                            ),
+                            colors = ButtonDefaults.outlinedButtonColors(
+                                containerColor = if (isCompleted) BookconverterTheme.colors.positiveSoft else BookconverterTheme.colors.field,
+                                contentColor = if (isCompleted) BookconverterTheme.colors.positive else BookconverterTheme.colors.textPrimary,
+                            ),
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
+                        ) {
+                            Text(
+                                text = "Revisar / Exportar",
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                        }
+                    }
+                    if (showActivity) {
+                        AdaptiveOutlinedButton(
+                            onClick = onOpenActivity,
+                            modifier = Modifier.semantics {
+                                contentDescription = "Ver atividade da tradução ${job.modelId}"
+                            },
+                            minHeight = AdaptiveControlsDefaults.MinTouchTargetHeight,
+                            shape = RoundedCornerShape(12.dp),
+                            border = BorderStroke(1.dp, BookconverterTheme.colors.stroke),
+                            colors = ButtonDefaults.outlinedButtonColors(
+                                containerColor = BookconverterTheme.colors.field,
+                                contentColor = BookconverterTheme.colors.textPrimary,
+                            ),
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
+                        ) {
+                            Text(
+                                text = "Ver atividade",
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun TranslationJobStatusBadge(status: String) {
+    val badge: Triple<String, Color, Color> = when (status) {
+        JobStatus.RUNNING -> Triple("Traduzindo…", BookconverterTheme.colors.accentSoft, BookconverterTheme.colors.accentText)
+        JobStatus.WAITING_BATCH -> Triple("Aguardando Batch", BookconverterTheme.colors.accentSoft, BookconverterTheme.colors.accentText)
+        JobStatus.WAITING_NETWORK -> Triple("Sem conexão", BookconverterTheme.colors.warningSoft, BookconverterTheme.colors.warning)
+        JobStatus.WAITING_RATE_LIMIT -> Triple("Aguardando API", BookconverterTheme.colors.warningSoft, BookconverterTheme.colors.warning)
+        JobStatus.PAUSED -> Triple("Pausado", BookconverterTheme.colors.field, BookconverterTheme.colors.textSecondary)
+        JobStatus.PAUSED_BUDGET -> Triple("Teto atingido", BookconverterTheme.colors.dangerSoft, BookconverterTheme.colors.danger)
+        JobStatus.QUEUED -> Triple("Na fila", BookconverterTheme.colors.field, BookconverterTheme.colors.textSecondary)
+        JobStatus.COMPLETED -> Triple("Concluído", BookconverterTheme.colors.positiveSoft, BookconverterTheme.colors.positive)
+        JobStatus.FAILED -> Triple("Falhou", BookconverterTheme.colors.dangerSoft, BookconverterTheme.colors.danger)
+        JobStatus.CANCELLED -> Triple("Cancelado", BookconverterTheme.colors.field, BookconverterTheme.colors.textSecondary)
+        else -> Triple(status, BookconverterTheme.colors.field, BookconverterTheme.colors.textSecondary)
+    }
+
+    Box(
+        modifier = Modifier
+            .clip(RoundedCornerShape(50))
+            .background(badge.second)
+            .padding(horizontal = 10.dp, vertical = 4.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text = badge.first,
+            color = badge.third,
+            fontSize = 11.sp,
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
     }
 }
 

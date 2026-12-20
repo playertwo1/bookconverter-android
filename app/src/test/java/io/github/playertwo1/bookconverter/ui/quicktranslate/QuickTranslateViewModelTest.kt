@@ -33,13 +33,14 @@ class QuickTranslateViewModelTest {
         override var lastProvider: Provider? = Provider.OPENAI,
         private val keys: MutableSet<Provider> = mutableSetOf(Provider.OPENAI),
         private val models: MutableMap<Provider, String> = mutableMapOf(Provider.OPENAI to "gpt-4o-mini"),
+        private val consentedProviders: MutableSet<Provider> = keys.toMutableSet(),
         private val rejected: MutableMap<Pair<Provider, String>, MutableSet<String>> = mutableMapOf(),
         var clientFactory: (Provider) -> ProviderClient? = { provider ->
             if (provider !in keys) {
                 null
             } else {
                 object : ProviderClient {
-                    override fun listModels(): List<String> = listOf("gpt-4o-mini")
+                    override fun listModels(): List<String> = listOfNotNull(models[provider], "gpt-4o-mini").distinct()
                     override fun translate(model: String, system: String, text: String, effort: String?): Translation =
                         Translation(text = "Traduzido: $text", inputTokens = 10, outputTokens = 12, model = model)
                 }
@@ -60,6 +61,16 @@ class QuickTranslateViewModelTest {
         override fun setLastModel(provider: Provider, model: String) {
             onCall("setLastModel:$provider:$model")
             models[provider] = model
+        }
+
+        override fun consented(provider: Provider): Boolean {
+            onCall("consented:$provider")
+            return provider in consentedProviders
+        }
+
+        override fun setConsented(provider: Provider) {
+            onCall("setConsented:$provider")
+            consentedProviders += provider
         }
 
         override fun client(provider: Provider): ProviderClient? {
@@ -119,15 +130,13 @@ class QuickTranslateViewModelTest {
         createDriveGateway: () -> QuickTranslateDriveGateway = { FakeDriveGateway(connected = false) },
     ): QuickTranslateController = QuickTranslateController(
         scope = scope,
-        state = state,
-        exportCoordinator = QuickTranslateExportCoordinator(state),
         settings = settings,
+        stateFlow = state,
+        ioDispatcher = ioDispatcher,
+        exportCoordinator = QuickTranslateExportCoordinator(state),
         createDriveGateway = createDriveGateway,
         loadSeriesContext = { emptyList<io.github.playertwo1.bookconverter.core.translate.GlossaryTerm>() to null },
         writePdfToTempFile = { _, _ -> File.createTempFile("quick_test_", ".pdf") },
-        ioDispatcher = ioDispatcher,
-        baseTranslatePrompt = "Translate to pt-BR.",
-        markerRegex = Regex("""^⟦\d+⟧\s*"""),
     )
 
     private suspend fun awaitCondition(timeoutMs: Long = 3_000L, predicate: () -> Boolean) {

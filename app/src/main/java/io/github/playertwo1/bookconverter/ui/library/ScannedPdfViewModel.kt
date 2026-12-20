@@ -152,7 +152,6 @@ class ScannedPdfViewModel(app: Application) : AndroidViewModel(app) {
                         isBusy = false,
                         statusText = if (completedCount > 0) "Sessão retomada: $completedCount página(s) já concluídas serão preservadas." else null,
                         displayName = session.displayName,
-                        docHashShort = session.docHash.take(12),
                         title = session.title,
                         pageCount = session.pageCount,
                         previewCompleted = session.previewCompleted,
@@ -650,7 +649,6 @@ class ScannedPdfViewModel(app: Application) : AndroidViewModel(app) {
                 codexConnected = state.codexConnected,
                 codexAccount = state.codexAccount,
                 modelsState = state.modelsState,
-                availableModels = state.availableModels,
                 selectedModel = state.selectedModel,
             )
         }
@@ -714,7 +712,6 @@ internal class ScannedPdfModelsController(
                         codexConnected = false,
                         codexAccount = null,
                         modelsState = ScannedPdfModelsState.Disconnected,
-                        availableModels = emptyList(),
                         selectedModel = null,
                     )
                 }
@@ -731,7 +728,6 @@ internal class ScannedPdfModelsController(
                     state.copy(
                         codexConnected = true,
                         codexAccount = snapshot.account,
-                        availableModels = currentModelsState.models,
                         selectedModel = chosen,
                     )
                 }
@@ -773,7 +769,6 @@ internal class ScannedPdfModelsController(
                             ?: result.models.firstOrNull()
                         state.copy(
                             modelsState = result,
-                            availableModels = result.models,
                             selectedModel = chosen,
                         )
                     }
@@ -783,7 +778,6 @@ internal class ScannedPdfModelsController(
                         if (!state.codexConnected) return@update state
                         state.copy(
                             modelsState = result,
-                            availableModels = emptyList(),
                         )
                     }
                 }

@@ -51,6 +51,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -75,6 +76,7 @@ import io.github.playertwo1.bookconverter.core.provider.EFFORT_LEVELS
 import io.github.playertwo1.bookconverter.core.provider.Provider
 import io.github.playertwo1.bookconverter.core.translate.Estimate
 import io.github.playertwo1.bookconverter.core.translate.PreviewResult
+import io.github.playertwo1.bookconverter.core.translate.Prompt
 import io.github.playertwo1.bookconverter.data.Book
 import io.github.playertwo1.bookconverter.data.formatSourceAttribution
 import io.github.playertwo1.bookconverter.data.label
@@ -317,6 +319,12 @@ fun NewTranslationScreen(
                 }
                 Text("›", color = BookconverterTheme.colors.textSecondary, fontSize = 17.sp)
             }
+
+            CustomInstructionsCard(
+                value = state.customInstructions,
+                onValueChange = vm::setCustomInstructions,
+                modifier = Modifier.padding(top = 12.dp),
+            )
 
             SectionTitle("Provedor de IA")
             if (state.available.isEmpty()) {
@@ -778,6 +786,138 @@ fun NewTranslationScreen(
             onConfirm = { _, selection -> vm.applyBookMetadata(selection) },
             onDismiss = vm::dismissMetadataLookup,
         )
+    }
+}
+
+@Composable
+private fun CustomInstructionsCard(
+    value: String,
+    onValueChange: (String) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    var expanded by rememberSaveable { mutableStateOf(false) }
+    val trimmed = value.trim()
+    val hasInstructions = trimmed.isNotEmpty()
+    val maxChars = Prompt.MAX_CUSTOM_INSTRUCTIONS_CHARS
+    val shape = RoundedCornerShape(16.dp)
+
+    M3Surface(
+        modifier = modifier.fillMaxWidth(),
+        color = BookconverterTheme.colors.surface,
+        shape = shape,
+        border = BorderStroke(1.dp, BookconverterTheme.colors.stroke),
+    ) {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .defaultMinSize(minHeight = 64.dp)
+                    .clickable(
+                        role = Role.Button,
+                        onClickLabel = if (expanded) "Recolher instruções personalizadas" else "Expandir instruções personalizadas",
+                        onClick = { expanded = !expanded },
+                    )
+                    .padding(16.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        text = "Instruções personalizadas",
+                        color = BookconverterTheme.colors.textPrimary,
+                        fontSize = 17.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    val subtitle = when {
+                        hasInstructions -> trimmed
+                        else -> "Opcional · tom, gênero ou termos específicos"
+                    }
+                    Text(
+                        text = subtitle,
+                        color = if (hasInstructions) BookconverterTheme.colors.accentText else BookconverterTheme.colors.textSecondary,
+                        fontSize = 13.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(top = 2.dp),
+                    )
+                }
+                Spacer(Modifier.width(12.dp))
+                Text(
+                    text = if (expanded) "▴" else "▾",
+                    color = BookconverterTheme.colors.textSecondary,
+                    fontSize = 17.sp,
+                    modifier = Modifier.clearAndSetSemantics {},
+                )
+            }
+
+            if (expanded) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 16.dp, end = 16.dp, bottom = 16.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        text = "Complementa as regras padrão e notas da série sem alterar a formatação do livro.",
+                        color = BookconverterTheme.colors.textSecondary,
+                        fontSize = 12.sp,
+                    )
+                    OutlinedTextField(
+                        value = value,
+                        onValueChange = onValueChange,
+                        label = { Text("Instruções para este livro") },
+                        placeholder = {
+                            Text("Ex.: Português técnico claro; mantenha termos de programação em inglês.")
+                        },
+                        supportingText = {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    text = "Aplicado na prévia e em todos os blocos.",
+                                    color = BookconverterTheme.colors.textTertiary,
+                                    fontSize = 12.sp,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                Spacer(Modifier.width(8.dp))
+                                Text(
+                                    text = "${count(value.length)}/${count(maxChars)}",
+                                    color = if (value.length >= maxChars) {
+                                        BookconverterTheme.colors.danger
+                                    } else {
+                                        BookconverterTheme.colors.textSecondary
+                                    },
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Medium,
+                                )
+                            }
+                        },
+                        minLines = 3,
+                        maxLines = 6,
+                        colors = bookconverterTextFieldColors(),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    if (value.isNotEmpty()) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.End,
+                        ) {
+                            TextButton(
+                                onClick = { onValueChange("") },
+                                modifier = Modifier.defaultMinSize(minHeight = AdaptiveControlsDefaults.MinTouchTargetHeight),
+                            ) {
+                                Text(
+                                    text = "Limpar instruções",
+                                    color = BookconverterTheme.colors.textSecondary,
+                                    fontSize = 13.sp,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 
