@@ -272,19 +272,15 @@ class ResponsiveLayoutContractTest {
     }
 
     @Test
-    fun quickTranslateActiveProviderRowUsesWeightEndAlignAndEllipsis() {
+    fun quickTranslateActiveProviderRowUsesFlexibleWeightAndEllipsis() {
         val src = resolveSource("io/github/playertwo1/bookconverter/ui/quicktranslate/QuickTranslateScreen.kt")
         val providerRow = src
-            .substringAfter("Text(\"Provedor ativo\"")
-            .substringBefore("var seriesMenuExpanded")
+            .substringAfter("var providerMenuExpanded")
+            .substringBefore("DropdownMenu(")
 
         assertTrue(
-            "Active provider value must use Modifier.weight(1f)",
+            "Active provider selector column must use Modifier.weight(1f)",
             providerRow.contains("Modifier.weight(1f)"),
-        )
-        assertTrue(
-            "Active provider value must align to end",
-            providerRow.contains("TextAlign.End"),
         )
         assertTrue(
             "Active provider value must cap at maxLines = 1",
