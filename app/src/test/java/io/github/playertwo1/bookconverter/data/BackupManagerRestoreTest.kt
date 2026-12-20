@@ -228,13 +228,24 @@ class BackupManagerRestoreTest {
         try {
             val cacheDir = File(rootDir, "cache").apply { mkdirs() }
             val dbDir = File(rootDir, "databases").apply { mkdirs() }
-            val liveDbFile = File(dbDir, AppDatabase.NAME).apply { writeBytes(validSqliteBytes("old-db")) }
+            val originalDbBytes = validSqliteBytes("old-db")
+            val liveDbFile = File(dbDir, AppDatabase.NAME).apply { writeBytes(originalDbBytes) }
+            val walFile = File(dbDir, "${AppDatabase.NAME}-wal").apply { writeText("old-wal") }
+            val shmFile = File(dbDir, "${AppDatabase.NAME}-shm").apply { writeText("old-shm") }
+            val journalFile = File(dbDir, "${AppDatabase.NAME}-journal").apply { writeText("old-journal") }
             val liveBooksDir = File(rootDir, "books").apply { mkdirs() }
+            val existingBook = File(liveBooksDir, "book1.epub").apply { writeText("original-book-1") }
+            val untouchedBook = File(liveBooksDir, "existing.epub").apply { writeText("untouched-book") }
 
             val zipBytes = buildZipBytes(
-                mapOf("database/${AppDatabase.NAME}" to validSqliteBytes("new-db")),
+                mapOf(
+                    "database/${AppDatabase.NAME}" to validSqliteBytes("new-db"),
+                    "books/book1.epub" to "new-book-1".toByteArray(),
+                    "books/book2.epub" to "new-book-2".toByteArray(),
+                ),
             )
 
+            var closeCalls = 0
             try {
                 BackupManager.restoreBackupInternal(
                     openInputStream = { ByteArrayInputStream(zipBytes) },
@@ -249,16 +260,299 @@ class BackupManagerRestoreTest {
                             block = block,
                         )
                     },
-                    closeDatabase = {},
-                    reopenAndReconcile = { throw IOException("Simulated reopen failure") },
+                    closeDatabase = { closeCalls++ },
+                    reopenAndReconcile = {
+                        // Simulate Room creating sidecar files before throwing during open/reconcile.
+                        File(dbDir, "${AppDatabase.NAME}-wal").writeText("failed-new-wal")
+                        File(dbDir, "${AppDatabase.NAME}-shm").writeText("failed-new-shm")
+                        throw IOException("Simulated reopen failure")
+                    },
                 )
                 fail("Expected IOException from reopenAndReconcile")
             } catch (e: IOException) {
                 assertEquals("Simulated reopen failure", e.message)
             }
 
+            assertEquals("closeDatabase must be called before swap and again during rollback", 2, closeCalls)
+            assertArrayEquals("liveDbFile must be restored to original bytes", originalDbBytes, liveDbFile.readBytes())
+            assertTrue("WAL sidecar must be restored", walFile.exists())
+            assertEquals("old-wal", walFile.readText())
+            assertTrue("SHM sidecar must be restored", shmFile.exists())
+            assertEquals("old-shm", shmFile.readText())
+            assertTrue("Journal sidecar must be restored", journalFile.exists())
+            assertEquals("old-journal", journalFile.readText())
+            assertEquals("original-book-1", existingBook.readText())
+            assertEquals("untouched-book", untouchedBook.readText())
+            assertFalse("New backup book must not be written when reopen fails", File(liveBooksDir, "book2.epub").exists())
+            assertEquals(
+                setOf(AppDatabase.NAME, "${AppDatabase.NAME}-wal", "${AppDatabase.NAME}-shm", "${AppDatabase.NAME}-journal"),
+                dbDir.listFiles().orEmpty().map { it.name }.toSet(),
+            )
+            assertTrue(
+                "No rollback artifacts should remain next to books dir",
+                rootDir.listFiles().orEmpty().none { it.name.contains("rollback") },
+            )
             assertFalse("TranslationRunner.lock must be unlocked after error", TranslationRunner.lock.isLocked)
             assertFalse("QueueManager must not remain quiesced after error", QueueManager.isQuiesced())
+        } finally {
+            rootDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun validateDatabaseSchemaRejectsIncompatibleVersionsAndMissingTables() {
+        val validTables = setOf("room_master_table", "Book")
+
+        // Versions 1..CURRENT_VERSION with required tables must succeed.
+        for (version in 1..AppDatabase.CURRENT_VERSION) {
+            BackupManager.validateDatabaseSchema(
+                dbVersion = version,
+                existingTables = validTables,
+            )
+        }
+
+        // Higher schema version (newer app release) must fail with update guidance.
+        try {
+            BackupManager.validateDatabaseSchema(
+                dbVersion = AppDatabase.CURRENT_VERSION + 1,
+                existingTables = validTables,
+            )
+            fail("Expected IOException for higher database schema version")
+        } catch (e: IOException) {
+            assertTrue(e.message!!.contains("v${AppDatabase.CURRENT_VERSION + 1}"))
+            assertTrue(e.message!!.contains("Atualize o aplicativo"))
+        }
+
+        // Version below 1 must fail.
+        try {
+            BackupManager.validateDatabaseSchema(
+                dbVersion = 0,
+                existingTables = validTables,
+            )
+            fail("Expected IOException for database version < 1")
+        } catch (e: IOException) {
+            assertTrue(e.message!!.contains("v0"))
+        }
+
+        // Missing Book table must fail.
+        try {
+            BackupManager.validateDatabaseSchema(
+                dbVersion = AppDatabase.CURRENT_VERSION,
+                existingTables = setOf("room_master_table"),
+            )
+            fail("Expected IOException when Book table is missing")
+        } catch (e: IOException) {
+            assertTrue(e.message!!.contains("Book"))
+        }
+
+        // Missing room_master_table must fail.
+        try {
+            BackupManager.validateDatabaseSchema(
+                dbVersion = AppDatabase.CURRENT_VERSION,
+                existingTables = setOf("Book"),
+            )
+            fail("Expected IOException when room_master_table is missing")
+        } catch (e: IOException) {
+            assertTrue(e.message!!.contains("room_master_table"))
+        }
+
+        // Missing both required tables must fail.
+        try {
+            BackupManager.validateDatabaseSchema(
+                dbVersion = AppDatabase.CURRENT_VERSION,
+                existingTables = emptySet(),
+            )
+            fail("Expected IOException when both required tables are missing")
+        } catch (e: IOException) {
+            assertTrue(e.message!!.contains("Book"))
+            assertTrue(e.message!!.contains("room_master_table"))
+        }
+    }
+
+    @Test
+    fun restoreBackupRollsBackDatabaseAndSidecarsWhenDbCopyFails() = runBlocking {
+        val rootDir = Files.createTempDirectory("backup_restore_db_copy_fail_test").toFile()
+        try {
+            val cacheDir = File(rootDir, "cache").apply { mkdirs() }
+            val dbDir = File(rootDir, "databases").apply { mkdirs() }
+            val originalDbBytes = validSqliteBytes("original-db")
+            val liveDbFile = File(dbDir, AppDatabase.NAME).apply { writeBytes(originalDbBytes) }
+            val walFile = File(dbDir, "${AppDatabase.NAME}-wal").apply { writeText("original-wal") }
+            val shmFile = File(dbDir, "${AppDatabase.NAME}-shm").apply { writeText("original-shm") }
+            val journalFile = File(dbDir, "${AppDatabase.NAME}-journal").apply { writeText("original-journal") }
+            val liveBooksDir = File(rootDir, "books").apply { mkdirs() }
+            val existingBook = File(liveBooksDir, "book1.epub").apply { writeText("original-book") }
+
+            val zipBytes = buildZipBytes(
+                mapOf(
+                    "database/${AppDatabase.NAME}" to validSqliteBytes("new-db"),
+                    "books/book1.epub" to "new-book".toByteArray(),
+                ),
+            )
+
+            var reconcileCalled = false
+            try {
+                BackupManager.restoreBackupInternal(
+                    openInputStream = { ByteArrayInputStream(zipBytes) },
+                    cacheDir = cacheDir,
+                    liveDbFile = liveDbFile,
+                    liveBooksDir = liveBooksDir,
+                    quiesceAndLock = { block -> block() },
+                    closeDatabase = {},
+                    reopenAndReconcile = { reconcileCalled = true },
+                    copyDbFile = { _, dst ->
+                        dst.writeBytes(byteArrayOf(1, 2, 3))
+                        throw IOException("No space left on device while copying DB")
+                    },
+                )
+                fail("Expected IOException from copyDbFile")
+            } catch (e: IOException) {
+                assertEquals("No space left on device while copying DB", e.message)
+            }
+
+            assertFalse("reopenAndReconcile must not run after DB copy failure", reconcileCalled)
+            assertArrayEquals(originalDbBytes, liveDbFile.readBytes())
+            assertEquals("original-wal", walFile.readText())
+            assertEquals("original-shm", shmFile.readText())
+            assertEquals("original-journal", journalFile.readText())
+            assertEquals("original-book", existingBook.readText())
+            assertEquals(
+                setOf(AppDatabase.NAME, "${AppDatabase.NAME}-wal", "${AppDatabase.NAME}-shm", "${AppDatabase.NAME}-journal"),
+                dbDir.listFiles().orEmpty().map { it.name }.toSet(),
+            )
+            assertTrue(
+                "No rollback artifacts should remain in rootDir",
+                rootDir.listFiles().orEmpty().none { it.name.contains("rollback") },
+            )
+        } finally {
+            rootDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun restoreBackupRollsBackDatabaseAndBooksWhenBookCopyFails() = runBlocking {
+        val rootDir = Files.createTempDirectory("backup_restore_book_copy_fail_test").toFile()
+        try {
+            val cacheDir = File(rootDir, "cache").apply { mkdirs() }
+            val dbDir = File(rootDir, "databases").apply { mkdirs() }
+            val originalDbBytes = validSqliteBytes("original-db")
+            val liveDbFile = File(dbDir, AppDatabase.NAME).apply { writeBytes(originalDbBytes) }
+            val walFile = File(dbDir, "${AppDatabase.NAME}-wal").apply { writeText("original-wal") }
+            val shmFile = File(dbDir, "${AppDatabase.NAME}-shm").apply { writeText("original-shm") }
+            val journalFile = File(dbDir, "${AppDatabase.NAME}-journal").apply { writeText("original-journal") }
+            val liveBooksDir = File(rootDir, "books").apply { mkdirs() }
+            val overwrittenBook = File(liveBooksDir, "book1.epub").apply { writeText("original-book-1") }
+            val untouchedBook = File(liveBooksDir, "keep.epub").apply { writeText("keep-me") }
+
+            val zipBytes = buildZipBytes(
+                mapOf(
+                    "database/${AppDatabase.NAME}" to validSqliteBytes("new-db"),
+                    "books/book1.epub" to "new-book-1".toByteArray(),
+                    "books/book2.epub" to "new-book-2".toByteArray(),
+                    "books/book3.epub" to "new-book-3".toByteArray(),
+                ),
+            )
+
+            var closeCalls = 0
+            var copiedCount = 0
+            try {
+                BackupManager.restoreBackupInternal(
+                    openInputStream = { ByteArrayInputStream(zipBytes) },
+                    cacheDir = cacheDir,
+                    liveDbFile = liveDbFile,
+                    liveBooksDir = liveBooksDir,
+                    quiesceAndLock = { block -> block() },
+                    closeDatabase = { closeCalls++ },
+                    reopenAndReconcile = {
+                        // Simulate Room creating WAL/SHM for the restored DB before book copy fails.
+                        File(dbDir, "${AppDatabase.NAME}-wal").writeText("restored-wal")
+                        File(dbDir, "${AppDatabase.NAME}-shm").writeText("restored-shm")
+                    },
+                    copyBookFile = { src, dst ->
+                        copiedCount++
+                        if (copiedCount == 3) {
+                            dst.writeText("partial-corrupt-write")
+                            throw IOException("Simulated disk full during book copy")
+                        }
+                        src.copyTo(dst, overwrite = true)
+                    },
+                )
+                fail("Expected IOException from copyBookFile")
+            } catch (e: IOException) {
+                assertEquals("Simulated disk full during book copy", e.message)
+            }
+
+            assertEquals("closeDatabase must be called before swap and again during rollback", 2, closeCalls)
+            assertArrayEquals("Database must be rolled back on book copy failure", originalDbBytes, liveDbFile.readBytes())
+            assertEquals("original-wal", walFile.readText())
+            assertEquals("original-shm", shmFile.readText())
+            assertEquals("original-journal", journalFile.readText())
+            assertEquals("Overwritten book must be restored to original content", "original-book-1", overwrittenBook.readText())
+            assertEquals("Untouched book must remain intact", "keep-me", untouchedBook.readText())
+            assertFalse("Newly added book2 must be removed on rollback", File(liveBooksDir, "book2.epub").exists())
+            assertFalse("Partially written book3 must be removed on rollback", File(liveBooksDir, "book3.epub").exists())
+            assertEquals(
+                setOf(AppDatabase.NAME, "${AppDatabase.NAME}-wal", "${AppDatabase.NAME}-shm", "${AppDatabase.NAME}-journal"),
+                dbDir.listFiles().orEmpty().map { it.name }.toSet(),
+            )
+            assertTrue(
+                "No rollback directories should remain after failed book restore",
+                rootDir.listFiles().orEmpty().none { it.name.contains("rollback") },
+            )
+        } finally {
+            rootDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun restoreBackupCleansUpRollbackArtifactsBeforeReleasingLockOnSuccess() = runBlocking {
+        val rootDir = Files.createTempDirectory("backup_restore_cleanup_success_test").toFile()
+        try {
+            val cacheDir = File(rootDir, "cache").apply { mkdirs() }
+            val dbDir = File(rootDir, "databases").apply { mkdirs() }
+            val liveDbFile = File(dbDir, AppDatabase.NAME).apply { writeBytes(validSqliteBytes("old-db")) }
+            File(dbDir, "${AppDatabase.NAME}-wal").writeText("old-wal")
+            File(dbDir, "${AppDatabase.NAME}-shm").writeText("old-shm")
+            File(dbDir, "${AppDatabase.NAME}-journal").writeText("old-journal")
+            val liveBooksDir = File(rootDir, "books").apply { mkdirs() }
+            File(liveBooksDir, "book1.epub").writeText("old-book-1")
+
+            val newDbBytes = validSqliteBytes("new-db")
+            val zipBytes = buildZipBytes(
+                mapOf(
+                    "database/${AppDatabase.NAME}" to newDbBytes,
+                    "books/book1.epub" to "new-book-1".toByteArray(),
+                    "books/book2.epub" to "new-book-2".toByteArray(),
+                ),
+            )
+
+            var rollbackDirsStillPresentBeforeLockRelease = true
+            val result = BackupManager.restoreBackupInternal(
+                openInputStream = { ByteArrayInputStream(zipBytes) },
+                cacheDir = cacheDir,
+                liveDbFile = liveDbFile,
+                liveBooksDir = liveBooksDir,
+                quiesceAndLock = { block ->
+                    val r = block()
+                    rollbackDirsStillPresentBeforeLockRelease =
+                        dbDir.listFiles().orEmpty().any { it.name.contains("rollback") } ||
+                            rootDir.listFiles().orEmpty().any { it.name.contains("rollback") }
+                    r
+                },
+                closeDatabase = {},
+                reopenAndReconcile = {},
+            )
+
+            assertTrue(result.dbRestored)
+            assertEquals(2, result.restoredBooks)
+            assertFalse(
+                "Rollback staging artifacts must be deleted before releasing the maintenance lock",
+                rollbackDirsStillPresentBeforeLockRelease,
+            )
+            assertArrayEquals(newDbBytes, liveDbFile.readBytes())
+            assertEquals(setOf(AppDatabase.NAME), dbDir.listFiles().orEmpty().map { it.name }.toSet())
+            assertEquals("new-book-1", File(liveBooksDir, "book1.epub").readText())
+            assertEquals("new-book-2", File(liveBooksDir, "book2.epub").readText())
         } finally {
             rootDir.deleteRecursively()
         }

@@ -90,7 +90,7 @@ interface BookDao {
         GlossaryEntry::class,
         SeriesMemoryEntry::class,
     ],
-    version = 7,
+    version = AppDatabase.CURRENT_VERSION,
     exportSchema = true
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -100,6 +100,7 @@ abstract class AppDatabase : RoomDatabase() {
 
     companion object {
         const val NAME = "bookconverter.db"
+        const val CURRENT_VERSION = 7
 
         val MIGRATION_1_2 = object : Migration(1, 2) {
             override fun migrate(db: SupportSQLiteDatabase) {

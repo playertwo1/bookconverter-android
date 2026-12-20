@@ -233,4 +233,109 @@ class BackupManagerInstrumentedTest {
         assertNotNull("Live database must remain untouched after rejected restore", liveBook)
         assertEquals("Live Sentinel Book", liveBook!!.title)
     }
+
+    @Test
+    fun restoreRejectsHigherVersionSqliteArchiveAndPreservesLiveDatabase() = runBlocking {
+        val now = System.currentTimeMillis()
+        val db = AppDatabase.get(context)
+        db.books().insert(
+            Book(
+                title = "Live Higher Version Sentinel",
+                author = "Author Live",
+                language = "en",
+                format = "EPUB",
+                sha256 = "sha-live-higher-version",
+                privatePath = "/tmp/live-higher.epub",
+                sourceName = "live-higher.epub",
+                sizeBytes = 96L,
+                importedAt = now,
+            ),
+        )
+
+        val futureVersion = AppDatabase.CURRENT_VERSION + 1
+        val futureDbFile = File(testWorkDir, "future_v$futureVersion.db")
+        SQLiteDatabase.openOrCreateDatabase(futureDbFile, null).use { futureDb ->
+            futureDb.execSQL("CREATE TABLE room_master_table (id INTEGER PRIMARY KEY, identity_hash TEXT)")
+            futureDb.execSQL("CREATE TABLE Book (id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, title TEXT NOT NULL)")
+            futureDb.version = futureVersion
+        }
+
+        val futureZip = File(testWorkDir, "future_backup.zip")
+        ZipOutputStream(futureZip.outputStream().buffered()).use { zipOut ->
+            zipOut.putNextEntry(ZipEntry("manifest.json"))
+            zipOut.write("""{"version":1,"dbVersion":$futureVersion,"createdAt":$now}""".toByteArray(Charsets.UTF_8))
+            zipOut.closeEntry()
+
+            zipOut.putNextEntry(ZipEntry("database/${AppDatabase.NAME}"))
+            futureDbFile.inputStream().buffered().use { it.copyTo(zipOut) }
+            zipOut.closeEntry()
+        }
+
+        try {
+            BackupManager.restoreBackup(context, Uri.fromFile(futureZip))
+            fail("Expected IOException when restoring higher-version SQLite database")
+        } catch (e: IOException) {
+            assertTrue(
+                "Error message should mention newer version and update guidance: ${e.message}",
+                e.message.orEmpty().contains("v$futureVersion") &&
+                    e.message.orEmpty().contains("Atualize o aplicativo"),
+            )
+        }
+
+        // Verify live database remained readable and untouched.
+        val liveBook = AppDatabase.get(context).books().bySha("sha-live-higher-version")
+        assertNotNull("Live database must remain readable with existing rows intact", liveBook)
+        assertEquals("Live Higher Version Sentinel", liveBook!!.title)
+    }
+
+    @Test
+    fun restoreRejectsSqliteArchiveMissingRequiredTablesAndPreservesLiveDatabase() = runBlocking {
+        val now = System.currentTimeMillis()
+        val db = AppDatabase.get(context)
+        db.books().insert(
+            Book(
+                title = "Live Schema Sentinel",
+                author = "Author Live",
+                language = "en",
+                format = "EPUB",
+                sha256 = "sha-live-schema-sentinel",
+                privatePath = "/tmp/live-schema.epub",
+                sourceName = "live-schema.epub",
+                sizeBytes = 112L,
+                importedAt = now,
+            ),
+        )
+
+        val unrelatedDbFile = File(testWorkDir, "unrelated_app.db")
+        SQLiteDatabase.openOrCreateDatabase(unrelatedDbFile, null).use { otherDb ->
+            otherDb.execSQL("CREATE TABLE OtherAppNotes (id INTEGER PRIMARY KEY, body TEXT)")
+            otherDb.version = AppDatabase.CURRENT_VERSION
+        }
+
+        val unrelatedZip = File(testWorkDir, "unrelated_backup.zip")
+        ZipOutputStream(unrelatedZip.outputStream().buffered()).use { zipOut ->
+            zipOut.putNextEntry(ZipEntry("manifest.json"))
+            zipOut.write("""{"version":1,"dbVersion":${AppDatabase.CURRENT_VERSION},"createdAt":$now}""".toByteArray(Charsets.UTF_8))
+            zipOut.closeEntry()
+
+            zipOut.putNextEntry(ZipEntry("database/${AppDatabase.NAME}"))
+            unrelatedDbFile.inputStream().buffered().use { it.copyTo(zipOut) }
+            zipOut.closeEntry()
+        }
+
+        try {
+            BackupManager.restoreBackup(context, Uri.fromFile(unrelatedZip))
+            fail("Expected IOException when restoring SQLite archive missing required tables")
+        } catch (e: IOException) {
+            assertTrue(
+                "Error message should mention missing required tables: ${e.message}",
+                e.message.orEmpty().contains("Book") &&
+                    e.message.orEmpty().contains("room_master_table"),
+            )
+        }
+
+        val liveBook = AppDatabase.get(context).books().bySha("sha-live-schema-sentinel")
+        assertNotNull("Live database must remain readable with existing rows intact", liveBook)
+        assertEquals("Live Schema Sentinel", liveBook!!.title)
+    }
 }

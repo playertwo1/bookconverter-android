@@ -41,6 +41,8 @@ object BackupManager {
 
     private const val MAX_TOTAL_RESTORE_BYTES = 4L * 1024 * 1024 * 1024 // 4 GB safety limit
     private const val MAX_SINGLE_ENTRY_BYTES = 512L * 1024 * 1024 // 512 MB max single file size
+    private val SQLITE_SIDECAR_SUFFIXES = listOf("-wal", "-shm", "-journal")
+    internal val REQUIRED_TABLES = setOf("room_master_table", "Book")
 
     /**
      * Exports a manual backup of library books, SQLite database, and human-readable series glossaries.
@@ -167,12 +169,26 @@ object BackupManager {
         }
     }
 
+    private fun sqliteFileAndSidecars(dbFile: File): List<File> {
+        val parent = dbFile.parentFile ?: return listOf(dbFile)
+        return listOf(dbFile) + SQLITE_SIDECAR_SUFFIXES.map { suffix -> File(parent, "${dbFile.name}$suffix") }
+    }
+
     private fun deleteSqliteFileAndSidecars(dbFile: File) {
-        dbFile.delete()
-        val parent = dbFile.parentFile ?: return
-        File(parent, "${dbFile.name}-wal").delete()
-        File(parent, "${dbFile.name}-shm").delete()
-        File(parent, "${dbFile.name}-journal").delete()
+        sqliteFileAndSidecars(dbFile).forEach { it.delete() }
+    }
+
+    private fun moveFileSameDir(source: File, destination: File) {
+        destination.parentFile?.mkdirs()
+        if (destination.exists() && !destination.delete()) {
+            throw IOException("Não foi possível substituir arquivo temporário: ${destination.absolutePath}")
+        }
+        if (!source.renameTo(destination)) {
+            source.copyTo(destination, overwrite = true)
+            if (!source.delete()) {
+                throw IOException("Não foi possível remover arquivo original após cópia: ${source.absolutePath}")
+            }
+        }
     }
 
     private fun readSnapshotMetadataFromFile(snapshotFile: File): SnapshotMetadata {
@@ -222,6 +238,33 @@ object BackupManager {
         }
     }
 
+    internal fun validateDatabaseSchema(
+        dbVersion: Int,
+        existingTables: Set<String>,
+        maxSupportedVersion: Int = AppDatabase.CURRENT_VERSION,
+    ) {
+        if (dbVersion > maxSupportedVersion) {
+            throw IOException(
+                "Este backup foi criado em uma versão mais recente do aplicativo " +
+                    "(banco v$dbVersion; suportado até v$maxSupportedVersion). " +
+                    "Atualize o aplicativo antes de restaurar.",
+            )
+        }
+        if (dbVersion < 1) {
+            throw IOException(
+                "Versão do banco de dados do backup inválida (v$dbVersion). " +
+                    "Selecione um backup válido criado por este aplicativo.",
+            )
+        }
+        val missingTables = REQUIRED_TABLES.filterNot { it in existingTables }.sorted()
+        if (missingTables.isNotEmpty()) {
+            throw IOException(
+                "O arquivo de backup não contém as tabelas obrigatórias deste aplicativo " +
+                    "(ausentes: ${missingTables.joinToString(", ")}).",
+            )
+        }
+    }
+
     internal fun validateSqliteIntegrity(dbFile: File) {
         try {
             SQLiteDatabase.openDatabase(
@@ -241,6 +284,21 @@ object BackupManager {
                         throw IOException("Arquivo de banco de dados corrompido (PRAGMA quick_check: ${results.joinToString("; ")})")
                     }
                 }
+
+                val existingTables = mutableSetOf<String>()
+                db.rawQuery(
+                    "SELECT name FROM sqlite_master WHERE type = 'table' AND name IN ('room_master_table', 'Book')",
+                    null,
+                ).use { cursor ->
+                    while (cursor.moveToNext()) {
+                        cursor.getString(0)?.let { existingTables.add(it) }
+                    }
+                }
+
+                validateDatabaseSchema(
+                    dbVersion = db.version,
+                    existingTables = existingTables,
+                )
             }
         } catch (e: IOException) {
             throw e
@@ -287,6 +345,8 @@ object BackupManager {
         closeDatabase: () -> Unit,
         reopenAndReconcile: suspend (Long) -> Unit,
         validateDatabase: (File) -> Unit = {},
+        copyDbFile: (File, File) -> Unit = { src, dst -> src.copyTo(dst, overwrite = true) },
+        copyBookFile: (File, File) -> Unit = { src, dst -> src.copyTo(dst, overwrite = true) },
     ): RestoreResult = withContext(Dispatchers.IO) {
         val tempDir = File(
             cacheDir,
@@ -357,44 +417,123 @@ object BackupManager {
             validateDatabase(extractedDbFile)
 
             // Validation succeeded: quiesce background workers and hold the maintenance lock across
-            // database closure, WAL/SHM cleanup, file copy, reopen, and in-progress reconciliation.
+            // database closure, sibling rollback staging, file copy, reopen/reconciliation, and
+            // book file restoration so any failure rolls back cleanly without corrupting live data.
             quiesceAndLock {
                 closeDatabase()
 
-                val walFile = File(liveDbFile.parentFile, "${liveDbFile.name}-wal")
-                val shmFile = File(liveDbFile.parentFile, "${liveDbFile.name}-shm")
-
-                if (walFile.exists()) {
-                    walFile.delete()
-                }
-                if (shmFile.exists()) {
-                    shmFile.delete()
+                val rollbackToken = "${System.currentTimeMillis()}_${UUID.randomUUID().toString().take(8)}"
+                val dbParentDir = liveDbFile.parentFile
+                    ?: throw IOException("Diretório do banco de dados inválido: ${liveDbFile.absolutePath}")
+                if (!dbParentDir.exists() && !dbParentDir.mkdirs()) {
+                    throw IOException("Não foi possível criar diretório do banco de dados: ${dbParentDir.absolutePath}")
                 }
 
-                liveDbFile.parentFile?.mkdirs()
-                extractedDbFile.copyTo(liveDbFile, overwrite = true)
+                val dbRollbackDir = File(dbParentDir, ".${liveDbFile.name}_rollback_$rollbackToken")
+                if (!dbRollbackDir.mkdirs()) {
+                    throw IOException("Não foi possível criar diretório de rollback do banco: ${dbRollbackDir.absolutePath}")
+                }
 
-                // Restore books/* to liveBooksDir
-                val extractedBooksDir = File(tempDir, "books")
-                liveBooksDir.mkdirs()
+                val backedUpDbFiles = mutableListOf<Pair<File, File>>()
+                val booksParentDir = liveBooksDir.parentFile
+                var booksRollbackDir: File? = null
+                val overwrittenBooksBackup = mutableListOf<Pair<File, File>>()
+                val newlyAddedBooks = mutableListOf<File>()
+                val liveBooksDirExisted = liveBooksDir.exists()
 
-                var restoredBooksCount = 0
-                if (extractedBooksDir.exists() && extractedBooksDir.isDirectory) {
-                    val extractedFiles = extractedBooksDir.listFiles()?.filter { it.isFile } ?: emptyList()
-                    for (bookFile in extractedFiles) {
-                        val destFile = File(liveBooksDir, bookFile.name)
-                        bookFile.copyTo(destFile, overwrite = true)
-                        restoredBooksCount++
+                try {
+                    // 1. Move existing live DB and its -wal/-shm/-journal sidecars to sibling rollback dir.
+                    for (existingFile in sqliteFileAndSidecars(liveDbFile)) {
+                        if (existingFile.exists()) {
+                            val rollbackCopy = File(dbRollbackDir, existingFile.name)
+                            moveFileSameDir(existingFile, rollbackCopy)
+                            backedUpDbFiles += rollbackCopy to existingFile
+                        }
                     }
+
+                    // 2. Copy validated extracted DB into liveDbFile and verify reopen/reconcile
+                    //    before committing any book file changes.
+                    copyDbFile(extractedDbFile, liveDbFile)
+                    reopenAndReconcile(System.currentTimeMillis())
+
+                    // 3. Stage and copy restored books/* into liveBooksDir with sibling rollback.
+                    val extractedBooksDir = File(tempDir, "books")
+                    liveBooksDir.mkdirs()
+
+                    var restoredBooksCount = 0
+                    if (extractedBooksDir.exists() && extractedBooksDir.isDirectory) {
+                        val extractedFiles = extractedBooksDir.listFiles()?.filter { it.isFile } ?: emptyList()
+                        if (extractedFiles.isNotEmpty()) {
+                            val rollbackParent = booksParentDir ?: liveBooksDir
+                            val candidateBooksRollbackDir = File(
+                                rollbackParent,
+                                ".${liveBooksDir.name}_rollback_$rollbackToken",
+                            )
+                            if (!candidateBooksRollbackDir.mkdirs()) {
+                                throw IOException(
+                                    "Não foi possível criar diretório de rollback de livros: ${candidateBooksRollbackDir.absolutePath}",
+                                )
+                            }
+                            booksRollbackDir = candidateBooksRollbackDir
+
+                            for (bookFile in extractedFiles) {
+                                val destFile = File(liveBooksDir, bookFile.name)
+                                if (destFile.exists()) {
+                                    val backupBookFile = File(candidateBooksRollbackDir, bookFile.name)
+                                    moveFileSameDir(destFile, backupBookFile)
+                                    overwrittenBooksBackup += backupBookFile to destFile
+                                } else {
+                                    newlyAddedBooks += destFile
+                                }
+                                copyBookFile(bookFile, destFile)
+                                restoredBooksCount++
+                            }
+                        }
+                    }
+
+                    // 4. Success: delete all rollback staging artifacts before releasing the lock.
+                    booksRollbackDir?.deleteRecursively()
+                    dbRollbackDir.deleteRecursively()
+
+                    RestoreResult(
+                        restoredBooks = restoredBooksCount,
+                        dbRestored = true,
+                    )
+                } catch (t: Throwable) {
+                    // Roll back book file changes (if any were started).
+                    for (addedBook in newlyAddedBooks) {
+                        runCatching { addedBook.delete() }.onFailure { t.addSuppressed(it) }
+                    }
+                    for ((backupBookFile, originalDestFile) in overwrittenBooksBackup) {
+                        runCatching {
+                            if (originalDestFile.exists()) {
+                                originalDestFile.delete()
+                            }
+                            if (backupBookFile.exists()) {
+                                moveFileSameDir(backupBookFile, originalDestFile)
+                            }
+                        }.onFailure { t.addSuppressed(it) }
+                    }
+                    if (!liveBooksDirExisted && liveBooksDir.exists() && liveBooksDir.listFiles().isNullOrEmpty()) {
+                        runCatching { liveBooksDir.delete() }.onFailure { t.addSuppressed(it) }
+                    }
+                    runCatching { booksRollbackDir?.deleteRecursively() }.onFailure { t.addSuppressed(it) }
+
+                    // Close any partially opened/failed database instance, remove failed files, and
+                    // restore the original live database and its sidecars from rollback.
+                    runCatching { closeDatabase() }.onFailure { t.addSuppressed(it) }
+                    runCatching { deleteSqliteFileAndSidecars(liveDbFile) }.onFailure { t.addSuppressed(it) }
+                    for ((rollbackCopy, originalTarget) in backedUpDbFiles) {
+                        runCatching {
+                            if (rollbackCopy.exists()) {
+                                moveFileSameDir(rollbackCopy, originalTarget)
+                            }
+                        }.onFailure { t.addSuppressed(it) }
+                    }
+                    runCatching { dbRollbackDir.deleteRecursively() }.onFailure { t.addSuppressed(it) }
+
+                    throw t
                 }
-
-                // Reopen database and reconcile in-progress chunks
-                reopenAndReconcile(System.currentTimeMillis())
-
-                RestoreResult(
-                    restoredBooks = restoredBooksCount,
-                    dbRestored = true,
-                )
             }
         } finally {
             tempDir.deleteRecursively()
