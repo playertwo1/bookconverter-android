@@ -199,6 +199,16 @@ fun ReviewExportScreen(
                         )
                     }
                 }
+            } else if (isReviewResourceMissing(uiState)) {
+                item(key = "missing_resource") {
+                    MissingReviewResourceCard(
+                        copy = missingReviewResourceCopy(
+                            jobMissing = uiState.job == null,
+                            bookMissing = uiState.book == null,
+                        ),
+                        onBack = onBack,
+                    )
+                }
             } else {
             // Export Card (D7)
             item(key = "export_card") {
@@ -634,7 +644,7 @@ fun ReviewExportScreen(
         }
 
         // Edit Dialog
-        if (editingChunkId != null) {
+        if (editingChunkId != null && !isReviewResourceMissing(uiState)) {
             AdaptiveFormDialog(
                 title = "Editar Bloco #$editingGlobalIndex",
                 onDismissRequest = { editingChunkId = null },
@@ -682,6 +692,77 @@ fun ReviewExportScreen(
             }
         }
     }
+}
+
+@Composable
+private fun MissingReviewResourceCard(
+    copy: MissingReviewResourceCopy,
+    onBack: () -> Unit,
+) {
+    M3Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(top = 24.dp),
+        shape = RoundedCornerShape(16.dp),
+        color = BookconverterTheme.colors.surface,
+        border = BorderStroke(1.dp, BookconverterTheme.colors.stroke),
+    ) {
+        Column(
+            modifier = Modifier.padding(20.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Text(
+                text = copy.title,
+                style = MaterialTheme.typography.titleMedium,
+                color = BookconverterTheme.colors.textPrimary,
+                fontWeight = FontWeight.SemiBold,
+            )
+            Text(
+                text = copy.message,
+                style = MaterialTheme.typography.bodyMedium,
+                color = BookconverterTheme.colors.textSecondary,
+            )
+            Spacer(Modifier.height(4.dp))
+            PrimaryButton(
+                onClick = onBack,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .semantics { contentDescription = copy.actionLabel },
+                shape = RoundedCornerShape(12.dp),
+            ) {
+                Text(copy.actionLabel, fontWeight = FontWeight.SemiBold)
+            }
+        }
+    }
+}
+
+internal data class MissingReviewResourceCopy(
+    val title: String,
+    val message: String,
+    val actionLabel: String = "Voltar à biblioteca",
+)
+
+internal fun isReviewResourceMissing(state: ReviewExportUiState): Boolean =
+    !state.isLoading && (state.job == null || state.book == null)
+
+internal fun missingReviewResourceCopy(
+    jobMissing: Boolean,
+    bookMissing: Boolean,
+): MissingReviewResourceCopy = if (jobMissing) {
+    MissingReviewResourceCopy(
+        title = "Tradução não encontrada",
+        message = "Esta tradução foi removida ou não está mais disponível no aparelho. Volte à biblioteca para abrir outro livro ou iniciar uma nova tradução.",
+    )
+} else if (bookMissing) {
+    MissingReviewResourceCopy(
+        title = "Livro não encontrado",
+        message = "O livro associado a esta tradução foi removido ou não está mais disponível no aparelho. Volte à biblioteca para escolher outro título.",
+    )
+} else {
+    MissingReviewResourceCopy(
+        title = "Registro indisponível",
+        message = "Não foi possível carregar os dados desta tradução. Volte à biblioteca para continuar.",
+    )
 }
 
 @Composable

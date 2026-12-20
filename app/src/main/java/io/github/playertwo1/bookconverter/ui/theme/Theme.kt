@@ -155,6 +155,8 @@ val DarkColorScheme = darkColorScheme(
     outline = DarkBookconverterColors.stroke,
     error = DarkBookconverterColors.danger,
     onError = DarkBookconverterColors.onDanger,
+    errorContainer = Color(0xFF3B1219),
+    onErrorContainer = Color(0xFFFFD9DD),
 )
 
 val LightColorScheme = lightColorScheme(
@@ -169,6 +171,8 @@ val LightColorScheme = lightColorScheme(
     outline = LightBookconverterColors.stroke,
     error = LightBookconverterColors.danger,
     onError = LightBookconverterColors.onDanger,
+    errorContainer = LightBookconverterColors.dangerSoft,
+    onErrorContainer = Color(0xFF7F1D1D),
 )
 
 // Bundled (OFL, licence in the TTF metadata): Samsung's font setting replaces the system FontFamily.Serif with a sans.
