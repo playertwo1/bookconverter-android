@@ -603,13 +603,14 @@ class TranslationChaosTest {
                     },
                     batchChunkMeta = { dao.batchChunkMetaForJob(job.id).associateBy { it.id } },
                     applyBatchResults = { completed, failed, commitTime ->
-                        dao.applyBatchResultsAndSyncJob(
+                        dao.applyBatchResultsWindowAndSyncJob(
                             jobId = job.id,
                             completed = completed,
                             failed = failed,
                             updatedAt = commitTime,
                         )
                     },
+                    loadBatchSummary = { dao.batchApplySummary(job.id) },
                     updateJobStatus = { status, reason, ts ->
                         dao.updateJobStatus(job.id, status, reason, ts)
                     },

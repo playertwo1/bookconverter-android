@@ -21,6 +21,7 @@ import io.github.playertwo1.bookconverter.core.translate.Estimate
 import io.github.playertwo1.bookconverter.core.translate.Glossary
 import io.github.playertwo1.bookconverter.core.translate.GlossaryTerm
 import io.github.playertwo1.bookconverter.core.translate.PreviewResult
+import io.github.playertwo1.bookconverter.core.translate.Prompt
 import io.github.playertwo1.bookconverter.core.translate.chunk
 import io.github.playertwo1.bookconverter.core.translate.estimate
 import io.github.playertwo1.bookconverter.core.translate.preview
@@ -117,6 +118,7 @@ data class NewTranslationState(
     val seriesList: List<SeriesSummary> = emptyList(),
     val selectedSeriesId: Long? = null,
     val seriesSelectionInitialized: Boolean = false,
+    val customInstructions: String = "",
     val useBatchMode: Boolean = false,
     /** Ceiling the user expressly chose to send in Batch without; null = not confirmed. */
     val batchWithoutCeilingFor: String? = null,
@@ -161,10 +163,19 @@ data class NewTranslationState(
             return budget.toLongOrNull()?.let { high > it } ?: false
         }
 
+    val normalizedCustomInstructions: String?
+        get() = Prompt.normalizeCustomInstructions(customInstructions)
+
+    fun withCustomInstructions(text: String): NewTranslationState {
+        val clamped = text.take(Prompt.MAX_CUSTOM_INSTRUCTIONS_CHARS)
+        if (clamped == customInstructions) return this
+        return copy(customInstructions = clamped, preview = PreviewState.Idle)
+    }
+
     fun withRecalculatedPreview(): NewTranslationState {
         val done = preview as? PreviewState.Done ?: return this
         val selected = selectedChunks
-        val nextEstimate = if (selected.isEmpty()) null else estimate(done.result, selected)
+        val nextEstimate = if (selected.isEmpty()) null else estimate(done.result, selected, normalizedCustomInstructions)
         return copy(preview = done.copy(estimate = nextEstimate))
     }
 }
@@ -401,6 +412,10 @@ class NewTranslationViewModel internal constructor(
 
     fun selectSeries(seriesId: Long?) {
         _state.update { it.copy(selectedSeriesId = seriesId, seriesSelectionInitialized = true) }
+    }
+
+    fun setCustomInstructions(text: String) {
+        _state.update { it.withCustomInstructions(text) }
     }
 
     fun toggleChapter(spineIndex: Int) {
@@ -751,6 +766,7 @@ class NewTranslationViewModel internal constructor(
         val model = s.model ?: return
         val sample = s.sample ?: return
         val selectedChunks = s.selectedChunks
+        val customInstructions = s.normalizedCustomInstructions
         if (selectedChunks.isEmpty() || !s.canPreview) return
         _state.update { it.copy(preview = PreviewState.Running) }
         viewModelScope.launch {
@@ -791,9 +807,10 @@ class NewTranslationViewModel internal constructor(
                         characters = characters,
                         examplePairs = examplePairs,
                         bookContext = bookContext,
+                        customInstructions = customInstructions,
                     )
                     if (r.effortRejected && s.effort != null) settings.rejectEffort(p, model, s.effort)
-                    PreviewState.Done(r, estimate(r, selectedChunks))
+                    PreviewState.Done(r, estimate(r, selectedChunks, customInstructions))
                 } catch (e: ProviderError) {
                     PreviewState.Failed(e.userMessage)
                 } catch (e: Exception) {
@@ -801,12 +818,14 @@ class NewTranslationViewModel internal constructor(
                 }
             }
             _state.update { st ->
-                // Selection changed while waiting: drop the stale answer.
-                if (st.provider != p || st.model != model) return@update st
+                // Selection or instructions changed while waiting: drop the stale answer.
+                if (st.provider != p || st.model != model || st.normalizedCustomInstructions != customInstructions) return@update st
                 val done = next as? PreviewState.Done
                 val recalculated = if (done != null) {
                     val currentSelected = st.selectedChunks
-                    done.copy(estimate = if (currentSelected.isEmpty()) null else estimate(done.result, currentSelected))
+                    done.copy(
+                        estimate = if (currentSelected.isEmpty()) null else estimate(done.result, currentSelected, st.normalizedCustomInstructions)
+                    )
                 } else {
                     next
                 }
@@ -880,6 +899,7 @@ class NewTranslationViewModel internal constructor(
                         glossaryVersion = glossaryVersion,
                         glossarySnapshot = glossarySnapshot,
                         styleNotesSnapshot = styleNotesSnapshot,
+                        customInstructionsSnapshot = s.normalizedCustomInstructions,
                         executionMode = if (s.batchMode) "BATCH" else "SYNC",
                     )
 

@@ -48,6 +48,35 @@ class BookconverterThemeContrastTest {
     }
 
     @Test
+    fun materialColorSchemes_errorContainerPairsMeetWcagAaContrast() {
+        val minAa = 4.5
+        assertMinContrast(
+            "Light onErrorContainer on errorContainer (over background)",
+            LightColorScheme.onErrorContainer,
+            compositeOver(LightColorScheme.errorContainer, LightColorScheme.background),
+            minAa,
+        )
+        assertMinContrast(
+            "Light onErrorContainer on errorContainer (over surface)",
+            LightColorScheme.onErrorContainer,
+            compositeOver(LightColorScheme.errorContainer, LightColorScheme.surface),
+            minAa,
+        )
+        assertMinContrast(
+            "AMOLED onErrorContainer on errorContainer (over background)",
+            DarkColorScheme.onErrorContainer,
+            compositeOver(DarkColorScheme.errorContainer, DarkColorScheme.background),
+            minAa,
+        )
+        assertMinContrast(
+            "AMOLED onErrorContainer on errorContainer (over surface)",
+            DarkColorScheme.onErrorContainer,
+            compositeOver(DarkColorScheme.errorContainer, DarkColorScheme.surface),
+            minAa,
+        )
+    }
+
+    @Test
     fun accentAndAccentTextTokens_matchApprovedHexValues() {
         assertEquals(Color(0xFF5B5EE8), DarkBookconverterColors.accent)
         assertEquals(Color(0xFFFFFFFF), DarkBookconverterColors.onAccent)

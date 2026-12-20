@@ -13,8 +13,7 @@ import androidx.core.app.NotificationCompat
 import androidx.work.CoroutineWorker
 import androidx.work.ForegroundInfo
 import androidx.work.WorkerParameters
-import io.github.playertwo1.bookconverter.core.epub.ChunkTranslationInput
-import io.github.playertwo1.bookconverter.core.epub.EpubExporter
+import io.github.playertwo1.bookconverter.core.epub.EpubExportMode
 import io.github.playertwo1.bookconverter.core.provider.BatchItemResult
 import io.github.playertwo1.bookconverter.core.provider.BatchJobState
 import io.github.playertwo1.bookconverter.core.provider.BatchProviderClient
@@ -43,6 +42,7 @@ import io.github.playertwo1.bookconverter.data.BatchChunkFailure
 import io.github.playertwo1.bookconverter.data.BatchChunkMeta
 import io.github.playertwo1.bookconverter.data.BookContextBuilder
 import io.github.playertwo1.bookconverter.data.ChunkStatus
+import io.github.playertwo1.bookconverter.data.EpubExportPipeline
 import io.github.playertwo1.bookconverter.data.ExportCacheDirs
 import io.github.playertwo1.bookconverter.data.GoogleDriveSettings
 import io.github.playertwo1.bookconverter.data.JobStatus
@@ -344,6 +344,7 @@ class TranslationRunner(private val applicationContext: Context) {
                                 }
                             },
                             bookContext = bookContext,
+                            customInstructions = job.customInstructionsSnapshot,
                         )
                     } catch (ce: CancellationException) {
                         throw ce
@@ -489,6 +490,7 @@ class TranslationRunner(private val applicationContext: Context) {
             .filter { it.category == MemoryCategory.PAIR }
             .map { GlossaryTerm(it.sourceTerm, it.targetTerm, it.notes) }
         val styleNotes = job.styleNotesSnapshot
+        val customInstructions = job.customInstructionsSnapshot
 
         return executeBatchJobStep(
             job = job,
@@ -504,16 +506,18 @@ class TranslationRunner(private val applicationContext: Context) {
                 examplePairs = examplePairs,
                 styleNotes = styleNotes,
                 bookContext = bookContext,
+                customInstructions = customInstructions,
             ),
             batchChunkMeta = { dao.batchChunkMetaForJob(job.id).associateBy { it.id } },
             applyBatchResults = { completed, failed, commitTime ->
-                dao.applyBatchResultsAndSyncJob(
+                dao.applyBatchResultsWindowAndSyncJob(
                     jobId = job.id,
                     completed = completed,
                     failed = failed,
                     updatedAt = commitTime,
                 )
             },
+            loadBatchSummary = { dao.batchApplySummary(job.id) },
             updateJobStatus = { status, reason, timestamp ->
                 dao.updateJobStatus(job.id, status, reason, timestamp)
             },
@@ -646,32 +650,17 @@ class TranslationRunner(private val applicationContext: Context) {
             }
 
             val chunks = db.translations().chunksForJob(job.id)
-            val chunkInputs = chunks.map { c ->
-                ChunkTranslationInput(
-                    spineIndex = c.spineIndex,
-                    startBlockIndex = c.startBlockIndex,
-                    endBlockIndex = c.endBlockIndex,
-                    blockCount = c.blockCount,
-                    translatedText = c.translatedText,
-                )
-            }
-            val exportsDir = ExportCacheDirs.driveUploads(applicationContext.cacheDir).apply { mkdirs() }
-            val tempOut = File(exportsDir, "tmp_drive_${job.id}_${System.currentTimeMillis()}.epub")
-            try {
-                val rep = EpubExporter.exportPtBrFromChunks(originalFile, tempOut, chunkInputs)
-                if (!rep.valid) {
-                    error("EPUB não aprovado na validação: ${rep.issues.joinToString("; ")}")
-                }
-                val safeTitle = book.title
-                    .replace(Regex("[^a-zA-Z0-9._-]"), "_")
-                    .trim('_')
-                    .take(50)
-                    .ifBlank { "livro" }
-                val fileName = "$safeTitle-pt-BR.epub"
+            EpubExportPipeline.withTempExport(
+                originalFile = originalFile,
+                exportsDir = ExportCacheDirs.driveUploads(applicationContext.cacheDir),
+                tempFileName = "tmp_drive_${job.id}_${System.currentTimeMillis()}.epub",
+                chunks = chunks,
+                mode = EpubExportMode.MONOLINGUAL,
+            ) { tempOut, _ ->
+                val safeTitle = EpubExportPipeline.sanitizeTitle(book.title)
+                val fileName = EpubExportPipeline.epubFileName(safeTitle, EpubExportMode.MONOLINGUAL)
                 driveSettings.uploadToConfiguredFolder(fileName, "application/epub+zip", tempOut)
                 Log.i(TAG, "Auto-upload para o Google Drive concluído: $fileName")
-            } finally {
-                tempOut.delete()
             }
         } catch (e: Exception) {
             Log.w(TAG, "Falha no auto-upload para o Google Drive: ${e.message}")
@@ -722,6 +711,7 @@ class TranslationRunner(private val applicationContext: Context) {
             examplePairs: List<GlossaryTerm>,
             styleNotes: String?,
             bookContext: BookContext?,
+            customInstructions: String? = null,
         ): (TranslationChunk) -> BatchRequestItem {
             val glossaryIndex by lazy {
                 if (glossary.isNotEmpty()) Glossary.buildIndex(glossary) else null
@@ -742,6 +732,7 @@ class TranslationRunner(private val applicationContext: Context) {
                     characters = matchedChars,
                     examplePairs = rankedPairs,
                     bookContext = bookContext,
+                    customInstructions = customInstructions,
                 )
                 BatchRequestItem(
                     customId = chunk.id.toString(),
@@ -758,6 +749,7 @@ class TranslationRunner(private val applicationContext: Context) {
             examplePairs: List<GlossaryTerm>,
             styleNotes: String?,
             bookContext: BookContext?,
+            customInstructions: String? = null,
         ): List<BatchRequestItem> {
             val buildItem = createBatchRequestItemBuilder(
                 glossary = glossary,
@@ -765,6 +757,7 @@ class TranslationRunner(private val applicationContext: Context) {
                 examplePairs = examplePairs,
                 styleNotes = styleNotes,
                 bookContext = bookContext,
+                customInstructions = customInstructions,
             )
             return pending.map(buildItem)
         }
@@ -846,7 +839,8 @@ class TranslationRunner(private val applicationContext: Context) {
             totalChunkCount: suspend () -> Int,
             buildRequestItem: (TranslationChunk) -> BatchRequestItem,
             batchChunkMeta: suspend () -> Map<Long, BatchChunkMeta>,
-            applyBatchResults: suspend (List<BatchChunkCompletion>, List<BatchChunkFailure>, Long) -> BatchApplySummary,
+            applyBatchResults: suspend (List<BatchChunkCompletion>, List<BatchChunkFailure>, Long) -> Unit,
+            loadBatchSummary: suspend () -> BatchApplySummary,
             updateJobStatus: suspend (String, String?, Long) -> Unit,
             updateJobBatchId: suspend (String?, String, Long) -> Unit,
             clearJobBatchIdAndUpdateStatus: suspend (String, String?, Long) -> Unit,
@@ -940,13 +934,12 @@ class TranslationRunner(private val applicationContext: Context) {
                             updatedAt = commitTime,
                             windowSize = commitWindowSize,
                         )
-                        var lastSummary: BatchApplySummary? = null
 
                         try {
                             batchClient.fetchResults(batchId) { item ->
                                 val window = accumulator.accept(item)
                                 if (window != null) {
-                                    lastSummary = applyBatchResults(
+                                    applyBatchResults(
                                         window.completed,
                                         window.failed,
                                         commitTime,
@@ -955,7 +948,7 @@ class TranslationRunner(private val applicationContext: Context) {
                             }
                             val remaining = accumulator.drainRemaining()
                             if (remaining != null) {
-                                lastSummary = applyBatchResults(
+                                applyBatchResults(
                                     remaining.completed,
                                     remaining.failed,
                                     commitTime,
@@ -970,11 +963,7 @@ class TranslationRunner(private val applicationContext: Context) {
                             return BatchRunResult.DONE
                         }
 
-                        val summary = lastSummary ?: applyBatchResults(
-                            emptyList(),
-                            emptyList(),
-                            commitTime,
-                        )
+                        val summary = loadBatchSummary()
                         val finishTime = nowProvider()
 
                         if (summary.pendingChunks == 0 && summary.failedChunks == 0) {

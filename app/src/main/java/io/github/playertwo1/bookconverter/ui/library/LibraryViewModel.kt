@@ -37,7 +37,41 @@ data class LibraryBookItem(
     val book: Book,
     val translationStatus: BookTranslationStatus,
     val hasCompletedTranslation: Boolean,
+    val latestCompletedJobId: Long? = null,
+    val activeJobHasProgress: Boolean = false,
 )
+
+data class BookTranslationResolution(
+    val status: BookTranslationStatus,
+    val hasCompleted: Boolean,
+    val latestCompletedJobId: Long? = null,
+    val activeJobHasProgress: Boolean = false,
+)
+
+data class BookRowActions(
+    val reviewJobId: Long? = null,
+    val showOpenActivity: Boolean = false,
+)
+
+fun resolveBookRowActions(item: LibraryBookItem): BookRowActions = when (val status = item.translationStatus) {
+    BookTranslationStatus.NotTranslated -> BookRowActions()
+    is BookTranslationStatus.Translated -> BookRowActions(
+        reviewJobId = item.latestCompletedJobId ?: status.jobId,
+        showOpenActivity = false,
+    )
+    is BookTranslationStatus.InProgress -> BookRowActions(
+        reviewJobId = item.latestCompletedJobId ?: status.jobId.takeIf { item.activeJobHasProgress },
+        showOpenActivity = true,
+    )
+    is BookTranslationStatus.Queued -> BookRowActions(
+        reviewJobId = item.latestCompletedJobId ?: status.jobId.takeIf { item.activeJobHasProgress },
+        showOpenActivity = true,
+    )
+    is BookTranslationStatus.Paused -> BookRowActions(
+        reviewJobId = item.latestCompletedJobId ?: status.jobId.takeIf { item.activeJobHasProgress },
+        showOpenActivity = true,
+    )
+}
 
 private fun progressPercent(blockDone: Int, blockTotal: Int): Int {
     if (blockTotal <= 0) return 0
@@ -46,35 +80,68 @@ private fun progressPercent(blockDone: Int, blockTotal: Int): Int {
 
 fun resolveBookTranslationStatus(
     jobs: List<BookTranslationSummary>,
-): Pair<BookTranslationStatus, Boolean> {
-    if (jobs.isEmpty()) return BookTranslationStatus.NotTranslated to false
+): BookTranslationResolution {
+    if (jobs.isEmpty()) {
+        return BookTranslationResolution(
+            status = BookTranslationStatus.NotTranslated,
+            hasCompleted = false,
+            latestCompletedJobId = null,
+            activeJobHasProgress = false,
+        )
+    }
 
     val ordered = jobs.sortedByDescending { it.updatedAt }
-    val hasCompleted = ordered.any { it.status == JobStatus.COMPLETED }
+    val latestCompletedJobId = ordered.firstOrNull { it.status == JobStatus.COMPLETED }?.jobId
+    val hasCompleted = latestCompletedJobId != null
 
     ordered.firstOrNull { it.status in JobStatus.IN_PROGRESS_STATUSES }?.let { active ->
-        return BookTranslationStatus.InProgress(
-            jobId = active.jobId,
-            percent = progressPercent(active.blockDone, active.blockTotal),
-        ) to hasCompleted
+        return BookTranslationResolution(
+            status = BookTranslationStatus.InProgress(
+                jobId = active.jobId,
+                percent = progressPercent(active.blockDone, active.blockTotal),
+            ),
+            hasCompleted = hasCompleted,
+            latestCompletedJobId = latestCompletedJobId,
+            activeJobHasProgress = active.blockDone > 0,
+        )
     }
 
     ordered.firstOrNull { it.status == JobStatus.QUEUED }?.let { queued ->
-        return BookTranslationStatus.Queued(jobId = queued.jobId) to hasCompleted
+        return BookTranslationResolution(
+            status = BookTranslationStatus.Queued(jobId = queued.jobId),
+            hasCompleted = hasCompleted,
+            latestCompletedJobId = latestCompletedJobId,
+            activeJobHasProgress = queued.blockDone > 0,
+        )
     }
 
     ordered.firstOrNull { it.status == JobStatus.COMPLETED }?.let { completed ->
-        return BookTranslationStatus.Translated(jobId = completed.jobId) to true
+        return BookTranslationResolution(
+            status = BookTranslationStatus.Translated(jobId = completed.jobId),
+            hasCompleted = true,
+            latestCompletedJobId = completed.jobId,
+            activeJobHasProgress = false,
+        )
     }
 
     ordered.firstOrNull { it.status in JobStatus.PAUSED_STATUSES }?.let { paused ->
-        return BookTranslationStatus.Paused(
-            jobId = paused.jobId,
-            percent = progressPercent(paused.blockDone, paused.blockTotal),
-        ) to hasCompleted
+        return BookTranslationResolution(
+            status = BookTranslationStatus.Paused(
+                jobId = paused.jobId,
+                percent = progressPercent(paused.blockDone, paused.blockTotal),
+            ),
+            hasCompleted = hasCompleted,
+            latestCompletedJobId = latestCompletedJobId,
+            activeJobHasProgress = paused.blockDone > 0,
+        )
     }
 
-    return BookTranslationStatus.NotTranslated to hasCompleted
+    return BookTranslationResolution(
+        status = BookTranslationStatus.NotTranslated,
+        hasCompleted = hasCompleted,
+        latestCompletedJobId = latestCompletedJobId,
+        activeJobHasProgress = false,
+    )
 }
 
 class LibraryViewModel(app: Application) : AndroidViewModel(app) {
@@ -91,11 +158,13 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
     ) { allBooks, summaries ->
         val summariesByBookId = summaries.groupBy { it.bookId }
         allBooks.map { book ->
-            val (status, hasCompleted) = resolveBookTranslationStatus(summariesByBookId[book.id].orEmpty())
+            val resolution = resolveBookTranslationStatus(summariesByBookId[book.id].orEmpty())
             LibraryBookItem(
                 book = book,
-                translationStatus = status,
-                hasCompletedTranslation = hasCompleted,
+                translationStatus = resolution.status,
+                hasCompletedTranslation = resolution.hasCompleted,
+                latestCompletedJobId = resolution.latestCompletedJobId,
+                activeJobHasProgress = resolution.activeJobHasProgress,
             )
         }
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
