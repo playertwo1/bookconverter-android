@@ -4,6 +4,7 @@ import io.github.playertwo1.bookconverter.core.metadata.normalizeIsbn
 import org.jsoup.Jsoup
 import org.jsoup.nodes.Document
 import org.jsoup.nodes.Element
+import org.jsoup.nodes.Node
 import org.jsoup.parser.Parser
 import org.jsoup.parser.Tag
 import java.io.ByteArrayInputStream
@@ -15,6 +16,7 @@ import java.io.InputStream
 import java.io.OutputStream
 import java.net.URLDecoder
 import java.security.MessageDigest
+import java.util.IdentityHashMap
 import java.util.zip.CRC32
 import java.util.zip.ZipEntry
 import java.util.zip.ZipException
@@ -386,6 +388,12 @@ class Epub private constructor(
           }
           blockIdx++
         }
+        val pendingBilingualSiblings =
+          if (mode == EpubExportMode.BILINGUAL) {
+            LinkedHashMap<Element, IdentityHashMap<Node, Element>>()
+          } else {
+            null
+          }
         for ((el, replacement) in pendingReplacements) {
           when (mode) {
             EpubExportMode.MONOLINGUAL -> {
@@ -403,15 +411,31 @@ class Epub private constructor(
                   .attr("class", BILINGUAL_CLASS)
                 applyBilingualLang(sibling, isEpub2)
                 sibling.html(replacement)
-                el.after(sibling)
-                var siblingLeafCount = 0
-                forEachLeafBlock(sibling) { _, _ -> siblingLeafCount++ }
-                addedSiblingBlocks += siblingLeafCount
+                val parent = el.parent()
+                if (parent != null) {
+                  pendingBilingualSiblings!!
+                    .getOrPut(parent) { IdentityHashMap() }[el] = sibling
+                  var siblingLeafCount = 0
+                  forEachLeafBlock(sibling) { _, _ -> siblingLeafCount++ }
+                  addedSiblingBlocks += siblingLeafCount
+                }
               }
             }
           }
           changed = true
           replacedBlocks++
+        }
+        if (pendingBilingualSiblings != null && pendingBilingualSiblings.isNotEmpty()) {
+          for ((parent, insertions) in pendingBilingualSiblings) {
+            val originalChildren = ArrayList(parent.childNodes())
+            for (idx in originalChildren.lastIndex downTo 0) {
+              originalChildren[idx].remove()
+            }
+            for (child in originalChildren) {
+              parent.appendChild(child)
+              insertions[child]?.let { parent.appendChild(it) }
+            }
+          }
         }
       }
       blockCountsBySpine[i] = blockIdx
