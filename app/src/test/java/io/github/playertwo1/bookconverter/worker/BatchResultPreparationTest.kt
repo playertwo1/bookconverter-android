@@ -240,4 +240,52 @@ class BatchResultPreparationTest {
             assertEquals(expectedPrompt, items[i].systemPrompt)
         }
     }
+
+    @Test
+    fun buildBatchRequestItemsIncludesCustomInstructionsOnEveryChunk() {
+        val pending = listOf(
+            TranslationChunk(
+                id = 201L,
+                jobId = 2L,
+                chunkIndex = 0,
+                spineIndex = 0,
+                startBlockIndex = 0,
+                endBlockIndex = 0,
+                blockCount = 1,
+                sourceText = "⟦1⟧\nFirst chunk.",
+                updatedAt = 1000L,
+            ),
+            TranslationChunk(
+                id = 202L,
+                jobId = 2L,
+                chunkIndex = 1,
+                spineIndex = 0,
+                startBlockIndex = 1,
+                endBlockIndex = 1,
+                blockCount = 1,
+                sourceText = "⟦1⟧\nSecond chunk.",
+                updatedAt = 1000L,
+            ),
+        )
+
+        val custom = "Tradução técnica objetiva; preserve termos como API e SDK."
+        val items = TranslationRunner.buildBatchRequestItems(
+            pending = pending,
+            glossary = emptyList(),
+            characters = emptyList(),
+            examplePairs = emptyList(),
+            styleNotes = "Notas da série.",
+            bookContext = null,
+            customInstructions = custom,
+        )
+
+        val expectedPrompt = Prompt.systemPrompt(
+            styleNotes = "Notas da série.",
+            customInstructions = custom,
+        )
+        assertEquals(2, items.size)
+        items.forEach { item ->
+            assertEquals(expectedPrompt, item.systemPrompt)
+        }
+    }
 }

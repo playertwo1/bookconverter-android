@@ -199,4 +199,66 @@ class TranslateTest {
     assertTrue(pairLines.take(2).any { it.contains("starlight compass needle") })
     assertEquals(5, pairs.count { sentSystem.contains(it.source) })
   }
+
+  @Test fun promptSystemPromptHandlesCustomInstructionsAloneCombinedAndBlank() {
+    assertEquals(Prompt.SYSTEM, Prompt.systemPrompt(customInstructions = null))
+    assertEquals(Prompt.SYSTEM, Prompt.systemPrompt(customInstructions = ""))
+    assertEquals(Prompt.SYSTEM, Prompt.systemPrompt(customInstructions = "   \n\t  "))
+
+    val alone = Prompt.systemPrompt(customInstructions = "  Use linguagem técnica clara e mantenha APIs em inglês.  ")
+    assertTrue(alone.startsWith(Prompt.SYSTEM))
+    assertTrue(alone.contains("Instruções personalizadas para esta tradução:\nUse linguagem técnica clara e mantenha APIs em inglês."))
+    assertFalse(alone.contains("Notas de estilo da série:"))
+
+    val combined = Prompt.systemPrompt(
+      styleNotes = "Tom formal da série.",
+      customInstructions = "Neste volume, preserve gírias urbanas.",
+    )
+    assertTrue(combined.startsWith(Prompt.SYSTEM))
+    val seriesIndex = combined.indexOf("Notas de estilo da série:\nTom formal da série.")
+    val customIndex = combined.indexOf("Instruções personalizadas para esta tradução:\nNeste volume, preserve gírias urbanas.")
+    assertTrue("Notas da série devem aparecer no prompt", seriesIndex > 0)
+    assertTrue("Instruções personalizadas devem aparecer após as notas da série", customIndex > seriesIndex)
+  }
+
+  @Test fun normalizeCustomInstructionsTrimsBlanksAndEnforcesMaxLength() {
+    assertNull(Prompt.normalizeCustomInstructions(null))
+    assertNull(Prompt.normalizeCustomInstructions(""))
+    assertNull(Prompt.normalizeCustomInstructions("   \n  "))
+    assertEquals("Tom objetivo.", Prompt.normalizeCustomInstructions("  Tom objetivo. \n"))
+
+    val oversized = "x".repeat(Prompt.MAX_CUSTOM_INSTRUCTIONS_CHARS + 250)
+    val normalized = Prompt.normalizeCustomInstructions(oversized)
+    assertEquals(Prompt.MAX_CUSTOM_INSTRUCTIONS_CHARS, normalized?.length)
+  }
+
+  @Test fun previewForwardsCustomInstructionsAndEstimateAccountsForFixedPromptOverhead() {
+    val sample = Chunk(listOf(block(0, 0, "The compiler optimizes tail recursion.")))
+    val otherChunk = Chunk(listOf(block(0, 1, "Memory allocation stays predictable.")))
+    val chunks = listOf(sample, otherChunk, otherChunk)
+    val client = FakeClient(rejectEffort = false)
+    val custom = "Mantenha termos de programação em inglês. " + "a".repeat(800)
+
+    val result = preview(
+      client = client,
+      model = "m",
+      effort = null,
+      sample = sample,
+      styleNotes = "Estilo didático.",
+      customInstructions = custom,
+    )
+    val sentSystem = client.systems.single()
+    assertTrue(sentSystem.contains("Notas de estilo da série:\nEstilo didático."))
+    assertTrue(sentSystem.contains("Instruções personalizadas para esta tradução:\n$custom"))
+
+    val withoutCustomEstimate = estimate(result, chunks, customInstructions = null)!!
+    val withBlankEstimate = estimate(result, chunks, customInstructions = "   ")!!
+    val withCustomEstimate = estimate(result, chunks, customInstructions = custom)!!
+
+    assertEquals(withoutCustomEstimate, withBlankEstimate)
+    assertTrue(
+      "Estimativa com instruções personalizadas (${withCustomEstimate.inputTokens}) deve ser maior que sem instruções (${withoutCustomEstimate.inputTokens})",
+      withCustomEstimate.inputTokens > withoutCustomEstimate.inputTokens,
+    )
+  }
 }

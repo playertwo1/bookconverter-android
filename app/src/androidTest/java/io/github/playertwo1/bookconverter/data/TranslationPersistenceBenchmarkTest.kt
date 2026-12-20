@@ -111,6 +111,86 @@ class TranslationPersistenceBenchmarkTest {
     }
 
     @Test
+    fun benchmarkWindowed32ChunkBatchCommitBeforeVsAfter() = runBlocking {
+        val dbName = "bench-batch-windowed-32.db"
+        val db = openDb(dbName)
+        try {
+            val dao = db.translations()
+            val chunkCount = 512
+            val windowSize = 32
+            val translatedPayload = "⟦1⟧\n" + "W".repeat(1200)
+
+            // Legacy windowed path: per-window transaction with N snapshot SELECTs + syncJobProgress + 3 count queries
+            val (legacyJobId, legacyChunks) = seedJob(db, chunkCount)
+            val legacyCommitTime = System.currentTimeMillis()
+            val legacyWindows = legacyChunks.map { chunk ->
+                BatchChunkCompletion(chunk.id, translatedPayload, 120L, 180L, legacyCommitTime)
+            }.chunked(windowSize)
+            val legacyMs = measureNanoTime {
+                var lastSummary: BatchApplySummary? = null
+                for (window in legacyWindows) {
+                    lastSummary = db.withTransaction {
+                        for (item in window) {
+                            dao.chunkProgressSnapshot(item.chunkId)
+                            dao.updateChunkCompleted(
+                                chunkId = item.chunkId,
+                                translatedText = item.translatedText,
+                                inputTokens = item.inputTokens,
+                                outputTokens = item.outputTokens,
+                                updatedAt = item.updatedAt,
+                            )
+                        }
+                        dao.syncJobProgress(legacyJobId, legacyCommitTime)
+                        BatchApplySummary(
+                            totalChunks = dao.countChunksForJob(legacyJobId),
+                            pendingChunks = dao.countChunksByStatus(legacyJobId, ChunkStatus.PENDING),
+                            failedChunks = dao.countChunksByStatus(legacyJobId, ChunkStatus.FAILED),
+                        )
+                    }
+                }
+                assertEquals(chunkCount, lastSummary?.totalChunks)
+                assertEquals(0, lastSummary?.pendingChunks)
+                assertEquals(0, lastSummary?.failedChunks)
+            } / 1_000_000.0
+
+            // Optimized windowed path: batched snapshot read + O(1) delta per 32-chunk window + 1 batchApplySummary
+            val (newJobId, newChunks) = seedJob(db, chunkCount)
+            val newCommitTime = System.currentTimeMillis()
+            val newWindows = newChunks.map { chunk ->
+                BatchChunkCompletion(chunk.id, translatedPayload, 120L, 180L, newCommitTime)
+            }.chunked(windowSize)
+            val newMs = measureNanoTime {
+                for (window in newWindows) {
+                    dao.applyBatchResultsWindowAndSyncJob(
+                        jobId = newJobId,
+                        completed = window,
+                        failed = emptyList(),
+                        updatedAt = newCommitTime,
+                    )
+                }
+                val summary = dao.batchApplySummary(newJobId)
+                assertEquals(chunkCount, summary.totalChunks)
+                assertEquals(0, summary.pendingChunks)
+                assertEquals(0, summary.failedChunks)
+            } / 1_000_000.0
+
+            Log.i(
+                TAG,
+                "512-chunk (32-chunk windows) batch commit: legacy-scan=%.2fms, batched-delta=%.2fms"
+                    .format(legacyMs, newMs),
+            )
+            assertEquals(chunkCount, dao.jobById(newJobId)?.blockDone)
+            assertTrue(
+                "Expected batched-delta windowed commit ($newMs ms) to beat legacy per-window scan ($legacyMs ms)",
+                newMs < legacyMs,
+            )
+        } finally {
+            db.close()
+            context.deleteDatabase(dbName)
+        }
+    }
+
+    @Test
     fun benchmarkLiveSequentialCompletionAndScaling100To1000() = runBlocking {
         val dbName = "bench-live-scaling.db"
         val db = openDb(dbName)

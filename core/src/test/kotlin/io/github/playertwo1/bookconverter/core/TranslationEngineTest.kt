@@ -1016,4 +1016,50 @@ class TranslationEngineTest {
       assertSame(recordedPrompts.first(), prompt)
     }
   }
+
+  @Test
+  fun runJobForwardsCustomInstructionsToEveryChunkPrompt() = runBlocking {
+    val store = FakeTranslationStore()
+    store.addChunk(
+      id = 1L,
+      chunkIndex = 0,
+      blockCount = 1,
+      sourceText = "⟦1⟧\n<p>First technical paragraph.</p>",
+    )
+    store.addChunk(
+      id = 2L,
+      chunkIndex = 1,
+      blockCount = 1,
+      sourceText = "⟦1⟧\n<p>Second technical paragraph.</p>",
+    )
+    val recordedPrompts = mutableListOf<String>()
+    val client = object : ProviderClient {
+      override fun listModels(): List<String> = listOf("m")
+      override fun translate(model: String, system: String, text: String, effort: String?): Translation {
+        recordedPrompts += system
+        return Translation("⟦1⟧\n<p>Parágrafo traduzido.</p>", model, 15L, 20L)
+      }
+    }
+
+    val customInstructions = "Mantenha termos técnicos de engenharia de software em inglês."
+    val outcome = TranslationEngine(delayFn = {}).runJob(
+      jobId = 100L,
+      client = client,
+      model = "m",
+      store = store,
+      styleNotes = "Tom claro e direto.",
+      customInstructions = customInstructions,
+      maxConcurrency = 1,
+    )
+
+    assertEquals(JobOutcome.Completed, outcome)
+    assertEquals(2, recordedPrompts.size)
+    val expectedPrompt = Prompt.systemPrompt(
+      styleNotes = "Tom claro e direto.",
+      customInstructions = customInstructions,
+    )
+    for (prompt in recordedPrompts) {
+      assertEquals(expectedPrompt, prompt)
+    }
+  }
 }

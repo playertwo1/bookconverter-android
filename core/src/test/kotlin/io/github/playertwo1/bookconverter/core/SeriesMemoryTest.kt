@@ -6,6 +6,7 @@ import io.github.playertwo1.bookconverter.core.translate.GlossaryTerm
 import io.github.playertwo1.bookconverter.core.translate.MemoryCategory
 import io.github.playertwo1.bookconverter.core.translate.Prompt
 import io.github.playertwo1.bookconverter.core.epub.Block
+import io.github.playertwo1.bookconverter.core.epub.Epub
 import io.github.playertwo1.bookconverter.core.translate.ExtractionStatus
 import io.github.playertwo1.bookconverter.core.translate.SeriesMemoryExtractor
 import kotlinx.coroutines.CancellationException
@@ -49,8 +50,9 @@ class SeriesMemoryTest {
   private fun createSyntheticEpub(
     title: String = "The Final Empire",
     chapters: List<String> = listOf("<p>Kelsier smiled as he used Allomancy to leap across the rooftops of Luthadel.</p>"),
+    fileName: String = "test_book.epub",
   ): File {
-    val file = tempFolder.newFile("test_book.epub")
+    val file = tempFolder.newFile(fileName)
     val manifestItems = StringBuilder()
     val spineItems = StringBuilder()
     val chapterFiles = mutableListOf<Pair<String, String>>()
@@ -664,5 +666,173 @@ class SeriesMemoryTest {
     assertEquals(ExtractionStatus.SUCCESS, result.status)
     assertEquals(2, result.chunksSucceeded)
     assertEquals(1, maxObservedInFlight.get())
+  }
+
+  @Test
+  fun twentyChapterEpubParsesAtMostFourSpineDocuments() = runBlocking {
+    val chapters = (0 until 20).map { i ->
+      "<p>CH_${i}_START " + "w".repeat(1600) + "</p><p>CH_${i}_SECOND " + "z".repeat(1600) + "</p>"
+    }
+    val epub = createSyntheticEpub(chapters = chapters)
+    val parsedPaths = CopyOnWriteArrayList<String>()
+    val markerRegex = Regex("""CH_\d+_START""")
+    val client = FakeProviderClient { _, _, text, _ ->
+      val marker = markerRegex.find(text)?.value ?: "UNKNOWN"
+      Translation(
+        """[{"category":"TERM","source":"$marker","target":"$marker","excerpt":"$marker"}]""",
+        "fake-model",
+        10L,
+        5L,
+      )
+    }
+
+    Epub.spineParseHook = { path -> parsedPaths.add(path) }
+    val result = try {
+      SeriesMemoryExtractor.extractFromEpub(
+        epubFile = epub,
+        sourceBookTitle = "Livro Longo",
+        client = client,
+        model = "fake-model",
+        maxSamples = 4,
+        maxConcurrency = 1,
+      )
+    } finally {
+      Epub.spineParseHook = null
+    }
+
+    assertEquals(ExtractionStatus.SUCCESS, result.status)
+    assertEquals(4, result.chunksTotal)
+    assertEquals(4, result.chunksSucceeded)
+    assertEquals("Should parse only 1 spine entry per bucket", 4, parsedPaths.size)
+    assertEquals(
+      listOf("OEBPS/text/ch0.xhtml", "OEBPS/text/ch5.xhtml", "OEBPS/text/ch10.xhtml", "OEBPS/text/ch15.xhtml"),
+      parsedPaths,
+    )
+    assertEquals(4, client.calls.size)
+    assertEquals(
+      listOf("CH_0_START", "CH_5_START", "CH_10_START", "CH_15_START"),
+      result.proposals.map { it.source },
+    )
+    assertTrue("Each sample must stay bounded by MAX_CHARS_PER_SAMPLE", client.calls.all { it.length < SeriesMemoryExtractor.MAX_CHARS_PER_SAMPLE + 300 })
+  }
+
+  @Test
+  fun bucketSkipsBlankCoverAndImageOnlySpineEntries() = runBlocking {
+    val chapters = (0 until 20).map { i ->
+      when (i) {
+        0 -> """<div><img src="cover.jpg" alt="Cover"/></div>"""
+        1 -> "<p>   </p>"
+        5 -> "<p></p>"
+        else -> "<p>BUCKET_TEXT_$i " + "a".repeat(200) + "</p>"
+      }
+    }
+    val epub = createSyntheticEpub(chapters = chapters)
+    val parsedPaths = CopyOnWriteArrayList<String>()
+    val markerRegex = Regex("""BUCKET_TEXT_\d+""")
+    val client = FakeProviderClient { _, _, text, _ ->
+      val marker = markerRegex.find(text)?.value ?: "UNKNOWN"
+      Translation(
+        """[{"category":"TERM","source":"$marker","target":"$marker","excerpt":"$marker"}]""",
+        "fake-model",
+        10L,
+        5L,
+      )
+    }
+
+    Epub.spineParseHook = { path -> parsedPaths.add(path) }
+    val result = try {
+      SeriesMemoryExtractor.extractFromEpub(
+        epubFile = epub,
+        sourceBookTitle = "Livro com Capa",
+        client = client,
+        model = "fake-model",
+        maxSamples = 4,
+        maxConcurrency = 1,
+      )
+    } finally {
+      Epub.spineParseHook = null
+    }
+
+    assertEquals(ExtractionStatus.SUCCESS, result.status)
+    assertEquals(4, result.chunksTotal)
+    assertEquals(
+      listOf(
+        "OEBPS/text/ch0.xhtml",
+        "OEBPS/text/ch1.xhtml",
+        "OEBPS/text/ch2.xhtml",
+        "OEBPS/text/ch5.xhtml",
+        "OEBPS/text/ch6.xhtml",
+        "OEBPS/text/ch10.xhtml",
+        "OEBPS/text/ch15.xhtml",
+      ),
+      parsedPaths,
+    )
+    assertEquals(4, client.calls.size)
+    assertEquals(
+      listOf("BUCKET_TEXT_2", "BUCKET_TEXT_6", "BUCKET_TEXT_10", "BUCKET_TEXT_15"),
+      result.proposals.map { it.source },
+    )
+  }
+
+  @Test
+  fun shortBookAndSingleChapterPreserveSamplingLimits() = runBlocking {
+    val singleChapterEpub = createSyntheticEpub(
+      chapters = listOf(
+        (0 until 12).joinToString("") { i -> "<p>PARA_$i " + "x".repeat(900) + "</p>" }
+      ),
+      fileName = "single_chapter.epub",
+    )
+    val samples = Epub.open(singleChapterEpub).use { epub ->
+      SeriesMemoryExtractor.sampleEpub(epub, maxSamples = 4, maxCharsPerSample = 3000)
+    }
+    assertEquals(4, samples.size)
+    assertTrue(samples.all { it.length <= 3000 })
+
+    val shortTwoChapterEpub = createSyntheticEpub(
+      chapters = listOf(
+        "<p>" + "a".repeat(1499) + "</p>",
+        "<p>" + "b".repeat(1499) + "</p>",
+      ),
+      fileName = "short_two_chapter.epub",
+    )
+    val shortSamples = Epub.open(shortTwoChapterEpub).use { epub ->
+      SeriesMemoryExtractor.sampleEpub(epub, maxSamples = 4, maxCharsPerSample = 3000)
+    }
+    assertEquals(1, shortSamples.size)
+    assertEquals(3000, shortSamples[0].length)
+  }
+
+  @Test
+  fun zeroMaxSamplesStillReportsUnreadableForCorruptArchiveAndNoTextForValidEpub() = runBlocking {
+    val bad = tempFolder.newFile("bad_zero.epub").also { it.writeText("not a zip") }
+    val client = FakeProviderClient { _, _, _, _ -> Translation(validJson, "fake-model", 1L, 1L) }
+
+    val badResult = SeriesMemoryExtractor.extractFromEpub(
+      epubFile = bad,
+      sourceBookTitle = "Corrupto",
+      client = client,
+      model = "fake-model",
+      maxSamples = 0,
+    )
+    assertEquals(ExtractionStatus.UNREADABLE, badResult.status)
+
+    val valid = createSyntheticEpub(chapters = (0 until 10).map { "<p>Chapter $it</p>" })
+    val parsedPaths = CopyOnWriteArrayList<String>()
+    Epub.spineParseHook = { path -> parsedPaths.add(path) }
+    val validResult = try {
+      SeriesMemoryExtractor.extractFromEpub(
+        epubFile = valid,
+        sourceBookTitle = "Válido",
+        client = client,
+        model = "fake-model",
+        maxSamples = 0,
+      )
+    } finally {
+      Epub.spineParseHook = null
+    }
+
+    assertEquals(ExtractionStatus.NO_TEXT, validResult.status)
+    assertTrue("maxSamples=0 should not parse any spine entries", parsedPaths.isEmpty())
+    assertTrue(client.calls.isEmpty())
   }
 }
