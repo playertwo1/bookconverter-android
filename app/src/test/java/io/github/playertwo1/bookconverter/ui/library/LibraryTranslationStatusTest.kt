@@ -1,13 +1,28 @@
 package io.github.playertwo1.bookconverter.ui.library
 
+import io.github.playertwo1.bookconverter.data.Book
 import io.github.playertwo1.bookconverter.data.BookTranslationSummary
 import io.github.playertwo1.bookconverter.data.JobStatus
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class LibraryTranslationStatusTest {
+
+    private fun sampleBook(id: Long = 1L) = Book(
+        id = id,
+        title = "Duna",
+        author = "Frank Herbert",
+        language = "en",
+        format = "EPUB",
+        sha256 = "sha-$id",
+        privatePath = "/tmp/duna-$id.epub",
+        sourceName = "duna.epub",
+        sizeBytes = 2048L,
+        importedAt = 1_000L,
+    )
 
     private fun summary(
         jobId: Long,
@@ -142,5 +157,124 @@ class LibraryTranslationStatusTest {
             listOf(summary(jobId = 71L, status = JobStatus.PAUSED, blockDone = 150, blockTotal = 100))
         )
         assertEquals(BookTranslationStatus.Paused(71L, 100), over100)
+    }
+
+    @Test
+    fun combinedActiveAndOlderCompletedExposesLatestCompletedJobIdAndActiveProgress() {
+        val resolution = resolveBookTranslationStatus(
+            listOf(
+                summary(jobId = 30L, status = JobStatus.RUNNING, blockDone = 12, blockTotal = 100, updatedAt = 3_000L),
+                summary(jobId = 20L, status = JobStatus.COMPLETED, blockDone = 100, blockTotal = 100, updatedAt = 2_000L),
+                summary(jobId = 10L, status = JobStatus.COMPLETED, blockDone = 100, blockTotal = 100, updatedAt = 1_000L),
+            )
+        )
+        assertEquals(BookTranslationStatus.InProgress(30L, 12), resolution.status)
+        assertTrue(resolution.hasCompleted)
+        assertEquals(20L, resolution.latestCompletedJobId)
+        assertTrue(resolution.activeJobHasProgress)
+
+        val item = LibraryBookItem(
+            book = sampleBook(),
+            translationStatus = resolution.status,
+            hasCompletedTranslation = resolution.hasCompleted,
+            latestCompletedJobId = resolution.latestCompletedJobId,
+            activeJobHasProgress = resolution.activeJobHasProgress,
+        )
+        assertEquals(BookRowActions(reviewJobId = 20L, showOpenActivity = true), resolveBookRowActions(item))
+    }
+
+    @Test
+    fun activeZeroProgressWithoutCompletedOnlyExposesActivityAction() {
+        val resolution = resolveBookTranslationStatus(
+            listOf(summary(jobId = 80L, status = JobStatus.RUNNING, blockDone = 0, blockTotal = 50, updatedAt = 2_000L))
+        )
+        assertEquals(BookTranslationStatus.InProgress(80L, 0), resolution.status)
+        assertFalse(resolution.hasCompleted)
+        assertNull(resolution.latestCompletedJobId)
+        assertFalse(resolution.activeJobHasProgress)
+
+        val item = LibraryBookItem(
+            book = sampleBook(),
+            translationStatus = resolution.status,
+            hasCompletedTranslation = resolution.hasCompleted,
+            latestCompletedJobId = resolution.latestCompletedJobId,
+            activeJobHasProgress = resolution.activeJobHasProgress,
+        )
+        assertEquals(BookRowActions(reviewJobId = null, showOpenActivity = true), resolveBookRowActions(item))
+    }
+
+    @Test
+    fun activeOrPausedWithProgressWithoutCompletedExposesBothReviewAndActivity() {
+        val activeRes = resolveBookTranslationStatus(
+            listOf(summary(jobId = 81L, status = JobStatus.RUNNING, blockDone = 5, blockTotal = 50))
+        )
+        assertTrue(activeRes.activeJobHasProgress)
+        assertNull(activeRes.latestCompletedJobId)
+        val activeItem = LibraryBookItem(
+            book = sampleBook(),
+            translationStatus = activeRes.status,
+            hasCompletedTranslation = activeRes.hasCompleted,
+            latestCompletedJobId = activeRes.latestCompletedJobId,
+            activeJobHasProgress = activeRes.activeJobHasProgress,
+        )
+        assertEquals(BookRowActions(reviewJobId = 81L, showOpenActivity = true), resolveBookRowActions(activeItem))
+
+        val pausedRes = resolveBookTranslationStatus(
+            listOf(summary(jobId = 82L, status = JobStatus.PAUSED, blockDone = 8, blockTotal = 40))
+        )
+        assertTrue(pausedRes.activeJobHasProgress)
+        assertNull(pausedRes.latestCompletedJobId)
+        val pausedItem = LibraryBookItem(
+            book = sampleBook(),
+            translationStatus = pausedRes.status,
+            hasCompletedTranslation = pausedRes.hasCompleted,
+            latestCompletedJobId = pausedRes.latestCompletedJobId,
+            activeJobHasProgress = pausedRes.activeJobHasProgress,
+        )
+        assertEquals(BookRowActions(reviewJobId = 82L, showOpenActivity = true), resolveBookRowActions(pausedItem))
+    }
+
+    @Test
+    fun queuedWithOlderCompletedExposesCompletedJobIdAndActivity() {
+        val resolution = resolveBookTranslationStatus(
+            listOf(
+                summary(jobId = 90L, status = JobStatus.QUEUED, blockDone = 0, blockTotal = 100, updatedAt = 3_000L),
+                summary(jobId = 15L, status = JobStatus.COMPLETED, blockDone = 100, blockTotal = 100, updatedAt = 1_000L),
+            )
+        )
+        assertEquals(BookTranslationStatus.Queued(90L), resolution.status)
+        assertTrue(resolution.hasCompleted)
+        assertEquals(15L, resolution.latestCompletedJobId)
+        assertFalse(resolution.activeJobHasProgress)
+
+        val item = LibraryBookItem(
+            book = sampleBook(),
+            translationStatus = resolution.status,
+            hasCompletedTranslation = resolution.hasCompleted,
+            latestCompletedJobId = resolution.latestCompletedJobId,
+            activeJobHasProgress = resolution.activeJobHasProgress,
+        )
+        assertEquals(BookRowActions(reviewJobId = 15L, showOpenActivity = true), resolveBookRowActions(item))
+    }
+
+    @Test
+    fun translatedAndNotTranslatedRowActionsMatchExpectedDestinations() {
+        val translatedItem = LibraryBookItem(
+            book = sampleBook(),
+            translationStatus = BookTranslationStatus.Translated(jobId = 10L),
+            hasCompletedTranslation = true,
+            latestCompletedJobId = 10L,
+            activeJobHasProgress = false,
+        )
+        assertEquals(BookRowActions(reviewJobId = 10L, showOpenActivity = false), resolveBookRowActions(translatedItem))
+
+        val notTranslatedItem = LibraryBookItem(
+            book = sampleBook(),
+            translationStatus = BookTranslationStatus.NotTranslated,
+            hasCompletedTranslation = false,
+            latestCompletedJobId = null,
+            activeJobHasProgress = false,
+        )
+        assertEquals(BookRowActions(reviewJobId = null, showOpenActivity = false), resolveBookRowActions(notTranslatedItem))
     }
 }

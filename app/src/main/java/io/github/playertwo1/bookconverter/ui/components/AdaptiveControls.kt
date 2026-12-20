@@ -197,6 +197,9 @@ fun AdaptiveSelectableOptionRow(
             color = if (selected) themeColors.textPrimary else themeColors.textSecondary,
             fontSize = 15.sp,
             fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+            modifier = Modifier
+                .weight(1f)
+                .padding(end = 8.dp),
         )
         trailingContent?.invoke(this)
     }

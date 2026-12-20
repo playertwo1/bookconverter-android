@@ -52,6 +52,7 @@ class ReviewChunkBlockMapperTest {
                     ReviewBlockItem(
                         chunkId = chunk.id,
                         chunkIndex = chunk.chunkIndex,
+                        spineIndex = chunk.spineIndex,
                         blockInChunkIndex = blockIndex,
                         globalIndex = globalIdx++,
                         originalText = original,
@@ -76,11 +77,12 @@ class ReviewChunkBlockMapperTest {
         sourceText: String,
         translatedText: String? = null,
         status: String = ChunkStatus.PENDING,
+        spineIndex: Int = 0,
     ): TranslationChunk = TranslationChunk(
         id = id,
         jobId = 1L,
         chunkIndex = chunkIndex,
-        spineIndex = 0,
+        spineIndex = spineIndex,
         startBlockIndex = chunkIndex * maxOf(1, blockCount),
         endBlockIndex = chunkIndex * maxOf(1, blockCount) + maxOf(1, blockCount) - 1,
         blockCount = blockCount,
@@ -253,6 +255,48 @@ class ReviewChunkBlockMapperTest {
     }
 
     @Test
+    fun propagatesSpineIndexAndInvalidatesSliceCacheOnSpineChange() {
+        val decodeCalls = AtomicInteger(0)
+        val mapper = ReviewChunkBlockMapper { text, blockCount ->
+            decodeCalls.incrementAndGet()
+            EpubExporter.decodeChunkBlocks(text, blockCount)
+        }
+
+        val c1 = chunk(
+            id = 1L,
+            chunkIndex = 0,
+            blockCount = 2,
+            sourceText = encodeBlocks("Ch1 P1", "Ch1 P2"),
+            translatedText = encodeBlocks("Cap1 P1", "Cap1 P2"),
+            status = ChunkStatus.COMPLETED,
+            spineIndex = 0,
+        )
+        val c2 = chunk(
+            id = 2L,
+            chunkIndex = 1,
+            blockCount = 2,
+            sourceText = encodeBlocks("Ch2 P1", "Ch2 P2"),
+            translatedText = encodeBlocks("Cap2 P1", "Cap2 P2"),
+            status = ChunkStatus.COMPLETED,
+            spineIndex = 3,
+        )
+
+        val first = mapper.map(listOf(c1, c2))
+        assertEquals(listOf(0, 0, 3, 3), first.blocks.map { it.spineIndex })
+        assertEquals(legacyMap(listOf(c1, c2)), first)
+        assertEquals(4, decodeCalls.get())
+
+        // Changing spineIndex must invalidate SliceCacheKey and update ReviewBlockItem.spineIndex
+        // without re-decoding unchanged sourceText/translatedText.
+        decodeCalls.set(0)
+        val updatedC2 = c2.copy(spineIndex = 5)
+        val second = mapper.map(listOf(c1, updatedC2))
+        assertEquals(listOf(0, 0, 5, 5), second.blocks.map { it.spineIndex })
+        assertEquals(legacyMap(listOf(c1, updatedC2)), second)
+        assertEquals(0, decodeCalls.get())
+    }
+
+    @Test
     fun cancellationHookStopsMappingPromptly() {
         val mapper = ReviewChunkBlockMapper()
         val chunks = (0 until 10).map { idx ->
@@ -412,6 +456,7 @@ class ReviewChunkBlockMapperTest {
                         ReviewBlockItem(
                             chunkId = c.id,
                             chunkIndex = c.chunkIndex,
+                            spineIndex = c.spineIndex,
                             blockInChunkIndex = blockIndex,
                             globalIndex = globalIdx++,
                             originalText = original,

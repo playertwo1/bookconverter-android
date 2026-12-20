@@ -25,6 +25,7 @@ internal class ReviewChunkBlockMapper(
 
     private data class SliceCacheKey(
         val chunkIndex: Int,
+        val spineIndex: Int,
         val status: String,
         val blockCount: Int,
         val sourceText: String,
@@ -69,6 +70,7 @@ internal class ReviewChunkBlockMapper(
             val startGlobalIndex = globalIdx
             val sliceKey = SliceCacheKey(
                 chunkIndex = chunk.chunkIndex,
+                spineIndex = chunk.spineIndex,
                 status = chunk.status,
                 blockCount = chunk.blockCount,
                 sourceText = chunk.sourceText,
@@ -116,6 +118,7 @@ internal class ReviewChunkBlockMapper(
                         ReviewBlockItem(
                             chunkId = chunk.id,
                             chunkIndex = chunk.chunkIndex,
+                            spineIndex = chunk.spineIndex,
                             blockInChunkIndex = blockIndex,
                             globalIndex = startGlobalIndex + blockIndex,
                             originalText = original,

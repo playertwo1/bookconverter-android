@@ -101,7 +101,6 @@ class ScannedPdfScreenTest {
             title = "Livro Escaneado",
             pageCount = 120,
             codexConnected = true,
-            availableModels = listOf("gpt-5", "gpt-5-mini"),
             selectedModel = "gpt-5",
             pages = samplePages(120),
         )

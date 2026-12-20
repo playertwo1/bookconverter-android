@@ -8,6 +8,7 @@ import io.github.playertwo1.bookconverter.core.provider.ErrorKind
 import io.github.playertwo1.bookconverter.core.provider.Provider
 import io.github.playertwo1.bookconverter.core.provider.ProviderClient
 import io.github.playertwo1.bookconverter.core.provider.ProviderError
+import io.github.playertwo1.bookconverter.core.provider.fallbackModel
 import io.github.playertwo1.bookconverter.data.shortLabel
 import io.github.playertwo1.bookconverter.core.provider.translationModels
 import io.github.playertwo1.bookconverter.core.translate.Glossary
@@ -22,8 +23,12 @@ import io.github.playertwo1.bookconverter.data.ProviderSettings
 import io.github.playertwo1.bookconverter.data.Series
 import io.github.playertwo1.bookconverter.data.label
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -32,6 +37,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.IOException
+import kotlin.coroutines.coroutineContext
 
 enum class ExportFormat(val label: String, val extension: String, val mimeType: String) {
     TXT("TXT", "txt", "text/plain"),
@@ -46,6 +52,13 @@ data class QuickTranslateUiState(
     val translatedText: String = "",
     val selectedSeriesId: Long? = null,
     val seriesList: List<Series> = emptyList(),
+    val availableProviders: List<Provider> = emptyList(),
+    val selectedProvider: Provider? = null,
+    val availableModels: List<String> = emptyList(),
+    val selectedModel: String? = null,
+    val isLoadingModels: Boolean = false,
+    val modelsError: String? = null,
+    val askConsent: Boolean = false,
     val providerLabel: String = "",
     val hasCredentials: Boolean = false,
     val isTranslating: Boolean = false,
@@ -57,6 +70,464 @@ data class QuickTranslateUiState(
     val errorMessage: String? = null,
     val statusMessage: String? = null,
 )
+
+internal interface QuickTranslateSettingsGateway {
+    fun hasKey(provider: Provider): Boolean
+    var lastProvider: Provider?
+    fun lastModel(provider: Provider): String?
+    fun setLastModel(provider: Provider, model: String)
+    fun consented(provider: Provider): Boolean
+    fun setConsented(provider: Provider)
+    fun rejectedEfforts(provider: Provider, model: String): Set<String>
+    fun rejectEffort(provider: Provider, model: String, effort: String)
+    fun client(provider: Provider): ProviderClient?
+}
+
+private class ProviderSettingsGateway(
+    private val settings: ProviderSettings,
+) : QuickTranslateSettingsGateway {
+    override fun hasKey(provider: Provider): Boolean = settings.hasKey(provider)
+    override var lastProvider: Provider?
+        get() = settings.lastProvider
+        set(value) {
+            settings.lastProvider = value
+        }
+    override fun lastModel(provider: Provider): String? = settings.lastModel(provider)
+    override fun setLastModel(provider: Provider, model: String) = settings.setLastModel(provider, model)
+    override fun consented(provider: Provider): Boolean = settings.consented(provider)
+    override fun setConsented(provider: Provider) = settings.setConsented(provider)
+    override fun rejectedEfforts(provider: Provider, model: String): Set<String> = settings.rejectedEfforts(provider, model)
+    override fun rejectEffort(provider: Provider, model: String, effort: String) = settings.rejectEffort(provider, model, effort)
+    override fun client(provider: Provider): ProviderClient? = settings.client(provider)
+}
+
+internal class QuickTranslateController(
+    private val scope: CoroutineScope,
+    private val settings: QuickTranslateSettingsGateway,
+    private val stateFlow: MutableStateFlow<QuickTranslateUiState> = MutableStateFlow(QuickTranslateUiState()),
+    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+    private val loadSeriesContext: suspend (Long) -> Pair<List<GlossaryTerm>, String?> = {
+        emptyList<GlossaryTerm>() to null
+    },
+) {
+    val state: StateFlow<QuickTranslateUiState> = stateFlow.asStateFlow()
+
+    private var translationJob: Job? = null
+    private var modelsJob: Job? = null
+
+    fun setTitle(title: String) {
+        stateFlow.update { it.copy(title = title) }
+    }
+
+    fun setSourceText(text: String) {
+        stateFlow.update { it.copy(sourceText = text, errorMessage = null) }
+    }
+
+    fun setTranslatedText(text: String) {
+        stateFlow.update { it.copy(translatedText = text) }
+    }
+
+    fun selectSeries(seriesId: Long?) {
+        stateFlow.update { it.copy(selectedSeriesId = seriesId) }
+    }
+
+    fun clearSourceText() {
+        stateFlow.update { it.copy(sourceText = "", errorMessage = null) }
+    }
+
+    fun clearError() {
+        stateFlow.update { it.copy(errorMessage = null) }
+    }
+
+    fun clearStatus() {
+        stateFlow.update { it.copy(statusMessage = null) }
+    }
+
+    fun cancelTranslation() {
+        val wasTranslating = translationJob?.isActive == true || stateFlow.value.isTranslating
+        val jobToCancel = translationJob
+        translationJob = null
+        jobToCancel?.cancel()
+        stateFlow.update {
+            it.copy(
+                isTranslating = false,
+                progressText = null,
+                errorMessage = null,
+                statusMessage = if (wasTranslating) "Tradução cancelada." else it.statusMessage,
+            )
+        }
+    }
+
+    fun refreshSettings() {
+        val available = Provider.entries.filter { settings.hasKey(it) }
+        val currentState = stateFlow.value
+        val currentProvider = currentState.selectedProvider?.takeIf { it in available }
+            ?: settings.lastProvider?.takeIf { it in available }
+            ?: available.firstOrNull()
+
+        if (currentProvider != null) {
+            val providerChanged = currentState.selectedProvider != currentProvider
+            val keptModel = if (!providerChanged) currentState.selectedModel else null
+            val model = keptModel?.takeIf { it.isNotBlank() } ?: settings.lastModel(currentProvider)
+            stateFlow.update {
+                it.copy(
+                    availableProviders = available,
+                    selectedProvider = currentProvider,
+                    selectedModel = model,
+                    availableModels = if (providerChanged) emptyList() else it.availableModels,
+                    modelsError = if (providerChanged) null else it.modelsError,
+                    askConsent = if (providerChanged) false else it.askConsent,
+                    providerLabel = formatProviderLabel(currentProvider, model),
+                    hasCredentials = true,
+                )
+            }
+            if (!currentState.isTranslating) {
+                loadModels(currentProvider)
+            }
+        } else {
+            modelsJob?.cancel()
+            modelsJob = null
+            stateFlow.update {
+                it.copy(
+                    availableProviders = emptyList(),
+                    selectedProvider = null,
+                    availableModels = emptyList(),
+                    selectedModel = null,
+                    isLoadingModels = false,
+                    modelsError = null,
+                    askConsent = false,
+                    providerLabel = "Nenhum provedor configurado",
+                    hasCredentials = false,
+                )
+            }
+        }
+    }
+
+    fun selectProvider(provider: Provider) {
+        if (stateFlow.value.isTranslating) return
+        if (!settings.hasKey(provider)) return
+        settings.lastProvider = provider
+        val savedModel = settings.lastModel(provider)
+        stateFlow.update {
+            it.copy(
+                selectedProvider = provider,
+                availableModels = emptyList(),
+                selectedModel = savedModel,
+                isLoadingModels = true,
+                modelsError = null,
+                askConsent = false,
+                providerLabel = formatProviderLabel(provider, savedModel),
+                hasCredentials = true,
+            )
+        }
+        loadModels(provider)
+    }
+
+    fun selectModel(modelId: String) {
+        if (stateFlow.value.isTranslating) return
+        val provider = stateFlow.value.selectedProvider ?: return
+        val clean = modelId.trim()
+        if (clean.isEmpty()) return
+        settings.setLastModel(provider, clean)
+        stateFlow.update {
+            it.copy(
+                selectedModel = clean,
+                providerLabel = formatProviderLabel(provider, clean),
+            )
+        }
+    }
+
+    fun retryModels() {
+        if (stateFlow.value.isTranslating) return
+        val provider = stateFlow.value.selectedProvider ?: return
+        loadModels(provider)
+    }
+
+    fun acceptConsent() {
+        val provider = stateFlow.value.selectedProvider?.takeIf { settings.hasKey(it) }
+            ?: settings.lastProvider?.takeIf { settings.hasKey(it) }
+            ?: Provider.entries.firstOrNull { settings.hasKey(it) }
+        provider?.let(settings::setConsented)
+        stateFlow.update { it.copy(askConsent = false) }
+        translate()
+    }
+
+    fun dismissConsent() {
+        stateFlow.update { it.copy(askConsent = false) }
+    }
+
+    private fun loadModels(provider: Provider) {
+        modelsJob?.cancel()
+        modelsJob = scope.launch {
+            stateFlow.update { it.copy(isLoadingModels = true, modelsError = null) }
+            try {
+                val models = withContext(ioDispatcher) {
+                    val client = settings.client(provider) ?: return@withContext null
+                    translationModels(client.listModels())
+                }
+                if (stateFlow.value.selectedProvider != provider) return@launch
+                if (models == null) {
+                    stateFlow.update {
+                        it.copy(
+                            isLoadingModels = false,
+                            modelsError = "Chave não encontrada. Salve a chave de novo em Ajustes.",
+                        )
+                    }
+                    return@launch
+                }
+                val preferred = stateFlow.value.selectedModel?.takeIf { it in models }
+                    ?: settings.lastModel(provider)?.takeIf { it in models }
+                    ?: models.firstOrNull()
+                if (!preferred.isNullOrBlank()) {
+                    settings.setLastModel(provider, preferred)
+                }
+                val finalModel = preferred ?: stateFlow.value.selectedModel ?: settings.lastModel(provider)
+                stateFlow.update {
+                    it.copy(
+                        availableModels = models,
+                        selectedModel = finalModel,
+                        isLoadingModels = false,
+                        modelsError = if (models.isEmpty()) "Nenhum modelo disponível para ${provider.shortLabel}." else null,
+                        providerLabel = formatProviderLabel(provider, finalModel),
+                    )
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (e: ProviderError) {
+                if (stateFlow.value.selectedProvider != provider) return@launch
+                stateFlow.update {
+                    it.copy(
+                        isLoadingModels = false,
+                        modelsError = e.userMessage,
+                    )
+                }
+            } catch (e: Exception) {
+                if (stateFlow.value.selectedProvider != provider) return@launch
+                stateFlow.update {
+                    it.copy(
+                        isLoadingModels = false,
+                        modelsError = "Falha ao listar modelos: ${e.message ?: e.javaClass.simpleName}",
+                    )
+                }
+            }
+        }
+    }
+
+    fun translate() {
+        val current = stateFlow.value
+        val rawSource = current.sourceText.trim()
+        if (rawSource.isBlank()) {
+            stateFlow.update { it.copy(errorMessage = "Digite ou cole um texto para traduzir.") }
+            return
+        }
+
+        val provider = current.selectedProvider?.takeIf { settings.hasKey(it) }
+            ?: settings.lastProvider?.takeIf { settings.hasKey(it) }
+            ?: Provider.entries.firstOrNull { settings.hasKey(it) }
+
+        if (provider == null) {
+            stateFlow.update {
+                it.copy(errorMessage = "Nenhum provedor configurado. Configure uma chave ou login em Ajustes.")
+            }
+            return
+        }
+
+        if (!settings.consented(provider)) {
+            stateFlow.update {
+                it.copy(
+                    selectedProvider = provider,
+                    askConsent = true,
+                    errorMessage = null,
+                )
+            }
+            return
+        }
+
+        val client: ProviderClient = try {
+            settings.client(provider)
+        } catch (_: Exception) {
+            null
+        } ?: run {
+            stateFlow.update {
+                it.copy(errorMessage = "Credencial ausente ou expirada para ${provider.label}. Configure em Ajustes.")
+            }
+            return
+        }
+
+        val blocks = QuickTranslateViewModel.splitIntoBlocks(rawSource, maxChars = 3000)
+        if (blocks.isEmpty()) {
+            stateFlow.update { it.copy(errorMessage = "Texto vazio.") }
+            return
+        }
+
+        translationJob?.cancel()
+        val launchedJob = scope.launch(start = CoroutineStart.LAZY) {
+            val activeJob = coroutineContext[Job]
+            stateFlow.update {
+                it.copy(
+                    isTranslating = true,
+                    progressText = if (blocks.size > 1) "Traduzindo parte 1/${blocks.size}…" else "Traduzindo…",
+                    errorMessage = null,
+                    statusMessage = null,
+                )
+            }
+
+            try {
+                var model = stateFlow.value.selectedModel?.takeIf { it.isNotBlank() }
+                    ?: settings.lastModel(provider)
+                if (model.isNullOrBlank()) {
+                    val availableModels = withContext(ioDispatcher) {
+                        try {
+                            translationModels(client.listModels())
+                        } catch (ce: CancellationException) {
+                            throw ce
+                        } catch (_: Exception) {
+                            emptyList()
+                        }
+                    }
+                    coroutineContext.ensureActive()
+                    model = availableModels.firstOrNull { it.isNotBlank() } ?: fallbackModel(provider)
+                    settings.setLastModel(provider, model)
+                    if (translationJob === activeJob) {
+                        stateFlow.update {
+                            it.copy(
+                                availableModels = if (availableModels.isNotEmpty()) availableModels else it.availableModels,
+                                selectedModel = model,
+                                providerLabel = formatProviderLabel(provider, model),
+                            )
+                        }
+                    }
+                }
+
+                val seriesId = stateFlow.value.selectedSeriesId
+                val (glossaryTerms, styleNotes) = withContext(ioDispatcher) {
+                    if (seriesId != null) {
+                        loadSeriesContext(seriesId)
+                    } else {
+                        emptyList<GlossaryTerm>() to null
+                    }
+                }
+                coroutineContext.ensureActive()
+
+                val rejected = settings.rejectedEfforts(provider, model)
+                var currentEffort: String? = if (rejected.contains("medium") || rejected.contains("effort")) null else "medium"
+                val translatedBlocks = mutableListOf<String>()
+                var totalInputTokens = 0L
+                var totalOutputTokens = 0L
+
+                val glossaryIndex = if (glossaryTerms.isNotEmpty()) {
+                    Glossary.buildIndex(glossaryTerms)
+                } else {
+                    null
+                }
+
+                for ((index, block) in blocks.withIndex()) {
+                    coroutineContext.ensureActive()
+                    if (translationJob !== activeJob) return@launch
+                    stateFlow.update {
+                        it.copy(
+                            progressText = if (blocks.size > 1) {
+                                "Traduzindo parte ${index + 1}/${blocks.size}…"
+                            } else {
+                                "Traduzindo…"
+                            }
+                        )
+                    }
+
+                    val matched = glossaryIndex?.matchTerms(block).orEmpty()
+
+                    val systemPrompt = Prompt.systemPrompt(
+                        glossary = matched,
+                        styleNotes = styleNotes,
+                        basePrompt = QuickTranslateViewModel.BASE_TRANSLATE_PROMPT,
+                    )
+
+                    val translation = withContext(ioDispatcher) {
+                        try {
+                            client.translate(
+                                model = model,
+                                system = systemPrompt,
+                                text = block,
+                                effort = currentEffort,
+                            )
+                        } catch (e: ProviderError) {
+                            if (e.kind == ErrorKind.EFFORT_REJECTED && currentEffort != null) {
+                                val rejectedEffort = currentEffort
+                                currentEffort = null
+                                settings.rejectEffort(provider, model, rejectedEffort)
+                                settings.rejectEffort(provider, model, "effort")
+                                client.translate(
+                                    model = model,
+                                    system = systemPrompt,
+                                    text = block,
+                                    effort = null,
+                                )
+                            } else {
+                                throw e
+                            }
+                        }
+                    }
+
+                    coroutineContext.ensureActive()
+                    if (translationJob !== activeJob) return@launch
+
+                    val cleaned = translation.text.replace(QuickTranslateViewModel.MARKER_REGEX, "").trim()
+                    translatedBlocks.add(cleaned)
+                    translation.inputTokens?.let { totalInputTokens += it }
+                    translation.outputTokens?.let { totalOutputTokens += it }
+                }
+
+                coroutineContext.ensureActive()
+                if (translationJob !== activeJob) return@launch
+
+                val fullText = translatedBlocks.joinToString("\n\n")
+                val tokensText = if (totalInputTokens > 0 || totalOutputTokens > 0) {
+                    "Tokens: $totalInputTokens entrada · $totalOutputTokens saída (${totalInputTokens + totalOutputTokens} total)"
+                } else {
+                    null
+                }
+
+                stateFlow.update {
+                    it.copy(
+                        translatedText = fullText,
+                        isTranslating = false,
+                        progressText = null,
+                        tokensSummary = tokensText,
+                        errorMessage = null,
+                    )
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (e: ProviderError) {
+                if (translationJob !== activeJob) return@launch
+                stateFlow.update {
+                    it.copy(
+                        isTranslating = false,
+                        progressText = null,
+                        errorMessage = e.userMessage,
+                    )
+                }
+            } catch (e: Exception) {
+                if (translationJob !== activeJob) return@launch
+                stateFlow.update {
+                    it.copy(
+                        isTranslating = false,
+                        progressText = null,
+                        errorMessage = "Erro na tradução: ${e.message ?: "Falha desconhecida"}",
+                    )
+                }
+            }
+        }
+        translationJob = launchedJob
+        launchedJob.start()
+    }
+
+    private fun formatProviderLabel(provider: Provider?, model: String?): String = when {
+        provider == null -> "Nenhum provedor configurado"
+        !model.isNullOrBlank() -> "${provider.shortLabel} ($model)"
+        else -> provider.shortLabel
+    }
+}
 
 internal class QuickTranslateExportCoordinator(
     private val state: MutableStateFlow<QuickTranslateUiState>,
@@ -159,10 +630,22 @@ class QuickTranslateViewModel(app: Application) : AndroidViewModel(app) {
 
     private val _uiState = MutableStateFlow(QuickTranslateUiState())
     private val exportCoordinator = QuickTranslateExportCoordinator(_uiState)
-    val state: StateFlow<QuickTranslateUiState> = _uiState.asStateFlow()
+    private val controller = QuickTranslateController(
+        scope = viewModelScope,
+        settings = ProviderSettingsGateway(settings),
+        stateFlow = _uiState,
+        loadSeriesContext = { seriesId ->
+            val seriesDao = database.series()
+            val s = seriesDao.byId(seriesId)
+            val entries = seriesDao.glossaryForSeries(seriesId)
+            val terms = entries.map {
+                GlossaryTerm(source = it.sourceTerm, target = it.targetTerm, notes = it.notes)
+            }
+            terms to s?.styleNotes?.takeIf { it.isNotBlank() }
+        },
+    )
+    val state: StateFlow<QuickTranslateUiState> = controller.state
     val uiState: StateFlow<QuickTranslateUiState> get() = state
-
-    private var translationJob: Job? = null
 
     init {
         refreshSettings()
@@ -173,249 +656,35 @@ class QuickTranslateViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun setTitle(title: String) {
-        _uiState.update { it.copy(title = title) }
-    }
+    fun setTitle(title: String) = controller.setTitle(title)
 
-    fun setSourceText(text: String) {
-        _uiState.update { it.copy(sourceText = text, errorMessage = null) }
-    }
+    fun setSourceText(text: String) = controller.setSourceText(text)
 
-    fun setTranslatedText(text: String) {
-        _uiState.update { it.copy(translatedText = text) }
-    }
+    fun setTranslatedText(text: String) = controller.setTranslatedText(text)
 
-    fun selectSeries(seriesId: Long?) {
-        _uiState.update { it.copy(selectedSeriesId = seriesId) }
-    }
+    fun selectSeries(seriesId: Long?) = controller.selectSeries(seriesId)
 
-    fun clearSourceText() {
-        _uiState.update { it.copy(sourceText = "", errorMessage = null) }
-    }
+    fun clearSourceText() = controller.clearSourceText()
 
-    fun clearError() {
-        _uiState.update { it.copy(errorMessage = null) }
-    }
+    fun clearError() = controller.clearError()
 
-    fun clearStatus() {
-        _uiState.update { it.copy(statusMessage = null) }
-    }
+    fun clearStatus() = controller.clearStatus()
 
-    fun cancelTranslation() {
-        translationJob?.cancel()
-        _uiState.update { it.copy(isTranslating = false, progressText = null) }
-    }
+    fun cancelTranslation() = controller.cancelTranslation()
 
-    fun refreshSettings() {
-        val available = Provider.entries.filter { settings.hasKey(it) }
-        val currentProvider = settings.lastProvider?.takeIf { settings.hasKey(it) } ?: available.firstOrNull()
+    fun refreshSettings() = controller.refreshSettings()
 
-        if (currentProvider != null) {
-            val model = settings.lastModel(currentProvider)
-            val label = if (!model.isNullOrBlank()) {
-                "${currentProvider.shortLabel} ($model)"
-            } else {
-                currentProvider.shortLabel
-            }
-            _uiState.update {
-                it.copy(
-                    providerLabel = label,
-                    hasCredentials = true,
-                )
-            }
-            if (model.isNullOrBlank()) {
-                viewModelScope.launch(Dispatchers.IO) {
-                    try {
-                        val client = settings.client(currentProvider)
-                        val models = client?.let { translationModels(it.listModels()) }
-                        val first = models?.firstOrNull()
-                        if (!first.isNullOrBlank()) {
-                            settings.setLastModel(currentProvider, first)
-                            _uiState.update {
-                                it.copy(providerLabel = "${currentProvider.shortLabel} ($first)")
-                            }
-                        }
-                    } catch (_: Exception) {
-                        // Keep current provider label without model
-                    }
-                }
-            }
-        } else {
-            _uiState.update {
-                it.copy(
-                    providerLabel = "Nenhum provedor configurado",
-                    hasCredentials = false,
-                )
-            }
-        }
-    }
+    fun selectProvider(provider: Provider) = controller.selectProvider(provider)
 
-    fun translate() {
-        val current = _uiState.value
-        val rawSource = current.sourceText.trim()
-        if (rawSource.isBlank()) {
-            _uiState.update { it.copy(errorMessage = "Digite ou cole um texto para traduzir.") }
-            return
-        }
+    fun selectModel(modelId: String) = controller.selectModel(modelId)
 
-        val provider = settings.lastProvider?.takeIf { settings.hasKey(it) }
-            ?: Provider.entries.firstOrNull { settings.hasKey(it) }
+    fun retryModels() = controller.retryModels()
 
-        if (provider == null) {
-            _uiState.update {
-                it.copy(errorMessage = "Nenhum provedor configurado. Configure uma chave ou login em Ajustes.")
-            }
-            return
-        }
+    fun acceptConsent() = controller.acceptConsent()
 
-        val client: ProviderClient = try {
-            settings.client(provider)
-        } catch (_: Exception) {
-            null
-        } ?: run {
-            _uiState.update {
-                it.copy(errorMessage = "Credencial ausente ou expirada para ${provider.label}. Configure em Ajustes.")
-            }
-            return
-        }
+    fun dismissConsent() = controller.dismissConsent()
 
-        val blocks = splitIntoBlocks(rawSource, maxChars = 3000)
-        if (blocks.isEmpty()) {
-            _uiState.update { it.copy(errorMessage = "Texto vazio.") }
-            return
-        }
-
-        translationJob?.cancel()
-        translationJob = viewModelScope.launch {
-            _uiState.update {
-                it.copy(
-                    isTranslating = true,
-                    progressText = if (blocks.size > 1) "Traduzindo parte 1/${blocks.size}…" else "Traduzindo…",
-                    errorMessage = null,
-                    statusMessage = null,
-                )
-            }
-
-            try {
-                val model = withContext(Dispatchers.IO) {
-                    settings.resolveModel(provider, client)
-                }
-
-                val seriesId = _uiState.value.selectedSeriesId
-                val (glossaryTerms, styleNotes) = withContext(Dispatchers.IO) {
-                    if (seriesId != null) {
-                        val seriesDao = database.series()
-                        val s = seriesDao.byId(seriesId)
-                        val entries = seriesDao.glossaryForSeries(seriesId)
-                        val terms = entries.map {
-                            GlossaryTerm(source = it.sourceTerm, target = it.targetTerm, notes = it.notes)
-                        }
-                        terms to s?.styleNotes?.takeIf { it.isNotBlank() }
-                    } else {
-                        emptyList<GlossaryTerm>() to null
-                    }
-                }
-
-                val rejected = settings.rejectedEfforts(provider, model)
-                var currentEffort: String? = if (rejected.contains("medium") || rejected.contains("effort")) null else "medium"
-                val translatedBlocks = mutableListOf<String>()
-                var totalInputTokens = 0L
-                var totalOutputTokens = 0L
-
-                val glossaryIndex = if (glossaryTerms.isNotEmpty()) {
-                    Glossary.buildIndex(glossaryTerms)
-                } else {
-                    null
-                }
-
-                for ((index, block) in blocks.withIndex()) {
-                    _uiState.update {
-                        it.copy(
-                            progressText = if (blocks.size > 1) {
-                                "Traduzindo parte ${index + 1}/${blocks.size}…"
-                            } else {
-                                "Traduzindo…"
-                            }
-                        )
-                    }
-
-                    val matched = glossaryIndex?.matchTerms(block).orEmpty()
-
-                    val systemPrompt = Prompt.systemPrompt(
-                        glossary = matched,
-                        styleNotes = styleNotes,
-                        basePrompt = BASE_TRANSLATE_PROMPT,
-                    )
-
-                    val translation = withContext(Dispatchers.IO) {
-                        try {
-                            client.translate(
-                                model = model,
-                                system = systemPrompt,
-                                text = block,
-                                effort = currentEffort,
-                            )
-                        } catch (e: ProviderError) {
-                            if (e.kind == ErrorKind.EFFORT_REJECTED && currentEffort != null) {
-                                val rejectedEffort = currentEffort
-                                currentEffort = null
-                                settings.rejectEffort(provider, model, rejectedEffort)
-                                settings.rejectEffort(provider, model, "effort")
-                                client.translate(
-                                    model = model,
-                                    system = systemPrompt,
-                                    text = block,
-                                    effort = null,
-                                )
-                            } else {
-                                throw e
-                            }
-                        }
-                    }
-
-                    val cleaned = translation.text.replace(MARKER_REGEX, "").trim()
-                    translatedBlocks.add(cleaned)
-                    translation.inputTokens?.let { totalInputTokens += it }
-                    translation.outputTokens?.let { totalOutputTokens += it }
-                }
-
-                val fullText = translatedBlocks.joinToString("\n\n")
-                val tokensText = if (totalInputTokens > 0 || totalOutputTokens > 0) {
-                    "Tokens: $totalInputTokens entrada · $totalOutputTokens saída (${totalInputTokens + totalOutputTokens} total)"
-                } else {
-                    null
-                }
-
-                _uiState.update {
-                    it.copy(
-                        translatedText = fullText,
-                        isTranslating = false,
-                        progressText = null,
-                        tokensSummary = tokensText,
-                        errorMessage = null,
-                    )
-                }
-            } catch (ce: CancellationException) {
-                throw ce
-            } catch (e: ProviderError) {
-                _uiState.update {
-                    it.copy(
-                        isTranslating = false,
-                        progressText = null,
-                        errorMessage = e.userMessage,
-                    )
-                }
-            } catch (e: Exception) {
-                _uiState.update {
-                    it.copy(
-                        isTranslating = false,
-                        progressText = null,
-                        errorMessage = "Erro na tradução: ${e.message ?: "Falha desconhecida"}",
-                    )
-                }
-            }
-        }
-    }
+    fun translate() = controller.translate()
 
     fun exportToUri(uri: Uri, format: ExportFormat) {
         val current = _uiState.value
@@ -514,9 +783,9 @@ class QuickTranslateViewModel(app: Application) : AndroidViewModel(app) {
                 .replace(Regex("""[\\/:*?"<>|]"""), "_")
             return "$base.${format.extension}"
         }
-        private val MARKER_REGEX = Regex("""^⟦\d+⟧\s*""")
+        internal val MARKER_REGEX = Regex("""^⟦\d+⟧\s*""")
 
-        private const val BASE_TRANSLATE_PROMPT =
+        internal const val BASE_TRANSLATE_PROMPT =
             "You are a literary translator. Translate the text the user sends into Brazilian Portuguese (pt-BR) " +
             "for publication: natural, fluent prose that keeps the author's tone, register, rhythm and meaning, " +
             "with no omissions, additions or explanations. " +
