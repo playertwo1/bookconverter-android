@@ -3,6 +3,11 @@ package io.github.playertwo1.bookconverter.data
 import androidx.room.Room
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import io.github.playertwo1.bookconverter.core.provider.BatchItemResult
+import io.github.playertwo1.bookconverter.core.provider.BatchJobState
+import io.github.playertwo1.bookconverter.core.provider.BatchProviderClient
+import io.github.playertwo1.bookconverter.core.provider.BatchRequestItem
+import io.github.playertwo1.bookconverter.core.provider.BatchStatus
 import io.github.playertwo1.bookconverter.core.provider.ErrorKind
 import io.github.playertwo1.bookconverter.core.provider.ProviderClient
 import io.github.playertwo1.bookconverter.core.provider.ProviderError
@@ -14,6 +19,8 @@ import io.github.playertwo1.bookconverter.core.translate.JobStatus as CoreJobSta
 import io.github.playertwo1.bookconverter.core.translate.StoredChunk
 import io.github.playertwo1.bookconverter.core.translate.TranslationEngine
 import io.github.playertwo1.bookconverter.core.translate.TranslationStore
+import io.github.playertwo1.bookconverter.worker.RunResult
+import io.github.playertwo1.bookconverter.worker.TranslationRunner
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
@@ -562,6 +569,368 @@ class TranslationChaosTest {
             db.translations().updateJobStatus(id2, JobStatus.COMPLETED, null, 3500L)
             val third = db.translations().nextRunnableJob()
             assertNull(third)
+        } finally {
+            db.close()
+            deleteDb(dbName)
+        }
+    }
+
+    private suspend fun runRoomQueuePass(
+        db: AppDatabase,
+        batchClientFor: (TranslationJob) -> BatchProviderClient,
+        syncClient: ProviderClient,
+    ): RunResult {
+        val dao = db.translations()
+        val engine = TranslationEngine()
+        return TranslationRunner.runQueuePass(
+            nextRunnableJob = { excludedIds -> dao.nextRunnableJobExcluding(excludedIds) },
+            loadFreshJob = { jobId -> dao.jobById(jobId) },
+            runBatchJob = { job ->
+                TranslationRunner.executeBatchJobStep(
+                    job = job,
+                    batchClient = batchClientFor(job),
+                    pendingChunksPage = { afterChunkIndex, limit ->
+                        dao.pendingChunksPage(job.id, afterChunkIndex, limit)
+                    },
+                    failedChunkCount = { dao.countChunksByStatus(job.id, ChunkStatus.FAILED) },
+                    totalChunkCount = { dao.countChunksForJob(job.id) },
+                    buildRequestItem = { chunk ->
+                        BatchRequestItem(
+                            customId = chunk.id.toString(),
+                            systemPrompt = "sys",
+                            userText = chunk.sourceText,
+                        )
+                    },
+                    batchChunkMeta = { dao.batchChunkMetaForJob(job.id).associateBy { it.id } },
+                    applyBatchResults = { completed, failed, commitTime ->
+                        dao.applyBatchResultsAndSyncJob(
+                            jobId = job.id,
+                            completed = completed,
+                            failed = failed,
+                            updatedAt = commitTime,
+                        )
+                    },
+                    updateJobStatus = { status, reason, ts ->
+                        dao.updateJobStatus(job.id, status, reason, ts)
+                    },
+                    updateJobBatchId = { batchId, status, ts ->
+                        dao.updateJobBatchId(job.id, batchId, status, ts)
+                    },
+                    clearJobBatchIdAndUpdateStatus = { status, reason, ts ->
+                        dao.clearJobBatchIdAndUpdateStatus(job.id, status, reason, ts)
+                    },
+                )
+            },
+            runSyncJob = { job ->
+                dao.updateJobStatus(job.id, JobStatus.RUNNING, null, System.currentTimeMillis())
+                val outcome = engine.runJob(
+                    jobId = job.id,
+                    client = syncClient,
+                    model = job.modelId,
+                    store = RoomTranslationStore(dao),
+                )
+                val now = System.currentTimeMillis()
+                when (outcome) {
+                    is JobOutcome.Completed -> {
+                        dao.updateJobStatus(job.id, JobStatus.COMPLETED, null, now)
+                        null
+                    }
+                    is JobOutcome.WaitingNetwork -> {
+                        dao.updateStatusIfRunning(job.id, JobStatus.WAITING_NETWORK, outcome.message, now)
+                        RunResult.WAIT_NETWORK
+                    }
+                    is JobOutcome.WaitingRateLimit -> {
+                        dao.updateStatusIfRunning(job.id, JobStatus.WAITING_RATE_LIMIT, outcome.message, now)
+                        RunResult.WAIT_NETWORK
+                    }
+                    else -> {
+                        dao.updateJobStatus(job.id, JobStatus.FAILED, outcome.toString(), now)
+                        null
+                    }
+                }
+            },
+        )
+    }
+
+    @Test
+    fun mixedQueueWaitingBatchDoesNotBlockQueuedSyncJob() = runBlocking {
+        val dbName = "mixed-batch-sync-queue.db"
+        deleteDb(dbName)
+        val db = openDb(dbName)
+        try {
+            val batchBook = insertBook(db, title = "Livro Batch", author = "Autor Batch")
+            val syncBook = insertBook(db, title = "Livro Sync", author = "Autor Sync")
+
+            val batchJobId = db.translations().createJobWithChunks(
+                TranslationJob(
+                    bookId = batchBook,
+                    status = JobStatus.WAITING_BATCH,
+                    provider = TranslationProvider.OPENAI,
+                    modelId = "gpt-4o",
+                    blockTotal = 2,
+                    createdAt = 1000L,
+                    updatedAt = 1000L,
+                    executionMode = "BATCH",
+                    remoteBatchId = "batch_pending_1",
+                ),
+                makeChunks(2, blockCount = 1),
+            )
+            val syncJobId = db.translations().createJobWithChunks(
+                TranslationJob(
+                    bookId = syncBook,
+                    status = JobStatus.QUEUED,
+                    provider = TranslationProvider.OPENAI,
+                    modelId = "gpt-4o",
+                    blockTotal = 2,
+                    createdAt = 2000L,
+                    updatedAt = 2000L,
+                    executionMode = "SYNC",
+                ),
+                makeChunks(2, blockCount = 1),
+            )
+
+            // nextRunnableJob() still prioritizes WAITING_BATCH for QueueManager / MigrationTest compatibility
+            assertEquals(batchJobId, db.translations().nextRunnableJob()?.id)
+            assertEquals(syncJobId, db.translations().nextRunnableJobExcluding(setOf(batchJobId))?.id)
+
+            val polled = mutableListOf<String>()
+            val batchClient = object : BatchProviderClient {
+                override suspend fun submitBatch(model: String, effort: String?, items: Sequence<BatchRequestItem>) = error("unused")
+                override suspend fun pollBatch(batchId: String): BatchStatus {
+                    polled += batchId
+                    return BatchStatus(batchId, BatchJobState.IN_PROGRESS, doneCount = 1, totalCount = 2)
+                }
+                override suspend fun fetchResults(batchId: String, onItem: suspend (BatchItemResult) -> Unit) = error("unused")
+            }
+            val syncClient = object : ProviderClient {
+                override fun listModels() = listOf("gpt-4o")
+                override fun translate(model: String, system: String, text: String, effort: String?): Translation {
+                    return Translation("⟦1⟧\nTraduzido sync", model, 10L, 12L)
+                }
+            }
+
+            val result = runRoomQueuePass(db, batchClientFor = { batchClient }, syncClient = syncClient)
+
+            assertEquals(RunResult.WAIT_BATCH, result)
+            assertEquals(listOf("batch_pending_1"), polled)
+            assertEquals(JobStatus.WAITING_BATCH, db.translations().jobById(batchJobId)?.status)
+            assertEquals(JobStatus.COMPLETED, db.translations().jobById(syncJobId)?.status)
+            assertEquals(2, db.translations().jobById(syncJobId)?.blockDone)
+            assertEquals(2, db.translations().countCompletedChunks(syncJobId))
+        } finally {
+            db.close()
+            deleteDb(dbName)
+        }
+    }
+
+    @Test
+    fun multipleBatchJobsSubmitInOnePassAndCompleteIndependently() = runBlocking {
+        val dbName = "multi-batch-queue.db"
+        deleteDb(dbName)
+        val db = openDb(dbName)
+        try {
+            val book1 = insertBook(db, title = "Batch Um", author = "Autor 1")
+            val book2 = insertBook(db, title = "Batch Dois", author = "Autor 2")
+
+            val job1Id = db.translations().createJobWithChunks(
+                TranslationJob(
+                    bookId = book1,
+                    status = JobStatus.QUEUED,
+                    provider = TranslationProvider.OPENAI,
+                    modelId = "gpt-4o",
+                    blockTotal = 2,
+                    createdAt = 1000L,
+                    updatedAt = 1000L,
+                    executionMode = "BATCH",
+                ),
+                makeChunks(2, blockCount = 1),
+            )
+            val job2Id = db.translations().createJobWithChunks(
+                TranslationJob(
+                    bookId = book2,
+                    status = JobStatus.QUEUED,
+                    provider = TranslationProvider.OPENAI,
+                    modelId = "gpt-4o",
+                    blockTotal = 2,
+                    createdAt = 2000L,
+                    updatedAt = 2000L,
+                    executionMode = "BATCH",
+                ),
+                makeChunks(2, blockCount = 1),
+            )
+
+            val unusedSync = object : ProviderClient {
+                override fun listModels() = listOf("gpt-4o")
+                override fun translate(model: String, system: String, text: String, effort: String?) = error("unused")
+            }
+
+            // Pass 1: Both QUEUED batch jobs submit in a single pass
+            val submittedForJob = mutableListOf<Long>()
+            val submitPassResult = runRoomQueuePass(
+                db = db,
+                batchClientFor = { job ->
+                    object : BatchProviderClient {
+                        override suspend fun submitBatch(model: String, effort: String?, items: Sequence<BatchRequestItem>): String {
+                            submittedForJob += job.id
+                            assertEquals(2, items.count())
+                            return "remote_${job.id}"
+                        }
+                        override suspend fun pollBatch(batchId: String) = error("must not poll in submission pass")
+                        override suspend fun fetchResults(batchId: String, onItem: suspend (BatchItemResult) -> Unit) = error("unused")
+                    }
+                },
+                syncClient = unusedSync,
+            )
+
+            assertEquals(RunResult.WAIT_BATCH, submitPassResult)
+            assertEquals(listOf(job1Id, job2Id), submittedForJob)
+            assertEquals(JobStatus.WAITING_BATCH, db.translations().jobById(job1Id)?.status)
+            assertEquals("remote_$job1Id", db.translations().jobById(job1Id)?.remoteBatchId)
+            assertEquals(JobStatus.WAITING_BATCH, db.translations().jobById(job2Id)?.status)
+            assertEquals("remote_$job2Id", db.translations().jobById(job2Id)?.remoteBatchId)
+
+            // Pass 2: Second batch completes while first remains IN_PROGRESS
+            val job2Chunks = db.translations().chunksForJob(job2Id)
+            val pollPass2 = mutableListOf<String>()
+            val pass2Result = runRoomQueuePass(
+                db = db,
+                batchClientFor = {
+                    object : BatchProviderClient {
+                        override suspend fun submitBatch(model: String, effort: String?, items: Sequence<BatchRequestItem>) = error("unused")
+                        override suspend fun pollBatch(batchId: String): BatchStatus {
+                            pollPass2 += batchId
+                            return if (batchId == "remote_$job1Id") {
+                                BatchStatus(batchId, BatchJobState.IN_PROGRESS, doneCount = 1, totalCount = 2)
+                            } else {
+                                BatchStatus(batchId, BatchJobState.COMPLETED, doneCount = 2, totalCount = 2)
+                            }
+                        }
+                        override suspend fun fetchResults(batchId: String, onItem: suspend (BatchItemResult) -> Unit) {
+                            assertEquals("remote_$job2Id", batchId)
+                            for (chunk in job2Chunks) {
+                                onItem(BatchItemResult(chunk.id.toString(), "⟦1⟧\nBatch2 ${chunk.chunkIndex}", 10L, 12L))
+                            }
+                        }
+                    }
+                },
+                syncClient = unusedSync,
+            )
+
+            assertEquals(RunResult.WAIT_BATCH, pass2Result)
+            assertEquals(listOf("remote_$job1Id", "remote_$job2Id"), pollPass2)
+            assertEquals(JobStatus.WAITING_BATCH, db.translations().jobById(job1Id)?.status)
+            assertEquals(JobStatus.COMPLETED, db.translations().jobById(job2Id)?.status)
+            assertEquals(2, db.translations().jobById(job2Id)?.blockDone)
+            assertEquals(2, db.translations().countCompletedChunks(job2Id))
+
+            // Pass 3: First batch completes -> pass returns DONE
+            val job1Chunks = db.translations().chunksForJob(job1Id)
+            val pass3Result = runRoomQueuePass(
+                db = db,
+                batchClientFor = {
+                    object : BatchProviderClient {
+                        override suspend fun submitBatch(model: String, effort: String?, items: Sequence<BatchRequestItem>) = error("unused")
+                        override suspend fun pollBatch(batchId: String) =
+                            BatchStatus(batchId, BatchJobState.COMPLETED, doneCount = 2, totalCount = 2)
+                        override suspend fun fetchResults(batchId: String, onItem: suspend (BatchItemResult) -> Unit) {
+                            for (chunk in job1Chunks) {
+                                onItem(BatchItemResult(chunk.id.toString(), "⟦1⟧\nBatch1 ${chunk.chunkIndex}", 10L, 12L))
+                            }
+                        }
+                    }
+                },
+                syncClient = unusedSync,
+            )
+
+            assertEquals(RunResult.DONE, pass3Result)
+            assertEquals(JobStatus.COMPLETED, db.translations().jobById(job1Id)?.status)
+            assertEquals(2, db.translations().countCompletedChunks(job1Id))
+            assertNull(db.translations().nextRunnableJob())
+        } finally {
+            db.close()
+            deleteDb(dbName)
+        }
+    }
+
+    @Test
+    fun batchNetworkAndRateLimitErrorsExitPassWithWaitNetwork() = runBlocking {
+        val dbName = "batch-network-error-queue.db"
+        deleteDb(dbName)
+        val db = openDb(dbName)
+        try {
+            val batchBook = insertBook(db, title = "Batch Rede", author = "Autor")
+            val syncBook = insertBook(db, title = "Sync Fila", author = "Autor")
+
+            val batchJobId = db.translations().createJobWithChunks(
+                TranslationJob(
+                    bookId = batchBook,
+                    status = JobStatus.WAITING_BATCH,
+                    provider = TranslationProvider.OPENAI,
+                    modelId = "gpt-4o",
+                    blockTotal = 1,
+                    createdAt = 1000L,
+                    updatedAt = 1000L,
+                    executionMode = "BATCH",
+                    remoteBatchId = "batch_net_1",
+                ),
+                makeChunks(1, blockCount = 1),
+            )
+            val syncJobId = db.translations().createJobWithChunks(
+                TranslationJob(
+                    bookId = syncBook,
+                    status = JobStatus.QUEUED,
+                    provider = TranslationProvider.OPENAI,
+                    modelId = "gpt-4o",
+                    blockTotal = 1,
+                    createdAt = 2000L,
+                    updatedAt = 2000L,
+                    executionMode = "SYNC",
+                ),
+                makeChunks(1, blockCount = 1),
+            )
+
+            val unusedSync = object : ProviderClient {
+                override fun listModels() = listOf("gpt-4o")
+                override fun translate(model: String, system: String, text: String, effort: String?) = error("should not run sync on network error")
+            }
+
+            // 1. NETWORK error -> WAIT_NETWORK
+            val netResult = runRoomQueuePass(
+                db = db,
+                batchClientFor = {
+                    object : BatchProviderClient {
+                        override suspend fun submitBatch(model: String, effort: String?, items: Sequence<BatchRequestItem>) = error("unused")
+                        override suspend fun pollBatch(batchId: String): BatchStatus =
+                            throw ProviderError(null, "Sem conexão", ErrorKind.NETWORK)
+                        override suspend fun fetchResults(batchId: String, onItem: suspend (BatchItemResult) -> Unit) = error("unused")
+                    }
+                },
+                syncClient = unusedSync,
+            )
+
+            assertEquals(RunResult.WAIT_NETWORK, netResult)
+            assertEquals(JobStatus.WAITING_NETWORK, db.translations().jobById(batchJobId)?.status)
+            assertEquals("batch_net_1", db.translations().jobById(batchJobId)?.remoteBatchId)
+            assertEquals(JobStatus.QUEUED, db.translations().jobById(syncJobId)?.status)
+
+            // 2. RATE_LIMIT error -> WAIT_NETWORK
+            val rateResult = runRoomQueuePass(
+                db = db,
+                batchClientFor = {
+                    object : BatchProviderClient {
+                        override suspend fun submitBatch(model: String, effort: String?, items: Sequence<BatchRequestItem>) = error("unused")
+                        override suspend fun pollBatch(batchId: String): BatchStatus =
+                            throw ProviderError(429, "Limite atingido", ErrorKind.RATE_LIMIT)
+                        override suspend fun fetchResults(batchId: String, onItem: suspend (BatchItemResult) -> Unit) = error("unused")
+                    }
+                },
+                syncClient = unusedSync,
+            )
+
+            assertEquals(RunResult.WAIT_NETWORK, rateResult)
+            assertEquals(JobStatus.WAITING_RATE_LIMIT, db.translations().jobById(batchJobId)?.status)
+            assertEquals("batch_net_1", db.translations().jobById(batchJobId)?.remoteBatchId)
+            assertEquals(JobStatus.QUEUED, db.translations().jobById(syncJobId)?.status)
         } finally {
             db.close()
             deleteDb(dbName)

@@ -553,8 +553,8 @@ class QueueCoordinationTest {
     fun batchRecoverableProviderErrorsPreserveRemoteBatchIdAcrossPollAndFetch() = runBlocking {
         val scenarios = listOf(
             Triple(ErrorKind.INVALID_KEY, JobStatus.FAILED, BatchRunResult.DONE),
-            Triple(ErrorKind.NETWORK, JobStatus.WAITING_NETWORK, BatchRunResult.RETRY),
-            Triple(ErrorKind.RATE_LIMIT, JobStatus.WAITING_RATE_LIMIT, BatchRunResult.RETRY),
+            Triple(ErrorKind.NETWORK, JobStatus.WAITING_NETWORK, BatchRunResult.WAIT_NETWORK),
+            Triple(ErrorKind.RATE_LIMIT, JobStatus.WAITING_RATE_LIMIT, BatchRunResult.WAIT_NETWORK),
         )
 
         for ((errorKind, expectedStatus, expectedRunResult) in scenarios) {
@@ -704,7 +704,7 @@ class QueueCoordinationTest {
         }
 
         val firstAttempt = harness.step(dropClient, commitWindowSize = 2)
-        assertEquals(BatchRunResult.RETRY, firstAttempt)
+        assertEquals(BatchRunResult.WAIT_NETWORK, firstAttempt)
         assertEquals(JobStatus.WAITING_NETWORK, harness.job.status)
         assertEquals("batch_stream", harness.job.remoteBatchId)
         // 2 windows of 2 chunks each were committed before the drop
@@ -735,5 +735,382 @@ class QueueCoordinationTest {
         assertEquals("⟦1⟧\nPrimeiro 1", harness.chunks[0].translatedText)
         assertEquals("⟦1⟧\nPrimeiro 4", harness.chunks[3].translatedText)
         assertEquals("⟦1⟧\nQuinto 5", harness.chunks[4].translatedText)
+    }
+
+    private class InMemoryQueueHarness(
+        initialJobs: List<TranslationJob>,
+        initialChunks: List<TranslationChunk>,
+    ) {
+        val jobs = initialJobs.associateBy { it.id }.toMutableMap()
+        val chunks = initialChunks.toMutableList()
+        val events = mutableListOf<String>()
+
+        private fun statusRank(status: String): Int = when (status) {
+            JobStatus.RUNNING -> 1
+            JobStatus.WAITING_BATCH -> 2
+            JobStatus.WAITING_NETWORK -> 3
+            JobStatus.WAITING_RATE_LIMIT -> 4
+            JobStatus.QUEUED -> 5
+            else -> Int.MAX_VALUE
+        }
+
+        fun nextRunnableJobExcluding(excludedIds: Set<Long>): TranslationJob? {
+            return jobs.values
+                .filter { statusRank(it.status) < Int.MAX_VALUE && it.id !in excludedIds }
+                .sortedWith(compareBy<TranslationJob>({ statusRank(it.status) }, { it.createdAt }))
+                .firstOrNull()
+        }
+
+        suspend fun runPass(
+            batchClientFor: (TranslationJob) -> BatchProviderClient,
+            runSync: suspend (TranslationJob) -> RunResult? = { job ->
+                events += "sync:${job.id}"
+                jobs[job.id] = jobs.getValue(job.id).copy(status = JobStatus.COMPLETED, blockDone = job.blockTotal)
+                null
+            },
+            onBeforeWaitBatchExit: () -> Unit = {},
+        ): RunResult {
+            return TranslationRunner.runQueuePass(
+                nextRunnableJob = { excludedIds -> nextRunnableJobExcluding(excludedIds) },
+                loadFreshJob = { id -> jobs[id] },
+                runBatchJob = { job ->
+                    events += "batch:${job.id}"
+                    TranslationRunner.executeBatchJobStep(
+                        job = job,
+                        batchClient = batchClientFor(job),
+                        pendingChunksPage = { afterChunkIndex, limit ->
+                            chunks
+                                .filter { it.jobId == job.id && it.status == ChunkStatus.PENDING && it.chunkIndex > afterChunkIndex }
+                                .sortedBy { it.chunkIndex }
+                                .take(limit)
+                        },
+                        failedChunkCount = { chunks.count { it.jobId == job.id && it.status == ChunkStatus.FAILED } },
+                        totalChunkCount = { chunks.count { it.jobId == job.id } },
+                        buildRequestItem = { c ->
+                            BatchRequestItem(
+                                customId = c.id.toString(),
+                                systemPrompt = "sys",
+                                userText = c.sourceText,
+                            )
+                        },
+                        batchChunkMeta = {
+                            chunks
+                                .filter { it.jobId == job.id }
+                                .associate { c -> c.id to BatchChunkMeta(c.id, c.status, c.blockCount, c.attemptCount) }
+                        },
+                        applyBatchResults = { completed, failed, _ ->
+                            for (item in failed) {
+                                val idx = chunks.indexOfFirst { it.id == item.chunkId }
+                                if (idx >= 0) {
+                                    chunks[idx] = chunks[idx].copy(
+                                        status = ChunkStatus.FAILED,
+                                        attemptCount = item.attemptCount,
+                                        errorMessage = item.errorMessage,
+                                    )
+                                }
+                            }
+                            for (item in completed) {
+                                val idx = chunks.indexOfFirst { it.id == item.chunkId }
+                                if (idx >= 0) {
+                                    chunks[idx] = chunks[idx].copy(
+                                        status = ChunkStatus.COMPLETED,
+                                        translatedText = item.translatedText,
+                                        errorMessage = null,
+                                        inputTokens = item.inputTokens,
+                                        outputTokens = item.outputTokens,
+                                    )
+                                }
+                            }
+                            val jobChunks = chunks.filter { it.jobId == job.id }
+                            jobs[job.id] = jobs.getValue(job.id).copy(
+                                blockDone = jobChunks.count { it.status == ChunkStatus.COMPLETED },
+                            )
+                            BatchApplySummary(
+                                totalChunks = jobChunks.size,
+                                pendingChunks = jobChunks.count { it.status == ChunkStatus.PENDING },
+                                failedChunks = jobChunks.count { it.status == ChunkStatus.FAILED },
+                            )
+                        },
+                        updateJobStatus = { status, reason, ts ->
+                            jobs[job.id] = jobs.getValue(job.id).copy(
+                                status = status,
+                                failureReason = reason,
+                                updatedAt = ts,
+                            )
+                        },
+                        updateJobBatchId = { batchId, status, ts ->
+                            jobs[job.id] = jobs.getValue(job.id).copy(
+                                remoteBatchId = batchId,
+                                status = status,
+                                updatedAt = ts,
+                            )
+                        },
+                        clearJobBatchIdAndUpdateStatus = { status, reason, ts ->
+                            jobs[job.id] = jobs.getValue(job.id).copy(
+                                remoteBatchId = null,
+                                status = status,
+                                failureReason = reason,
+                                updatedAt = ts,
+                            )
+                        },
+                        nowProvider = { 2000L },
+                    )
+                },
+                runSyncJob = runSync,
+                onBeforeWaitBatchExit = onBeforeWaitBatchExit,
+            )
+        }
+    }
+
+    private fun sampleJob(
+        id: Long,
+        status: String,
+        executionMode: String,
+        createdAt: Long,
+        remoteBatchId: String? = null,
+        blockTotal: Int = 1,
+    ): TranslationJob = TranslationJob(
+        id = id,
+        bookId = id * 10L,
+        status = status,
+        provider = "OPENAI",
+        modelId = "gpt-4o",
+        blockTotal = blockTotal,
+        createdAt = createdAt,
+        updatedAt = createdAt,
+        executionMode = executionMode,
+        remoteBatchId = remoteBatchId,
+    )
+
+    private fun sampleJobChunk(id: Long, jobId: Long, index: Int): TranslationChunk =
+        TranslationChunk(
+            id = id,
+            jobId = jobId,
+            chunkIndex = index,
+            spineIndex = 0,
+            startBlockIndex = index,
+            endBlockIndex = index,
+            blockCount = 1,
+            sourceText = "⟦1⟧\nChunk $id",
+            status = ChunkStatus.PENDING,
+            updatedAt = 100L,
+        )
+
+    @Test
+    fun runQueuePassRunsQueuedSyncJobWhileOlderWaitingBatchStaysPending() = runBlocking {
+        val harness = InMemoryQueueHarness(
+            initialJobs = listOf(
+                sampleJob(id = 1L, status = JobStatus.WAITING_BATCH, executionMode = "BATCH", createdAt = 100L, remoteBatchId = "batch_1"),
+                sampleJob(id = 2L, status = JobStatus.QUEUED, executionMode = "SYNC", createdAt = 200L),
+            ),
+            initialChunks = listOf(
+                sampleJobChunk(id = 11L, jobId = 1L, index = 0),
+                sampleJobChunk(id = 21L, jobId = 2L, index = 0),
+            ),
+        )
+        val polledBatchIds = mutableListOf<String>()
+        var waitBatchExitHookCalled = 0
+
+        val result = harness.runPass(
+            batchClientFor = {
+                object : BatchProviderClient {
+                    override suspend fun submitBatch(model: String, effort: String?, items: Sequence<BatchRequestItem>) = error("unused")
+                    override suspend fun pollBatch(batchId: String): BatchStatus {
+                        polledBatchIds += batchId
+                        return BatchStatus(batchId, BatchJobState.IN_PROGRESS, doneCount = 0, totalCount = 1)
+                    }
+                    override suspend fun fetchResults(batchId: String, onItem: suspend (BatchItemResult) -> Unit) = error("unused")
+                }
+            },
+            onBeforeWaitBatchExit = { waitBatchExitHookCalled++ },
+        )
+
+        assertEquals(RunResult.WAIT_BATCH, result)
+        assertEquals(listOf("batch_1"), polledBatchIds)
+        assertEquals(listOf("batch:1", "sync:2"), harness.events)
+        assertEquals(JobStatus.WAITING_BATCH, harness.jobs.getValue(1L).status)
+        assertEquals(JobStatus.COMPLETED, harness.jobs.getValue(2L).status)
+        assertEquals(1, waitBatchExitHookCalled)
+    }
+
+    @Test
+    fun runQueuePassSubmitsMultipleQueuedBatchJobsInOnePass() = runBlocking {
+        val harness = InMemoryQueueHarness(
+            initialJobs = listOf(
+                sampleJob(id = 1L, status = JobStatus.QUEUED, executionMode = "BATCH", createdAt = 100L),
+                sampleJob(id = 2L, status = JobStatus.QUEUED, executionMode = "BATCH", createdAt = 200L),
+            ),
+            initialChunks = listOf(
+                sampleJobChunk(id = 11L, jobId = 1L, index = 0),
+                sampleJobChunk(id = 21L, jobId = 2L, index = 0),
+            ),
+        )
+        val submitted = mutableListOf<Pair<Long, List<String>>>()
+
+        val result = harness.runPass(
+            batchClientFor = { job ->
+                object : BatchProviderClient {
+                    override suspend fun submitBatch(model: String, effort: String?, items: Sequence<BatchRequestItem>): String {
+                        submitted += job.id to items.map { it.customId }.toList()
+                        return "batch_${job.id}"
+                    }
+                    override suspend fun pollBatch(batchId: String) = error("must not poll in same pass")
+                    override suspend fun fetchResults(batchId: String, onItem: suspend (BatchItemResult) -> Unit) = error("unused")
+                }
+            },
+        )
+
+        assertEquals(RunResult.WAIT_BATCH, result)
+        assertEquals(listOf("batch:1", "batch:2"), harness.events)
+        assertEquals(listOf(1L to listOf("11"), 2L to listOf("21")), submitted)
+        assertEquals(JobStatus.WAITING_BATCH, harness.jobs.getValue(1L).status)
+        assertEquals("batch_1", harness.jobs.getValue(1L).remoteBatchId)
+        assertEquals(JobStatus.WAITING_BATCH, harness.jobs.getValue(2L).status)
+        assertEquals("batch_2", harness.jobs.getValue(2L).remoteBatchId)
+    }
+
+    @Test
+    fun runQueuePassCompletesSecondWaitingBatchWhileFirstRemainsInProgress() = runBlocking {
+        val harness = InMemoryQueueHarness(
+            initialJobs = listOf(
+                sampleJob(id = 1L, status = JobStatus.WAITING_BATCH, executionMode = "BATCH", createdAt = 100L, remoteBatchId = "batch_1"),
+                sampleJob(id = 2L, status = JobStatus.WAITING_BATCH, executionMode = "BATCH", createdAt = 200L, remoteBatchId = "batch_2"),
+            ),
+            initialChunks = listOf(
+                sampleJobChunk(id = 11L, jobId = 1L, index = 0),
+                sampleJobChunk(id = 21L, jobId = 2L, index = 0),
+            ),
+        )
+        val polled = mutableListOf<String>()
+
+        val result = harness.runPass(
+            batchClientFor = {
+                object : BatchProviderClient {
+                    override suspend fun submitBatch(model: String, effort: String?, items: Sequence<BatchRequestItem>) = error("unused")
+                    override suspend fun pollBatch(batchId: String): BatchStatus {
+                        polled += batchId
+                        return if (batchId == "batch_1") {
+                            BatchStatus(batchId, BatchJobState.IN_PROGRESS, doneCount = 0, totalCount = 1)
+                        } else {
+                            BatchStatus(batchId, BatchJobState.COMPLETED, doneCount = 1, totalCount = 1)
+                        }
+                    }
+                    override suspend fun fetchResults(batchId: String, onItem: suspend (BatchItemResult) -> Unit) {
+                        assertEquals("batch_2", batchId)
+                        onItem(BatchItemResult("21", "⟦1⟧\nTraduzido 21", 10L, 12L))
+                    }
+                }
+            },
+        )
+
+        assertEquals(RunResult.WAIT_BATCH, result)
+        assertEquals(listOf("batch_1", "batch_2"), polled)
+        assertEquals(JobStatus.WAITING_BATCH, harness.jobs.getValue(1L).status)
+        assertEquals(JobStatus.COMPLETED, harness.jobs.getValue(2L).status)
+        assertEquals(1, harness.jobs.getValue(2L).blockDone)
+        assertEquals("⟦1⟧\nTraduzido 21", harness.chunks.first { it.id == 21L }.translatedText)
+    }
+
+    @Test
+    fun runQueuePassPollsEachPendingWaitingBatchOnceAndReturnsWaitBatch() = runBlocking {
+        val harness = InMemoryQueueHarness(
+            initialJobs = listOf(
+                sampleJob(id = 1L, status = JobStatus.WAITING_BATCH, executionMode = "BATCH", createdAt = 100L, remoteBatchId = "batch_1"),
+                sampleJob(id = 2L, status = JobStatus.WAITING_BATCH, executionMode = "BATCH", createdAt = 200L, remoteBatchId = "batch_2"),
+            ),
+            initialChunks = listOf(
+                sampleJobChunk(id = 11L, jobId = 1L, index = 0),
+                sampleJobChunk(id = 21L, jobId = 2L, index = 0),
+            ),
+        )
+        val polled = mutableListOf<String>()
+
+        val result = harness.runPass(
+            batchClientFor = {
+                object : BatchProviderClient {
+                    override suspend fun submitBatch(model: String, effort: String?, items: Sequence<BatchRequestItem>) = error("unused")
+                    override suspend fun pollBatch(batchId: String): BatchStatus {
+                        polled += batchId
+                        val state = if (batchId == "batch_1") BatchJobState.SUBMITTED else BatchJobState.IN_PROGRESS
+                        return BatchStatus(batchId, state, doneCount = 0, totalCount = 1)
+                    }
+                    override suspend fun fetchResults(batchId: String, onItem: suspend (BatchItemResult) -> Unit) = error("unused")
+                }
+            },
+        )
+
+        assertEquals(RunResult.WAIT_BATCH, result)
+        assertEquals(listOf("batch_1", "batch_2"), polled)
+        assertEquals(JobStatus.WAITING_BATCH, harness.jobs.getValue(1L).status)
+        assertEquals(JobStatus.WAITING_BATCH, harness.jobs.getValue(2L).status)
+    }
+
+    @Test
+    fun runQueuePassExitsWithWaitNetworkOnBatchNetworkOrRateLimitError() = runBlocking {
+        for ((errorKind, expectedStatus) in listOf(
+            ErrorKind.NETWORK to JobStatus.WAITING_NETWORK,
+            ErrorKind.RATE_LIMIT to JobStatus.WAITING_RATE_LIMIT,
+        )) {
+            val harness = InMemoryQueueHarness(
+                initialJobs = listOf(
+                    sampleJob(id = 1L, status = JobStatus.WAITING_BATCH, executionMode = "BATCH", createdAt = 100L, remoteBatchId = "batch_err"),
+                    sampleJob(id = 2L, status = JobStatus.QUEUED, executionMode = "SYNC", createdAt = 200L),
+                ),
+                initialChunks = listOf(
+                    sampleJobChunk(id = 11L, jobId = 1L, index = 0),
+                    sampleJobChunk(id = 21L, jobId = 2L, index = 0),
+                ),
+            )
+
+            val result = harness.runPass(
+                batchClientFor = {
+                    object : BatchProviderClient {
+                        override suspend fun submitBatch(model: String, effort: String?, items: Sequence<BatchRequestItem>) = error("unused")
+                        override suspend fun pollBatch(batchId: String): BatchStatus {
+                            throw ProviderError(null, "Error $errorKind", errorKind)
+                        }
+                        override suspend fun fetchResults(batchId: String, onItem: suspend (BatchItemResult) -> Unit) = error("unused")
+                    }
+                },
+            )
+
+            assertEquals(RunResult.WAIT_NETWORK, result)
+            assertEquals(listOf("batch:1"), harness.events)
+            assertEquals(expectedStatus, harness.jobs.getValue(1L).status)
+            assertEquals("batch_err", harness.jobs.getValue(1L).remoteBatchId)
+            assertEquals(JobStatus.QUEUED, harness.jobs.getValue(2L).status)
+        }
+    }
+
+    @Test
+    fun driveLoopWaitBatchRerunsWhenWakeArrivesAndHandsOffWhenIdle() = runBlocking {
+        val results = ArrayDeque(listOf(RunResult.WAIT_BATCH, RunResult.WAIT_BATCH))
+        var wakesRemaining = 1
+        var runCalls = 0
+        var handOffCalls = 0
+
+        val keepNotification = TranslationService.runDriveLoop(
+            runOnce = {
+                runCalls++
+                results.removeFirst()
+            },
+            tryConsumeWake = {
+                // First call is at the top of the loop; simulate a wake arriving during the first runOnce.
+                if (runCalls == 1 && wakesRemaining > 0) {
+                    wakesRemaining--
+                    true
+                } else {
+                    false
+                }
+            },
+            awaitIdle = {},
+            notifyWaiting = {},
+            handOff = { handOffCalls++ },
+            cancelWork = {},
+        )
+
+        assertTrue(keepNotification)
+        assertEquals(2, runCalls)
+        assertEquals(1, handOffCalls)
     }
 }

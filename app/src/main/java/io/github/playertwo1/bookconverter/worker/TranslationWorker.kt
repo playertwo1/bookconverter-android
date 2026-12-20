@@ -67,6 +67,7 @@ enum class RunResult { DONE, BUSY, WAIT_NETWORK, WAIT_BATCH }
 internal enum class BatchRunResult {
     DONE,
     RETRY,
+    WAIT_NETWORK,
 }
 
 /**
@@ -118,271 +119,286 @@ class TranslationRunner(private val applicationContext: Context) {
         val providerSettings = ProviderSettings(applicationContext)
         val engine = TranslationEngine()
         var keepNotificationOnExit = false
+        var lastDeferredBatchNotification: Notification? = null
+        var notificationOverwrittenAfterDeferredBatch = false
 
         try {
-            while (true) {
-                currentCoroutineContext().ensureActive()
-
-                val job = dao.nextRunnableJob() ?: break
-                wakeLock.acquire(WAKE_LOCK_TIMEOUT_MS)
-                onJob(job.id)
-                val book = db.books().byId(job.bookId)
-                val bookTitle = book?.title ?: "Livro"
-
-                val freshJob = dao.jobById(job.id) ?: continue
-                if (freshJob.status == JobStatus.PAUSED || freshJob.status == JobStatus.CANCELLED) {
-                    continue
-                }
-
-                if (freshJob.executionMode == "BATCH") {
-                    val batchResult = runBatchJob(
+            val result = runQueuePass(
+                nextRunnableJob = { excludedIds -> dao.nextRunnableJobExcluding(excludedIds) },
+                loadFreshJob = { jobId -> dao.jobById(jobId) },
+                onJobSelected = { job ->
+                    wakeLock.acquire(WAKE_LOCK_TIMEOUT_MS)
+                    onJob(job.id)
+                },
+                runBatchJob = { freshJob ->
+                    val book = db.books().byId(freshJob.bookId)
+                    val bookTitle = book?.title ?: "Livro"
+                    runBatchJob(
                         job = freshJob,
                         settings = providerSettings,
                         dao = dao,
                         bookTitle = bookTitle,
                         db = db,
+                        onDeferredNotification = { notif ->
+                            lastDeferredBatchNotification = notif
+                            notificationOverwrittenAfterDeferredBatch = false
+                        },
+                        onNonDeferredNotification = {
+                            notificationOverwrittenAfterDeferredBatch = true
+                        },
                     )
-                    if (batchResult == BatchRunResult.RETRY) {
-                        keepNotificationOnExit = true
-                        return RunResult.WAIT_BATCH
-                    }
-                    continue
-                }
+                },
+                runSyncJob = { job ->
+                    val book = db.books().byId(job.bookId)
+                    val bookTitle = book?.title ?: "Livro"
 
-                // Update notification for current job
-                val currentNotif = buildNotification(bookTitle, job.blockDone, job.blockTotal, job.id)
-                notificationManager.notify(NOTIFICATION_ID, currentNotif)
+                    // Update notification for current job
+                    val currentNotif = buildNotification(bookTitle, job.blockDone, job.blockTotal, job.id)
+                    notificationManager.notify(NOTIFICATION_ID, currentNotif)
+                    notificationOverwrittenAfterDeferredBatch = true
 
-                val provider = try {
-                    Provider.valueOf(job.provider)
-                } catch (e: IllegalArgumentException) {
-                    null
-                }
-
-                val client: ProviderClient? = if (provider != null) {
-                    clientForTests?.invoke(provider) ?: try {
-                        providerSettings.client(provider)
-                    } catch (e: Exception) {
+                    val provider = try {
+                        Provider.valueOf(job.provider)
+                    } catch (e: IllegalArgumentException) {
                         null
                     }
-                } else {
-                    null
-                }
 
-                if (client == null) {
-                    val now = System.currentTimeMillis()
-                    val errorMsg = if (provider == null) {
-                        "Provedor desconhecido: ${job.provider}"
+                    val client: ProviderClient? = if (provider != null) {
+                        clientForTests?.invoke(provider) ?: try {
+                            providerSettings.client(provider)
+                        } catch (e: Exception) {
+                            null
+                        }
                     } else {
-                        "Credencial ausente ou expirada para ${provider.name}. Configure em Ajustes."
-                    }
-                    dao.updateJobStatus(job.id, JobStatus.FAILED, errorMsg, now)
-                    continue
-                }
-
-                val runTime = System.currentTimeMillis()
-                dao.updateJobStatus(job.id, JobStatus.RUNNING, null, runTime)
-
-                val store = object : TranslationStore {
-                    override suspend fun reconcileInProgress(jobId: Long) {
-                        dao.reconcileInProgressAndSyncJob(jobId, System.currentTimeMillis())
+                        null
                     }
 
-                    override suspend fun nextPendingChunk(jobId: Long): StoredChunk? {
-                        val chunk = dao.nextPendingChunk(jobId) ?: return null
-                        return StoredChunk(
-                            id = chunk.id,
-                            chunkIndex = chunk.chunkIndex,
-                            blockCount = chunk.blockCount,
-                            sourceText = chunk.sourceText,
-                            attemptCount = chunk.attemptCount
-                        )
-                    }
-
-                    override suspend fun markChunkInProgress(chunkId: Long) {
-                        dao.markChunkInProgress(chunkId, System.currentTimeMillis())
-                    }
-
-                    override suspend fun resetChunkToPending(chunkId: Long) {
-                        dao.resetChunkToPending(chunkId, System.currentTimeMillis())
-                    }
-
-                    override suspend fun markChunkCompleted(
-                        jobId: Long,
-                        chunkId: Long,
-                        translatedText: String,
-                        inputTokens: Long,
-                        outputTokens: Long,
-                    ) {
-                        dao.markChunkCompletedAndSyncJob(
-                            jobId = jobId,
-                            chunkId = chunkId,
-                            translatedText = translatedText,
-                            inputTokens = inputTokens,
-                            outputTokens = outputTokens,
-                            updatedAt = System.currentTimeMillis()
-                        )
-                    }
-
-                    override suspend fun markChunkCompletedAndProgress(
-                        jobId: Long,
-                        chunkId: Long,
-                        translatedText: String,
-                        inputTokens: Long,
-                        outputTokens: Long,
-                    ): JobProgress {
-                        val currentJob = dao.markChunkCompletedAndGetJob(
-                            jobId = jobId,
-                            chunkId = chunkId,
-                            translatedText = translatedText,
-                            inputTokens = inputTokens,
-                            outputTokens = outputTokens,
-                            updatedAt = System.currentTimeMillis()
-                        )
-                        return if (currentJob != null) {
-                            JobProgress(
-                                done = currentJob.blockDone,
-                                total = currentJob.blockTotal,
-                                tokensUsed = currentJob.inputTokens + currentJob.outputTokens
-                            )
+                    if (client == null) {
+                        val now = System.currentTimeMillis()
+                        val errorMsg = if (provider == null) {
+                            "Provedor desconhecido: ${job.provider}"
                         } else {
-                            JobProgress(0, 0, 0)
+                            "Credencial ausente ou expirada para ${provider.name}. Configure em Ajustes."
                         }
+                        dao.updateJobStatus(job.id, JobStatus.FAILED, errorMsg, now)
+                        return@runQueuePass null
                     }
 
-                    override suspend fun markChunkFailed(
-                        chunkId: Long,
-                        attemptCount: Int,
-                        errorMessage: String,
-                    ) {
-                        dao.markChunkFailed(
-                            chunkId = chunkId,
-                            attemptCount = attemptCount,
-                            errorMessage = errorMessage,
-                            updatedAt = System.currentTimeMillis()
-                        )
-                    }
+                    val runTime = System.currentTimeMillis()
+                    dao.updateJobStatus(job.id, JobStatus.RUNNING, null, runTime)
 
-                    override suspend fun failedChunkCount(jobId: Long): Int {
-                        return dao.countChunksByStatus(jobId, ChunkStatus.FAILED)
-                    }
+                    val store = object : TranslationStore {
+                        override suspend fun reconcileInProgress(jobId: Long) {
+                            dao.reconcileInProgressAndSyncJob(jobId, System.currentTimeMillis())
+                        }
 
-                    override suspend fun currentProgress(jobId: Long): JobProgress {
-                        val currentJob = dao.jobById(jobId)
-                        return if (currentJob != null) {
-                            JobProgress(
-                                done = currentJob.blockDone,
-                                total = currentJob.blockTotal,
-                                tokensUsed = currentJob.inputTokens + currentJob.outputTokens
+                        override suspend fun nextPendingChunk(jobId: Long): StoredChunk? {
+                            val chunk = dao.nextPendingChunk(jobId) ?: return null
+                            return StoredChunk(
+                                id = chunk.id,
+                                chunkIndex = chunk.chunkIndex,
+                                blockCount = chunk.blockCount,
+                                sourceText = chunk.sourceText,
+                                attemptCount = chunk.attemptCount
                             )
-                        } else {
-                            JobProgress(0, 0, 0)
                         }
-                    }
 
-                    override suspend fun stopSignal(jobId: Long): CoreJobStatus? {
-                        val currentJob = dao.jobById(jobId) ?: return null
-                        return when (currentJob.status) {
-                            JobStatus.PAUSED -> CoreJobStatus.PAUSED
-                            JobStatus.CANCELLED -> CoreJobStatus.CANCELLED
-                            else -> null
+                        override suspend fun markChunkInProgress(chunkId: Long) {
+                            dao.markChunkInProgress(chunkId, System.currentTimeMillis())
                         }
-                    }
 
-                    override suspend fun onEffortDowngraded(jobId: Long, newEffort: Effort?) {
-                        dao.updateJobEffort(jobId, newEffort, System.currentTimeMillis())
-                        if (provider != null && job.effort != null) {
-                            providerSettings.rejectEffort(provider, job.modelId, job.effort)
+                        override suspend fun resetChunkToPending(chunkId: Long) {
+                            dao.resetChunkToPending(chunkId, System.currentTimeMillis())
                         }
-                    }
-                }
 
-                val glossary = Glossary.parseSnapshot(job.glossarySnapshot)
-                val series = job.seriesId?.let { db.series().byId(it) }
-                val bookContext = BookContextBuilder.build(book, series)
-                val approvedMemory = if (job.seriesId != null) {
-                    db.series().approvedMemoryForSeries(job.seriesId)
-                } else {
-                    emptyList()
-                }
-                val characters = approvedMemory
-                    .filter { it.category == MemoryCategory.CHARACTER }
-                    .map { GlossaryTerm(it.sourceTerm, it.targetTerm, it.notes) }
-                val examplePairs = approvedMemory
-                    .filter { it.category == MemoryCategory.PAIR }
-                    .map { GlossaryTerm(it.sourceTerm, it.targetTerm, it.notes) }
+                        override suspend fun markChunkCompleted(
+                            jobId: Long,
+                            chunkId: Long,
+                            translatedText: String,
+                            inputTokens: Long,
+                            outputTokens: Long,
+                        ) {
+                            dao.markChunkCompletedAndSyncJob(
+                                jobId = jobId,
+                                chunkId = chunkId,
+                                translatedText = translatedText,
+                                inputTokens = inputTokens,
+                                outputTokens = outputTokens,
+                                updatedAt = System.currentTimeMillis()
+                            )
+                        }
 
-                val progressMutex = Mutex()
-                var maxDoneNotified = job.blockDone
-
-                val outcome = try {
-                    engine.runJob(
-                        jobId = job.id,
-                        client = client,
-                        model = job.modelId,
-                        effort = job.effort,
-                        tokenBudget = job.tokenBudget,
-                        store = store,
-                        glossary = glossary,
-                        styleNotes = job.styleNotesSnapshot,
-                        characters = characters,
-                        examplePairs = examplePairs,
-                        onProgress = { progress ->
-                            progressMutex.withLock {
-                                progressed = true
-                                wakeLock.acquire(WAKE_LOCK_TIMEOUT_MS)
-                                if (progress.done >= maxDoneNotified) {
-                                    maxDoneNotified = progress.done
-                                    val notif = buildNotification(bookTitle, progress.done, progress.total, job.id)
-                                    notificationManager.notify(NOTIFICATION_ID, notif)
-                                }
+                        override suspend fun markChunkCompletedAndProgress(
+                            jobId: Long,
+                            chunkId: Long,
+                            translatedText: String,
+                            inputTokens: Long,
+                            outputTokens: Long,
+                        ): JobProgress {
+                            val currentJob = dao.markChunkCompletedAndGetJob(
+                                jobId = jobId,
+                                chunkId = chunkId,
+                                translatedText = translatedText,
+                                inputTokens = inputTokens,
+                                outputTokens = outputTokens,
+                                updatedAt = System.currentTimeMillis()
+                            )
+                            return if (currentJob != null) {
+                                JobProgress(
+                                    done = currentJob.blockDone,
+                                    total = currentJob.blockTotal,
+                                    tokensUsed = currentJob.inputTokens + currentJob.outputTokens
+                                )
+                            } else {
+                                JobProgress(0, 0, 0)
                             }
-                        },
-                        bookContext = bookContext,
-                    )
-                } catch (ce: CancellationException) {
-                    throw ce
-                } catch (e: Exception) {
-                    JobOutcome.Failed(e.message ?: "Erro inesperado na tradução")
-                }
+                        }
 
-                val outcomeTime = System.currentTimeMillis()
-                when (outcome) {
-                    is JobOutcome.Completed -> {
-                        dao.updateJobStatus(job.id, JobStatus.COMPLETED, null, outcomeTime)
-                        maybeAutoUploadToDrive(job.id, db)
+                        override suspend fun markChunkFailed(
+                            chunkId: Long,
+                            attemptCount: Int,
+                            errorMessage: String,
+                        ) {
+                            dao.markChunkFailed(
+                                chunkId = chunkId,
+                                attemptCount = attemptCount,
+                                errorMessage = errorMessage,
+                                updatedAt = System.currentTimeMillis()
+                            )
+                        }
+
+                        override suspend fun failedChunkCount(jobId: Long): Int {
+                            return dao.countChunksByStatus(jobId, ChunkStatus.FAILED)
+                        }
+
+                        override suspend fun currentProgress(jobId: Long): JobProgress {
+                            val currentJob = dao.jobById(jobId)
+                            return if (currentJob != null) {
+                                JobProgress(
+                                    done = currentJob.blockDone,
+                                    total = currentJob.blockTotal,
+                                    tokensUsed = currentJob.inputTokens + currentJob.outputTokens
+                                )
+                            } else {
+                                JobProgress(0, 0, 0)
+                            }
+                        }
+
+                        override suspend fun stopSignal(jobId: Long): CoreJobStatus? {
+                            val currentJob = dao.jobById(jobId) ?: return null
+                            return when (currentJob.status) {
+                                JobStatus.PAUSED -> CoreJobStatus.PAUSED
+                                JobStatus.CANCELLED -> CoreJobStatus.CANCELLED
+                                else -> null
+                            }
+                        }
+
+                        override suspend fun onEffortDowngraded(jobId: Long, newEffort: Effort?) {
+                            dao.updateJobEffort(jobId, newEffort, System.currentTimeMillis())
+                            if (provider != null && job.effort != null) {
+                                providerSettings.rejectEffort(provider, job.modelId, job.effort)
+                            }
+                        }
                     }
-                    is JobOutcome.Paused -> {
-                        dao.updateJobStatus(job.id, JobStatus.PAUSED, null, outcomeTime)
+
+                    val glossary = Glossary.parseSnapshot(job.glossarySnapshot)
+                    val series = job.seriesId?.let { db.series().byId(it) }
+                    val bookContext = BookContextBuilder.build(book, series)
+                    val approvedMemory = if (job.seriesId != null) {
+                        db.series().approvedMemoryForSeries(job.seriesId)
+                    } else {
+                        emptyList()
                     }
-                    is JobOutcome.Cancelled -> {
-                        dao.updateJobStatus(job.id, JobStatus.CANCELLED, null, outcomeTime)
-                    }
-                    // Conditional: a pause or cancel tapped during the request must not be overwritten.
-                    is JobOutcome.WaitingNetwork -> {
-                        dao.updateStatusIfRunning(job.id, JobStatus.WAITING_NETWORK, outcome.message, outcomeTime)
-                        keepNotificationOnExit = true
-                        return RunResult.WAIT_NETWORK
-                    }
-                    is JobOutcome.WaitingRateLimit -> {
-                        dao.updateStatusIfRunning(job.id, JobStatus.WAITING_RATE_LIMIT, outcome.message, outcomeTime)
-                        keepNotificationOnExit = true
-                        return RunResult.WAIT_NETWORK
-                    }
-                    is JobOutcome.PausedBudget -> {
-                        dao.updateJobStatus(
-                            job.id,
-                            JobStatus.PAUSED_BUDGET,
-                            "Teto de tokens atingido (${outcome.tokensUsed} / ${outcome.budget})",
-                            outcomeTime
+                    val characters = approvedMemory
+                        .filter { it.category == MemoryCategory.CHARACTER }
+                        .map { GlossaryTerm(it.sourceTerm, it.targetTerm, it.notes) }
+                    val examplePairs = approvedMemory
+                        .filter { it.category == MemoryCategory.PAIR }
+                        .map { GlossaryTerm(it.sourceTerm, it.targetTerm, it.notes) }
+
+                    val progressMutex = Mutex()
+                    var maxDoneNotified = job.blockDone
+
+                    val outcome = try {
+                        engine.runJob(
+                            jobId = job.id,
+                            client = client,
+                            model = job.modelId,
+                            effort = job.effort,
+                            tokenBudget = job.tokenBudget,
+                            store = store,
+                            glossary = glossary,
+                            styleNotes = job.styleNotesSnapshot,
+                            characters = characters,
+                            examplePairs = examplePairs,
+                            onProgress = { progress ->
+                                progressMutex.withLock {
+                                    progressed = true
+                                    wakeLock.acquire(WAKE_LOCK_TIMEOUT_MS)
+                                    if (progress.done >= maxDoneNotified) {
+                                        maxDoneNotified = progress.done
+                                        val notif = buildNotification(bookTitle, progress.done, progress.total, job.id)
+                                        notificationManager.notify(NOTIFICATION_ID, notif)
+                                        notificationOverwrittenAfterDeferredBatch = true
+                                    }
+                                }
+                            },
+                            bookContext = bookContext,
                         )
+                    } catch (ce: CancellationException) {
+                        throw ce
+                    } catch (e: Exception) {
+                        JobOutcome.Failed(e.message ?: "Erro inesperado na tradução")
                     }
-                    is JobOutcome.Failed -> {
-                        dao.updateJobStatus(job.id, JobStatus.FAILED, outcome.message, outcomeTime)
+
+                    val outcomeTime = System.currentTimeMillis()
+                    when (outcome) {
+                        is JobOutcome.Completed -> {
+                            dao.updateJobStatus(job.id, JobStatus.COMPLETED, null, outcomeTime)
+                            maybeAutoUploadToDrive(job.id, db)
+                            null
+                        }
+                        is JobOutcome.Paused -> {
+                            dao.updateJobStatus(job.id, JobStatus.PAUSED, null, outcomeTime)
+                            null
+                        }
+                        is JobOutcome.Cancelled -> {
+                            dao.updateJobStatus(job.id, JobStatus.CANCELLED, null, outcomeTime)
+                            null
+                        }
+                        // Conditional: a pause or cancel tapped during the request must not be overwritten.
+                        is JobOutcome.WaitingNetwork -> {
+                            dao.updateStatusIfRunning(job.id, JobStatus.WAITING_NETWORK, outcome.message, outcomeTime)
+                            RunResult.WAIT_NETWORK
+                        }
+                        is JobOutcome.WaitingRateLimit -> {
+                            dao.updateStatusIfRunning(job.id, JobStatus.WAITING_RATE_LIMIT, outcome.message, outcomeTime)
+                            RunResult.WAIT_NETWORK
+                        }
+                        is JobOutcome.PausedBudget -> {
+                            dao.updateJobStatus(
+                                job.id,
+                                JobStatus.PAUSED_BUDGET,
+                                "Teto de tokens atingido (${outcome.tokensUsed} / ${outcome.budget})",
+                                outcomeTime
+                            )
+                            null
+                        }
+                        is JobOutcome.Failed -> {
+                            dao.updateJobStatus(job.id, JobStatus.FAILED, outcome.message, outcomeTime)
+                            null
+                        }
                     }
-                }
-            }
-            return RunResult.DONE
+                },
+                onBeforeWaitBatchExit = {
+                    val deferredNotif = lastDeferredBatchNotification
+                    if (notificationOverwrittenAfterDeferredBatch && deferredNotif != null) {
+                        notificationManager.notify(NOTIFICATION_ID, deferredNotif)
+                    }
+                },
+            )
+            keepNotificationOnExit = result == RunResult.WAIT_NETWORK || result == RunResult.WAIT_BATCH
+            return result
         } finally {
             if (!keepNotificationOnExit) {
                 notificationManager.cancel(NOTIFICATION_ID)
@@ -396,6 +412,8 @@ class TranslationRunner(private val applicationContext: Context) {
         dao: TranslationDao,
         bookTitle: String = "Livro",
         db: AppDatabase = AppDatabase.get(applicationContext),
+        onDeferredNotification: (Notification) -> Unit = {},
+        onNonDeferredNotification: () -> Unit = {},
     ): BatchRunResult {
         val now = System.currentTimeMillis()
         if (TranslationWorker.batchCeilingBlocks(job)) {
@@ -508,15 +526,18 @@ class TranslationRunner(private val applicationContext: Context) {
             onBatchSubmitted = { itemCount ->
                 val notif = buildNotification(bookTitle, "Lote Batch enviado ($itemCount blocos)", 0, itemCount, job.id, ongoing = false)
                 notificationManager.notify(NOTIFICATION_ID, notif)
+                onDeferredNotification(notif)
             },
             onBatchProgress = { doneCount, totalCount ->
                 val notifText = "Lote Batch em processamento ($doneCount/$totalCount)"
                 val notif = buildNotification(bookTitle, notifText, doneCount, totalCount, job.id, ongoing = false)
                 notificationManager.notify(NOTIFICATION_ID, notif)
+                onDeferredNotification(notif)
             },
             onBatchCompleted = { totalChunks ->
                 val doneNotif = buildNotification(bookTitle, totalChunks, totalChunks, job.id, ongoing = false)
                 notificationManager.notify(NOTIFICATION_ID, doneNotif)
+                onNonDeferredNotification()
             },
             onAutoUpload = {
                 maybeAutoUploadToDrive(job.id, db)
@@ -748,6 +769,50 @@ class TranslationRunner(private val applicationContext: Context) {
             return pending.map(buildItem)
         }
 
+        internal suspend fun runQueuePass(
+            nextRunnableJob: suspend (excludedIds: Set<Long>) -> TranslationJob?,
+            loadFreshJob: suspend (Long) -> TranslationJob?,
+            onJobSelected: suspend (TranslationJob) -> Unit = {},
+            runBatchJob: suspend (TranslationJob) -> BatchRunResult,
+            runSyncJob: suspend (TranslationJob) -> RunResult?,
+            onBeforeWaitBatchExit: () -> Unit = {},
+        ): RunResult {
+            val deferredBatchJobIds = LinkedHashSet<Long>()
+            while (true) {
+                currentCoroutineContext().ensureActive()
+
+                val job = nextRunnableJob(deferredBatchJobIds) ?: break
+                onJobSelected(job)
+
+                val freshJob = loadFreshJob(job.id) ?: continue
+                if (freshJob.status == JobStatus.PAUSED || freshJob.status == JobStatus.CANCELLED) {
+                    continue
+                }
+
+                if (freshJob.executionMode == "BATCH") {
+                    when (runBatchJob(freshJob)) {
+                        BatchRunResult.DONE -> continue
+                        BatchRunResult.RETRY -> {
+                            deferredBatchJobIds.add(freshJob.id)
+                            continue
+                        }
+                        BatchRunResult.WAIT_NETWORK -> return RunResult.WAIT_NETWORK
+                    }
+                }
+
+                val syncExit = runSyncJob(freshJob)
+                if (syncExit != null) {
+                    return syncExit
+                }
+            }
+            return if (deferredBatchJobIds.isNotEmpty()) {
+                onBeforeWaitBatchExit()
+                RunResult.WAIT_BATCH
+            } else {
+                RunResult.DONE
+            }
+        }
+
         internal suspend fun handleBatchProviderError(
             error: ProviderError,
             updateJobStatus: suspend (String, String?, Long) -> Unit,
@@ -756,11 +821,11 @@ class TranslationRunner(private val applicationContext: Context) {
             return when (error.kind) {
                 ErrorKind.NETWORK -> {
                     updateJobStatus(JobStatus.WAITING_NETWORK, error.userMessage, now)
-                    BatchRunResult.RETRY
+                    BatchRunResult.WAIT_NETWORK
                 }
                 ErrorKind.RATE_LIMIT -> {
                     updateJobStatus(JobStatus.WAITING_RATE_LIMIT, error.userMessage, now)
-                    BatchRunResult.RETRY
+                    BatchRunResult.WAIT_NETWORK
                 }
                 ErrorKind.INVALID_KEY -> {
                     updateJobStatus(JobStatus.FAILED, error.userMessage, now)
@@ -860,6 +925,9 @@ class TranslationRunner(private val applicationContext: Context) {
                 when (status.state) {
                     BatchJobState.SUBMITTED,
                     BatchJobState.IN_PROGRESS -> {
+                        if (job.status != JobStatus.WAITING_BATCH) {
+                            updateJobStatus(JobStatus.WAITING_BATCH, null, nowProvider())
+                        }
                         onBatchProgress(status.doneCount, status.totalCount)
                         return BatchRunResult.RETRY
                     }

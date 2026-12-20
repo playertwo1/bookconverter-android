@@ -169,6 +169,35 @@ interface TranslationDao {
     )
     suspend fun nextRunnableJob(): TranslationJob?
 
+    @Query(
+        """
+        SELECT * FROM TranslationJob 
+        WHERE status IN (
+            '${JobStatus.RUNNING}',
+            '${JobStatus.WAITING_BATCH}',
+            '${JobStatus.WAITING_NETWORK}',
+            '${JobStatus.WAITING_RATE_LIMIT}',
+            '${JobStatus.QUEUED}'
+        )
+        AND id NOT IN (:excludedIds)
+        ORDER BY 
+            CASE status
+                WHEN '${JobStatus.RUNNING}' THEN 1
+                WHEN '${JobStatus.WAITING_BATCH}' THEN 2
+                WHEN '${JobStatus.WAITING_NETWORK}' THEN 3
+                WHEN '${JobStatus.WAITING_RATE_LIMIT}' THEN 4
+                WHEN '${JobStatus.QUEUED}' THEN 5
+                ELSE 6
+            END,
+            createdAt ASC
+        LIMIT 1
+        """
+    )
+    suspend fun nextRunnableJobExcludingNonEmpty(excludedIds: Collection<Long>): TranslationJob?
+
+    suspend fun nextRunnableJobExcluding(excludedIds: Collection<Long>): TranslationJob? =
+        if (excludedIds.isEmpty()) nextRunnableJob() else nextRunnableJobExcludingNonEmpty(excludedIds)
+
     @Query("UPDATE TranslationJob SET status = :status, failureReason = :failureReason, updatedAt = :updatedAt WHERE id = :jobId")
     suspend fun updateJobStatus(jobId: Long, status: String, failureReason: String?, updatedAt: Long)
 
