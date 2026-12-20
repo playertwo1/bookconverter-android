@@ -8,6 +8,7 @@ import io.github.playertwo1.bookconverter.core.provider.ErrorKind
 import io.github.playertwo1.bookconverter.core.provider.Provider
 import io.github.playertwo1.bookconverter.core.provider.ProviderClient
 import io.github.playertwo1.bookconverter.core.provider.ProviderError
+import io.github.playertwo1.bookconverter.core.provider.fallbackModel
 import io.github.playertwo1.bookconverter.data.shortLabel
 import io.github.playertwo1.bookconverter.core.provider.translationModels
 import io.github.playertwo1.bookconverter.core.translate.Glossary
@@ -378,12 +379,14 @@ internal class QuickTranslateController(
                     val availableModels = withContext(ioDispatcher) {
                         try {
                             translationModels(client.listModels())
+                        } catch (ce: CancellationException) {
+                            throw ce
                         } catch (_: Exception) {
                             emptyList()
                         }
                     }
                     coroutineContext.ensureActive()
-                    model = availableModels.firstOrNull() ?: defaultModelFor(provider)
+                    model = availableModels.firstOrNull { it.isNotBlank() } ?: fallbackModel(provider)
                     settings.setLastModel(provider, model)
                     if (translationJob === activeJob) {
                         stateFlow.update {
@@ -523,14 +526,6 @@ internal class QuickTranslateController(
         provider == null -> "Nenhum provedor configurado"
         !model.isNullOrBlank() -> "${provider.shortLabel} ($model)"
         else -> provider.shortLabel
-    }
-
-    private fun defaultModelFor(provider: Provider): String = when (provider) {
-        Provider.OPENAI -> "gpt-4o-mini"
-        Provider.CHATGPT -> "gpt-4o"
-        Provider.ANTHROPIC -> "claude-3-5-haiku-20241022"
-        Provider.GEMINI -> "gemini-1.5-flash"
-        Provider.OPENROUTER -> "deepseek/deepseek-chat"
     }
 }
 

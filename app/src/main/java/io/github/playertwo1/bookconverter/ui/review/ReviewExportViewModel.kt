@@ -14,6 +14,7 @@ import io.github.playertwo1.bookconverter.core.provider.ErrorKind
 import io.github.playertwo1.bookconverter.core.provider.Provider
 import io.github.playertwo1.bookconverter.core.provider.ProviderClient
 import io.github.playertwo1.bookconverter.core.provider.ProviderError
+import io.github.playertwo1.bookconverter.core.provider.resolveSavedOrFallbackModel
 import io.github.playertwo1.bookconverter.core.translate.Glossary
 import io.github.playertwo1.bookconverter.core.translate.Prompt
 import io.github.playertwo1.bookconverter.core.translate.TextExporter
@@ -555,15 +556,11 @@ class ReviewExportViewModel(private val app: Application) : AndroidViewModel(app
 
                     val client: ProviderClient = settings.client(provider) ?: error("Credencial ausente ou sessão expirada para ${provider.label}")
 
-                    var model = currentJob.modelId.takeIf { it.isNotBlank() }
-                        ?: settings.lastModel(provider)
-                        ?: when (provider) {
-                            Provider.OPENAI -> "gpt-4o-mini"
-                            Provider.CHATGPT -> "gpt-4o"
-                            Provider.ANTHROPIC -> "claude-3-5-haiku-20241022"
-                            Provider.GEMINI -> "gemini-1.5-flash"
-                            Provider.OPENROUTER -> "openai/gpt-4o-mini"
-                        }
+                    val model = resolveSavedOrFallbackModel(
+                        provider = provider,
+                        preferredModel = currentJob.modelId,
+                        savedModel = settings.lastModel(provider),
+                    )
 
                     val jobGlossary = Glossary.parseSnapshot(currentJob.glossarySnapshot)
                     val matched = Glossary.matchTerms(originalBlock, jobGlossary)
