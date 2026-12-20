@@ -178,14 +178,29 @@ object BackupManager {
         sqliteFileAndSidecars(dbFile).forEach { it.delete() }
     }
 
-    private fun moveFileSameDir(source: File, destination: File) {
+    internal fun moveFileSameDir(
+        source: File,
+        destination: File,
+        renameFile: (File, File) -> Boolean = { src, dst -> src.renameTo(dst) },
+        copyFile: (File, File) -> Unit = { src, dst -> src.copyTo(dst, overwrite = true) },
+        deleteFile: (File) -> Boolean = { it.delete() },
+    ) {
         destination.parentFile?.mkdirs()
-        if (destination.exists() && !destination.delete()) {
+        if (destination.exists() && !deleteFile(destination)) {
             throw IOException("Não foi possível substituir arquivo temporário: ${destination.absolutePath}")
         }
-        if (!source.renameTo(destination)) {
-            source.copyTo(destination, overwrite = true)
-            if (!source.delete()) {
+        if (!renameFile(source, destination)) {
+            try {
+                copyFile(source, destination)
+            } catch (copyError: Throwable) {
+                // Clean up any partial/corrupt destination written before the copy failed;
+                // never touch source, which remains the intact copy.
+                if (destination.exists()) {
+                    runCatching { deleteFile(destination) }.onFailure { copyError.addSuppressed(it) }
+                }
+                throw copyError
+            }
+            if (!deleteFile(source)) {
                 throw IOException("Não foi possível remover arquivo original após cópia: ${source.absolutePath}")
             }
         }
@@ -347,6 +362,7 @@ object BackupManager {
         validateDatabase: (File) -> Unit = {},
         copyDbFile: (File, File) -> Unit = { src, dst -> src.copyTo(dst, overwrite = true) },
         copyBookFile: (File, File) -> Unit = { src, dst -> src.copyTo(dst, overwrite = true) },
+        moveFile: (File, File) -> Unit = { src, dst -> moveFileSameDir(src, dst) },
     ): RestoreResult = withContext(Dispatchers.IO) {
         val tempDir = File(
             cacheDir,
@@ -435,6 +451,7 @@ object BackupManager {
                 }
 
                 val backedUpDbFiles = mutableListOf<Pair<File, File>>()
+                var dbSwapStarted = false
                 val booksParentDir = liveBooksDir.parentFile
                 var booksRollbackDir: File? = null
                 val overwrittenBooksBackup = mutableListOf<Pair<File, File>>()
@@ -443,18 +460,19 @@ object BackupManager {
 
                 try {
                     // 1. Move existing live DB and its -wal/-shm/-journal sidecars to sibling rollback dir.
+                    //    Record each file only after moveFile completes so a mid-copy fallback failure
+                    //    never causes rollback to delete the intact live file and replace it with a partial copy.
                     for (existingFile in sqliteFileAndSidecars(liveDbFile)) {
                         if (existingFile.exists()) {
                             val rollbackCopy = File(dbRollbackDir, existingFile.name)
-                            // Record before moving so that if copy fallback succeeds but source.delete() fails,
-                            // catch still recognizes the rollback copy and does not wipe live data + rollback.
+                            moveFile(existingFile, rollbackCopy)
                             backedUpDbFiles += rollbackCopy to existingFile
-                            moveFileSameDir(existingFile, rollbackCopy)
                         }
                     }
 
                     // 2. Copy validated extracted DB into liveDbFile and verify reopen/reconcile
                     //    before committing any book file changes.
+                    dbSwapStarted = true
                     copyDbFile(extractedDbFile, liveDbFile)
                     reopenAndReconcile(System.currentTimeMillis())
 
@@ -482,8 +500,8 @@ object BackupManager {
                                 val destFile = File(liveBooksDir, bookFile.name)
                                 if (destFile.exists()) {
                                     val backupBookFile = File(candidateBooksRollbackDir, bookFile.name)
+                                    moveFile(destFile, backupBookFile)
                                     overwrittenBooksBackup += backupBookFile to destFile
-                                    moveFileSameDir(destFile, backupBookFile)
                                 } else {
                                     newlyAddedBooks += destFile
                                 }
@@ -505,18 +523,23 @@ object BackupManager {
                     // Roll back book file changes (if any were started).
                     var allBooksRestored = true
                     for (addedBook in newlyAddedBooks) {
-                        runCatching { addedBook.delete() }.onFailure {
-                            allBooksRestored = false
+                        runCatching {
+                            if (addedBook.exists() && !addedBook.delete()) {
+                                throw IOException("Não foi possível remover livro recém-adicionado: ${addedBook.absolutePath}")
+                            }
+                        }.onFailure {
                             t.addSuppressed(it)
                         }
                     }
                     for ((backupBookFile, originalDestFile) in overwrittenBooksBackup) {
                         runCatching {
-                            if (originalDestFile.exists()) {
-                                originalDestFile.delete()
-                            }
                             if (backupBookFile.exists()) {
-                                moveFileSameDir(backupBookFile, originalDestFile)
+                                if (originalDestFile.exists() && !originalDestFile.delete()) {
+                                    throw IOException(
+                                        "Não foi possível remover livro parcialmente restaurado: ${originalDestFile.absolutePath}",
+                                    )
+                                }
+                                moveFile(backupBookFile, originalDestFile)
                             } else {
                                 allBooksRestored = false
                                 t.addSuppressed(
@@ -539,15 +562,18 @@ object BackupManager {
                         )
                     }
 
-                    // Close any partially opened/failed database instance, remove failed files, and
-                    // restore the original live database and its sidecars from rollback.
+                    // Close any partially opened/failed database instance, remove failed files only
+                    // if the DB swap actually started (so un-staged live files are never deleted),
+                    // and restore all staged live database files and sidecars from rollback.
                     var allDbRestored = true
-                    runCatching { closeDatabase() }.onFailure { t.addSuppressed(it) }
-                    runCatching { deleteSqliteFileAndSidecars(liveDbFile) }.onFailure { t.addSuppressed(it) }
+                    if (dbSwapStarted) {
+                        runCatching { closeDatabase() }.onFailure { t.addSuppressed(it) }
+                        runCatching { deleteSqliteFileAndSidecars(liveDbFile) }.onFailure { t.addSuppressed(it) }
+                    }
                     for ((rollbackCopy, originalTarget) in backedUpDbFiles) {
                         runCatching {
                             if (rollbackCopy.exists()) {
-                                moveFileSameDir(rollbackCopy, originalTarget)
+                                moveFile(rollbackCopy, originalTarget)
                             } else {
                                 allDbRestored = false
                                 t.addSuppressed(

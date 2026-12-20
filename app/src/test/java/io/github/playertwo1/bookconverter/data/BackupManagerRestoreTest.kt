@@ -559,6 +559,355 @@ class BackupManagerRestoreTest {
     }
 
     @Test
+    fun restoreBackupPreservesLiveDatabaseAndSidecarsWhenStagingCopyFallbackFailsMidCopy() = runBlocking {
+        // Sub-case A: liveDbFile itself fails mid-copy during staging fallback.
+        // Sub-case B: liveDbFile stages cleanly, then -wal fails mid-copy while -shm/-journal are un-staged.
+        for (failTargetName in listOf(AppDatabase.NAME, "${AppDatabase.NAME}-wal")) {
+            val rootDir = Files.createTempDirectory("backup_restore_db_stage_midcopy_test").toFile()
+            try {
+                val cacheDir = File(rootDir, "cache").apply { mkdirs() }
+                val dbDir = File(rootDir, "databases").apply { mkdirs() }
+                val originalDbBytes = validSqliteBytes("intact-live-db")
+                val liveDbFile = File(dbDir, AppDatabase.NAME).apply { writeBytes(originalDbBytes) }
+                val walFile = File(dbDir, "${AppDatabase.NAME}-wal").apply { writeText("intact-live-wal") }
+                val shmFile = File(dbDir, "${AppDatabase.NAME}-shm").apply { writeText("intact-live-shm") }
+                val journalFile = File(dbDir, "${AppDatabase.NAME}-journal").apply { writeText("intact-live-journal") }
+                val liveBooksDir = File(rootDir, "books").apply { mkdirs() }
+                val existingBook = File(liveBooksDir, "book1.epub").apply { writeText("intact-book-1") }
+
+                val zipBytes = buildZipBytes(
+                    mapOf(
+                        "database/${AppDatabase.NAME}" to validSqliteBytes("new-db"),
+                        "books/book1.epub" to "new-book-1".toByteArray(),
+                    ),
+                )
+
+                var copyDbCalled = false
+                var reconcileCalled = false
+                try {
+                    BackupManager.restoreBackupInternal(
+                        openInputStream = { ByteArrayInputStream(zipBytes) },
+                        cacheDir = cacheDir,
+                        liveDbFile = liveDbFile,
+                        liveBooksDir = liveBooksDir,
+                        quiesceAndLock = { block -> block() },
+                        closeDatabase = {},
+                        reopenAndReconcile = { reconcileCalled = true },
+                        copyDbFile = { _, _ -> copyDbCalled = true },
+                        moveFile = { src, dst ->
+                            if (src.name == failTargetName && dst.parentFile?.name?.contains("rollback") == true) {
+                                BackupManager.moveFileSameDir(
+                                    source = src,
+                                    destination = dst,
+                                    renameFile = { _, _ -> false },
+                                    copyFile = { _, partialDst ->
+                                        partialDst.writeText("truncated-partial-bytes")
+                                        throw IOException("Simulated ENOSPC mid-copy while staging $failTargetName")
+                                    },
+                                )
+                            } else {
+                                BackupManager.moveFileSameDir(src, dst)
+                            }
+                        },
+                    )
+                    fail("Expected IOException when staging copy fallback fails mid-copy ($failTargetName)")
+                } catch (e: IOException) {
+                    assertEquals("Simulated ENOSPC mid-copy while staging $failTargetName", e.message)
+                }
+
+                assertFalse("copyDbFile must not run ($failTargetName)", copyDbCalled)
+                assertFalse("reopenAndReconcile must not run ($failTargetName)", reconcileCalled)
+                assertArrayEquals("liveDbFile must remain intact ($failTargetName)", originalDbBytes, liveDbFile.readBytes())
+                assertEquals("WAL must remain intact ($failTargetName)", "intact-live-wal", walFile.readText())
+                assertEquals("SHM must remain intact ($failTargetName)", "intact-live-shm", shmFile.readText())
+                assertEquals("Journal must remain intact ($failTargetName)", "intact-live-journal", journalFile.readText())
+                assertEquals("Book must remain intact ($failTargetName)", "intact-book-1", existingBook.readText())
+                assertEquals(
+                    setOf(AppDatabase.NAME, "${AppDatabase.NAME}-wal", "${AppDatabase.NAME}-shm", "${AppDatabase.NAME}-journal"),
+                    dbDir.listFiles().orEmpty().map { it.name }.toSet(),
+                )
+            } finally {
+                rootDir.deleteRecursively()
+            }
+        }
+    }
+
+    @Test
+    fun restoreBackupPreservesLiveBookWhenBookStagingCopyFallbackFailsMidCopy() = runBlocking {
+        val rootDir = Files.createTempDirectory("backup_restore_book_stage_midcopy_test").toFile()
+        try {
+            val cacheDir = File(rootDir, "cache").apply { mkdirs() }
+            val dbDir = File(rootDir, "databases").apply { mkdirs() }
+            val originalDbBytes = validSqliteBytes("intact-live-db")
+            val liveDbFile = File(dbDir, AppDatabase.NAME).apply { writeBytes(originalDbBytes) }
+            val walFile = File(dbDir, "${AppDatabase.NAME}-wal").apply { writeText("intact-live-wal") }
+            val liveBooksDir = File(rootDir, "books").apply { mkdirs() }
+            val book1 = File(liveBooksDir, "book1.epub").apply { writeText("intact-book-1") }
+            val book2 = File(liveBooksDir, "book2.epub").apply { writeText("intact-book-2") }
+
+            val zipBytes = buildZipBytes(
+                mapOf(
+                    "database/${AppDatabase.NAME}" to validSqliteBytes("new-db"),
+                    "books/book1.epub" to "new-book-1".toByteArray(),
+                    "books/book2.epub" to "new-book-2".toByteArray(),
+                ),
+            )
+
+            try {
+                BackupManager.restoreBackupInternal(
+                    openInputStream = { ByteArrayInputStream(zipBytes) },
+                    cacheDir = cacheDir,
+                    liveDbFile = liveDbFile,
+                    liveBooksDir = liveBooksDir,
+                    quiesceAndLock = { block -> block() },
+                    closeDatabase = {},
+                    reopenAndReconcile = {},
+                    moveFile = { src, dst ->
+                        if (src.name == "book2.epub" && dst.parentFile?.name?.contains("rollback") == true) {
+                            BackupManager.moveFileSameDir(
+                                source = src,
+                                destination = dst,
+                                renameFile = { _, _ -> false },
+                                copyFile = { _, partialDst ->
+                                    partialDst.writeText("truncated-book-2")
+                                    throw IOException("Simulated ENOSPC mid-copy while staging book2")
+                                },
+                            )
+                        } else {
+                            BackupManager.moveFileSameDir(src, dst)
+                        }
+                    },
+                )
+                fail("Expected IOException when book staging copy fallback fails mid-copy")
+            } catch (e: IOException) {
+                assertEquals("Simulated ENOSPC mid-copy while staging book2", e.message)
+            }
+
+            assertArrayEquals("Database must be rolled back", originalDbBytes, liveDbFile.readBytes())
+            assertEquals("intact-live-wal", walFile.readText())
+            assertEquals("Previously overwritten book1 must be restored", "intact-book-1", book1.readText())
+            assertEquals("Failed-to-stage book2 must remain intact and not be deleted/corrupted", "intact-book-2", book2.readText())
+            assertTrue(
+                "Rollback dirs should be cleaned up once all staged files are restored",
+                rootDir.listFiles().orEmpty().none { it.name.contains("rollback") } &&
+                    dbDir.listFiles().orEmpty().none { it.name.contains("rollback") },
+            )
+        } finally {
+            rootDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun restoreBackupPreservesRollbackDirAndIntactCopyWhenDbRollbackCopyFallbackFailsMidCopy() = runBlocking {
+        val rootDir = Files.createTempDirectory("backup_restore_db_rollback_midcopy_test").toFile()
+        try {
+            val cacheDir = File(rootDir, "cache").apply { mkdirs() }
+            val dbDir = File(rootDir, "databases").apply { mkdirs() }
+            val originalDbBytes = validSqliteBytes("only-intact-db-copy")
+            val liveDbFile = File(dbDir, AppDatabase.NAME).apply { writeBytes(originalDbBytes) }
+            val walFile = File(dbDir, "${AppDatabase.NAME}-wal").apply { writeText("only-intact-wal") }
+            val liveBooksDir = File(rootDir, "books").apply { mkdirs() }
+
+            val zipBytes = buildZipBytes(
+                mapOf("database/${AppDatabase.NAME}" to validSqliteBytes("new-db")),
+            )
+
+            var thrown: IOException? = null
+            try {
+                BackupManager.restoreBackupInternal(
+                    openInputStream = { ByteArrayInputStream(zipBytes) },
+                    cacheDir = cacheDir,
+                    liveDbFile = liveDbFile,
+                    liveBooksDir = liveBooksDir,
+                    quiesceAndLock = { block -> block() },
+                    closeDatabase = {},
+                    reopenAndReconcile = { throw IOException("Simulated reopen failure") },
+                    moveFile = { src, dst ->
+                        // Allow forward staging into rollback dir; fail mid-copy when restoring liveDbFile back.
+                        if (dst == liveDbFile && src.parentFile?.name?.contains("rollback") == true) {
+                            BackupManager.moveFileSameDir(
+                                source = src,
+                                destination = dst,
+                                renameFile = { _, _ -> false },
+                                copyFile = { _, partialDst ->
+                                    partialDst.writeText("corrupt-partial-live-db")
+                                    throw IOException("Simulated ENOSPC mid-copy during DB rollback")
+                                },
+                            )
+                        } else {
+                            BackupManager.moveFileSameDir(src, dst)
+                        }
+                    },
+                )
+                fail("Expected IOException from reopenAndReconcile")
+            } catch (e: IOException) {
+                thrown = e
+            }
+
+            assertEquals("Simulated reopen failure", thrown!!.message)
+            val allSuppressed = thrown.suppressed.toList() + thrown.cause?.suppressed.orEmpty().toList()
+            assertTrue(
+                "Suppressed errors must record rollback copy failure",
+                allSuppressed.any { it.message?.contains("Simulated ENOSPC mid-copy during DB rollback") == true },
+            )
+            assertTrue(
+                "Suppressed errors must record preserved DB rollback recovery dir",
+                allSuppressed.any { it.message?.contains("Rollback do banco incompleto") == true },
+            )
+            assertFalse(
+                "Partial corrupt liveDbFile must be cleaned up when rollback copy fails mid-copy",
+                liveDbFile.exists(),
+            )
+            // Sidecar that succeeded in rolling back should be intact at its original path.
+            assertEquals("only-intact-wal", walFile.readText())
+            // The DB rollback directory MUST be preserved with the only intact copy of the database.
+            val preservedRollbackDirs = dbDir.listFiles().orEmpty().filter { it.isDirectory && it.name.contains("rollback") }
+            assertEquals("DB rollback dir must be preserved for recovery", 1, preservedRollbackDirs.size)
+            val intactRollbackDb = File(preservedRollbackDirs.single(), AppDatabase.NAME)
+            assertTrue("Intact DB copy must remain in rollback dir", intactRollbackDb.exists())
+            assertArrayEquals(originalDbBytes, intactRollbackDb.readBytes())
+        } finally {
+            rootDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun restoreBackupPreservesBooksRollbackDirAndIntactBookWhenBookRollbackCopyFallbackFailsMidCopy() = runBlocking {
+        val rootDir = Files.createTempDirectory("backup_restore_book_rollback_midcopy_test").toFile()
+        try {
+            val cacheDir = File(rootDir, "cache").apply { mkdirs() }
+            val dbDir = File(rootDir, "databases").apply { mkdirs() }
+            val originalDbBytes = validSqliteBytes("intact-live-db")
+            val liveDbFile = File(dbDir, AppDatabase.NAME).apply { writeBytes(originalDbBytes) }
+            val liveBooksDir = File(rootDir, "books").apply { mkdirs() }
+            val book1 = File(liveBooksDir, "book1.epub").apply { writeText("only-intact-book-1") }
+
+            val zipBytes = buildZipBytes(
+                mapOf(
+                    "database/${AppDatabase.NAME}" to validSqliteBytes("new-db"),
+                    "books/book1.epub" to "new-book-1".toByteArray(),
+                    "books/book2.epub" to "new-book-2".toByteArray(),
+                ),
+            )
+
+            var thrown: IOException? = null
+            try {
+                BackupManager.restoreBackupInternal(
+                    openInputStream = { ByteArrayInputStream(zipBytes) },
+                    cacheDir = cacheDir,
+                    liveDbFile = liveDbFile,
+                    liveBooksDir = liveBooksDir,
+                    quiesceAndLock = { block -> block() },
+                    closeDatabase = {},
+                    reopenAndReconcile = {},
+                    copyBookFile = { src, dst ->
+                        if (dst.name == "book2.epub") {
+                            throw IOException("Simulated disk full copying book2")
+                        }
+                        src.copyTo(dst, overwrite = true)
+                    },
+                    moveFile = { src, dst ->
+                        if (dst == book1 && src.parentFile?.name?.contains("rollback") == true) {
+                            BackupManager.moveFileSameDir(
+                                source = src,
+                                destination = dst,
+                                renameFile = { _, _ -> false },
+                                copyFile = { _, partialDst ->
+                                    partialDst.writeText("corrupt-partial-book-1")
+                                    throw IOException("Simulated ENOSPC mid-copy during book rollback")
+                                },
+                            )
+                        } else {
+                            BackupManager.moveFileSameDir(src, dst)
+                        }
+                    },
+                )
+                fail("Expected IOException from copyBookFile")
+            } catch (e: IOException) {
+                thrown = e
+            }
+
+            assertEquals("Simulated disk full copying book2", thrown!!.message)
+            val allSuppressed = thrown.suppressed.toList() + thrown.cause?.suppressed.orEmpty().toList()
+            assertTrue(
+                "Suppressed errors must record book rollback copy failure",
+                allSuppressed.any { it.message?.contains("Simulated ENOSPC mid-copy during book rollback") == true },
+            )
+            assertTrue(
+                "Suppressed errors must record preserved books rollback recovery dir",
+                allSuppressed.any { it.message?.contains("Rollback de livros incompleto") == true },
+            )
+            assertFalse("Partial corrupt book1 must be cleaned up when rollback copy fails", book1.exists())
+            assertFalse("Newly added book2 must not remain", File(liveBooksDir, "book2.epub").exists())
+            // Books rollback dir MUST be preserved with the only intact copy of book1.
+            val preservedBookRollbackDirs = rootDir.listFiles().orEmpty().filter { it.isDirectory && it.name.contains("rollback") }
+            assertEquals("Books rollback dir must be preserved for recovery", 1, preservedBookRollbackDirs.size)
+            val intactRollbackBook1 = File(preservedBookRollbackDirs.single(), "book1.epub")
+            assertTrue("Intact book1 copy must remain in books rollback dir", intactRollbackBook1.exists())
+            assertEquals("only-intact-book-1", intactRollbackBook1.readText())
+            // Database rollback still succeeded cleanly and cleaned up its rollback dir.
+            assertArrayEquals(originalDbBytes, liveDbFile.readBytes())
+            assertEquals(setOf(AppDatabase.NAME), dbDir.listFiles().orEmpty().map { it.name }.toSet())
+        } finally {
+            rootDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun restoreBackupPreservesLiveFilesWhenStagingCopyFallbackSucceedsButSourceDeleteFails() = runBlocking {
+        val rootDir = Files.createTempDirectory("backup_restore_stage_delete_fail_test").toFile()
+        try {
+            val cacheDir = File(rootDir, "cache").apply { mkdirs() }
+            val dbDir = File(rootDir, "databases").apply { mkdirs() }
+            val originalDbBytes = validSqliteBytes("intact-live-db")
+            val liveDbFile = File(dbDir, AppDatabase.NAME).apply { writeBytes(originalDbBytes) }
+            val walFile = File(dbDir, "${AppDatabase.NAME}-wal").apply { writeText("intact-live-wal") }
+            val liveBooksDir = File(rootDir, "books").apply { mkdirs() }
+
+            val zipBytes = buildZipBytes(
+                mapOf("database/${AppDatabase.NAME}" to validSqliteBytes("new-db")),
+            )
+
+            try {
+                BackupManager.restoreBackupInternal(
+                    openInputStream = { ByteArrayInputStream(zipBytes) },
+                    cacheDir = cacheDir,
+                    liveDbFile = liveDbFile,
+                    liveBooksDir = liveBooksDir,
+                    quiesceAndLock = { block -> block() },
+                    closeDatabase = {},
+                    reopenAndReconcile = {},
+                    moveFile = { src, dst ->
+                        if (src == liveDbFile && dst.parentFile?.name?.contains("rollback") == true) {
+                            BackupManager.moveFileSameDir(
+                                source = src,
+                                destination = dst,
+                                renameFile = { _, _ -> false },
+                                copyFile = { s, d -> s.copyTo(d, overwrite = true) },
+                                deleteFile = { file -> if (file == liveDbFile) false else file.delete() },
+                            )
+                        } else {
+                            BackupManager.moveFileSameDir(src, dst)
+                        }
+                    },
+                )
+                fail("Expected IOException when source.delete() fails after copy fallback")
+            } catch (e: IOException) {
+                assertTrue(e.message!!.contains("Não foi possível remover arquivo original"))
+            }
+
+            assertArrayEquals("liveDbFile must remain intact", originalDbBytes, liveDbFile.readBytes())
+            assertEquals("WAL must remain intact", "intact-live-wal", walFile.readText())
+            assertEquals(
+                setOf(AppDatabase.NAME, "${AppDatabase.NAME}-wal"),
+                dbDir.listFiles().orEmpty().map { it.name }.toSet(),
+            )
+        } finally {
+            rootDir.deleteRecursively()
+        }
+    }
+
+    @Test
     fun restoreBackupIntegrityCheckFailureThrowsBeforeQuiesceAndLeavesLiveDbUntouched() = runBlocking {
         val rootDir = Files.createTempDirectory("backup_restore_integrity_test").toFile()
         try {
