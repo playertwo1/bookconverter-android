@@ -144,6 +144,7 @@ class TranslationService : Service() {
                         break
                     }
                     RunResult.WAIT_BATCH -> {
+                        if (tryConsumeWake()) continue
                         handOff()
                         keepNotification = true
                         break
