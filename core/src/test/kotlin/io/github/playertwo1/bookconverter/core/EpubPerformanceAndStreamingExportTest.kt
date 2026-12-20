@@ -3,9 +3,15 @@ package io.github.playertwo1.bookconverter.core
 import io.github.playertwo1.bookconverter.core.epub.Block
 import io.github.playertwo1.bookconverter.core.epub.ChunkTranslationInput
 import io.github.playertwo1.bookconverter.core.epub.Epub
+import io.github.playertwo1.bookconverter.core.epub.EpubExportMode
 import io.github.playertwo1.bookconverter.core.epub.EpubExporter
 import org.jsoup.Jsoup
+import org.jsoup.nodes.Comment
+import org.jsoup.nodes.Document
+import org.jsoup.nodes.Element
+import org.jsoup.nodes.TextNode
 import org.jsoup.parser.Parser
+import org.jsoup.parser.Tag
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
@@ -479,6 +485,178 @@ class EpubPerformanceAndStreamingExportTest {
         assertTrue(
             "Expected exportPtBrFromChunks() speedup > 2.0x (before=${exportBeforeMs}ms, after=${exportAfterMs}ms)",
             exportSpeedup > 2.0,
+        )
+    }
+
+    @Test
+    fun bilingualBatchedSiblingInsertionPreservesWhitespaceCommentsAndSpeedsUpLargeChapter() {
+        val paragraphCount = 10_000
+        val inlineTags = setOf("li", "td", "th", "dt", "dd", "figcaption")
+
+        val chapterHtml = buildString(paragraphCount * 96) {
+            append("""<html xmlns="http://www.w3.org/1999/xhtml"><head><title>Large</title></head><body>""")
+            append("\n  <!-- chapter start -->\n  ")
+            for (i in 0 until paragraphCount) {
+                if (i % 500 == 0) {
+                    append("<!-- marker $i -->\n  ")
+                }
+                append("<p>Original paragraph $i with <em>inline</em> text.</p>\n  ")
+            }
+            append("<section>\n    <!-- nested section -->\n    <p>Nested paragraph A.</p>\n    <p>Nested paragraph B.</p>\n  </section>\n  ")
+            append("<ul>\n    <li>Inline list item</li>\n  </ul>\n  ")
+            append("<!-- chapter end -->\n</body></html>")
+        }
+
+        val original = buildSyntheticEpub(
+            tmp.newFile("bilingual_batch_orig.epub"),
+            listOf("text/ch0.xhtml" to chapterHtml),
+        )
+
+        // Translate most of the 10,000 top-level <p> blocks (leaving every 100th untranslated),
+        // plus both nested <p> blocks and the inline <li> block.
+        val totalBlocks = paragraphCount + 3
+        val translatedByIndex = HashMap<Int, String>(totalBlocks)
+        val chunkInputs = ArrayList<ChunkTranslationInput>()
+        val chunkSize = 50
+        var start = 0
+        while (start < totalBlocks) {
+            val end = minOf(start + chunkSize - 1, totalBlocks - 1)
+            val count = end - start + 1
+            val blockTexts = (start..end).map { idx ->
+                when {
+                    idx < paragraphCount && idx % 100 == 0 -> "   " // intentionally untranslated
+                    idx < paragraphCount -> "Parágrafo traduzido $idx com <em>ênfase</em>."
+                    idx == paragraphCount -> "Parágrafo aninhado A."
+                    idx == paragraphCount + 1 -> "Parágrafo aninhado B."
+                    else -> "Item de lista inline."
+                }.also { text ->
+                    if (text.isNotBlank()) translatedByIndex[idx] = text
+                }
+            }
+            chunkInputs.add(
+                ChunkTranslationInput(
+                    spineIndex = 0,
+                    startBlockIndex = start,
+                    endBlockIndex = end,
+                    blockCount = count,
+                    translatedText = EpubExporter.encodeEditedBlocks(blockTexts),
+                ),
+            )
+            start = end + 1
+        }
+
+        // Legacy reference: pre-optimization per-block el.after(sibling) loop on the parsed chapter.
+        fun legacyBilingualRewriteBodyHtml(epubFile: File): String {
+            val rawHtml = Epub.open(epubFile).use { book ->
+                String(book.readEntry("OEBPS/text/ch0.xhtml")!!, Charsets.UTF_8)
+            }
+            val doc = Jsoup.parse(rawHtml, "", Parser.xmlParser())
+            val body = doc.allElements.first { it.normalName().substringAfter(':') == "body" }
+            val leaves = body.allElements.filter { el ->
+                el.normalName() in blockTags &&
+                    el.allElements.drop(1).none { it.normalName() in blockTags } &&
+                    el.text().isNotBlank()
+            }
+            leaves.forEachIndexed { idx, el ->
+                val replacement = translatedByIndex[idx] ?: return@forEachIndexed
+                if (el.normalName() in inlineTags) {
+                    el.appendElement("br")
+                    el.appendElement("span")
+                        .attr("class", Epub.BILINGUAL_CLASS)
+                        .attr("lang", Epub.BILINGUAL_LANG)
+                        .html(replacement)
+                } else {
+                    val sibling = Element(Tag.valueOf("p"), "")
+                        .attr("class", Epub.BILINGUAL_CLASS)
+                        .attr("lang", Epub.BILINGUAL_LANG)
+                    sibling.html(replacement)
+                    el.after(sibling)
+                }
+            }
+            doc.outputSettings().prettyPrint(false).syntax(Document.OutputSettings.Syntax.xml).charset(Charsets.UTF_8)
+            return body.outerHtml()
+        }
+
+        // Warmup & full end-to-end correctness verification via EpubExporter.exportPtBrFromChunks
+        val expectedBodyHtml = legacyBilingualRewriteBodyHtml(original)
+        val outFile = tmp.newFile("bilingual_batch_out.epub")
+        val report = EpubExporter.exportPtBrFromChunks(
+            originalFile = original,
+            outputFile = outFile,
+            chunkTranslations = chunkInputs,
+            mode = EpubExportMode.BILINGUAL,
+        )
+
+        assertTrue("Bilingual export should validate cleanly: ${report.issues}", report.valid)
+        assertEquals(totalBlocks, report.totalBlocks)
+        assertEquals(translatedByIndex.size, report.translatedBlocks)
+        assertEquals(totalBlocks - translatedByIndex.size, report.untranslatedBlocks)
+
+        val actualChapterHtml = Epub.open(outFile).use { exported ->
+            String(exported.readEntry("OEBPS/text/ch0.xhtml")!!, Charsets.UTF_8)
+        }
+        val actualDoc = Jsoup.parse(actualChapterHtml, "", Parser.xmlParser())
+        actualDoc.outputSettings().prettyPrint(false).syntax(Document.OutputSettings.Syntax.xml).charset(Charsets.UTF_8)
+        val actualBody = actualDoc.allElements.first { it.normalName().substringAfter(':') == "body" }
+
+        assertEquals(
+            "Batched bilingual insertion must produce byte-identical DOM (including whitespace & comments) to el.after()",
+            expectedBodyHtml,
+            actualBody.outerHtml(),
+        )
+
+        // Explicitly confirm comments and whitespace text nodes survived in place
+        val bodyComments = actualBody.childNodes().filterIsInstance<Comment>().map { it.data.trim() }
+        assertTrue(bodyComments.contains("chapter start"))
+        assertTrue(bodyComments.contains("marker 0"))
+        assertTrue(bodyComments.contains("marker 5000"))
+        assertTrue(bodyComments.contains("marker 9500"))
+        assertTrue(bodyComments.contains("chapter end"))
+        val whitespaceNodes = actualBody.childNodes().filterIsInstance<TextNode>().filter { it.wholeText.contains("\n") }
+        assertTrue("Whitespace text nodes must be preserved", whitespaceNodes.size >= paragraphCount)
+
+        // Benchmark before (legacy el.after rewrite) vs after (batched rewriteToFileWithStats)
+        val warmupRewriteOut = tmp.newFile("bilingual_batch_warmup_rewrite.epub")
+        Epub.open(original).use { book ->
+            book.rewriteToFileWithStats(warmupRewriteOut, EpubExportMode.BILINGUAL) { _, idx ->
+                translatedByIndex[idx]
+            }
+        }
+
+        val runs = 2
+        var legacyNs = 0L
+        var batchedNs = 0L
+        for (r in 0 until runs) {
+            val t0 = System.nanoTime()
+            val refHtml = legacyBilingualRewriteBodyHtml(original)
+            legacyNs += System.nanoTime() - t0
+            assertTrue(refHtml.isNotEmpty())
+
+            val runOut = tmp.newFile("bilingual_batch_bench_$r.epub")
+            val t1 = System.nanoTime()
+            val stats = Epub.open(original).use { book ->
+                book.rewriteToFileWithStats(runOut, EpubExportMode.BILINGUAL) { _, idx ->
+                    translatedByIndex[idx]
+                }
+            }
+            batchedNs += System.nanoTime() - t1
+            assertEquals(translatedByIndex.size, stats.replacedBlocks)
+        }
+
+        val beforeMs = legacyNs / 1_000_000.0 / runs
+        val afterMs = batchedNs / 1_000_000.0 / runs
+        val speedup = beforeMs / afterMs
+
+        println(
+            "BENCHMARK bilingual sibling insertion ($paragraphCount <p> blocks): " +
+                "before=${"%.1f".format(beforeMs)}ms, after=${"%.1f".format(afterMs)}ms, " +
+                "speedup=${"%.2f".format(speedup)}x",
+        )
+
+        assertTrue(
+            "Expected batched bilingual rewrite speedup > 1.5x over legacy el.after() " +
+                "(before=${beforeMs}ms, after=${afterMs}ms)",
+            speedup > 1.5,
         )
     }
 }

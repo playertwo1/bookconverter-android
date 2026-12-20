@@ -105,19 +105,16 @@ object SeriesMemoryExtractor {
     maxConcurrency: Int = DEFAULT_MAX_CONCURRENCY,
     onProgress: (Int, Int) -> Unit = { _, _ -> },
   ): ExtractionResult = withContext(Dispatchers.IO) {
-    val blocks = try {
-      Epub.open(epubFile).use { it.blocks() }
+    val samples = try {
+      Epub.open(epubFile).use { epub ->
+        sampleEpub(epub, maxSamples = maxSamples, maxCharsPerSample = MAX_CHARS_PER_SAMPLE)
+      }
     } catch (e: CancellationException) {
       throw e
     } catch (_: Exception) {
       return@withContext ExtractionResult(emptyList(), 0L, 0L, 0, status = ExtractionStatus.UNREADABLE)
     }
 
-    val samples = if (blocks.isEmpty() || maxSamples <= 0) {
-      emptyList()
-    } else {
-      sampleBlocks(blocks, maxSamples = maxSamples, maxCharsPerSample = MAX_CHARS_PER_SAMPLE)
-    }
     if (samples.isEmpty()) {
       return@withContext ExtractionResult(emptyList(), 0L, 0L, 0, status = ExtractionStatus.NO_TEXT)
     }
@@ -221,44 +218,95 @@ object SeriesMemoryExtractor {
     blocks: List<Block>,
     maxSamples: Int = 4,
     maxCharsPerSample: Int = MAX_CHARS_PER_SAMPLE,
-  ): List<String> {
-    if (blocks.isEmpty() || maxSamples <= 0) return emptyList()
+  ): List<String> = sampleTexts(
+    texts = blocks.map { it.text },
+    maxSamples = maxSamples,
+    maxCharsPerSample = maxCharsPerSample,
+  )
 
-    val totalChars = blocks.sumOf { it.text.length }
+  internal fun sampleTexts(
+    texts: List<String>,
+    maxSamples: Int = 4,
+    maxCharsPerSample: Int = MAX_CHARS_PER_SAMPLE,
+  ): List<String> {
+    if (texts.isEmpty() || maxSamples <= 0 || maxCharsPerSample <= 0) return emptyList()
+
+    val totalChars = texts.sumOf { it.length }
     if (totalChars <= maxCharsPerSample) {
-      val joined = blocks.map { it.text.trim() }.filter { it.isNotEmpty() }.joinToString(SEPARATOR)
+      val joined = texts.map { it.trim() }.filter { it.isNotEmpty() }.joinToString(SEPARATOR)
       if (joined.length <= maxCharsPerSample) {
         return if (joined.isNotEmpty()) listOf(joined) else emptyList()
       }
     }
 
-    val sampleCount = minOf(maxSamples, blocks.size)
-    val step = blocks.size.toDouble() / sampleCount
+    val sampleCount = minOf(maxSamples, texts.size)
+    val step = texts.size.toDouble() / sampleCount
     val samples = mutableListOf<String>()
 
     for (i in 0 until sampleCount) {
       val startIndex = (i * step).toInt()
-      val endIndex = if (i + 1 < sampleCount) ((i + 1) * step).toInt() else blocks.size
-      val sb = StringBuilder()
-
-      for (idx in startIndex until endIndex) {
-        val text = blocks[idx].text.trim()
-        if (text.isEmpty()) continue
-        if (sb.isEmpty()) {
-          sb.append(text.take(maxCharsPerSample))
-          if (text.length >= maxCharsPerSample) break
-        } else {
-          if (sb.length + SEPARATOR.length + text.length > maxCharsPerSample) break
-          sb.append(SEPARATOR).append(text)
-        }
-      }
-
-      val sample = sb.toString().trim()
+      val endIndex = if (i + 1 < sampleCount) ((i + 1) * step).toInt() else texts.size
+      val sample = buildSample(texts, startIndex, endIndex, maxCharsPerSample)
       if (sample.isNotEmpty()) {
         samples.add(sample)
       }
     }
     return samples
+  }
+
+  internal fun sampleEpub(
+    epub: Epub,
+    maxSamples: Int = 4,
+    maxCharsPerSample: Int = MAX_CHARS_PER_SAMPLE,
+  ): List<String> {
+    if (maxSamples <= 0 || maxCharsPerSample <= 0 || epub.spine.isEmpty()) return emptyList()
+
+    if (epub.spine.size <= maxSamples) {
+      val texts = ArrayList<String>()
+      for (spineIndex in epub.spine.indices) {
+        texts.addAll(epub.spineTextBlocks(spineIndex))
+      }
+      return sampleTexts(texts, maxSamples = maxSamples, maxCharsPerSample = maxCharsPerSample)
+    }
+
+    val step = epub.spine.size.toDouble() / maxSamples
+    val samples = mutableListOf<String>()
+
+    for (i in 0 until maxSamples) {
+      val startIndex = (i * step).toInt()
+      val endIndex = if (i + 1 < maxSamples) ((i + 1) * step).toInt() else epub.spine.size
+      for (spineIndex in startIndex until endIndex) {
+        val texts = epub.spineTextBlocks(spineIndex)
+        val sample = buildSample(texts, maxCharsPerSample = maxCharsPerSample)
+        if (sample.isNotEmpty()) {
+          samples.add(sample)
+          break
+        }
+      }
+    }
+    return samples
+  }
+
+  private fun buildSample(
+    texts: List<String>,
+    startIndex: Int = 0,
+    endIndex: Int = texts.size,
+    maxCharsPerSample: Int = MAX_CHARS_PER_SAMPLE,
+  ): String {
+    if (maxCharsPerSample <= 0) return ""
+    val sb = StringBuilder()
+    for (idx in startIndex until endIndex) {
+      val text = texts[idx].trim()
+      if (text.isEmpty()) continue
+      if (sb.isEmpty()) {
+        sb.append(text.take(maxCharsPerSample))
+        if (text.length >= maxCharsPerSample) break
+      } else {
+        if (sb.length + SEPARATOR.length + text.length > maxCharsPerSample) break
+        sb.append(SEPARATOR).append(text)
+      }
+    }
+    return sb.toString().trim()
   }
 
   private const val SEPARATOR = "\n\n"

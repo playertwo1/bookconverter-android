@@ -39,6 +39,10 @@ object Prompt {
   private val MARKER = Regex("⟦(\\d+)⟧")
   private const val MAX_BOOK_SUMMARY_CHARS = 800
   private const val MAX_BOOK_CONTEXT_ITEMS = 20
+  const val MAX_CUSTOM_INSTRUCTIONS_CHARS = 1500
+
+  fun normalizeCustomInstructions(raw: String?): String? =
+    raw?.trim()?.take(MAX_CUSTOM_INSTRUCTIONS_CHARS)?.takeIf { it.isNotEmpty() }
 
   fun systemPrompt(
     glossary: List<GlossaryTerm> = emptyList(),
@@ -47,9 +51,11 @@ object Prompt {
     characters: List<GlossaryTerm> = emptyList(),
     examplePairs: List<GlossaryTerm> = emptyList(),
     bookContext: BookContext? = null,
+    customInstructions: String? = null,
   ): String {
     val hasBookContext = bookContext != null && !bookContext.isEmpty
-    if (glossary.isEmpty() && characters.isEmpty() && examplePairs.isEmpty() && styleNotes.isNullOrBlank() && !hasBookContext) {
+    val normalizedCustomInstructions = normalizeCustomInstructions(customInstructions)
+    if (glossary.isEmpty() && characters.isEmpty() && examplePairs.isEmpty() && styleNotes.isNullOrBlank() && normalizedCustomInstructions == null && !hasBookContext) {
       return basePrompt
     }
     val sb = StringBuilder(basePrompt)
@@ -114,6 +120,9 @@ object Prompt {
     }
     if (!styleNotes.isNullOrBlank()) {
       sb.append("\n\nNotas de estilo da série:\n").append(styleNotes.trim())
+    }
+    if (normalizedCustomInstructions != null) {
+      sb.append("\n\nInstruções personalizadas para esta tradução:\n").append(normalizedCustomInstructions)
     }
     return sb.toString().trimEnd()
   }

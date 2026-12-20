@@ -339,6 +339,7 @@ class TranslationRunner(private val applicationContext: Context) {
                             }
                         },
                         bookContext = bookContext,
+                        customInstructions = job.customInstructionsSnapshot,
                     )
                 } catch (ce: CancellationException) {
                     throw ce
@@ -471,6 +472,7 @@ class TranslationRunner(private val applicationContext: Context) {
             .filter { it.category == MemoryCategory.PAIR }
             .map { GlossaryTerm(it.sourceTerm, it.targetTerm, it.notes) }
         val styleNotes = job.styleNotesSnapshot
+        val customInstructions = job.customInstructionsSnapshot
 
         return executeBatchJobStep(
             job = job,
@@ -486,16 +488,18 @@ class TranslationRunner(private val applicationContext: Context) {
                 examplePairs = examplePairs,
                 styleNotes = styleNotes,
                 bookContext = bookContext,
+                customInstructions = customInstructions,
             ),
             batchChunkMeta = { dao.batchChunkMetaForJob(job.id).associateBy { it.id } },
             applyBatchResults = { completed, failed, commitTime ->
-                dao.applyBatchResultsAndSyncJob(
+                dao.applyBatchResultsWindowAndSyncJob(
                     jobId = job.id,
                     completed = completed,
                     failed = failed,
                     updatedAt = commitTime,
                 )
             },
+            loadBatchSummary = { dao.batchApplySummary(job.id) },
             updateJobStatus = { status, reason, timestamp ->
                 dao.updateJobStatus(job.id, status, reason, timestamp)
             },
@@ -686,6 +690,7 @@ class TranslationRunner(private val applicationContext: Context) {
             examplePairs: List<GlossaryTerm>,
             styleNotes: String?,
             bookContext: BookContext?,
+            customInstructions: String? = null,
         ): (TranslationChunk) -> BatchRequestItem {
             val glossaryIndex by lazy {
                 if (glossary.isNotEmpty()) Glossary.buildIndex(glossary) else null
@@ -706,6 +711,7 @@ class TranslationRunner(private val applicationContext: Context) {
                     characters = matchedChars,
                     examplePairs = rankedPairs,
                     bookContext = bookContext,
+                    customInstructions = customInstructions,
                 )
                 BatchRequestItem(
                     customId = chunk.id.toString(),
@@ -722,6 +728,7 @@ class TranslationRunner(private val applicationContext: Context) {
             examplePairs: List<GlossaryTerm>,
             styleNotes: String?,
             bookContext: BookContext?,
+            customInstructions: String? = null,
         ): List<BatchRequestItem> {
             val buildItem = createBatchRequestItemBuilder(
                 glossary = glossary,
@@ -729,6 +736,7 @@ class TranslationRunner(private val applicationContext: Context) {
                 examplePairs = examplePairs,
                 styleNotes = styleNotes,
                 bookContext = bookContext,
+                customInstructions = customInstructions,
             )
             return pending.map(buildItem)
         }
@@ -766,7 +774,8 @@ class TranslationRunner(private val applicationContext: Context) {
             totalChunkCount: suspend () -> Int,
             buildRequestItem: (TranslationChunk) -> BatchRequestItem,
             batchChunkMeta: suspend () -> Map<Long, BatchChunkMeta>,
-            applyBatchResults: suspend (List<BatchChunkCompletion>, List<BatchChunkFailure>, Long) -> BatchApplySummary,
+            applyBatchResults: suspend (List<BatchChunkCompletion>, List<BatchChunkFailure>, Long) -> Unit,
+            loadBatchSummary: suspend () -> BatchApplySummary,
             updateJobStatus: suspend (String, String?, Long) -> Unit,
             updateJobBatchId: suspend (String?, String, Long) -> Unit,
             clearJobBatchIdAndUpdateStatus: suspend (String, String?, Long) -> Unit,
@@ -857,13 +866,12 @@ class TranslationRunner(private val applicationContext: Context) {
                             updatedAt = commitTime,
                             windowSize = commitWindowSize,
                         )
-                        var lastSummary: BatchApplySummary? = null
 
                         try {
                             batchClient.fetchResults(batchId) { item ->
                                 val window = accumulator.accept(item)
                                 if (window != null) {
-                                    lastSummary = applyBatchResults(
+                                    applyBatchResults(
                                         window.completed,
                                         window.failed,
                                         commitTime,
@@ -872,7 +880,7 @@ class TranslationRunner(private val applicationContext: Context) {
                             }
                             val remaining = accumulator.drainRemaining()
                             if (remaining != null) {
-                                lastSummary = applyBatchResults(
+                                applyBatchResults(
                                     remaining.completed,
                                     remaining.failed,
                                     commitTime,
@@ -887,11 +895,7 @@ class TranslationRunner(private val applicationContext: Context) {
                             return BatchRunResult.DONE
                         }
 
-                        val summary = lastSummary ?: applyBatchResults(
-                            emptyList(),
-                            emptyList(),
-                            commitTime,
-                        )
+                        val summary = loadBatchSummary()
                         val finishTime = nowProvider()
 
                         if (summary.pendingChunks == 0 && summary.failedChunks == 0) {
