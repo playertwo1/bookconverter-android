@@ -10,6 +10,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -30,6 +31,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -51,12 +53,15 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -66,6 +71,7 @@ import io.github.playertwo1.bookconverter.ui.components.AdaptiveControlsDefaults
 import io.github.playertwo1.bookconverter.ui.components.AdaptiveFilterPill
 import io.github.playertwo1.bookconverter.ui.components.AdaptiveFormDialog
 import io.github.playertwo1.bookconverter.ui.components.AdaptiveInsetContainer
+import io.github.playertwo1.bookconverter.ui.components.AdaptiveOutlinedButton
 import io.github.playertwo1.bookconverter.ui.theme.BookconverterTheme
 import io.github.playertwo1.bookconverter.ui.theme.PrimaryButton
 import io.github.playertwo1.bookconverter.ui.theme.bookconverterTextFieldColors
@@ -212,30 +218,11 @@ fun ReviewExportScreen(
                     border = BorderStroke(1.dp, BookconverterTheme.colors.stroke),
                 ) {
                     Column(modifier = Modifier.padding(18.dp)) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Text(
-                                text = "Exportar tradução",
-                                style = MaterialTheme.typography.titleMedium,
-                                color = BookconverterTheme.colors.textPrimary,
-                            )
-                            Box(
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(6.dp))
-                                    .background(BookconverterTheme.colors.accentSoft)
-                                    .padding(horizontal = 8.dp, vertical = 4.dp),
-                            ) {
-                                Text(
-                                    text = ReviewEpubExportNaming.badgeLabel(uiState.exportMode),
-                                    fontSize = 11.sp,
-                                    color = BookconverterTheme.colors.accentText,
-                                    fontWeight = FontWeight.Bold,
-                                )
-                            }
-                        }
+                        Text(
+                            text = "Exportar tradução",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = BookconverterTheme.colors.textPrimary,
+                        )
 
                         Spacer(Modifier.height(10.dp))
 
@@ -273,167 +260,283 @@ fun ReviewExportScreen(
                             trackColor = BookconverterTheme.colors.field,
                         )
 
-                        Spacer(Modifier.height(14.dp))
+                        Spacer(Modifier.height(16.dp))
 
+                        // EPUB Subsection
                         Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = "EPUB",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = BookconverterTheme.colors.textPrimary,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.weight(1f, fill = false),
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .background(BookconverterTheme.colors.accentSoft)
+                                    .padding(horizontal = 8.dp, vertical = 4.dp),
+                            ) {
+                                Text(
+                                    text = ReviewEpubExportNaming.badgeLabel(uiState.exportMode),
+                                    fontSize = 11.sp,
+                                    color = BookconverterTheme.colors.accentText,
+                                    fontWeight = FontWeight.Bold,
+                                )
+                            }
+                        }
+
+                        Spacer(Modifier.height(4.dp))
+
+                        Text(
+                            text = "O modo de idioma se aplica apenas à exportação em EPUB.",
+                            fontSize = 12.sp,
+                            color = BookconverterTheme.colors.textSecondary,
+                        )
+
+                        Spacer(Modifier.height(10.dp))
+
+                        AdaptiveTwoColumnRow(
+                            modifier = Modifier.selectableGroup(),
+                            first = { itemModifier ->
+                                AdaptiveFilterPill(
+                                    label = "Apenas pt-BR",
+                                    selected = uiState.exportMode == EpubExportMode.MONOLINGUAL,
+                                    onClick = { vm.setExportMode(EpubExportMode.MONOLINGUAL) },
+                                    enabled = !uiState.isExporting,
+                                    modifier = itemModifier,
+                                    shape = RoundedCornerShape(10.dp),
+                                    unselectedContainerColor = BookconverterTheme.colors.field,
+                                    selectedContentColor = BookconverterTheme.colors.textPrimary,
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                                )
+                            },
+                            second = { itemModifier ->
+                                AdaptiveFilterPill(
+                                    label = "Bilíngue",
+                                    selected = uiState.exportMode == EpubExportMode.BILINGUAL,
+                                    onClick = { vm.setExportMode(EpubExportMode.BILINGUAL) },
+                                    enabled = !uiState.isExporting,
+                                    modifier = itemModifier,
+                                    shape = RoundedCornerShape(10.dp),
+                                    unselectedContainerColor = BookconverterTheme.colors.field,
+                                    selectedContentColor = BookconverterTheme.colors.textPrimary,
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                                )
+                            },
+                        )
+
+                        Spacer(Modifier.height(12.dp))
+
+                        val saveEpubLabel = ReviewEpubExportNaming.saveButtonLabel(uiState.exportMode)
+                        val saveEpubDescription = ReviewEpubExportNaming.saveContentDescription(uiState.exportMode)
+                        val shareEpubLabel = ReviewEpubExportNaming.shareButtonLabel(uiState.exportMode)
+                        val shareEpubDescription = ReviewEpubExportNaming.shareContentDescription(uiState.exportMode)
+                        val driveEpubLabel = ReviewEpubExportNaming.driveButtonLabel(uiState.exportMode)
+                        val driveEpubDescription = ReviewEpubExportNaming.driveContentDescription(uiState.exportMode)
+
+                        AdaptiveTwoColumnRow(
+                            first = { itemModifier ->
+                                PrimaryButton(
+                                    onClick = {
+                                        createDocumentLauncher.launch(
+                                            ReviewEpubExportNaming.fileName(safeTitle, uiState.exportMode),
+                                        )
+                                    },
+                                    modifier = itemModifier.semantics {
+                                        contentDescription = saveEpubDescription
+                                    },
+                                    minHeight = AdaptiveControlsDefaults.MinTouchTargetHeight,
+                                    shape = RoundedCornerShape(10.dp),
+                                    enabled = !uiState.isExporting,
+                                ) {
+                                    Text(
+                                        text = saveEpubLabel,
+                                        fontWeight = FontWeight.SemiBold,
+                                        textAlign = TextAlign.Center,
+                                    )
+                                }
+                            },
+                            second = { itemModifier ->
+                                AdaptiveOutlinedButton(
+                                    onClick = {
+                                        coroutineScope.launch {
+                                            val shareMode = uiState.exportMode
+                                            val shareResult = vm.prepareShareExport()
+                                            if (shareResult != null) {
+                                                val (uri, _) = shareResult
+                                                val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                                                    type = "application/epub+zip"
+                                                    putExtra(Intent.EXTRA_STREAM, uri)
+                                                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                                }
+                                                val chooser = Intent.createChooser(
+                                                    sendIntent,
+                                                    ReviewEpubExportNaming.shareChooserTitle(shareMode),
+                                                ).apply {
+                                                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                                }
+                                                context.startActivity(chooser)
+                                            }
+                                        }
+                                    },
+                                    modifier = itemModifier.semantics {
+                                        contentDescription = shareEpubDescription
+                                    },
+                                    minHeight = AdaptiveControlsDefaults.MinTouchTargetHeight,
+                                    border = BorderStroke(1.dp, BookconverterTheme.colors.stroke),
+                                    colors = ButtonDefaults.outlinedButtonColors(contentColor = BookconverterTheme.colors.textPrimary),
+                                    shape = RoundedCornerShape(10.dp),
+                                    enabled = !uiState.isExporting,
+                                ) {
+                                    Text(
+                                        text = shareEpubLabel,
+                                        color = BookconverterTheme.colors.textPrimary,
+                                        fontWeight = FontWeight.SemiBold,
+                                        textAlign = TextAlign.Center,
+                                    )
+                                }
+                            },
+                        )
+
+                        Spacer(Modifier.height(10.dp))
+
+                        AdaptiveOutlinedButton(
+                            onClick = { vm.uploadToDrive("EPUB") },
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .selectableGroup(),
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                .semantics { contentDescription = driveEpubDescription },
+                            minHeight = AdaptiveControlsDefaults.MinTouchTargetHeight,
+                            border = BorderStroke(1.dp, BookconverterTheme.colors.stroke),
+                            colors = ButtonDefaults.outlinedButtonColors(contentColor = BookconverterTheme.colors.textPrimary),
+                            shape = RoundedCornerShape(10.dp),
+                            enabled = !uiState.isExporting,
                         ) {
-                            AdaptiveFilterPill(
-                                label = "Apenas pt-BR",
-                                selected = uiState.exportMode == EpubExportMode.MONOLINGUAL,
-                                onClick = { vm.setExportMode(EpubExportMode.MONOLINGUAL) },
-                                enabled = !uiState.isExporting,
-                                modifier = Modifier.weight(1f),
-                                shape = RoundedCornerShape(10.dp),
-                                unselectedContainerColor = BookconverterTheme.colors.field,
-                                selectedContentColor = BookconverterTheme.colors.textPrimary,
-                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
-                            )
-
-                            AdaptiveFilterPill(
-                                label = "Bilíngue",
-                                selected = uiState.exportMode == EpubExportMode.BILINGUAL,
-                                onClick = { vm.setExportMode(EpubExportMode.BILINGUAL) },
-                                enabled = !uiState.isExporting,
-                                modifier = Modifier.weight(1f),
-                                shape = RoundedCornerShape(10.dp),
-                                unselectedContainerColor = BookconverterTheme.colors.field,
-                                selectedContentColor = BookconverterTheme.colors.textPrimary,
-                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                            Text(
+                                text = driveEpubLabel,
+                                color = BookconverterTheme.colors.textPrimary,
+                                fontWeight = FontWeight.SemiBold,
+                                fontSize = 13.sp,
+                                textAlign = TextAlign.Center,
                             )
                         }
 
+                        Spacer(Modifier.height(16.dp))
+                        HorizontalDivider(color = BookconverterTheme.colors.stroke)
                         Spacer(Modifier.height(14.dp))
 
+                        // pt-BR Only Subsection (DOCX & PDF)
                         Row(
                             modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            PrimaryButton(
-                                onClick = {
-                                    createDocumentLauncher.launch(
-                                        ReviewEpubExportNaming.fileName(safeTitle, uiState.exportMode),
+                            Text(
+                                text = "Outros formatos",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = BookconverterTheme.colors.textPrimary,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.weight(1f, fill = false),
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .background(BookconverterTheme.colors.field)
+                                    .border(1.dp, BookconverterTheme.colors.stroke, RoundedCornerShape(6.dp))
+                                    .padding(horizontal = 8.dp, vertical = 4.dp),
+                            ) {
+                                Text(
+                                    text = "Apenas pt-BR",
+                                    fontSize = 11.sp,
+                                    color = BookconverterTheme.colors.textSecondary,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                            }
+                        }
+
+                        Spacer(Modifier.height(4.dp))
+
+                        Text(
+                            text = "DOCX e PDF exportam sempre apenas a tradução em pt-BR.",
+                            fontSize = 12.sp,
+                            color = BookconverterTheme.colors.textSecondary,
+                        )
+
+                        Spacer(Modifier.height(10.dp))
+
+                        AdaptiveTwoColumnRow(
+                            first = { itemModifier ->
+                                AdaptiveOutlinedButton(
+                                    onClick = {
+                                        createDocxLauncher.launch("$safeTitle-pt-BR.docx")
+                                    },
+                                    modifier = itemModifier.semantics {
+                                        contentDescription = "Exportar DOCX apenas em pt-BR"
+                                    },
+                                    minHeight = AdaptiveControlsDefaults.MinTouchTargetHeight,
+                                    border = BorderStroke(1.dp, BookconverterTheme.colors.stroke),
+                                    colors = ButtonDefaults.outlinedButtonColors(contentColor = BookconverterTheme.colors.textPrimary),
+                                    shape = RoundedCornerShape(10.dp),
+                                    enabled = !uiState.isExporting,
+                                ) {
+                                    Text(
+                                        text = "Exportar DOCX",
+                                        color = BookconverterTheme.colors.textPrimary,
+                                        fontWeight = FontWeight.SemiBold,
+                                        textAlign = TextAlign.Center,
                                     )
-                                },
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .semantics { contentDescription = "Salvar EPUB" },
-                                shape = RoundedCornerShape(10.dp),
-                                enabled = !uiState.isExporting,
-                            ) {
-                                Text("Salvar EPUB", fontWeight = FontWeight.SemiBold)
-                            }
-
-                            OutlinedButton(
-                                onClick = {
-                                    coroutineScope.launch {
-                                        val shareMode = uiState.exportMode
-                                        val shareResult = vm.prepareShareExport()
-                                        if (shareResult != null) {
-                                            val (uri, _) = shareResult
-                                            val sendIntent = Intent(Intent.ACTION_SEND).apply {
-                                                type = "application/epub+zip"
-                                                putExtra(Intent.EXTRA_STREAM, uri)
-                                                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                                            }
-                                            val chooser = Intent.createChooser(
-                                                sendIntent,
-                                                ReviewEpubExportNaming.shareChooserTitle(shareMode),
-                                            ).apply {
-                                                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                                            }
-                                            context.startActivity(chooser)
-                                        }
-                                    }
-                                },
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .defaultMinSize(minHeight = 48.dp)
-                                    .semantics { contentDescription = "Compartilhar EPUB" },
-                                border = BorderStroke(1.dp, BookconverterTheme.colors.stroke),
-                                colors = ButtonDefaults.outlinedButtonColors(contentColor = BookconverterTheme.colors.textPrimary),
-                                shape = RoundedCornerShape(10.dp),
-                                enabled = !uiState.isExporting,
-                            ) {
-                                Text("Compartilhar", color = BookconverterTheme.colors.textPrimary, fontWeight = FontWeight.SemiBold)
-                            }
-                        }
+                                }
+                            },
+                            second = { itemModifier ->
+                                AdaptiveOutlinedButton(
+                                    onClick = {
+                                        createPdfLauncher.launch("$safeTitle-pt-BR.pdf")
+                                    },
+                                    modifier = itemModifier.semantics {
+                                        contentDescription = "Exportar PDF apenas em pt-BR"
+                                    },
+                                    minHeight = AdaptiveControlsDefaults.MinTouchTargetHeight,
+                                    border = BorderStroke(1.dp, BookconverterTheme.colors.stroke),
+                                    colors = ButtonDefaults.outlinedButtonColors(contentColor = BookconverterTheme.colors.textPrimary),
+                                    shape = RoundedCornerShape(10.dp),
+                                    enabled = !uiState.isExporting,
+                                ) {
+                                    Text(
+                                        text = "Exportar PDF",
+                                        color = BookconverterTheme.colors.textPrimary,
+                                        fontWeight = FontWeight.SemiBold,
+                                        textAlign = TextAlign.Center,
+                                    )
+                                }
+                            },
+                        )
 
                         Spacer(Modifier.height(10.dp))
 
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        AdaptiveOutlinedButton(
+                            onClick = { vm.uploadToDrive("PDF") },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .semantics { contentDescription = "Enviar PDF apenas em pt-BR para o Google Drive" },
+                            minHeight = AdaptiveControlsDefaults.MinTouchTargetHeight,
+                            border = BorderStroke(1.dp, BookconverterTheme.colors.stroke),
+                            colors = ButtonDefaults.outlinedButtonColors(contentColor = BookconverterTheme.colors.textPrimary),
+                            shape = RoundedCornerShape(10.dp),
+                            enabled = !uiState.isExporting,
                         ) {
-                            OutlinedButton(
-                                onClick = {
-                                    createDocxLauncher.launch("$safeTitle-pt-BR.docx")
-                                },
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .defaultMinSize(minHeight = 48.dp)
-                                    .semantics { contentDescription = "Exportar DOCX" },
-                                border = BorderStroke(1.dp, BookconverterTheme.colors.stroke),
-                                colors = ButtonDefaults.outlinedButtonColors(contentColor = BookconverterTheme.colors.textPrimary),
-                                shape = RoundedCornerShape(10.dp),
-                                enabled = !uiState.isExporting,
-                            ) {
-                                Text("Exportar DOCX", color = BookconverterTheme.colors.textPrimary, fontWeight = FontWeight.SemiBold)
-                            }
-
-                            OutlinedButton(
-                                onClick = {
-                                    createPdfLauncher.launch("$safeTitle-pt-BR.pdf")
-                                },
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .defaultMinSize(minHeight = 48.dp)
-                                    .semantics { contentDescription = "Exportar PDF" },
-                                border = BorderStroke(1.dp, BookconverterTheme.colors.stroke),
-                                colors = ButtonDefaults.outlinedButtonColors(contentColor = BookconverterTheme.colors.textPrimary),
-                                shape = RoundedCornerShape(10.dp),
-                                enabled = !uiState.isExporting,
-                            ) {
-                                Text("Exportar PDF", color = BookconverterTheme.colors.textPrimary, fontWeight = FontWeight.SemiBold)
-                            }
-                        }
-
-                        Spacer(Modifier.height(10.dp))
-
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        ) {
-                            OutlinedButton(
-                                onClick = { vm.uploadToDrive("EPUB") },
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .defaultMinSize(minHeight = 48.dp)
-                                    .semantics { contentDescription = "Enviar EPUB para o Google Drive" },
-                                border = BorderStroke(1.dp, BookconverterTheme.colors.stroke),
-                                colors = ButtonDefaults.outlinedButtonColors(contentColor = BookconverterTheme.colors.textPrimary),
-                                shape = RoundedCornerShape(10.dp),
-                                enabled = !uiState.isExporting,
-                            ) {
-                                Text("Enviar EPUB p/ Drive", color = BookconverterTheme.colors.textPrimary, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
-                            }
-
-                            OutlinedButton(
-                                onClick = { vm.uploadToDrive("PDF") },
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .defaultMinSize(minHeight = 48.dp)
-                                    .semantics { contentDescription = "Enviar PDF para o Google Drive" },
-                                border = BorderStroke(1.dp, BookconverterTheme.colors.stroke),
-                                colors = ButtonDefaults.outlinedButtonColors(contentColor = BookconverterTheme.colors.textPrimary),
-                                shape = RoundedCornerShape(10.dp),
-                                enabled = !uiState.isExporting,
-                            ) {
-                                Text("Enviar PDF p/ Drive", color = BookconverterTheme.colors.textPrimary, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
-                            }
+                            Text(
+                                text = "Enviar PDF p/ Drive",
+                                color = BookconverterTheme.colors.textPrimary,
+                                fontWeight = FontWeight.SemiBold,
+                                fontSize = 13.sp,
+                                textAlign = TextAlign.Center,
+                            )
                         }
 
                         if (uiState.isExporting) {
@@ -457,6 +560,7 @@ fun ReviewExportScreen(
 
                         // Validation Report Banner
                         uiState.exportReport?.let { report ->
+                            val reportMode = uiState.exportReportMode ?: uiState.exportMode
                             Spacer(Modifier.height(14.dp))
                             if (report.valid) {
                                 Box(
@@ -467,14 +571,8 @@ fun ReviewExportScreen(
                                         .border(1.dp, BookconverterTheme.colors.positive, RoundedCornerShape(8.dp))
                                         .padding(12.dp),
                                 ) {
-                                    val summary = "EPUB válido · ${report.spineCountExported}/${report.spineCountOriginal} capítulos · ${report.translatedBlocks} blocos traduzidos · original intacto"
-                                    val bannerText = if (report.warnings.isNotEmpty()) {
-                                        "$summary\nAvisos: ${report.warnings.joinToString("; ")}"
-                                    } else {
-                                        summary
-                                    }
                                     Text(
-                                        text = bannerText,
+                                        text = ReviewEpubExportNaming.validationBannerText(reportMode, report),
                                         color = BookconverterTheme.colors.positive,
                                         fontSize = 12.sp,
                                         fontWeight = FontWeight.Medium,
@@ -682,6 +780,50 @@ fun ReviewExportScreen(
                     colors = bookconverterTextFieldColors(containerColor = BookconverterTheme.colors.field),
                     shape = RoundedCornerShape(10.dp),
                 )
+            }
+        }
+    }
+}
+
+internal fun shouldStackExportControls(
+    maxWidthDp: Float,
+    fontScale: Float,
+    minTwoColumnWidthDp: Float = 300f,
+    maxTwoColumnFontScale: Float = 1.15f,
+): Boolean = maxWidthDp < minTwoColumnWidthDp || fontScale > maxTwoColumnFontScale
+
+@Composable
+private fun AdaptiveTwoColumnRow(
+    modifier: Modifier = Modifier,
+    minTwoColumnWidth: Dp = 300.dp,
+    maxTwoColumnFontScale: Float = 1.15f,
+    spacing: Dp = 10.dp,
+    first: @Composable (Modifier) -> Unit,
+    second: @Composable (Modifier) -> Unit,
+) {
+    val fontScale = LocalDensity.current.fontScale
+    BoxWithConstraints(modifier = modifier.fillMaxWidth()) {
+        val stackVertically = shouldStackExportControls(
+            maxWidthDp = maxWidth.value,
+            fontScale = fontScale,
+            minTwoColumnWidthDp = minTwoColumnWidth.value,
+            maxTwoColumnFontScale = maxTwoColumnFontScale,
+        )
+        if (stackVertically) {
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(spacing),
+            ) {
+                first(Modifier.fillMaxWidth())
+                second(Modifier.fillMaxWidth())
+            }
+        } else {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(spacing),
+            ) {
+                first(Modifier.weight(1f))
+                second(Modifier.weight(1f))
             }
         }
     }

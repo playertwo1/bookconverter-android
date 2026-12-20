@@ -75,6 +75,7 @@ data class ReviewExportUiState(
     val exportProgressLabel: String? = null,
     val retranslatingBlockKey: String? = null,
     val exportReport: ExportValidationReport? = null,
+    val exportReportMode: EpubExportMode? = null,
     val statusMessage: String? = null,
     val errorMessage: String? = null,
 )
@@ -94,6 +95,7 @@ internal data class ReviewActionState(
     val exportProgressLabel: String? = null,
     val retranslatingBlockKey: String? = null,
     val exportReport: ExportValidationReport? = null,
+    val exportReportMode: EpubExportMode? = null,
     val statusMessage: String? = null,
     val errorMessage: String? = null,
 )
@@ -117,6 +119,45 @@ internal object ReviewEpubExportNaming {
     fun exportedLabel(mode: EpubExportMode): String = when (mode) {
         EpubExportMode.MONOLINGUAL -> "EPUB pt-BR"
         EpubExportMode.BILINGUAL -> "EPUB bilíngue"
+    }
+
+    fun saveButtonLabel(mode: EpubExportMode): String = when (mode) {
+        EpubExportMode.MONOLINGUAL -> "Salvar EPUB pt-BR"
+        EpubExportMode.BILINGUAL -> "Salvar EPUB bilíngue"
+    }
+
+    fun saveContentDescription(mode: EpubExportMode): String = when (mode) {
+        EpubExportMode.MONOLINGUAL -> "Salvar EPUB apenas em pt-BR"
+        EpubExportMode.BILINGUAL -> "Salvar EPUB bilíngue"
+    }
+
+    fun shareButtonLabel(mode: EpubExportMode): String = when (mode) {
+        EpubExportMode.MONOLINGUAL -> "Compartilhar EPUB pt-BR"
+        EpubExportMode.BILINGUAL -> "Compartilhar EPUB bilíngue"
+    }
+
+    fun shareContentDescription(mode: EpubExportMode): String = when (mode) {
+        EpubExportMode.MONOLINGUAL -> "Compartilhar EPUB apenas em pt-BR"
+        EpubExportMode.BILINGUAL -> "Compartilhar EPUB bilíngue"
+    }
+
+    fun driveButtonLabel(mode: EpubExportMode): String = when (mode) {
+        EpubExportMode.MONOLINGUAL -> "Enviar EPUB pt-BR p/ Drive"
+        EpubExportMode.BILINGUAL -> "Enviar EPUB bilíngue p/ Drive"
+    }
+
+    fun driveContentDescription(mode: EpubExportMode): String = when (mode) {
+        EpubExportMode.MONOLINGUAL -> "Enviar EPUB apenas em pt-BR para o Google Drive"
+        EpubExportMode.BILINGUAL -> "Enviar EPUB bilíngue para o Google Drive"
+    }
+
+    fun validationBannerText(mode: EpubExportMode, report: ExportValidationReport): String {
+        val summary = "${exportedLabel(mode)} válido · ${report.spineCountExported}/${report.spineCountOriginal} capítulos · ${report.translatedBlocks} blocos traduzidos · original intacto"
+        return if (report.warnings.isNotEmpty()) {
+            "$summary\nAvisos: ${report.warnings.joinToString("; ")}"
+        } else {
+            summary
+        }
     }
 }
 
@@ -164,6 +205,26 @@ internal class ReviewExportActionRunner(
                     exportProgressLabel = null,
                 )
             }
+        }
+    }
+
+    fun setExportMode(mode: EpubExportMode) {
+        state.update { it.copy(exportMode = mode) }
+    }
+
+    fun recordExportReport(
+        report: ExportValidationReport,
+        mode: EpubExportMode,
+        statusMessage: String? = state.value.statusMessage,
+        errorMessage: String? = state.value.errorMessage,
+    ) {
+        state.update {
+            it.copy(
+                exportReport = report,
+                exportReportMode = mode,
+                statusMessage = statusMessage,
+                errorMessage = errorMessage,
+            )
         }
     }
 }
@@ -255,6 +316,7 @@ class ReviewExportViewModel(private val app: Application) : AndroidViewModel(app
             exportProgressLabel = action.exportProgressLabel,
             retranslatingBlockKey = action.retranslatingBlockKey,
             exportReport = action.exportReport,
+            exportReportMode = action.exportReportMode,
             statusMessage = action.statusMessage,
             errorMessage = action.errorMessage,
         )
@@ -265,7 +327,7 @@ class ReviewExportViewModel(private val app: Application) : AndroidViewModel(app
     )
 
     fun setExportMode(mode: EpubExportMode) {
-        actionState.update { it.copy(exportMode = mode) }
+        actionRunner.setExportMode(mode)
     }
 
     fun load(jobId: Long) {
@@ -452,7 +514,7 @@ class ReviewExportViewModel(private val app: Application) : AndroidViewModel(app
                     try {
                         val rep = EpubExporter.exportPtBrFromChunks(originalFile, tempOut, chunkInputs, mode = mode)
                         if (!rep.valid) {
-                            actionState.update { it.copy(exportReport = rep) }
+                            actionRunner.recordExportReport(report = rep, mode = mode)
                             error("EPUB não aprovado na validação: ${rep.issues.joinToString("; ")}")
                         }
 
@@ -474,12 +536,11 @@ class ReviewExportViewModel(private val app: Application) : AndroidViewModel(app
             } else {
                 "$exportedLabel exportado com sucesso!"
             }
-            actionState.update {
-                it.copy(
-                    exportReport = report,
-                    statusMessage = statusMsg,
-                )
-            }
+            actionRunner.recordExportReport(
+                report = report,
+                mode = mode,
+                statusMessage = statusMsg,
+            )
         }
     }
 
@@ -534,12 +595,11 @@ class ReviewExportViewModel(private val app: Application) : AndroidViewModel(app
         val shareUri = result.first
         val report = result.second
         if (shareUri == null || !report.valid) {
-            actionState.update {
-                it.copy(
-                    exportReport = report,
-                    errorMessage = "EPUB não aprovado na validação: ${report.issues.joinToString("; ")}",
-                )
-            }
+            actionRunner.recordExportReport(
+                report = report,
+                mode = mode,
+                errorMessage = "EPUB não aprovado na validação: ${report.issues.joinToString("; ")}",
+            )
             return null
         }
 
@@ -548,12 +608,11 @@ class ReviewExportViewModel(private val app: Application) : AndroidViewModel(app
         } else {
             "EPUB gerado e pronto para compartilhamento!"
         }
-        actionState.update {
-            it.copy(
-                exportReport = report,
-                statusMessage = statusMsg,
-            )
-        }
+        actionRunner.recordExportReport(
+            report = report,
+            mode = mode,
+            statusMessage = statusMsg,
+        )
         return Pair(shareUri, report)
     }
 
