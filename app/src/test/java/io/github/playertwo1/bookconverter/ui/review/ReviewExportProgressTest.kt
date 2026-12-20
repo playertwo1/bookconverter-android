@@ -1,6 +1,7 @@
 package io.github.playertwo1.bookconverter.ui.review
 
 import io.github.playertwo1.bookconverter.core.epub.EpubExportMode
+import io.github.playertwo1.bookconverter.core.epub.ExportValidationReport
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -100,5 +101,97 @@ class ReviewExportProgressTest {
 
         assertEquals("EPUB pt-BR", ReviewEpubExportNaming.exportedLabel(EpubExportMode.MONOLINGUAL))
         assertEquals("EPUB bilíngue", ReviewEpubExportNaming.exportedLabel(EpubExportMode.BILINGUAL))
+
+        assertEquals("Salvar EPUB pt-BR", ReviewEpubExportNaming.saveButtonLabel(EpubExportMode.MONOLINGUAL))
+        assertEquals("Salvar EPUB bilíngue", ReviewEpubExportNaming.saveButtonLabel(EpubExportMode.BILINGUAL))
+        assertEquals("Salvar EPUB apenas em pt-BR", ReviewEpubExportNaming.saveContentDescription(EpubExportMode.MONOLINGUAL))
+        assertEquals("Salvar EPUB bilíngue", ReviewEpubExportNaming.saveContentDescription(EpubExportMode.BILINGUAL))
+
+        assertEquals("Compartilhar EPUB pt-BR", ReviewEpubExportNaming.shareButtonLabel(EpubExportMode.MONOLINGUAL))
+        assertEquals("Compartilhar EPUB bilíngue", ReviewEpubExportNaming.shareButtonLabel(EpubExportMode.BILINGUAL))
+        assertEquals("Compartilhar EPUB apenas em pt-BR", ReviewEpubExportNaming.shareContentDescription(EpubExportMode.MONOLINGUAL))
+        assertEquals("Compartilhar EPUB bilíngue", ReviewEpubExportNaming.shareContentDescription(EpubExportMode.BILINGUAL))
+
+        assertEquals("Enviar EPUB pt-BR p/ Drive", ReviewEpubExportNaming.driveButtonLabel(EpubExportMode.MONOLINGUAL))
+        assertEquals("Enviar EPUB bilíngue p/ Drive", ReviewEpubExportNaming.driveButtonLabel(EpubExportMode.BILINGUAL))
+        assertEquals("Enviar EPUB apenas em pt-BR para o Google Drive", ReviewEpubExportNaming.driveContentDescription(EpubExportMode.MONOLINGUAL))
+        assertEquals("Enviar EPUB bilíngue para o Google Drive", ReviewEpubExportNaming.driveContentDescription(EpubExportMode.BILINGUAL))
+    }
+
+    @Test
+    fun validationBannerTextPrependsExportedModeAndIncludesWarnings() {
+        val cleanReport = ExportValidationReport(
+            valid = true,
+            spineCountOriginal = 12,
+            spineCountExported = 12,
+            totalBlocks = 100,
+            translatedBlocks = 100,
+            untranslatedBlocks = 0,
+            issues = emptyList(),
+            warnings = emptyList(),
+        )
+        assertEquals(
+            "EPUB pt-BR válido · 12/12 capítulos · 100 blocos traduzidos · original intacto",
+            ReviewEpubExportNaming.validationBannerText(EpubExportMode.MONOLINGUAL, cleanReport),
+        )
+        assertEquals(
+            "EPUB bilíngue válido · 12/12 capítulos · 100 blocos traduzidos · original intacto",
+            ReviewEpubExportNaming.validationBannerText(EpubExportMode.BILINGUAL, cleanReport),
+        )
+
+        val reportWithWarnings = cleanReport.copy(warnings = listOf("2 blocos sem tradução"))
+        assertEquals(
+            "EPUB bilíngue válido · 12/12 capítulos · 100 blocos traduzidos · original intacto\nAvisos: 2 blocos sem tradução",
+            ReviewEpubExportNaming.validationBannerText(EpubExportMode.BILINGUAL, reportWithWarnings),
+        )
+    }
+
+    @Test
+    fun exportReportModePersistsAcrossSubsequentModeToggle() {
+        val runner = ReviewExportActionRunner()
+        assertNull(ReviewExportUiState().exportReportMode)
+        assertNull(runner.state.value.exportReportMode)
+
+        runner.setExportMode(EpubExportMode.BILINGUAL)
+        val bilingualReport = ExportValidationReport(
+            valid = true,
+            spineCountOriginal = 5,
+            spineCountExported = 5,
+            totalBlocks = 20,
+            translatedBlocks = 20,
+            untranslatedBlocks = 0,
+            issues = emptyList(),
+        )
+        runner.recordExportReport(
+            report = bilingualReport,
+            mode = EpubExportMode.BILINGUAL,
+            statusMessage = "EPUB bilíngue exportado com sucesso!",
+        )
+        assertEquals(bilingualReport, runner.state.value.exportReport)
+        assertEquals(EpubExportMode.BILINGUAL, runner.state.value.exportReportMode)
+
+        // Switching the selector after export must not change the validated report's mode.
+        runner.setExportMode(EpubExportMode.MONOLINGUAL)
+        assertEquals(EpubExportMode.MONOLINGUAL, runner.state.value.exportMode)
+        assertEquals(EpubExportMode.BILINGUAL, runner.state.value.exportReportMode)
+
+        // Recording a subsequent monolingual export updates exportReportMode.
+        val monolingualReport = bilingualReport.copy(translatedBlocks = 18, untranslatedBlocks = 2)
+        runner.recordExportReport(
+            report = monolingualReport,
+            mode = EpubExportMode.MONOLINGUAL,
+            statusMessage = "EPUB pt-BR exportado com sucesso!",
+        )
+        assertEquals(monolingualReport, runner.state.value.exportReport)
+        assertEquals(EpubExportMode.MONOLINGUAL, runner.state.value.exportReportMode)
+    }
+
+    @Test
+    fun shouldStackExportControlsWhenWidthIsNarrowOrFontScaleIsElevated() {
+        assertFalse(shouldStackExportControls(maxWidthDp = 336f, fontScale = 1.0f))
+        assertFalse(shouldStackExportControls(maxWidthDp = 300f, fontScale = 1.15f))
+        assertTrue(shouldStackExportControls(maxWidthDp = 299f, fontScale = 1.0f))
+        assertTrue(shouldStackExportControls(maxWidthDp = 360f, fontScale = 1.2f))
+        assertTrue(shouldStackExportControls(maxWidthDp = 260f, fontScale = 1.5f))
     }
 }
