@@ -5,7 +5,6 @@ import android.net.Uri
 import androidx.core.content.FileProvider
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
-import io.github.playertwo1.bookconverter.core.epub.ChunkTranslationInput
 import io.github.playertwo1.bookconverter.core.epub.EpubExportMode
 import io.github.playertwo1.bookconverter.core.epub.ExportValidationReport
 import io.github.playertwo1.bookconverter.core.epub.EpubExporter
@@ -20,6 +19,7 @@ import io.github.playertwo1.bookconverter.core.translate.TextExporter
 import io.github.playertwo1.bookconverter.data.AppDatabase
 import io.github.playertwo1.bookconverter.data.Book
 import io.github.playertwo1.bookconverter.data.ChunkStatus
+import io.github.playertwo1.bookconverter.data.EpubExportPipeline
 import io.github.playertwo1.bookconverter.data.ExportCacheDirs
 import io.github.playertwo1.bookconverter.data.GoogleDriveSettings
 import io.github.playertwo1.bookconverter.data.PdfExporter
@@ -103,10 +103,8 @@ internal data class ReviewActionState(
 )
 
 internal object ReviewEpubExportNaming {
-    fun fileName(safeTitle: String, mode: EpubExportMode): String = when (mode) {
-        EpubExportMode.MONOLINGUAL -> "$safeTitle-pt-BR.epub"
-        EpubExportMode.BILINGUAL -> "$safeTitle-bilingual.epub"
-    }
+    fun fileName(safeTitle: String, mode: EpubExportMode): String =
+        EpubExportPipeline.epubFileName(safeTitle, mode)
 
     fun badgeLabel(mode: EpubExportMode): String = when (mode) {
         EpubExportMode.MONOLINGUAL -> "pt-BR"
@@ -510,39 +508,20 @@ class ReviewExportViewModel(private val app: Application) : AndroidViewModel(app
                     val book = uiState.value.book ?: error("Livro não carregado")
                     val job = uiState.value.job ?: error("Tradução não carregada")
                     val chunks = dao.chunksForJob(job.id)
-                    val originalFile = File(book.privatePath)
-                    if (!originalFile.exists()) {
-                        error("Arquivo original não encontrado: ${book.privatePath}")
-                    }
-
-                    val chunkInputs = chunks.map { c ->
-                        ChunkTranslationInput(
-                            spineIndex = c.spineIndex,
-                            startBlockIndex = c.startBlockIndex,
-                            endBlockIndex = c.endBlockIndex,
-                            blockCount = c.blockCount,
-                            translatedText = c.translatedText,
-                        )
-                    }
-
-                    val exportsDir = ExportCacheDirs.review(app.cacheDir).apply { mkdirs() }
-                    val tempOut = File(exportsDir, "tmp_export_${System.currentTimeMillis()}.epub")
-
-                    try {
-                        val rep = EpubExporter.exportPtBrFromChunks(originalFile, tempOut, chunkInputs, mode = mode)
-                        if (!rep.valid) {
-                            actionState.update { it.copy(exportReport = rep) }
-                            error("EPUB não aprovado na validação: ${rep.issues.joinToString("; ")}")
-                        }
-
+                    EpubExportPipeline.withTempExport(
+                        originalFile = File(book.privatePath),
+                        exportsDir = ExportCacheDirs.review(app.cacheDir),
+                        tempFileName = "tmp_export_${System.currentTimeMillis()}.epub",
+                        chunks = chunks,
+                        mode = mode,
+                        onInvalidReport = { rep -> actionState.update { it.copy(exportReport = rep) } },
+                    ) { tempOut, rep ->
                         app.contentResolver.openOutputStream(uri)?.use { outStream ->
                             tempOut.inputStream().use { inStream ->
                                 inStream.copyTo(outStream)
                             }
                         } ?: error("Não foi possível salvar o arquivo no local escolhido")
                         rep
-                    } finally {
-                        tempOut.delete()
                     }
                 }
             } ?: return@launch
@@ -572,33 +551,19 @@ class ReviewExportViewModel(private val app: Application) : AndroidViewModel(app
                 val book = uiState.value.book ?: error("Livro não carregado")
                 val job = uiState.value.job ?: error("Tradução não carregada")
                 val chunks = dao.chunksForJob(job.id)
-                val originalFile = File(book.privatePath)
-                if (!originalFile.exists()) {
-                    error("Arquivo original não encontrado: ${book.privatePath}")
-                }
+                val safeTitle = EpubExportPipeline.sanitizeTitle(book.title)
+                val outFile = File(
+                    ExportCacheDirs.review(app.cacheDir),
+                    ReviewEpubExportNaming.fileName(safeTitle, mode),
+                )
 
-                val chunkInputs = chunks.map { c ->
-                    ChunkTranslationInput(
-                        spineIndex = c.spineIndex,
-                        startBlockIndex = c.startBlockIndex,
-                        endBlockIndex = c.endBlockIndex,
-                        blockCount = c.blockCount,
-                        translatedText = c.translatedText,
-                    )
-                }
-
-                val safeTitle = book.title
-                    .replace(Regex("[^a-zA-Z0-9._-]"), "_")
-                    .trim('_')
-                    .take(50)
-                    .ifBlank { "livro" }
-
-                val exportsDir = ExportCacheDirs.review(app.cacheDir).apply { mkdirs() }
-                val outFile = File(exportsDir, ReviewEpubExportNaming.fileName(safeTitle, mode))
-
-                val report = EpubExporter.exportPtBrFromChunks(originalFile, outFile, chunkInputs, mode = mode)
+                val report = EpubExportPipeline.exportToFile(
+                    originalFile = File(book.privatePath),
+                    outputFile = outFile,
+                    chunks = chunks,
+                    mode = mode,
+                )
                 if (!report.valid) {
-                    outFile.delete()
                     return@withContext Pair<Uri?, ExportValidationReport>(null, report)
                 }
                 val uri = FileProvider.getUriForFile(
@@ -696,39 +661,20 @@ class ReviewExportViewModel(private val app: Application) : AndroidViewModel(app
         driveUploadController.uploadToDrive(format) { driveSettings ->
             val book = uiState.value.book ?: error("Livro não carregado")
             val job = uiState.value.job ?: error("Tradução não carregada")
-            val safeTitle = book.title
-                .replace(Regex("[^a-zA-Z0-9._-]"), "_")
-                .trim('_')
-                .take(50)
-                .ifBlank { "livro" }
+            val safeTitle = EpubExportPipeline.sanitizeTitle(book.title)
 
             when (format.uppercase()) {
                 "EPUB" -> {
                     val chunks = dao.chunksForJob(job.id)
-                    val originalFile = File(book.privatePath)
-                    if (!originalFile.exists()) {
-                        error("Arquivo original não encontrado: ${book.privatePath}")
-                    }
-                    val chunkInputs = chunks.map { c ->
-                        ChunkTranslationInput(
-                            spineIndex = c.spineIndex,
-                            startBlockIndex = c.startBlockIndex,
-                            endBlockIndex = c.endBlockIndex,
-                            blockCount = c.blockCount,
-                            translatedText = c.translatedText,
-                        )
-                    }
-                    val exportsDir = ExportCacheDirs.review(app.cacheDir).apply { mkdirs() }
-                    val tempOut = File(exportsDir, "tmp_drive_${System.currentTimeMillis()}.epub")
-                    try {
-                        val rep = EpubExporter.exportPtBrFromChunks(originalFile, tempOut, chunkInputs, mode = mode)
-                        if (!rep.valid) {
-                            error("EPUB não aprovado na validação: ${rep.issues.joinToString("; ")}")
-                        }
+                    EpubExportPipeline.withTempExport(
+                        originalFile = File(book.privatePath),
+                        exportsDir = ExportCacheDirs.review(app.cacheDir),
+                        tempFileName = "tmp_drive_${System.currentTimeMillis()}.epub",
+                        chunks = chunks,
+                        mode = mode,
+                    ) { tempOut, _ ->
                         val fileName = ReviewEpubExportNaming.fileName(safeTitle, mode)
                         driveSettings.uploadToConfiguredFolder(fileName, "application/epub+zip", tempOut)
-                    } finally {
-                        tempOut.delete()
                     }
                 }
                 "DOCX" -> {
