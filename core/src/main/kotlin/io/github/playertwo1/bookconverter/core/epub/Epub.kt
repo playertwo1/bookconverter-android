@@ -280,6 +280,14 @@ class Epub private constructor(
   /** Block IDs are stable: "spine:index" plus the text hash, derived only from the file's bytes. */
   fun blocks(): List<Block> = spine.indices.flatMap { i -> blocksOf(i, parse(spine[i])).map { it.first } }
 
+  /** Extracts non-blank plain-text leaf blocks from a single spine document without HTML serialization. */
+  internal fun spineTextBlocks(spineIndex: Int): List<String> {
+    val bodyEl = bodyOf(parse(spine[spineIndex])) ?: return emptyList()
+    val result = ArrayList<String>()
+    forEachLeafBlock(bodyEl) { _, text -> result.add(text) }
+    return result
+  }
+
   fun coverage(): Double = verify().coverage
 
   fun verify(): Verification {
