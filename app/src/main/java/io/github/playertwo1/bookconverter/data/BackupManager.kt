@@ -446,8 +446,10 @@ object BackupManager {
                     for (existingFile in sqliteFileAndSidecars(liveDbFile)) {
                         if (existingFile.exists()) {
                             val rollbackCopy = File(dbRollbackDir, existingFile.name)
-                            moveFileSameDir(existingFile, rollbackCopy)
+                            // Record before moving so that if copy fallback succeeds but source.delete() fails,
+                            // catch still recognizes the rollback copy and does not wipe live data + rollback.
                             backedUpDbFiles += rollbackCopy to existingFile
+                            moveFileSameDir(existingFile, rollbackCopy)
                         }
                     }
 
@@ -480,8 +482,8 @@ object BackupManager {
                                 val destFile = File(liveBooksDir, bookFile.name)
                                 if (destFile.exists()) {
                                     val backupBookFile = File(candidateBooksRollbackDir, bookFile.name)
-                                    moveFileSameDir(destFile, backupBookFile)
                                     overwrittenBooksBackup += backupBookFile to destFile
+                                    moveFileSameDir(destFile, backupBookFile)
                                 } else {
                                     newlyAddedBooks += destFile
                                 }
@@ -501,8 +503,12 @@ object BackupManager {
                     )
                 } catch (t: Throwable) {
                     // Roll back book file changes (if any were started).
+                    var allBooksRestored = true
                     for (addedBook in newlyAddedBooks) {
-                        runCatching { addedBook.delete() }.onFailure { t.addSuppressed(it) }
+                        runCatching { addedBook.delete() }.onFailure {
+                            allBooksRestored = false
+                            t.addSuppressed(it)
+                        }
                     }
                     for ((backupBookFile, originalDestFile) in overwrittenBooksBackup) {
                         runCatching {
@@ -511,26 +517,55 @@ object BackupManager {
                             }
                             if (backupBookFile.exists()) {
                                 moveFileSameDir(backupBookFile, originalDestFile)
+                            } else {
+                                allBooksRestored = false
+                                t.addSuppressed(
+                                    IOException("Arquivo de rollback de livro ausente: ${backupBookFile.absolutePath}")
+                                )
                             }
-                        }.onFailure { t.addSuppressed(it) }
+                        }.onFailure {
+                            allBooksRestored = false
+                            t.addSuppressed(it)
+                        }
                     }
                     if (!liveBooksDirExisted && liveBooksDir.exists() && liveBooksDir.listFiles().isNullOrEmpty()) {
                         runCatching { liveBooksDir.delete() }.onFailure { t.addSuppressed(it) }
                     }
-                    runCatching { booksRollbackDir?.deleteRecursively() }.onFailure { t.addSuppressed(it) }
+                    if (allBooksRestored) {
+                        runCatching { booksRollbackDir?.deleteRecursively() }.onFailure { t.addSuppressed(it) }
+                    } else if (booksRollbackDir != null) {
+                        t.addSuppressed(
+                            IOException("Rollback de livros incompleto; diretório preservado para recuperação: ${booksRollbackDir.absolutePath}")
+                        )
+                    }
 
                     // Close any partially opened/failed database instance, remove failed files, and
                     // restore the original live database and its sidecars from rollback.
+                    var allDbRestored = true
                     runCatching { closeDatabase() }.onFailure { t.addSuppressed(it) }
                     runCatching { deleteSqliteFileAndSidecars(liveDbFile) }.onFailure { t.addSuppressed(it) }
                     for ((rollbackCopy, originalTarget) in backedUpDbFiles) {
                         runCatching {
                             if (rollbackCopy.exists()) {
                                 moveFileSameDir(rollbackCopy, originalTarget)
+                            } else {
+                                allDbRestored = false
+                                t.addSuppressed(
+                                    IOException("Arquivo de rollback do banco ausente: ${rollbackCopy.absolutePath}")
+                                )
                             }
-                        }.onFailure { t.addSuppressed(it) }
+                        }.onFailure {
+                            allDbRestored = false
+                            t.addSuppressed(it)
+                        }
                     }
-                    runCatching { dbRollbackDir.deleteRecursively() }.onFailure { t.addSuppressed(it) }
+                    if (allDbRestored) {
+                        runCatching { dbRollbackDir.deleteRecursively() }.onFailure { t.addSuppressed(it) }
+                    } else {
+                        t.addSuppressed(
+                            IOException("Rollback do banco incompleto; diretório preservado para recuperação: ${dbRollbackDir.absolutePath}")
+                        )
+                    }
 
                     throw t
                 }
