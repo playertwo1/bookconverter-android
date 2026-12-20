@@ -570,6 +570,7 @@ class ReviewExportViewModel(private val app: Application) : AndroidViewModel(app
                     val systemPrompt = Prompt.systemPrompt(
                         glossary = matched,
                         styleNotes = currentJob.styleNotesSnapshot,
+                        customInstructions = currentJob.customInstructionsSnapshot,
                     )
 
                     val rejectedEfforts = settings.rejectedEfforts(provider, model)
