@@ -33,6 +33,7 @@ import io.github.playertwo1.bookconverter.data.BookMetadataReviewSelection
 import io.github.playertwo1.bookconverter.data.JobStatus
 import io.github.playertwo1.bookconverter.data.MemoryCategory
 import io.github.playertwo1.bookconverter.data.ProviderSettings
+import io.github.playertwo1.bookconverter.ui.runSuspendCatching
 import io.github.playertwo1.bookconverter.data.SeriesSummary
 import io.github.playertwo1.bookconverter.data.TranslationJob
 import io.github.playertwo1.bookconverter.data.applyMetadataToBook
@@ -401,13 +402,14 @@ class NewTranslationViewModel internal constructor(
         modelsJob = viewModelScope.launch {
             _state.update { it.copy(models = Models.Loading) }
             val result = withContext(Dispatchers.IO) {
-                try {
+                runSuspendCatching {
                     val client = settings.client(p) ?: return@withContext Models.Failed("Chave não encontrada. Salve a chave de novo em Ajustes.")
                     Models.Ready(translationModels(client.listModels()))
-                } catch (e: ProviderError) {
-                    Models.Failed(e.userMessage)
-                } catch (e: Exception) {
-                    Models.Failed("Falha ao listar modelos: " + (e.message ?: e.javaClass.simpleName))
+                }.getOrElse { e ->
+                    when (e) {
+                        is ProviderError -> Models.Failed(e.userMessage)
+                        else -> Models.Failed("Falha ao listar modelos: " + (e.message ?: e.javaClass.simpleName))
+                    }
                 }
             }
             if (_state.value.provider != p) return@launch
@@ -789,7 +791,7 @@ class NewTranslationViewModel internal constructor(
         _state.update { it.copy(preview = PreviewState.Running) }
         viewModelScope.launch {
             val next = withContext(Dispatchers.IO) {
-                try {
+                runSuspendCatching {
                     val client = settings.client(p) ?: return@withContext PreviewState.Failed("Chave não encontrada. Salve a chave de novo em Ajustes.")
                     val db = AppDatabase.get(getApplication())
                     val selectedSeriesId = s.selectedSeriesId
@@ -829,10 +831,11 @@ class NewTranslationViewModel internal constructor(
                     )
                     if (r.effortRejected && s.effort != null) settings.rejectEffort(p, model, s.effort)
                     PreviewState.Done(r, estimate(r, queuedChunks, customInstructions))
-                } catch (e: ProviderError) {
-                    PreviewState.Failed(e.userMessage)
-                } catch (e: Exception) {
-                    PreviewState.Failed("Falha na prévia: " + (e.message ?: e.javaClass.simpleName))
+                }.getOrElse { e ->
+                    when (e) {
+                        is ProviderError -> PreviewState.Failed(e.userMessage)
+                        else -> PreviewState.Failed("Falha na prévia: " + (e.message ?: e.javaClass.simpleName))
+                    }
                 }
             }
             _state.update { st ->
@@ -869,7 +872,7 @@ class NewTranslationViewModel internal constructor(
 
         _state.update { it.copy(starting = true, startError = null) }
         viewModelScope.launch {
-            try {
+            runSuspendCatching {
                 withContext(Dispatchers.IO) {
                     val db = AppDatabase.get(getApplication())
                     val now = System.currentTimeMillis()
@@ -931,7 +934,7 @@ class NewTranslationViewModel internal constructor(
                 withContext(Dispatchers.Main) {
                     onStarted()
                 }
-            } catch (e: Exception) {
+            }.onFailure { e ->
                 _state.update {
                     it.copy(
                         starting = false,
