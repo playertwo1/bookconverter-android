@@ -1,6 +1,9 @@
 package io.github.playertwo1.bookconverter.core.metadata
 
 import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import okhttp3.OkHttpClient
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
@@ -356,6 +359,69 @@ class BookMetadataProvidersTest {
 
       // Should not duplicate "Bearer " prefix when user pasted it
       assertEquals("Bearer expired_token", server.takeRequest().getHeader("Authorization"))
+    }
+  }
+
+  @Test
+  fun hardcoverIncludesSharedBookAndEditionFieldsAcrossAllFourQueryBranches() = runBlocking {
+    MockWebServer().use { server ->
+      server.enqueue(MockResponse().setResponseCode(200).setBody(fixture("hardcover_isbn.json")))
+      server.enqueue(MockResponse().setResponseCode(200).setBody(fixture("hardcover_books.json")))
+      server.enqueue(MockResponse().setResponseCode(200).setBody(fixture("hardcover_books.json")))
+      server.enqueue(MockResponse().setResponseCode(200).setBody(fixture("hardcover_books.json")))
+
+      val provider = HardcoverMetadataProvider(
+        tokenProvider = { "hc_pat_test_token" },
+        appVersion = "1.0.3",
+        endpointUrl = server.url("/v1/graphql").toString(),
+        client = fastClient(),
+        rateLimiter = MetadataRateLimiter(0L),
+      )
+
+      val cases = listOf(
+        Triple(
+          BookMetadataQuery(isbn = "9780441172719"),
+          "query BookByIsbn(",
+          mapOf("isbn" to "9780441172719"),
+        ),
+        Triple(
+          BookMetadataQuery(title = "Dune Messiah", author = "Frank Herbert"),
+          "query SearchBooksByTitleAndAuthor(",
+          mapOf("title" to "%Dune Messiah%", "author" to "%Frank Herbert%"),
+        ),
+        Triple(
+          BookMetadataQuery(title = "Dune Messiah"),
+          "query SearchBooksByTitle(",
+          mapOf("title" to "%Dune Messiah%"),
+        ),
+        Triple(
+          BookMetadataQuery(author = "Frank Herbert"),
+          "query SearchBooksByAuthor(",
+          mapOf("author" to "%Frank Herbert%"),
+        ),
+      )
+
+      for ((query, expectedOperation, expectedVars) in cases) {
+        val result = provider.search(query) as SourceSearchResult.Success
+        assertEquals(1, result.candidates.size)
+
+        val requestBody = server.takeRequest().body.readUtf8()
+        val payload = Json.parseToJsonElement(requestBody).jsonObject
+        val gql = payload["query"]!!.jsonPrimitive.content
+        val vars = payload["variables"]!!.jsonObject
+
+        assertTrue("Expected $expectedOperation in query:\n$gql", gql.contains(expectedOperation))
+        for ((key, value) in expectedVars) {
+          assertEquals(value, vars[key]?.jsonPrimitive?.content)
+        }
+        assertTrue(gql.contains("book_characters(limit: 20)"))
+        assertTrue(gql.contains("book_series"))
+        assertTrue(gql.contains("contributions { author { name } }"))
+        assertTrue(gql.contains("isbn_13"))
+        assertTrue(gql.contains("isbn_10"))
+        assertTrue(gql.contains("publisher { name }"))
+        assertTrue(gql.contains("language { language }"))
+      }
     }
   }
 

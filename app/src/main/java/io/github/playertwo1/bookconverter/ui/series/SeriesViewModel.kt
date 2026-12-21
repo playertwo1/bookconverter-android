@@ -33,6 +33,7 @@ import io.github.playertwo1.bookconverter.data.GlossaryEntry
 import io.github.playertwo1.bookconverter.data.MemoryCategory
 import io.github.playertwo1.bookconverter.data.MemoryStatus
 import io.github.playertwo1.bookconverter.data.ProviderSettings
+import io.github.playertwo1.bookconverter.ui.runSuspendCatching
 import io.github.playertwo1.bookconverter.data.Series
 import io.github.playertwo1.bookconverter.data.SeriesDao
 import io.github.playertwo1.bookconverter.data.SeriesMemoryEntry
@@ -201,7 +202,7 @@ class SeriesViewModel(app: Application) : AndroidViewModel(app) {
         val cleanAuthor = author?.trim()?.ifEmpty { null }
         val cleanSummary = summary?.trim()?.ifEmpty { null }
         viewModelScope.launch {
-            try {
+            runSuspendCatching {
                 val now = System.currentTimeMillis()
                 val baseSeries = Series(
                     name = trimmedName,
@@ -261,7 +262,7 @@ class SeriesViewModel(app: Application) : AndroidViewModel(app) {
                     "Série \"$trimmedName\" criada."
                 }
                 onCreated(id)
-            } catch (e: Exception) {
+            }.onFailure { e ->
                 _message.value = "Erro ao criar série: ${e.message ?: e.javaClass.simpleName}"
             }
         }
@@ -276,7 +277,7 @@ class SeriesViewModel(app: Application) : AndroidViewModel(app) {
         keepExistingSummary: Boolean = true,
     ) {
         viewModelScope.launch {
-            try {
+            runSuspendCatching {
                 val current = seriesDao.byId(seriesId) ?: return@launch
                 val trimmedName = name.trim().ifEmpty { current.name }
                 val cleanAuthor = author?.trim()?.ifEmpty { null }
@@ -301,7 +302,7 @@ class SeriesViewModel(app: Application) : AndroidViewModel(app) {
                     )
                 )
                 _message.value = "Alterações salvas."
-            } catch (e: Exception) {
+            }.onFailure { e ->
                 _message.value = "Erro ao salvar alterações: ${e.message ?: e.javaClass.simpleName}"
             }
         }
@@ -351,7 +352,7 @@ class SeriesViewModel(app: Application) : AndroidViewModel(app) {
         selection: BookMetadataReviewSelection,
     ) {
         viewModelScope.launch {
-            try {
+            runSuspendCatching {
                 val now = System.currentTimeMillis()
                 var addedGlossaryCount = 0
                 db.withTransaction {
@@ -382,7 +383,7 @@ class SeriesViewModel(app: Application) : AndroidViewModel(app) {
                 } else {
                     "Informações salvas."
                 }
-            } catch (e: Exception) {
+            }.onFailure { e ->
                 _message.value = "Erro ao salvar informações: ${e.message ?: e.javaClass.simpleName}"
             }
         }
@@ -390,11 +391,11 @@ class SeriesViewModel(app: Application) : AndroidViewModel(app) {
 
     fun unlinkMetadata(seriesId: Long, bookId: Long?) {
         viewModelScope.launch {
-            try {
+            runSuspendCatching {
                 if (unlinkMetadataInStorage(seriesDao, bookDao, seriesId, bookId)) {
                     _message.value = "Informações desvinculadas."
                 }
-            } catch (e: Exception) {
+            }.onFailure { e ->
                 _message.value = "Erro ao desvincular informações: ${e.message ?: e.javaClass.simpleName}"
             }
         }
@@ -402,13 +403,13 @@ class SeriesViewModel(app: Application) : AndroidViewModel(app) {
 
     fun deleteSeries(seriesId: Long) {
         viewModelScope.launch {
-            try {
+            runSuspendCatching {
                 seriesDao.deleteSeries(seriesId)
                 if (_selectedSeriesId.value == seriesId) {
                     _selectedSeriesId.value = null
                 }
                 _message.value = "Série excluída. Os livros foram mantidos na biblioteca."
-            } catch (e: Exception) {
+            }.onFailure { e ->
                 _message.value = "Erro ao excluir série: ${e.message ?: e.javaClass.simpleName}"
             }
         }
@@ -416,10 +417,10 @@ class SeriesViewModel(app: Application) : AndroidViewModel(app) {
 
     fun toggleBookSeries(book: Book, targetSeriesId: Long) {
         viewModelScope.launch {
-            try {
+            runSuspendCatching {
                 val newSeriesId = if (book.seriesId == targetSeriesId) null else targetSeriesId
                 bookDao.setSeries(book.id, newSeriesId)
-            } catch (e: Exception) {
+            }.onFailure { e ->
                 _message.value = "Erro ao vincular livro: ${e.message ?: e.javaClass.simpleName}"
             }
         }
@@ -436,7 +437,7 @@ class SeriesViewModel(app: Application) : AndroidViewModel(app) {
         val tgt = target.trim()
         if (src.isEmpty() || tgt.isEmpty()) return
         viewModelScope.launch {
-            try {
+            runSuspendCatching {
                 val now = System.currentTimeMillis()
                 seriesDao.saveGlossaryEntryAndBump(
                     GlossaryEntry(
@@ -450,7 +451,7 @@ class SeriesViewModel(app: Application) : AndroidViewModel(app) {
                     now = now,
                 )
                 _message.value = if (entryId == 0L) "Termo \"$src\" adicionado." else "Termo \"$src\" atualizado."
-            } catch (e: Exception) {
+            }.onFailure { e ->
                 _message.value = "Erro ao salvar termo: ${e.message ?: e.javaClass.simpleName}"
             }
         }
@@ -458,11 +459,11 @@ class SeriesViewModel(app: Application) : AndroidViewModel(app) {
 
     fun deleteGlossaryEntry(entryId: Long, seriesId: Long) {
         viewModelScope.launch {
-            try {
+            runSuspendCatching {
                 val now = System.currentTimeMillis()
                 seriesDao.deleteGlossaryEntryAndBump(entryId, seriesId, now)
                 _message.value = "Termo removido."
-            } catch (e: Exception) {
+            }.onFailure { e ->
                 _message.value = "Erro ao remover termo: ${e.message ?: e.javaClass.simpleName}"
             }
         }
@@ -572,11 +573,9 @@ class SeriesViewModel(app: Application) : AndroidViewModel(app) {
                             "Nenhum provedor configurado. Configure uma chave ou login em Ajustes.",
                         )
 
-                    val client = try {
+                    val client = runSuspendCatching {
                         settings.client(provider)
-                    } catch (_: Exception) {
-                        null
-                    } ?: return@withContext MemoryExtractionPreflight.Failed(
+                    }.getOrNull() ?: return@withContext MemoryExtractionPreflight.Failed(
                         "Credencial ausente ou expirada para ${provider.label}. Configure em Ajustes.",
                     )
 
@@ -664,11 +663,11 @@ class SeriesViewModel(app: Application) : AndroidViewModel(app) {
 
     fun approveProposal(entryId: Long, editedTarget: String? = null) {
         viewModelScope.launch {
-            try {
+            runSuspendCatching {
                 val now = System.currentTimeMillis()
                 seriesDao.approveMemoryProposal(entryId, editedTarget, now)
                 _message.value = "Proposta aprovada."
-            } catch (e: Exception) {
+            }.onFailure { e ->
                 _message.value = "Erro ao aprovar proposta: ${e.message ?: e.javaClass.simpleName}"
             }
         }
@@ -676,12 +675,12 @@ class SeriesViewModel(app: Application) : AndroidViewModel(app) {
 
     fun rejectProposal(entryId: Long) {
         viewModelScope.launch {
-            try {
+            runSuspendCatching {
                 val entry = seriesDao.memoryEntryById(entryId) ?: return@launch
                 val now = System.currentTimeMillis()
                 seriesDao.updateMemoryStatus(entryId, MemoryStatus.REJECTED, entry.targetTerm, now)
                 _message.value = "Proposta rejeitada."
-            } catch (e: Exception) {
+            }.onFailure { e ->
                 _message.value = "Erro ao rejeitar proposta: ${e.message ?: e.javaClass.simpleName}"
             }
         }
@@ -689,10 +688,10 @@ class SeriesViewModel(app: Application) : AndroidViewModel(app) {
 
     fun deleteMemoryEntry(entryId: Long) {
         viewModelScope.launch {
-            try {
+            runSuspendCatching {
                 seriesDao.deleteMemoryEntry(entryId)
                 _message.value = "Entrada removida."
-            } catch (e: Exception) {
+            }.onFailure { e ->
                 _message.value = "Erro ao excluir entrada: ${e.message ?: e.javaClass.simpleName}"
             }
         }
@@ -702,7 +701,7 @@ class SeriesViewModel(app: Application) : AndroidViewModel(app) {
         val trimmedTarget = editedTarget.trim()
         if (trimmedTarget.isEmpty()) return
         viewModelScope.launch {
-            try {
+            runSuspendCatching {
                 val entry = seriesDao.memoryEntryById(entryId) ?: return@launch
                 val now = System.currentTimeMillis()
                 seriesDao.updateMemoryStatus(entryId, entry.status, trimmedTarget, now)
@@ -710,7 +709,7 @@ class SeriesViewModel(app: Application) : AndroidViewModel(app) {
                     seriesDao.approveMemoryProposal(entryId, trimmedTarget, now)
                 }
                 _message.value = "Entrada atualizada."
-            } catch (e: Exception) {
+            }.onFailure { e ->
                 _message.value = "Erro ao atualizar entrada: ${e.message ?: e.javaClass.simpleName}"
             }
         }
