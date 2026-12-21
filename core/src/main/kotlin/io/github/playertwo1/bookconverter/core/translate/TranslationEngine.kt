@@ -310,6 +310,24 @@ class TranslationEngine(
         }
       }
 
+      suspend fun failChunkNonCancellable(message: String) {
+        chunkFinalized = true
+        withContext(NonCancellable) {
+          storeMutex.withLock {
+            store.markChunkFailed(chunk.id, chunk.attemptCount + attemptsThisRun, message)
+            inFlightChunks.remove(chunk.id)
+          }
+        }
+        completions.trySend(WorkerEvent.Terminal(chunk.id, JobOutcome.Failed(message)))
+      }
+
+      suspend fun cancelIfStopping(): Boolean {
+        if (!stopping.get()) return false
+        resetChunkNonCancellable()
+        completions.trySend(WorkerEvent.Cancelled(chunk.id, CancellationException("Job stopping")))
+        return true
+      }
+
       try {
         val matchedGlossary = glossaryIndex?.matchTerms(chunk.sourceText).orEmpty()
         val matchedCharacters = characterIndex?.matchTerms(chunk.sourceText).orEmpty()
@@ -326,11 +344,7 @@ class TranslationEngine(
         chunkLoop@ while (true) {
           currentCoroutineContext().ensureActive()
 
-          if (stopping.get()) {
-            resetChunkNonCancellable()
-            completions.trySend(WorkerEvent.Cancelled(chunk.id, CancellationException("Job stopping")))
-            return@launch
-          }
+          if (cancelIfStopping()) return@launch
 
           val signal = storeMutex.withLock { store.stopSignal(jobId) }
           when (signal) {
@@ -368,16 +382,8 @@ class TranslationEngine(
             } catch (e: Exception) {
               throw ProviderError(null, e.message ?: "Erro inesperado", ErrorKind.OTHER)
             }
-          } catch (ce: CancellationException) {
-            resetChunkNonCancellable()
-            completions.trySend(WorkerEvent.Cancelled(chunk.id, ce))
-            throw ce
           } catch (e: ProviderError) {
-            if (stopping.get()) {
-              resetChunkNonCancellable()
-              completions.trySend(WorkerEvent.Cancelled(chunk.id, CancellationException("Job stopping")))
-              return@launch
-            }
+            if (cancelIfStopping()) return@launch
             when (e.kind) {
               ErrorKind.EFFORT_REJECTED -> {
                 if (attemptEffort != null) {
@@ -400,14 +406,7 @@ class TranslationEngine(
                   badOutputRetries++
                   continue@chunkLoop
                 } else {
-                  chunkFinalized = true
-                  withContext(NonCancellable) {
-                    storeMutex.withLock {
-                      store.markChunkFailed(chunk.id, chunk.attemptCount + attemptsThisRun, e.userMessage)
-                      inFlightChunks.remove(chunk.id)
-                    }
-                  }
-                  completions.trySend(WorkerEvent.Terminal(chunk.id, JobOutcome.Failed(e.userMessage)))
+                  failChunkNonCancellable(e.userMessage)
                   return@launch
                 }
               }
@@ -418,14 +417,7 @@ class TranslationEngine(
                   delayFn(backoff)
                   continue@chunkLoop
                 } else {
-                  chunkFinalized = true
-                  withContext(NonCancellable) {
-                    storeMutex.withLock {
-                      store.markChunkFailed(chunk.id, chunk.attemptCount + attemptsThisRun, e.userMessage)
-                      inFlightChunks.remove(chunk.id)
-                    }
-                  }
-                  completions.trySend(WorkerEvent.Terminal(chunk.id, JobOutcome.Failed(e.userMessage)))
+                  failChunkNonCancellable(e.userMessage)
                   return@launch
                 }
               }
@@ -466,48 +458,24 @@ class TranslationEngine(
           try {
             Prompt.decode(translation.text, chunk.blockCount)
           } catch (ce: CancellationException) {
-            resetChunkNonCancellable()
-            completions.trySend(WorkerEvent.Cancelled(chunk.id, ce))
             throw ce
           } catch (e: ProviderError) {
-            if (stopping.get()) {
-              resetChunkNonCancellable()
-              completions.trySend(WorkerEvent.Cancelled(chunk.id, CancellationException("Job stopping")))
-              return@launch
-            }
+            if (cancelIfStopping()) return@launch
             if (e.kind == ErrorKind.BAD_OUTPUT && badOutputRetries < MAX_BAD_OUTPUT_RETRIES) {
               badOutputRetries++
               continue@chunkLoop
             } else {
-              chunkFinalized = true
-              withContext(NonCancellable) {
-                storeMutex.withLock {
-                  store.markChunkFailed(chunk.id, chunk.attemptCount + attemptsThisRun, e.userMessage)
-                  inFlightChunks.remove(chunk.id)
-                }
-              }
-              completions.trySend(WorkerEvent.Terminal(chunk.id, JobOutcome.Failed(e.userMessage)))
+              failChunkNonCancellable(e.userMessage)
               return@launch
             }
           } catch (e: Exception) {
-            if (stopping.get()) {
-              resetChunkNonCancellable()
-              completions.trySend(WorkerEvent.Cancelled(chunk.id, CancellationException("Job stopping")))
-              return@launch
-            }
+            if (cancelIfStopping()) return@launch
             val msg = "A resposta da IA veio fora do formato esperado: ${e.message}"
             if (badOutputRetries < MAX_BAD_OUTPUT_RETRIES) {
               badOutputRetries++
               continue@chunkLoop
             } else {
-              chunkFinalized = true
-              withContext(NonCancellable) {
-                storeMutex.withLock {
-                  store.markChunkFailed(chunk.id, chunk.attemptCount + attemptsThisRun, msg)
-                  inFlightChunks.remove(chunk.id)
-                }
-              }
-              completions.trySend(WorkerEvent.Terminal(chunk.id, JobOutcome.Failed(msg)))
+              failChunkNonCancellable(msg)
               return@launch
             }
           }
