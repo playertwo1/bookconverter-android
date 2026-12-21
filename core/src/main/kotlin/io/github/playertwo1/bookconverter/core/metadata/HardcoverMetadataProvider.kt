@@ -70,34 +70,18 @@ class HardcoverMetadataProvider(
 
   private suspend fun queryByIsbn(isbn: String, bearer: String): List<SourceBookCandidate> {
     val gql = """
-      query BookByIsbn(${'$'}isbn: String!) {
-        editions(
-          where: { _or: [{ isbn_13: { _eq: ${'$'}isbn } }, { isbn_10: { _eq: ${'$'}isbn } }] }
-          limit: 6
-        ) {
-          isbn_13
-          isbn_10
-          release_date
-          publisher { name }
-          language { language }
-          book {
-            id
-            title
-            description
-            release_date
-            release_year
-            contributions { author { name } }
-            book_series {
-              position
-              series { id name description }
-            }
-            book_characters(limit: 20) {
-              character { name biography }
-            }
-          }
-        }
-      }
-    """.trimIndent()
+      |query BookByIsbn(${'$'}isbn: String!) {
+      |  editions(
+      |    where: { _or: [{ isbn_13: { _eq: ${'$'}isbn } }, { isbn_10: { _eq: ${'$'}isbn } }] }
+      |    limit: 6
+      |  ) {
+      |${EDITION_FIELDS.prependIndent("    ")}
+      |    book {
+      |${BOOK_FIELDS.prependIndent("      ")}
+      |    }
+      |  }
+      |}
+    """.trimMargin()
     val vars = buildJsonObject { put("isbn", JsonPrimitive(isbn)) }
     val data = postGraphQl(gql, vars, bearer)
     val editions = data["editions"]?.asJsonArrayOrNull() ?: return emptyList()
@@ -115,104 +99,30 @@ class HardcoverMetadataProvider(
     val vars: JsonObject
     when {
       title != null && author != null -> {
-        gql = """
-          query SearchBooksByTitleAndAuthor(${'$'}title: String!, ${'$'}author: String!) {
-            books(
-              where: {
-                _and: [
-                  { title: { _ilike: ${'$'}title } }
-                  { contributions: { author: { name: { _ilike: ${'$'}author } } } }
-                ]
-              }
-              limit: 6
-            ) {
-              id
-              title
-              description
-              release_date
-              release_year
-              contributions { author { name } }
-              book_series {
-                position
-                series { id name description }
-              }
-              book_characters(limit: 20) {
-                character { name biography }
-              }
-              editions(limit: 3) {
-                isbn_13
-                isbn_10
-                release_date
-                publisher { name }
-                language { language }
-              }
-            }
-          }
-        """.trimIndent()
+        gql = buildBooksSearchQuery(
+          operationName = "SearchBooksByTitleAndAuthor",
+          variableDeclarations = "${'$'}title: String!, ${'$'}author: String!",
+          whereClause = "{ _and: [{ title: { _ilike: ${'$'}title } }, { contributions: { author: { name: { _ilike: ${'$'}author } } } }] }",
+        )
         vars = buildJsonObject {
           put("title", JsonPrimitive("%$title%"))
           put("author", JsonPrimitive("%$author%"))
         }
       }
       title != null -> {
-        gql = """
-          query SearchBooksByTitle(${'$'}title: String!) {
-            books(where: { title: { _ilike: ${'$'}title } }, limit: 6) {
-              id
-              title
-              description
-              release_date
-              release_year
-              contributions { author { name } }
-              book_series {
-                position
-                series { id name description }
-              }
-              book_characters(limit: 20) {
-                character { name biography }
-              }
-              editions(limit: 3) {
-                isbn_13
-                isbn_10
-                release_date
-                publisher { name }
-                language { language }
-              }
-            }
-          }
-        """.trimIndent()
+        gql = buildBooksSearchQuery(
+          operationName = "SearchBooksByTitle",
+          variableDeclarations = "${'$'}title: String!",
+          whereClause = "{ title: { _ilike: ${'$'}title } }",
+        )
         vars = buildJsonObject { put("title", JsonPrimitive("%$title%")) }
       }
       author != null -> {
-        gql = """
-          query SearchBooksByAuthor(${'$'}author: String!) {
-            books(
-              where: { contributions: { author: { name: { _ilike: ${'$'}author } } } }
-              limit: 6
-            ) {
-              id
-              title
-              description
-              release_date
-              release_year
-              contributions { author { name } }
-              book_series {
-                position
-                series { id name description }
-              }
-              book_characters(limit: 20) {
-                character { name biography }
-              }
-              editions(limit: 3) {
-                isbn_13
-                isbn_10
-                release_date
-                publisher { name }
-                language { language }
-              }
-            }
-          }
-        """.trimIndent()
+        gql = buildBooksSearchQuery(
+          operationName = "SearchBooksByAuthor",
+          variableDeclarations = "${'$'}author: String!",
+          whereClause = "{ contributions: { author: { name: { _ilike: ${'$'}author } } } }",
+        )
         vars = buildJsonObject { put("author", JsonPrimitive("%$author%")) }
       }
       else -> return emptyList()
@@ -226,6 +136,24 @@ class HardcoverMetadataProvider(
       parseBookObject(book, preferredEdition = firstEdition)
     }
   }
+
+  private fun buildBooksSearchQuery(
+    operationName: String,
+    variableDeclarations: String,
+    whereClause: String,
+  ): String = """
+    |query $operationName($variableDeclarations) {
+    |  books(
+    |    where: $whereClause
+    |    limit: 6
+    |  ) {
+    |${BOOK_FIELDS.prependIndent("    ")}
+    |    editions(limit: 3) {
+    |${EDITION_FIELDS.prependIndent("      ")}
+    |    }
+    |  }
+    |}
+  """.trimMargin()
 
   private fun parseBookObject(book: JsonObject, preferredEdition: JsonObject?): SourceBookCandidate? {
     val title = book.stringField("title") ?: return null
@@ -339,6 +267,28 @@ class HardcoverMetadataProvider(
   companion object {
     const val DEFAULT_ENDPOINT_URL = "https://api.hardcover.app/v1/graphql"
     private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
+    private val EDITION_FIELDS = """
+      isbn_13
+      isbn_10
+      release_date
+      publisher { name }
+      language { language }
+    """.trimIndent()
+    private val BOOK_FIELDS = """
+      id
+      title
+      description
+      release_date
+      release_year
+      contributions { author { name } }
+      book_series {
+        position
+        series { id name description }
+      }
+      book_characters(limit: 20) {
+        character { name biography }
+      }
+    """.trimIndent()
   }
 }
 
