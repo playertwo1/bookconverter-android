@@ -39,10 +39,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.Job
-<<<<<<< HEAD
 import kotlinx.coroutines.NonCancellable
-=======
->>>>>>> origin/main
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
@@ -786,12 +783,11 @@ class ReviewExportViewModel(private val app: Application) : AndroidViewModel(app
     private val filterController = ReviewFilterController()
     private val actionRunner = ReviewExportActionRunner()
     private val actionState = actionRunner.state
-<<<<<<< HEAD
     private val batchRunner = ReviewBatchRetranslationRunner(
         scope = viewModelScope,
         state = actionState,
         dispatcher = Dispatchers.IO,
-=======
+    )
     private val driveUploadController = ReviewDriveUploadController(
         scope = viewModelScope,
         actionRunner = actionRunner,
@@ -807,7 +803,6 @@ class ReviewExportViewModel(private val app: Application) : AndroidViewModel(app
                     driveSettings.uploadToConfiguredFolder(fileName, mimeType, bytes)
             }
         },
->>>>>>> origin/main
     )
 
     private val observedDataFlow: Flow<DecodedChunksSnapshot> = jobIdFlow.flatMapLatest { jobId ->
@@ -1069,100 +1064,12 @@ class ReviewExportViewModel(private val app: Application) : AndroidViewModel(app
         val blockKey = "$chunkId:$blockInChunkIndex"
         viewModelScope.launch {
             actionState.update { it.copy(retranslatingBlockKey = blockKey, errorMessage = null) }
-<<<<<<< HEAD
-            try {
+            runSuspendCatching {
                 val updated = translateAndSaveSingleBlock(
                     chunkId = chunkId,
                     blockInChunkIndex = blockInChunkIndex,
                 )
-=======
-            runSuspendCatching {
-                val updated = withContext(Dispatchers.IO) {
-                    val chunk = dao.chunkById(chunkId) ?: error("Bloco não encontrado (chunk $chunkId)")
-                    val count = maxOf(1, chunk.blockCount)
-                    if (blockInChunkIndex !in 0 until count) return@withContext false
-                    val currentJob = uiState.value.job ?: dao.jobById(chunk.jobId) ?: error("Tradução não encontrada")
 
-                    val sourceBlocks = EpubExporter.decodeChunkBlocks(chunk.sourceText, chunk.blockCount)
-                    val originalBlock = sourceBlocks?.getOrNull(blockInChunkIndex) ?: chunk.sourceText
-
-                    val provider = runCatching { Provider.valueOf(currentJob.provider) }.getOrNull()?.takeIf { settings.hasKey(it) }
-                        ?: settings.lastProvider?.takeIf { settings.hasKey(it) }
-                        ?: Provider.entries.firstOrNull { settings.hasKey(it) }
-                        ?: error("Nenhum provedor configurado. Configure uma chave em Ajustes.")
-
-                    val client: ProviderClient = settings.client(provider) ?: error("Credencial ausente ou sessão expirada para ${provider.label}")
-
-                    val model = resolveSavedOrFallbackModel(
-                        provider = provider,
-                        preferredModel = currentJob.modelId,
-                        savedModel = settings.lastModel(provider),
-                    )
-
-                    val jobGlossary = Glossary.parseSnapshot(currentJob.glossarySnapshot)
-                    val matched = Glossary.matchTerms(originalBlock, jobGlossary)
-                    val systemPrompt = Prompt.systemPrompt(
-                        glossary = matched,
-                        styleNotes = currentJob.styleNotesSnapshot,
-                        customInstructions = currentJob.customInstructionsSnapshot,
-                    )
-
-                    val rejectedEfforts = settings.rejectedEfforts(provider, model)
-                    var effort = (currentJob.effort ?: "medium").takeUnless {
-                        rejectedEfforts.contains(it) || rejectedEfforts.contains("effort")
-                    }
-                    val textToSend = "⟦1⟧\n$originalBlock"
-
-                    val reply = try {
-                        client.translate(
-                            model = model,
-                            system = systemPrompt,
-                            text = textToSend,
-                            effort = effort,
-                        )
-                    } catch (e: ProviderError) {
-                        if (e.kind == ErrorKind.EFFORT_REJECTED && effort != null) {
-                            val rejectedEffort = effort
-                            effort = null
-                            settings.rejectEffort(provider, model, rejectedEffort)
-                            settings.rejectEffort(provider, model, "effort")
-                            client.translate(
-                                model = model,
-                                system = systemPrompt,
-                                text = textToSend,
-                                effort = null,
-                            )
-                        } else {
-                            throw e
-                        }
-                    }
-
-                    val decodedBlock = runSuspendCatching {
-                        Prompt.decode(reply.text, 1).first()
-                    }.getOrElse {
-                        reply.text.replace(Regex("^⟦1⟧\\s*"), "").trim()
-                    }
-
-                    val latestChunk = dao.chunkById(chunkId) ?: chunk
-                    val merged = mergeEditedBlock(
-                        existingTranslatedText = latestChunk.translatedText,
-                        blockCount = latestChunk.blockCount,
-                        blockInChunkIndex = blockInChunkIndex,
-                        newBlockText = decodedBlock,
-                    ) ?: return@withContext false
-
-                    val now = System.currentTimeMillis()
-                    dao.saveEditedChunkAndSyncJob(
-                        jobId = currentJob.id,
-                        chunkId = chunkId,
-                        translatedText = merged.encodedText,
-                        updatedAt = now,
-                        markCompleted = merged.allBlocksTranslated,
-                    )
-                    true
-                }
-
->>>>>>> origin/main
                 actionState.update {
                     it.copy(
                         retranslatingBlockKey = null,
