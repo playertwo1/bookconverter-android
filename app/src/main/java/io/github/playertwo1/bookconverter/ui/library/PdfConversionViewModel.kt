@@ -12,6 +12,7 @@ import io.github.playertwo1.bookconverter.data.AppDatabase
 import io.github.playertwo1.bookconverter.data.ExportCacheDirs
 import io.github.playertwo1.bookconverter.data.PdfTextSourceFactory
 import io.github.playertwo1.bookconverter.data.importEpub
+import io.github.playertwo1.bookconverter.ui.runSuspendCatching
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -292,6 +293,21 @@ internal const val SCANNED_PDF_UNAVAILABLE_MESSAGE =
 
 private class ScannedPdfUnavailableException : IOException(SCANNED_PDF_UNAVAILABLE_MESSAGE)
 
+internal suspend fun runAddToLibrary(
+    state: MutableStateFlow<PdfConversionUiState>,
+    importBookId: suspend () -> Long,
+    onAdded: (Long) -> Unit,
+) {
+    state.update { it.copy(busy = true, phase = "Adicionando à biblioteca", feedback = null) }
+    runSuspendCatching {
+        val bookId = importBookId()
+        state.update(PdfConversionStateTransitions::addToLibrarySucceeded)
+        onAdded(bookId)
+    }.onFailure { error ->
+        state.update { PdfConversionStateTransitions.addToLibraryError(it, error.message) }
+    }
+}
+
 class PdfConversionViewModel(app: Application) : AndroidViewModel(app) {
     private val resolver = app.contentResolver
     private val database = AppDatabase.get(app)
@@ -506,30 +522,35 @@ class PdfConversionViewModel(app: Application) : AndroidViewModel(app) {
         val file = _state.value.outputFile ?: return
         job?.cancel()
         job = viewModelScope.launch {
-            _state.update { it.copy(busy = true, phase = "Adicionando à biblioteca", feedback = null) }
-            try {
-                val imported = withContext(Dispatchers.IO) {
-                    file.inputStream().buffered().use { input ->
-                        importEpub(input, file.name, File(getApplication<Application>().filesDir, "books"), database.books(), seriesDao = database.series())
+            runAddToLibrary(
+                state = _state,
+                importBookId = {
+                    withContext(Dispatchers.IO) {
+                        file.inputStream().buffered().use { input ->
+                            importEpub(
+                                input,
+                                file.name,
+                                File(getApplication<Application>().filesDir, "books"),
+                                database.books(),
+                                seriesDao = database.series(),
+                            ).book.id
+                        }
                     }
-                }
-                _state.update(PdfConversionStateTransitions::addToLibrarySucceeded)
-                onAdded(imported.book.id)
-            } catch (error: Exception) {
-                _state.update { PdfConversionStateTransitions.addToLibraryError(it, error.message) }
-            }
+                },
+                onAdded = onAdded,
+            )
         }
     }
 
     suspend fun saveTo(uri: Uri): Boolean {
         val file = _state.value.outputFile ?: return false
         return withContext(Dispatchers.IO) {
-            try {
+            runSuspendCatching {
                 val output = resolver.openOutputStream(uri, "w") ?: throw IOException("Não foi possível abrir o destino")
                 output.use { target -> file.inputStream().use { source -> source.copyTo(target) } }
                 _state.update(PdfConversionStateTransitions::saveSucceeded)
                 true
-            } catch (error: Exception) {
+            }.getOrElse { error ->
                 _state.update { PdfConversionStateTransitions.saveError(it, error.message) }
                 false
             }

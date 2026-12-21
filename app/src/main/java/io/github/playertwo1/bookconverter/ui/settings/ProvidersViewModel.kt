@@ -15,6 +15,7 @@ import io.github.playertwo1.bookconverter.core.provider.Provider
 import io.github.playertwo1.bookconverter.core.provider.ProviderClient
 import io.github.playertwo1.bookconverter.core.provider.ProviderError
 import io.github.playertwo1.bookconverter.data.ProviderSettings
+import io.github.playertwo1.bookconverter.ui.runSuspendCatching
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
@@ -174,17 +175,18 @@ internal class ProvidersController(
         updateRowInPlace(p) { it.copy(check = Check.Running) }
         scope.launch {
             val updated = withContext(ioDispatcher) {
-                val result = try {
+                val result = runSuspendCatching {
                     val client = settings.client(p)
                     if (client == null) {
                         Check.Failed("Nada salvo para este provedor.")
                     } else {
                         Check.Ok(client.listModels().size).also { settings.setVerified(p, it.models) }
                     }
-                } catch (e: ProviderError) {
-                    Check.Failed(e.userMessage)
-                } catch (e: Exception) {
-                    Check.Failed("Falha: " + (e.message ?: e.javaClass.simpleName))
+                }.getOrElse { e ->
+                    when (e) {
+                        is ProviderError -> Check.Failed(e.userMessage)
+                        else -> Check.Failed("Falha: " + (e.message ?: e.javaClass.simpleName))
+                    }
                 }
                 readRow(p, result)
             }
@@ -204,9 +206,9 @@ internal class ProvidersController(
         signIn = scope.launch {
             val updated = withContext(ioDispatcher) {
                 val result = run {
-                    val server = try {
+                    val server = runSuspendCatching {
                         chatGptOAuth.listen()
-                    } catch (e: Exception) {
+                    }.getOrElse { e ->
                         return@run Check.Failed("Não foi possível abrir a porta local do login: ${e.message}")
                     }
                     listener = server
