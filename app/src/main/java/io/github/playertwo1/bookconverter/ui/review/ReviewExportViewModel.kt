@@ -737,7 +737,7 @@ internal class ReviewDriveUploadController(
         format: String,
         performUpload: suspend (ReviewDriveGateway) -> DriveUploadedFile,
     ): Job? {
-        if (actionRunner.state.value.isExporting) return null
+        if (actionRunner.state.value.isExporting || actionRunner.state.value.batchRetranslate.isRunning) return null
         return scope.launch {
             val outcome = actionRunner.runExport(
                 progressLabel = ReviewExportProgressLabels.uploadToDrive(format),
@@ -1031,9 +1031,9 @@ class ReviewExportViewModel(private val app: Application) : AndroidViewModel(app
             }
         }
 
-        val decodedBlock = try {
+        val decodedBlock = runSuspendCatching {
             Prompt.decode(reply.text, 1).first()
-        } catch (_: Exception) {
+        }.getOrElse {
             reply.text.replace(Regex("^⟦1⟧\\s*"), "").trim()
         }
 
