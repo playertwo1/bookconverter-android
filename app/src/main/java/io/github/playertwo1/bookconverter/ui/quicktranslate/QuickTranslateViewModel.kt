@@ -4,6 +4,7 @@ import android.app.Application
 import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import io.github.playertwo1.bookconverter.core.provider.DriveUploadedFile
 import io.github.playertwo1.bookconverter.core.provider.ErrorKind
 import io.github.playertwo1.bookconverter.core.provider.Provider
 import io.github.playertwo1.bookconverter.core.provider.ProviderClient
@@ -101,17 +102,54 @@ private class ProviderSettingsGateway(
     override fun client(provider: Provider): ProviderClient? = settings.client(provider)
 }
 
+internal interface QuickTranslateDriveGateway {
+    val isConnected: Boolean
+    val selectedFolderName: String
+    suspend fun uploadToConfiguredFolder(fileName: String, mimeType: String, file: File): DriveUploadedFile
+    suspend fun uploadToConfiguredFolder(fileName: String, mimeType: String, bytes: ByteArray): DriveUploadedFile
+}
+
+private class QuickTranslateDriveNotConnectedException :
+    Exception("Conecte o Google Drive em Ajustes primeiro.")
+
+private data class QuickTranslateSettingsSnapshot(
+    val availableProviders: List<Provider>,
+    val currentProvider: Provider?,
+    val model: String?,
+)
+
+private sealed interface QuickTranslatePreflight {
+    data class Failed(val message: String) : QuickTranslatePreflight
+    data class NeedsConsent(val provider: Provider) : QuickTranslatePreflight
+    data class Ready(
+        val provider: Provider,
+        val client: ProviderClient,
+        val model: String,
+        val fallbackAvailableModels: List<String>,
+        val resolvedFromFallback: Boolean,
+        val rejectedEfforts: Set<String>,
+    ) : QuickTranslatePreflight
+}
+
 internal class QuickTranslateController(
     private val scope: CoroutineScope,
     private val settings: QuickTranslateSettingsGateway,
     private val stateFlow: MutableStateFlow<QuickTranslateUiState> = MutableStateFlow(QuickTranslateUiState()),
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+    private val exportCoordinator: QuickTranslateExportCoordinator = QuickTranslateExportCoordinator(stateFlow),
+    private val createDriveGateway: () -> QuickTranslateDriveGateway = {
+        throw QuickTranslateDriveNotConnectedException()
+    },
     private val loadSeriesContext: suspend (Long) -> Pair<List<GlossaryTerm>, String?> = {
         emptyList<GlossaryTerm>() to null
+    },
+    private val writePdfToTempFile: (text: String, title: String?) -> File = { _, _ ->
+        throw IOException("Exportação de PDF não configurada.")
     },
 ) {
     val state: StateFlow<QuickTranslateUiState> = stateFlow.asStateFlow()
 
+    private var refreshSettingsJob: Job? = null
     private var translationJob: Job? = null
     private var modelsJob: Job? = null
 
@@ -159,68 +197,92 @@ internal class QuickTranslateController(
     }
 
     fun refreshSettings() {
-        val available = Provider.entries.filter { settings.hasKey(it) }
-        val currentState = stateFlow.value
-        val currentProvider = currentState.selectedProvider?.takeIf { it in available }
-            ?: settings.lastProvider?.takeIf { it in available }
-            ?: available.firstOrNull()
-
-        if (currentProvider != null) {
-            val providerChanged = currentState.selectedProvider != currentProvider
-            val keptModel = if (!providerChanged) currentState.selectedModel else null
-            val model = keptModel?.takeIf { it.isNotBlank() } ?: settings.lastModel(currentProvider)
-            stateFlow.update {
-                it.copy(
+        refreshSettingsJob?.cancel()
+        refreshSettingsJob = scope.launch {
+            val currentState = stateFlow.value
+            val snapshot = withContext(ioDispatcher) {
+                val available = Provider.entries.filter { settings.hasKey(it) }
+                val currentProvider = currentState.selectedProvider?.takeIf { it in available }
+                    ?: settings.lastProvider?.takeIf { it in available }
+                    ?: available.firstOrNull()
+                val providerChanged = currentState.selectedProvider != currentProvider
+                val keptModel = if (!providerChanged) currentState.selectedModel else null
+                val model = currentProvider?.let { provider ->
+                    keptModel?.takeIf { it.isNotBlank() } ?: settings.lastModel(provider)
+                }
+                QuickTranslateSettingsSnapshot(
                     availableProviders = available,
-                    selectedProvider = currentProvider,
-                    selectedModel = model,
-                    availableModels = if (providerChanged) emptyList() else it.availableModels,
-                    modelsError = if (providerChanged) null else it.modelsError,
-                    askConsent = if (providerChanged) false else it.askConsent,
-                    providerLabel = formatProviderLabel(currentProvider, model),
-                    hasCredentials = true,
+                    currentProvider = currentProvider,
+                    model = model,
                 )
             }
-            if (!currentState.isTranslating) {
-                loadModels(currentProvider)
-            }
-        } else {
-            modelsJob?.cancel()
-            modelsJob = null
-            stateFlow.update {
-                it.copy(
-                    availableProviders = emptyList(),
-                    selectedProvider = null,
-                    availableModels = emptyList(),
-                    selectedModel = null,
-                    isLoadingModels = false,
-                    modelsError = null,
-                    askConsent = false,
-                    providerLabel = "Nenhum provedor configurado",
-                    hasCredentials = false,
-                )
+
+            val currentProvider = snapshot.currentProvider
+            if (currentProvider != null) {
+                val latestState = stateFlow.value
+                val providerChanged = latestState.selectedProvider != currentProvider
+                val model = snapshot.model
+                stateFlow.update {
+                    it.copy(
+                        availableProviders = snapshot.availableProviders,
+                        selectedProvider = currentProvider,
+                        selectedModel = model,
+                        availableModels = if (providerChanged) emptyList() else it.availableModels,
+                        modelsError = if (providerChanged) null else it.modelsError,
+                        askConsent = if (providerChanged) false else it.askConsent,
+                        providerLabel = formatProviderLabel(currentProvider, model),
+                        hasCredentials = true,
+                    )
+                }
+                if (!latestState.isTranslating) {
+                    loadModels(currentProvider)
+                }
+            } else {
+                modelsJob?.cancel()
+                modelsJob = null
+                stateFlow.update {
+                    it.copy(
+                        availableProviders = emptyList(),
+                        selectedProvider = null,
+                        availableModels = emptyList(),
+                        selectedModel = null,
+                        isLoadingModels = false,
+                        modelsError = null,
+                        askConsent = false,
+                        providerLabel = "Nenhum provedor configurado",
+                        hasCredentials = false,
+                    )
+                }
             }
         }
     }
 
     fun selectProvider(provider: Provider) {
         if (stateFlow.value.isTranslating) return
-        if (!settings.hasKey(provider)) return
-        settings.lastProvider = provider
-        val savedModel = settings.lastModel(provider)
-        stateFlow.update {
-            it.copy(
-                selectedProvider = provider,
-                availableModels = emptyList(),
-                selectedModel = savedModel,
-                isLoadingModels = true,
-                modelsError = null,
-                askConsent = false,
-                providerLabel = formatProviderLabel(provider, savedModel),
-                hasCredentials = true,
-            )
+        refreshSettingsJob?.cancel()
+        modelsJob?.cancel()
+        refreshSettingsJob = scope.launch {
+            val savedModel = withContext(ioDispatcher) {
+                if (!settings.hasKey(provider)) return@withContext null
+                settings.lastProvider = provider
+                Pair(true, settings.lastModel(provider))
+            } ?: return@launch
+            if (stateFlow.value.isTranslating) return@launch
+            val model = savedModel.second
+            stateFlow.update {
+                it.copy(
+                    selectedProvider = provider,
+                    availableModels = emptyList(),
+                    selectedModel = model,
+                    isLoadingModels = true,
+                    modelsError = null,
+                    askConsent = false,
+                    providerLabel = formatProviderLabel(provider, model),
+                    hasCredentials = true,
+                )
+            }
+            loadModels(provider)
         }
-        loadModels(provider)
     }
 
     fun selectModel(modelId: String) {
@@ -228,12 +290,14 @@ internal class QuickTranslateController(
         val provider = stateFlow.value.selectedProvider ?: return
         val clean = modelId.trim()
         if (clean.isEmpty()) return
-        settings.setLastModel(provider, clean)
         stateFlow.update {
             it.copy(
                 selectedModel = clean,
                 providerLabel = formatProviderLabel(provider, clean),
             )
+        }
+        scope.launch(ioDispatcher) {
+            settings.setLastModel(provider, clean)
         }
     }
 
@@ -244,12 +308,17 @@ internal class QuickTranslateController(
     }
 
     fun acceptConsent() {
-        val provider = stateFlow.value.selectedProvider?.takeIf { settings.hasKey(it) }
-            ?: settings.lastProvider?.takeIf { settings.hasKey(it) }
-            ?: Provider.entries.firstOrNull { settings.hasKey(it) }
-        provider?.let(settings::setConsented)
-        stateFlow.update { it.copy(askConsent = false) }
-        translate()
+        val currentSelected = stateFlow.value.selectedProvider
+        scope.launch {
+            withContext(ioDispatcher) {
+                val provider = currentSelected?.takeIf { settings.hasKey(it) }
+                    ?: settings.lastProvider?.takeIf { settings.hasKey(it) }
+                    ?: Provider.entries.firstOrNull { settings.hasKey(it) }
+                provider?.let(settings::setConsented)
+            }
+            stateFlow.update { it.copy(askConsent = false) }
+            translate()
+        }
     }
 
     fun dismissConsent() {
@@ -261,12 +330,21 @@ internal class QuickTranslateController(
         modelsJob = scope.launch {
             stateFlow.update { it.copy(isLoadingModels = true, modelsError = null) }
             try {
-                val models = withContext(ioDispatcher) {
+                val currentSelectedModel = stateFlow.value.selectedModel
+                val loaded = withContext(ioDispatcher) {
                     val client = settings.client(provider) ?: return@withContext null
-                    translationModels(client.listModels())
+                    val models = translationModels(client.listModels())
+                    val savedModel = settings.lastModel(provider)
+                    val preferred = currentSelectedModel?.takeIf { it in models }
+                        ?: savedModel?.takeIf { it in models }
+                        ?: models.firstOrNull()
+                    if (!preferred.isNullOrBlank()) {
+                        settings.setLastModel(provider, preferred)
+                    }
+                    Triple(models, preferred, savedModel)
                 }
                 if (stateFlow.value.selectedProvider != provider) return@launch
-                if (models == null) {
+                if (loaded == null) {
                     stateFlow.update {
                         it.copy(
                             isLoadingModels = false,
@@ -275,13 +353,11 @@ internal class QuickTranslateController(
                     }
                     return@launch
                 }
-                val preferred = stateFlow.value.selectedModel?.takeIf { it in models }
-                    ?: settings.lastModel(provider)?.takeIf { it in models }
-                    ?: models.firstOrNull()
-                if (!preferred.isNullOrBlank()) {
-                    settings.setLastModel(provider, preferred)
-                }
-                val finalModel = preferred ?: stateFlow.value.selectedModel ?: settings.lastModel(provider)
+                val (models, preferred, savedModel) = loaded
+                val finalModel = stateFlow.value.selectedModel?.takeIf { it in models }
+                    ?: preferred
+                    ?: stateFlow.value.selectedModel
+                    ?: savedModel
                 stateFlow.update {
                     it.copy(
                         availableModels = models,
@@ -321,44 +397,14 @@ internal class QuickTranslateController(
             return
         }
 
-        val provider = current.selectedProvider?.takeIf { settings.hasKey(it) }
-            ?: settings.lastProvider?.takeIf { settings.hasKey(it) }
-            ?: Provider.entries.firstOrNull { settings.hasKey(it) }
-
-        if (provider == null) {
-            stateFlow.update {
-                it.copy(errorMessage = "Nenhum provedor configurado. Configure uma chave ou login em Ajustes.")
-            }
-            return
-        }
-
-        if (!settings.consented(provider)) {
-            stateFlow.update {
-                it.copy(
-                    selectedProvider = provider,
-                    askConsent = true,
-                    errorMessage = null,
-                )
-            }
-            return
-        }
-
-        val client: ProviderClient = try {
-            settings.client(provider)
-        } catch (_: Exception) {
-            null
-        } ?: run {
-            stateFlow.update {
-                it.copy(errorMessage = "Credencial ausente ou expirada para ${provider.label}. Configure em Ajustes.")
-            }
-            return
-        }
-
         val blocks = QuickTranslateViewModel.splitIntoBlocks(rawSource, maxChars = 3000)
         if (blocks.isEmpty()) {
             stateFlow.update { it.copy(errorMessage = "Texto vazio.") }
             return
         }
+
+        val selectedProviderSnapshot = current.selectedProvider
+        val selectedModelSnapshot = current.selectedModel
 
         translationJob?.cancel()
         val launchedJob = scope.launch(start = CoroutineStart.LAZY) {
@@ -373,29 +419,96 @@ internal class QuickTranslateController(
             }
 
             try {
-                var model = stateFlow.value.selectedModel?.takeIf { it.isNotBlank() }
-                    ?: settings.lastModel(provider)
-                if (model.isNullOrBlank()) {
-                    val availableModels = withContext(ioDispatcher) {
-                        try {
+                val preflight = withContext(ioDispatcher) {
+                    val provider = selectedProviderSnapshot?.takeIf { settings.hasKey(it) }
+                        ?: settings.lastProvider?.takeIf { settings.hasKey(it) }
+                        ?: Provider.entries.firstOrNull { settings.hasKey(it) }
+                        ?: return@withContext QuickTranslatePreflight.Failed(
+                            "Nenhum provedor configurado. Configure uma chave ou login em Ajustes.",
+                        )
+
+                    if (!settings.consented(provider)) {
+                        return@withContext QuickTranslatePreflight.NeedsConsent(provider)
+                    }
+
+                    val client = try {
+                        settings.client(provider)
+                    } catch (ce: CancellationException) {
+                        throw ce
+                    } catch (_: Exception) {
+                        null
+                    } ?: return@withContext QuickTranslatePreflight.Failed(
+                        "Credencial ausente ou expirada para ${provider.label}. Configure em Ajustes.",
+                    )
+
+                    var model = selectedModelSnapshot?.takeIf { it.isNotBlank() }
+                        ?: settings.lastModel(provider)
+                    var fallbackAvailableModels = emptyList<String>()
+                    var resolvedFromFallback = false
+                    if (model.isNullOrBlank()) {
+                        fallbackAvailableModels = try {
                             translationModels(client.listModels())
                         } catch (ce: CancellationException) {
                             throw ce
                         } catch (_: Exception) {
                             emptyList()
                         }
+                        model = fallbackAvailableModels.firstOrNull { it.isNotBlank() } ?: fallbackModel(provider)
+                        settings.setLastModel(provider, model)
+                        resolvedFromFallback = true
                     }
-                    coroutineContext.ensureActive()
-                    model = availableModels.firstOrNull { it.isNotBlank() } ?: fallbackModel(provider)
-                    settings.setLastModel(provider, model)
-                    if (translationJob === activeJob) {
+
+                    val rejected = settings.rejectedEfforts(provider, model)
+                    QuickTranslatePreflight.Ready(
+                        provider = provider,
+                        client = client,
+                        model = model,
+                        fallbackAvailableModels = fallbackAvailableModels,
+                        resolvedFromFallback = resolvedFromFallback,
+                        rejectedEfforts = rejected,
+                    )
+                }
+
+                coroutineContext.ensureActive()
+                if (translationJob !== activeJob) return@launch
+
+                val ready = when (preflight) {
+                    is QuickTranslatePreflight.NeedsConsent -> {
                         stateFlow.update {
                             it.copy(
-                                availableModels = if (availableModels.isNotEmpty()) availableModels else it.availableModels,
-                                selectedModel = model,
-                                providerLabel = formatProviderLabel(provider, model),
+                                selectedProvider = preflight.provider,
+                                askConsent = true,
+                                isTranslating = false,
+                                progressText = null,
+                                errorMessage = null,
                             )
                         }
+                        return@launch
+                    }
+                    is QuickTranslatePreflight.Failed -> {
+                        stateFlow.update {
+                            it.copy(
+                                isTranslating = false,
+                                progressText = null,
+                                errorMessage = preflight.message,
+                            )
+                        }
+                        return@launch
+                    }
+                    is QuickTranslatePreflight.Ready -> preflight
+                }
+
+                val provider = ready.provider
+                val client = ready.client
+                val model = ready.model
+
+                if (ready.resolvedFromFallback) {
+                    stateFlow.update {
+                        it.copy(
+                            availableModels = if (ready.fallbackAvailableModels.isNotEmpty()) ready.fallbackAvailableModels else it.availableModels,
+                            selectedModel = model,
+                            providerLabel = formatProviderLabel(provider, model),
+                        )
                     }
                 }
 
@@ -409,8 +522,7 @@ internal class QuickTranslateController(
                 }
                 coroutineContext.ensureActive()
 
-                val rejected = settings.rejectedEfforts(provider, model)
-                var currentEffort: String? = if (rejected.contains("medium") || rejected.contains("effort")) null else "medium"
+                var currentEffort: String? = if (ready.rejectedEfforts.contains("medium") || ready.rejectedEfforts.contains("effort")) null else "medium"
                 val translatedBlocks = mutableListOf<String>()
                 var totalInputTokens = 0L
                 var totalOutputTokens = 0L
@@ -450,6 +562,8 @@ internal class QuickTranslateController(
                                 text = block,
                                 effort = currentEffort,
                             )
+                        } catch (ce: CancellationException) {
+                            throw ce
                         } catch (e: ProviderError) {
                             if (e.kind == ErrorKind.EFFORT_REJECTED && currentEffort != null) {
                                 val rejectedEffort = currentEffort
@@ -520,6 +634,66 @@ internal class QuickTranslateController(
         }
         translationJob = launchedJob
         launchedJob.start()
+    }
+
+    fun uploadToDrive(format: ExportFormat): Job? {
+        val current = stateFlow.value
+        if (current.isExporting || current.isUploadingToDrive) return null
+        val textToExport = current.translatedText
+        if (textToExport.isBlank()) {
+            stateFlow.update { it.copy(errorMessage = "Nenhum texto traduzido para enviar.") }
+            return null
+        }
+
+        val titleToExport = current.title.trim().takeIf { it.isNotEmpty() }
+        val fileName = QuickTranslateViewModel.suggestedFileName(current.title, format)
+
+        return scope.launch {
+            exportCoordinator.runDriveUpload(
+                progressText = "Enviando ao Drive…",
+                onError = { e ->
+                    if (e is QuickTranslateDriveNotConnectedException) {
+                        e.message ?: "Conecte o Google Drive em Ajustes primeiro."
+                    } else {
+                        "Erro ao enviar para o Google Drive: ${e.message ?: "Falha no upload"}"
+                    }
+                },
+            ) {
+                val (uploadedName, folderName) = withContext(ioDispatcher) {
+                    val driveSettings = createDriveGateway()
+                    if (!driveSettings.isConnected) {
+                        throw QuickTranslateDriveNotConnectedException()
+                    }
+                    val uploaded = if (format == ExportFormat.PDF) {
+                        val tempOut = writePdfToTempFile(textToExport, titleToExport)
+                        try {
+                            driveSettings.uploadToConfiguredFolder(
+                                fileName = fileName,
+                                mimeType = format.mimeType,
+                                file = tempOut,
+                            )
+                        } finally {
+                            tempOut.delete()
+                        }
+                    } else {
+                        val bytes = when (format) {
+                            ExportFormat.TXT -> TextExporter.toTxt(textToExport)
+                            ExportFormat.DOC -> TextExporter.toDocx(textToExport, titleToExport)
+                            ExportFormat.MD -> TextExporter.toMarkdown(textToExport, titleToExport)
+                            ExportFormat.PDF -> error("Unreachable")
+                        }
+                        driveSettings.uploadToConfiguredFolder(
+                            fileName = fileName,
+                            mimeType = format.mimeType,
+                            bytes = bytes,
+                        )
+                    }
+                    uploaded.name to driveSettings.selectedFolderName
+                }
+
+                "Enviado para o Google Drive ($folderName): $uploadedName"
+            }
+        }
     }
 
     private fun formatProviderLabel(provider: Provider?, model: String?): String = when {
@@ -634,6 +808,19 @@ class QuickTranslateViewModel(app: Application) : AndroidViewModel(app) {
         scope = viewModelScope,
         settings = ProviderSettingsGateway(settings),
         stateFlow = _uiState,
+        ioDispatcher = Dispatchers.IO,
+        exportCoordinator = exportCoordinator,
+        createDriveGateway = {
+            val driveSettings = GoogleDriveSettings(getApplication())
+            object : QuickTranslateDriveGateway {
+                override val isConnected: Boolean get() = driveSettings.isConnected
+                override val selectedFolderName: String get() = driveSettings.selectedFolderName
+                override suspend fun uploadToConfiguredFolder(fileName: String, mimeType: String, file: File): DriveUploadedFile =
+                    driveSettings.uploadToConfiguredFolder(fileName = fileName, mimeType = mimeType, file = file)
+                override suspend fun uploadToConfiguredFolder(fileName: String, mimeType: String, bytes: ByteArray): DriveUploadedFile =
+                    driveSettings.uploadToConfiguredFolder(fileName = fileName, mimeType = mimeType, bytes = bytes)
+            }
+        },
         loadSeriesContext = { seriesId ->
             val seriesDao = database.series()
             val s = seriesDao.byId(seriesId)
@@ -643,10 +830,22 @@ class QuickTranslateViewModel(app: Application) : AndroidViewModel(app) {
             }
             terms to s?.styleNotes?.takeIf { it.isNotBlank() }
         },
+        writePdfToTempFile = { textToExport, titleToExport ->
+            val exportsDir = ExportCacheDirs.quickTranslate(getApplication<Application>().cacheDir).apply { mkdirs() }
+            val tempOut = File.createTempFile("tmp_drive_", ".pdf", exportsDir)
+            try {
+                tempOut.outputStream().use { outStream ->
+                    PdfExporter.writeTo(textToExport, outStream, titleToExport)
+                }
+                tempOut
+            } catch (e: Exception) {
+                tempOut.delete()
+                throw e
+            }
+        },
     )
     val state: StateFlow<QuickTranslateUiState> = controller.state
     val uiState: StateFlow<QuickTranslateUiState> get() = state
-
     init {
         refreshSettings()
         viewModelScope.launch {
@@ -718,63 +917,7 @@ class QuickTranslateViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun uploadToDrive(format: ExportFormat) {
-        val current = _uiState.value
-        if (current.isExporting || current.isUploadingToDrive) return
-        val textToExport = current.translatedText
-        if (textToExport.isBlank()) {
-            _uiState.update { it.copy(errorMessage = "Nenhum texto traduzido para enviar.") }
-            return
-        }
-
-        val driveSettings = GoogleDriveSettings(getApplication())
-        if (!driveSettings.isConnected) {
-            _uiState.update { it.copy(errorMessage = "Conecte o Google Drive em Ajustes primeiro.") }
-            return
-        }
-
-        val titleToExport = current.title.trim().takeIf { it.isNotEmpty() }
-        val fileName = suggestedFileName(current.title, format)
-
-        viewModelScope.launch {
-            exportCoordinator.runDriveUpload(
-                progressText = "Enviando ao Drive…",
-                onError = { e -> "Erro ao enviar para o Google Drive: ${e.message ?: "Falha no upload"}" },
-            ) {
-                val uploaded = withContext(Dispatchers.IO) {
-                    if (format == ExportFormat.PDF) {
-                        val exportsDir = ExportCacheDirs.quickTranslate(getApplication<Application>().cacheDir).apply { mkdirs() }
-                        val tempOut = File.createTempFile("tmp_drive_", ".pdf", exportsDir)
-                        try {
-                            tempOut.outputStream().use { outStream ->
-                                PdfExporter.writeTo(textToExport, outStream, titleToExport)
-                            }
-                            driveSettings.uploadToConfiguredFolder(
-                                fileName = fileName,
-                                mimeType = format.mimeType,
-                                file = tempOut,
-                            )
-                        } finally {
-                            tempOut.delete()
-                        }
-                    } else {
-                        val bytes = when (format) {
-                            ExportFormat.TXT -> TextExporter.toTxt(textToExport)
-                            ExportFormat.DOC -> TextExporter.toDocx(textToExport, titleToExport)
-                            ExportFormat.MD -> TextExporter.toMarkdown(textToExport, titleToExport)
-                            ExportFormat.PDF -> error("Unreachable")
-                        }
-                        driveSettings.uploadToConfiguredFolder(
-                            fileName = fileName,
-                            mimeType = format.mimeType,
-                            bytes = bytes,
-                        )
-                    }
-                }
-
-                val folderName = driveSettings.selectedFolderName
-                "Enviado para o Google Drive ($folderName): ${uploaded.name}"
-            }
-        }
+        controller.uploadToDrive(format)
     }
 
     companion object {

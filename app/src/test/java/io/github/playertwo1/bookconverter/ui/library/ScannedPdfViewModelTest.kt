@@ -31,6 +31,7 @@ import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import java.io.File
 import java.io.IOException
+import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
@@ -1287,6 +1288,7 @@ class ScannedPdfViewModelTest {
 
             connected.set(false)
             controller.refresh(forceReload = false)
+            awaitCondition { uiState.value.modelsState == ScannedPdfModelsState.Disconnected }
 
             assertFalse(uiState.value.codexConnected)
             assertNull(uiState.value.codexAccount)
@@ -1303,6 +1305,119 @@ class ScannedPdfViewModelTest {
         } finally {
             allowInFlightToFinish.countDown()
             scope.cancel()
+        }
+    }
+
+    @Test
+    fun modelsControllerRefreshRunsProviderChecksAndFetchOnIoDispatcher() = runBlocking {
+        val ioExecutor = Executors.newSingleThreadExecutor { r -> Thread(r, "test-scanned-pdf-io") }
+        val ioDispatcher = ioExecutor.asCoroutineDispatcher()
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        val uiState = MutableStateFlow(ScannedPdfUiState())
+        val connected = AtomicBoolean(true)
+        val recordedThreads = CopyOnWriteArrayList<Pair<String, String>>()
+
+        try {
+            val controller = ScannedPdfModelsController(
+                scope = scope,
+                ioDispatcher = ioDispatcher,
+                uiState = uiState,
+                isConnected = {
+                    recordedThreads += "isConnected" to Thread.currentThread().name
+                    connected.get()
+                },
+                accountLabel = {
+                    recordedThreads += "accountLabel" to Thread.currentThread().name
+                    "user@example.com"
+                },
+                lastSavedModel = {
+                    recordedThreads += "lastSavedModel" to Thread.currentThread().name
+                    "gpt-5"
+                },
+                fetchModels = {
+                    recordedThreads += "fetchModels" to Thread.currentThread().name
+                    listOf("gpt-5", "gpt-4.1")
+                },
+            )
+
+            // Initial load runs all provider checks + fetchModels on IO executor
+            controller.refresh(forceReload = false)
+            awaitCondition { uiState.value.modelsState is ScannedPdfModelsState.Ready }
+            assertEquals("user@example.com", uiState.value.codexAccount)
+            assertEquals("gpt-5", uiState.value.selectedModel)
+
+            // Cached refresh (without forceReload) still runs provider checks on IO executor
+            val countBeforeCachedRefresh = recordedThreads.size
+            controller.refresh(forceReload = false)
+            awaitCondition { recordedThreads.size >= countBeforeCachedRefresh + 3 }
+
+            // Disconnected refresh runs isConnected on IO executor and resets state
+            connected.set(false)
+            controller.refresh(forceReload = false)
+            awaitCondition { uiState.value.modelsState == ScannedPdfModelsState.Disconnected }
+            assertFalse(uiState.value.codexConnected)
+            assertNull(uiState.value.codexAccount)
+
+            val expectedOps = setOf("isConnected", "accountLabel", "lastSavedModel", "fetchModels")
+            assertEquals(expectedOps, recordedThreads.map { it.first }.toSet())
+            val offIo = recordedThreads.filter { (_, thread) -> !thread.startsWith("test-scanned-pdf-io") }
+            assertTrue("All provider/model calls must run on IO executor, but saw: $offIo", offIo.isEmpty())
+        } finally {
+            scope.cancel()
+            ioDispatcher.close()
+            ioExecutor.shutdownNow()
+        }
+    }
+
+    @Test
+    fun modelsControllerStaleIoProviderSnapshotCannotOverwriteNewerRefresh() = runBlocking {
+        val ioExecutor = Executors.newFixedThreadPool(2) { r -> Thread(r, "test-scanned-pdf-race-io") }
+        val ioDispatcher = ioExecutor.asCoroutineDispatcher()
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        val uiState = MutableStateFlow(ScannedPdfUiState())
+        val firstSnapshotStarted = CountDownLatch(1)
+        val releaseFirstSnapshot = CountDownLatch(1)
+        val callIndex = AtomicInteger(0)
+
+        try {
+            val controller = ScannedPdfModelsController(
+                scope = scope,
+                ioDispatcher = ioDispatcher,
+                uiState = uiState,
+                isConnected = {
+                    val idx = callIndex.incrementAndGet()
+                    if (idx == 1) {
+                        firstSnapshotStarted.countDown()
+                        releaseFirstSnapshot.await(5, TimeUnit.SECONDS)
+                        true
+                    } else {
+                        false
+                    }
+                },
+                accountLabel = { "stale@example.com" },
+                lastSavedModel = { "gpt-5" },
+                fetchModels = { listOf("gpt-5") },
+            )
+
+            controller.refresh(forceReload = false)
+            assertTrue(firstSnapshotStarted.await(5, TimeUnit.SECONDS))
+
+            // Newer refresh sees disconnected
+            controller.refresh(forceReload = false)
+            awaitCondition { uiState.value.modelsState == ScannedPdfModelsState.Disconnected }
+
+            // Release the stale connected snapshot and verify it cannot overwrite Disconnected
+            releaseFirstSnapshot.countDown()
+            delay(100L)
+
+            assertFalse(uiState.value.codexConnected)
+            assertNull(uiState.value.codexAccount)
+            assertEquals(ScannedPdfModelsState.Disconnected, uiState.value.modelsState)
+        } finally {
+            releaseFirstSnapshot.countDown()
+            scope.cancel()
+            ioDispatcher.close()
+            ioExecutor.shutdownNow()
         }
     }
 
