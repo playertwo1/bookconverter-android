@@ -119,10 +119,21 @@ private data class QuickTranslateSettingsSnapshot(
 )
 
 private sealed interface QuickTranslatePreflight {
-    data class Failed(val message: String) : QuickTranslatePreflight
-    data class NeedsConsent(val provider: Provider) : QuickTranslatePreflight
+    data class Failed(
+        val message: String,
+        val fallbackProvider: Provider? = null,
+        val fallbackSavedModel: String? = null,
+    ) : QuickTranslatePreflight
+
+    data class NeedsConsent(
+        val provider: Provider,
+        val providerChanged: Boolean,
+        val fallbackSavedModel: String?,
+    ) : QuickTranslatePreflight
+
     data class Ready(
         val provider: Provider,
+        val providerChanged: Boolean,
         val client: ProviderClient,
         val model: String,
         val fallbackAvailableModels: List<String>,
@@ -427,8 +438,19 @@ internal class QuickTranslateController(
                             "Nenhum provedor configurado. Configure uma chave ou login em Ajustes.",
                         )
 
+                    val providerChanged = selectedProviderSnapshot != provider
+                    val fallbackSavedModel = if (providerChanged) {
+                        settings.lastModel(provider)?.takeIf { it.isNotBlank() }
+                    } else {
+                        null
+                    }
+
                     if (!settings.consented(provider)) {
-                        return@withContext QuickTranslatePreflight.NeedsConsent(provider)
+                        return@withContext QuickTranslatePreflight.NeedsConsent(
+                            provider = provider,
+                            providerChanged = providerChanged,
+                            fallbackSavedModel = fallbackSavedModel,
+                        )
                     }
 
                     val client = try {
@@ -438,18 +460,18 @@ internal class QuickTranslateController(
                     } catch (_: Exception) {
                         null
                     } ?: return@withContext QuickTranslatePreflight.Failed(
-                        "Credencial ausente ou expirada para ${provider.label}. Configure em Ajustes.",
+                        message = "Credencial ausente ou expirada para ${provider.label}. Configure em Ajustes.",
+                        fallbackProvider = provider.takeIf { providerChanged },
+                        fallbackSavedModel = fallbackSavedModel,
                     )
 
-                    val providerChanged = selectedProviderSnapshot != provider
-                    val effectiveSelectedModel = if (providerChanged) null else selectedModelSnapshot
-                    var model = effectiveSelectedModel?.takeIf { it.isNotBlank() }
-                        ?: settings.lastModel(provider)?.takeIf { it.isNotBlank() }
+                    val currentSelectedModel = if (providerChanged) null else selectedModelSnapshot
+                    var model = currentSelectedModel?.takeIf { it.isNotBlank() }
+                        ?: (if (providerChanged) fallbackSavedModel else settings.lastModel(provider)?.takeIf { it.isNotBlank() })
                     var fallbackAvailableModels = emptyList<String>()
                     var resolvedFromFallback = false
                     if (model.isNullOrBlank()) {
                         fallbackAvailableModels = try {
-
                             translationModels(client.listModels())
                         } catch (ce: CancellationException) {
                             throw ce
@@ -464,6 +486,7 @@ internal class QuickTranslateController(
                     val rejected = settings.rejectedEfforts(provider, model)
                     QuickTranslatePreflight.Ready(
                         provider = provider,
+                        providerChanged = providerChanged,
                         client = client,
                         model = model,
                         fallbackAvailableModels = fallbackAvailableModels,
@@ -477,19 +500,22 @@ internal class QuickTranslateController(
 
                 val ready = when (preflight) {
                     is QuickTranslatePreflight.NeedsConsent -> {
-                        val providerChanged = selectedProviderSnapshot != preflight.provider
-                        if (providerChanged) {
+                        if (preflight.providerChanged) {
                             modelsJob?.cancel()
                             modelsJob = null
                         }
                         stateFlow.update {
                             it.copy(
                                 selectedProvider = preflight.provider,
-                                selectedModel = if (providerChanged) null else it.selectedModel,
-                                availableModels = if (providerChanged) emptyList() else it.availableModels,
-                                isLoadingModels = if (providerChanged) false else it.isLoadingModels,
-                                modelsError = if (providerChanged) null else it.modelsError,
-                                providerLabel = if (providerChanged) formatProviderLabel(preflight.provider, null) else it.providerLabel,
+                                selectedModel = if (preflight.providerChanged) preflight.fallbackSavedModel else it.selectedModel,
+                                availableModels = if (preflight.providerChanged) emptyList() else it.availableModels,
+                                isLoadingModels = if (preflight.providerChanged) false else it.isLoadingModels,
+                                modelsError = if (preflight.providerChanged) null else it.modelsError,
+                                providerLabel = if (preflight.providerChanged) {
+                                    formatProviderLabel(preflight.provider, preflight.fallbackSavedModel)
+                                } else {
+                                    it.providerLabel
+                                },
                                 askConsent = true,
                                 isTranslating = false,
                                 progressText = null,
@@ -499,8 +525,23 @@ internal class QuickTranslateController(
                         return@launch
                     }
                     is QuickTranslatePreflight.Failed -> {
+                        val fallbackProvider = preflight.fallbackProvider
+                        if (fallbackProvider != null) {
+                            modelsJob?.cancel()
+                            modelsJob = null
+                        }
                         stateFlow.update {
                             it.copy(
+                                selectedProvider = fallbackProvider ?: it.selectedProvider,
+                                selectedModel = if (fallbackProvider != null) preflight.fallbackSavedModel else it.selectedModel,
+                                availableModels = if (fallbackProvider != null) emptyList() else it.availableModels,
+                                isLoadingModels = if (fallbackProvider != null) false else it.isLoadingModels,
+                                modelsError = if (fallbackProvider != null) null else it.modelsError,
+                                providerLabel = if (fallbackProvider != null) {
+                                    formatProviderLabel(fallbackProvider, preflight.fallbackSavedModel)
+                                } else {
+                                    it.providerLabel
+                                },
                                 isTranslating = false,
                                 progressText = null,
                                 errorMessage = preflight.message,
@@ -515,7 +556,20 @@ internal class QuickTranslateController(
                 val client = ready.client
                 val model = ready.model
 
-                if (ready.resolvedFromFallback) {
+                if (ready.providerChanged) {
+                    modelsJob?.cancel()
+                    modelsJob = null
+                    stateFlow.update {
+                        it.copy(
+                            selectedProvider = provider,
+                            selectedModel = model,
+                            availableModels = ready.fallbackAvailableModels,
+                            isLoadingModels = false,
+                            modelsError = null,
+                            providerLabel = formatProviderLabel(provider, model),
+                        )
+                    }
+                } else if (ready.resolvedFromFallback) {
                     stateFlow.update {
                         it.copy(
                             availableModels = if (ready.fallbackAvailableModels.isNotEmpty()) ready.fallbackAvailableModels else it.availableModels,
