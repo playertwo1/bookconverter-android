@@ -332,6 +332,23 @@ internal class QuickTranslateController(
             return
         }
 
+        val providerChanged = current.selectedProvider != provider
+        if (providerChanged) {
+            modelsJob?.cancel()
+            modelsJob = null
+            val fallbackSavedModel = settings.lastModel(provider)?.takeIf { it.isNotBlank() }
+            stateFlow.update {
+                it.copy(
+                    selectedProvider = provider,
+                    selectedModel = fallbackSavedModel,
+                    availableModels = emptyList(),
+                    isLoadingModels = false,
+                    modelsError = null,
+                    providerLabel = formatProviderLabel(provider, fallbackSavedModel),
+                )
+            }
+        }
+
         if (!settings.consented(provider)) {
             stateFlow.update {
                 it.copy(
@@ -373,8 +390,9 @@ internal class QuickTranslateController(
             }
 
             try {
-                var model = stateFlow.value.selectedModel?.takeIf { it.isNotBlank() }
-                    ?: settings.lastModel(provider)
+                val currentSelectedModel = if (providerChanged) null else stateFlow.value.selectedModel
+                var model = currentSelectedModel?.takeIf { it.isNotBlank() }
+                    ?: settings.lastModel(provider)?.takeIf { it.isNotBlank() }
                 if (model.isNullOrBlank()) {
                     val availableModels = withContext(ioDispatcher) {
                         try {
