@@ -5,6 +5,9 @@ import io.github.playertwo1.bookconverter.core.epub.Epub
 import io.github.playertwo1.bookconverter.core.epub.EpubException
 import io.github.playertwo1.bookconverter.core.epub.EpubExportMode
 import io.github.playertwo1.bookconverter.core.epub.EpubExporter
+import io.github.playertwo1.bookconverter.core.translate.chunk
+import org.jsoup.Jsoup
+import org.jsoup.parser.Parser
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -785,9 +788,10 @@ class EpubExporterTest {
         assertEquals(originalBook.spine.size, exported.spine.size)
         assertEquals(originalBlocks.size, exported.blocks().size)
 
-        // Non-spine entries (CSS, images, fonts) must be byte-for-byte identical
+        // Non-spine assets (CSS, images, fonts, NCX/NAV) must be byte-for-byte identical; OPF updates dc:language to pt-BR
+        assertEquals("pt-BR", exported.language)
         for ((name, bytes) in originalBook.entries) {
-            if (name !in originalBook.spine) {
+            if (name !in originalBook.spine && !name.endsWith(".opf")) {
                 assertArrayEquals("Asset $name deve ser preservado byte-a-byte", bytes, exported.entries[name])
             }
         }
@@ -1134,6 +1138,473 @@ class EpubExporterTest {
                 assertTrue(c2Exported.contains("Capítulo Dois"))
                 assertTrue(c2Exported.contains("A manhã chegou com sol brilhante."))
             }
+        }
+    }
+
+    private fun createEpub3WithMetadataAndNestedNav(file: File) {
+        val opf = """
+            <?xml version="1.0" encoding="UTF-8"?>
+            <package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="uid">
+                <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+                    <dc:identifier id="uid">urn:uuid:11111111-2222-4333-8444-555555555555</dc:identifier>
+                    <dc:title>The Wind &amp; The Sea</dc:title>
+                    <dc:creator>Jane Author</dc:creator>
+                    <dc:description>A journey across stormy waters.</dc:description>
+                    <dc:language>en</dc:language>
+                    <meta property="belongs-to-collection" id="c01">Ocean Tales</meta>
+                    <meta property="dcterms:modified">2026-01-01T00:00:00Z</meta>
+                </metadata>
+                <manifest>
+                    <item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>
+                    <item id="c1" href="text/c1.xhtml" media-type="application/xhtml+xml"/>
+                    <item id="c2" href="text/c2.xhtml" media-type="application/xhtml+xml"/>
+                </manifest>
+                <spine>
+                    <itemref idref="c1"/>
+                    <itemref idref="c2"/>
+                </spine>
+            </package>
+        """.trimIndent()
+
+        val nav = """
+            <?xml version="1.0" encoding="UTF-8"?>
+            <html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops">
+                <head><title>Table of Contents</title></head>
+                <body>
+                    <nav epub:type="toc" id="toc">
+                        <h1>Contents</h1>
+                        <ol>
+                            <li>
+                                <a href="text/c1.xhtml#p1">Part I: Departure</a>
+                                <ol>
+                                    <li><a href="text/c1.xhtml#s1">Chapter 1: Harbor</a></li>
+                                </ol>
+                            </li>
+                            <li><a href="text/c2.xhtml#p2">Part II: Open Water</a></li>
+                        </ol>
+                    </nav>
+                    <nav epub:type="landmarks">
+                        <ol>
+                            <li><a epub:type="bodymatter" href="text/c1.xhtml">Start of Content</a></li>
+                        </ol>
+                    </nav>
+                </body>
+            </html>
+        """.trimIndent()
+
+        val c1 = """<html xmlns="http://www.w3.org/1999/xhtml"><head><title>C1</title></head><body><h1 id="p1">Part I: Departure</h1><h2 id="s1">Chapter 1: Harbor</h2><p>First paragraph.</p></body></html>"""
+        val c2 = """<html xmlns="http://www.w3.org/1999/xhtml"><head><title>C2</title></head><body><h1 id="p2">Part II: Open Water</h1><p>Second paragraph.</p></body></html>"""
+
+        ZipOutputStream(file.outputStream()).use { z ->
+            fun put(name: String, bytes: ByteArray, stored: Boolean = false) {
+                val entry = ZipEntry(name)
+                if (stored) {
+                    entry.method = ZipEntry.STORED
+                    entry.size = bytes.size.toLong()
+                    entry.compressedSize = bytes.size.toLong()
+                    entry.crc = CRC32().apply { update(bytes) }.value
+                }
+                z.putNextEntry(entry)
+                z.write(bytes)
+                z.closeEntry()
+            }
+            put("mimetype", "application/epub+zip".toByteArray(), stored = true)
+            put("META-INF/container.xml", """<container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/></rootfiles></container>""".toByteArray())
+            put("OEBPS/content.opf", opf.toByteArray(Charsets.UTF_8))
+            put("OEBPS/nav.xhtml", nav.toByteArray(Charsets.UTF_8))
+            put("OEBPS/text/c1.xhtml", c1.toByteArray(Charsets.UTF_8))
+            put("OEBPS/text/c2.xhtml", c2.toByteArray(Charsets.UTF_8))
+        }
+    }
+
+    private fun createEpub2WithMetadataAndNestedNcx(file: File) {
+        val opf = """
+            <?xml version="1.0" encoding="UTF-8"?>
+            <package xmlns="http://www.idpf.org/2007/opf" version="2.0" unique-identifier="uid">
+                <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+                    <dc:identifier id="uid">urn:uuid:66666666-7777-4888-8999-000000000000</dc:identifier>
+                    <dc:title>Northern Lights</dc:title>
+                    <dc:creator>John Writer</dc:creator>
+                    <dc:description>A winter tale of courage.</dc:description>
+                    <dc:language>en</dc:language>
+                </metadata>
+                <manifest>
+                    <item id="ncx" href="toc.ncx" media-type="application/x-dtbncx+xml"/>
+                    <item id="c1" href="text/c1.xhtml" media-type="application/xhtml+xml"/>
+                    <item id="c2" href="text/c2.xhtml" media-type="application/xhtml+xml"/>
+                </manifest>
+                <spine toc="ncx">
+                    <itemref idref="c1"/>
+                    <itemref idref="c2"/>
+                </spine>
+            </package>
+        """.trimIndent()
+
+        val ncx = """
+            <?xml version="1.0" encoding="UTF-8"?>
+            <ncx xmlns="http://www.daisy.org/z3986/2005/ncx/" version="2005-1">
+                <head><meta name="dtb:uid" content="urn:uuid:66666666-7777-4888-8999-000000000000"/></head>
+                <docTitle><text>Northern Lights</text></docTitle>
+                <navMap>
+                    <navPoint id="part1" playOrder="1">
+                        <navLabel><text>Part I: Snow</text></navLabel>
+                        <content src="text/c1.xhtml#p1"/>
+                        <navPoint id="ch1" playOrder="2">
+                            <navLabel><text>Chapter 1: Dawn</text></navLabel>
+                            <content src="text/c1.xhtml#s1"/>
+                        </navPoint>
+                    </navPoint>
+                    <navPoint id="part2" playOrder="3">
+                        <navLabel><text>Part II: Thaw</text></navLabel>
+                        <content src="text/c2.xhtml#p2"/>
+                    </navPoint>
+                </navMap>
+            </ncx>
+        """.trimIndent()
+
+        val c1 = """<html xmlns="http://www.w3.org/1999/xhtml"><head><title>C1</title></head><body><h1 id="p1">Part I: Snow</h1><h2 id="s1">Chapter 1: Dawn</h2><p>Cold morning.</p></body></html>"""
+        val c2 = """<html xmlns="http://www.w3.org/1999/xhtml"><head><title>C2</title></head><body><h1 id="p2">Part II: Thaw</h1><p>Spring arrives.</p></body></html>"""
+
+        ZipOutputStream(file.outputStream()).use { z ->
+            fun put(name: String, bytes: ByteArray, stored: Boolean = false) {
+                val entry = ZipEntry(name)
+                if (stored) {
+                    entry.method = ZipEntry.STORED
+                    entry.size = bytes.size.toLong()
+                    entry.compressedSize = bytes.size.toLong()
+                    entry.crc = CRC32().apply { update(bytes) }.value
+                }
+                z.putNextEntry(entry)
+                z.write(bytes)
+                z.closeEntry()
+            }
+            put("mimetype", "application/epub+zip".toByteArray(), stored = true)
+            put("META-INF/container.xml", """<container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/></rootfiles></container>""".toByteArray())
+            put("OEBPS/content.opf", opf.toByteArray(Charsets.UTF_8))
+            put("OEBPS/toc.ncx", ncx.toByteArray(Charsets.UTF_8))
+            put("OEBPS/text/c1.xhtml", c1.toByteArray(Charsets.UTF_8))
+            put("OEBPS/text/c2.xhtml", c2.toByteArray(Charsets.UTF_8))
+        }
+    }
+
+    @Test
+    fun extractsMetadataAndTocBlocksAndBatchesCompactly() {
+        val epub3File = tmp.newFile("extract_epub3.epub")
+        createEpub3WithMetadataAndNestedNav(epub3File)
+
+        Epub.open(epub3File).use { book ->
+            val metaBlocks = book.metadataBlocks()
+            assertEquals(listOf("The Wind & The Sea", "A journey across stormy waters."), metaBlocks.map { it.text })
+            assertTrue(metaBlocks.all { it.spineIndex == Epub.METADATA_SPINE_INDEX })
+            assertEquals(listOf(0, 1), metaBlocks.map { it.index })
+
+            val tocBlocks = book.tocBlocks()
+            assertEquals(
+                listOf("Part I: Departure", "Chapter 1: Harbor", "Part II: Open Water"),
+                tocBlocks.map { it.text },
+            )
+            assertTrue(tocBlocks.all { it.spineIndex == Epub.TOC_SPINE_INDEX })
+            assertEquals(listOf(0, 1, 2), tocBlocks.map { it.index })
+
+            // Compact batching: 1 chunk for metadata + 1 chunk for TOC (never crossing spineIndex).
+            val chunks = chunk(book.metadataAndTocBlocks())
+            assertEquals(2, chunks.size)
+            assertEquals(Epub.METADATA_SPINE_INDEX, chunks[0].blocks.first().spineIndex)
+            assertEquals(2, chunks[0].blocks.size)
+            assertEquals(Epub.TOC_SPINE_INDEX, chunks[1].blocks.first().spineIndex)
+            assertEquals(3, chunks[1].blocks.size)
+        }
+    }
+
+    @Test
+    fun epub3ExportRewritesNavLabelsAndOpfMetadataAndLanguageCleanly() {
+        val originalFile = tmp.newFile("epub3_meta_toc_orig.epub")
+        val outputFile = tmp.newFile("epub3_meta_toc_out.epub")
+        createEpub3WithMetadataAndNestedNav(originalFile)
+        val shaBefore = fileSha256(originalFile)
+
+        val chunks = listOf(
+            ChunkTranslationInput(
+                spineIndex = Epub.METADATA_SPINE_INDEX,
+                startBlockIndex = 0,
+                endBlockIndex = 1,
+                blockCount = 2,
+                translatedText = EpubExporter.encodeEditedBlocks(
+                    listOf("O Vento & O Mar", "Uma jornada por águas tempestuosas."),
+                ),
+            ),
+            ChunkTranslationInput(
+                spineIndex = Epub.TOC_SPINE_INDEX,
+                startBlockIndex = 0,
+                endBlockIndex = 2,
+                blockCount = 3,
+                translatedText = EpubExporter.encodeEditedBlocks(
+                    listOf("Parte I: Partida", "Capítulo 1: Porto", "Parte II: Mar Aberto"),
+                ),
+            ),
+            ChunkTranslationInput(
+                spineIndex = 0,
+                startBlockIndex = 0,
+                endBlockIndex = 2,
+                blockCount = 3,
+                translatedText = EpubExporter.encodeEditedBlocks(
+                    listOf("Parte I: Partida", "Capítulo 1: Porto", "Primeiro parágrafo."),
+                ),
+            ),
+        )
+
+        val report = EpubExporter.exportPtBrFromChunks(originalFile, outputFile, chunks)
+        assertEquals(shaBefore, fileSha256(originalFile))
+        assertTrue("EPUB 3 localizado deve validar sem erros: ${report.issues}", report.valid)
+        assertTrue(report.issues.isEmpty())
+
+        Epub.open(outputFile).use { exported ->
+            assertEquals("O Vento & O Mar", exported.title)
+            assertEquals("Uma jornada por águas tempestuosas.", exported.description)
+            assertEquals("pt-BR", exported.language)
+            assertEquals(listOf("pt-BR"), exported.languages)
+            assertEquals("Jane Author", exported.author)
+            assertEquals("Ocean Tales", exported.series)
+
+            assertEquals(listOf("Parte I: Partida", "Parte II: Mar Aberto"), exported.toc.map { it.title })
+            assertEquals(listOf("p1", "p2"), exported.toc.map { it.fragment })
+            assertEquals(listOf("Capítulo 1: Porto"), exported.toc[0].children.map { it.title })
+            assertEquals(listOf("s1"), exported.toc[0].children.map { it.fragment })
+
+            // Landmarks outside primary TOC must stay untouched
+            val navHtml = exported.readEntry("OEBPS/nav.xhtml")!!.decodeToString()
+            assertTrue(navHtml.contains("Start of Content"))
+        }
+    }
+
+    @Test
+    fun epub2ExportRewritesNcxLabelsInPlacePreservingHierarchyPlayOrderAndOpfMetadata() {
+        val originalFile = tmp.newFile("epub2_meta_toc_orig.epub")
+        val outputFile = tmp.newFile("epub2_meta_toc_out.epub")
+        createEpub2WithMetadataAndNestedNcx(originalFile)
+        val shaBefore = fileSha256(originalFile)
+
+        val chunks = listOf(
+            ChunkTranslationInput(
+                spineIndex = Epub.METADATA_SPINE_INDEX,
+                startBlockIndex = 0,
+                endBlockIndex = 1,
+                blockCount = 2,
+                translatedText = EpubExporter.encodeEditedBlocks(
+                    listOf("Luzes do Norte", "Um conto de inverno sobre coragem."),
+                ),
+            ),
+            ChunkTranslationInput(
+                spineIndex = Epub.TOC_SPINE_INDEX,
+                startBlockIndex = 0,
+                endBlockIndex = 2,
+                blockCount = 3,
+                translatedText = EpubExporter.encodeEditedBlocks(
+                    listOf("Parte I: Neve", "Capítulo 1: Amanhecer", "Parte II: Degelo"),
+                ),
+            ),
+            ChunkTranslationInput(
+                spineIndex = 0,
+                startBlockIndex = 0,
+                endBlockIndex = 2,
+                blockCount = 3,
+                translatedText = EpubExporter.encodeEditedBlocks(
+                    listOf("Parte I: Neve", "Capítulo 1: Amanhecer", "Manhã fria."),
+                ),
+            ),
+        )
+
+        val report = EpubExporter.exportPtBrFromChunks(originalFile, outputFile, chunks)
+        assertEquals(shaBefore, fileSha256(originalFile))
+        assertTrue("EPUB 2 localizado deve validar sem erros: ${report.issues}", report.valid)
+        assertTrue(report.issues.isEmpty())
+
+        Epub.open(outputFile).use { exported ->
+            assertEquals("2.0", exported.version)
+            assertEquals("Luzes do Norte", exported.title)
+            assertEquals("Um conto de inverno sobre coragem.", exported.description)
+            assertEquals("pt-BR", exported.language)
+            assertEquals("John Writer", exported.author)
+
+            assertEquals(listOf("Parte I: Neve", "Parte II: Degelo"), exported.toc.map { it.title })
+            assertEquals(listOf("p1", "p2"), exported.toc.map { it.fragment })
+            assertEquals(listOf("Capítulo 1: Amanhecer"), exported.toc[0].children.map { it.title })
+            assertEquals(listOf("s1"), exported.toc[0].children.map { it.fragment })
+
+            val ncxDoc = Jsoup.parse(exported.readEntry("OEBPS/toc.ncx")!!.decodeToString(), "", Parser.xmlParser())
+            val navPoints = ncxDoc.allElements.filter { it.tagName().substringAfter(':') == "navPoint" }
+            assertEquals(listOf("part1", "ch1", "part2"), navPoints.map { it.attr("id") })
+            assertEquals(listOf("1", "2", "3"), navPoints.map { it.attr("playOrder") })
+        }
+    }
+
+    @Test
+    fun bilingualExportFormatsTocLabelsTitleDescriptionAndDeclaresPtBrAlongsideSourceLanguage() {
+        val epub3Orig = tmp.newFile("bilingual_meta_epub3.epub")
+        val epub3Out = tmp.newFile("bilingual_meta_epub3_out.epub")
+        createEpub3WithMetadataAndNestedNav(epub3Orig)
+
+        val epub3Chunks = listOf(
+            ChunkTranslationInput(
+                spineIndex = Epub.METADATA_SPINE_INDEX,
+                startBlockIndex = 0,
+                endBlockIndex = 1,
+                blockCount = 2,
+                translatedText = EpubExporter.encodeEditedBlocks(
+                    listOf("O Vento & O Mar", "Uma jornada por águas tempestuosas."),
+                ),
+            ),
+            ChunkTranslationInput(
+                spineIndex = Epub.TOC_SPINE_INDEX,
+                startBlockIndex = 0,
+                endBlockIndex = 2,
+                blockCount = 3,
+                translatedText = EpubExporter.encodeEditedBlocks(
+                    listOf("Parte I: Partida", "Capítulo 1: Porto", "Parte II: Mar Aberto"),
+                ),
+            ),
+            ChunkTranslationInput(
+                spineIndex = 0,
+                startBlockIndex = 0,
+                endBlockIndex = 2,
+                blockCount = 3,
+                translatedText = EpubExporter.encodeEditedBlocks(
+                    listOf("Parte I: Partida", "Capítulo 1: Porto", "Primeiro parágrafo."),
+                ),
+            ),
+        )
+
+        val report3 = EpubExporter.exportPtBrFromChunks(
+            originalFile = epub3Orig,
+            outputFile = epub3Out,
+            chunkTranslations = epub3Chunks,
+            mode = EpubExportMode.BILINGUAL,
+        )
+        assertTrue("EPUB 3 bilíngue deve validar: ${report3.issues}", report3.valid)
+
+        Epub.open(epub3Out).use { exported ->
+            assertEquals("The Wind & The Sea — O Vento & O Mar", exported.title)
+            assertEquals(
+                "A journey across stormy waters. — Uma jornada por águas tempestuosas.",
+                exported.description,
+            )
+            assertEquals(listOf("en", "pt-BR"), exported.languages)
+            assertEquals("Part I: Departure — Parte I: Partida", exported.toc[0].title)
+            assertEquals("Chapter 1: Harbor — Capítulo 1: Porto", exported.toc[0].children[0].title)
+            assertEquals("Part II: Open Water — Parte II: Mar Aberto", exported.toc[1].title)
+            assertEquals("p1", exported.toc[0].fragment)
+            assertEquals("s1", exported.toc[0].children[0].fragment)
+            assertEquals("p2", exported.toc[1].fragment)
+        }
+
+        val epub2Orig = tmp.newFile("bilingual_meta_epub2.epub")
+        val epub2Out = tmp.newFile("bilingual_meta_epub2_out.epub")
+        createEpub2WithMetadataAndNestedNcx(epub2Orig)
+
+        val epub2Chunks = listOf(
+            ChunkTranslationInput(
+                spineIndex = Epub.METADATA_SPINE_INDEX,
+                startBlockIndex = 0,
+                endBlockIndex = 1,
+                blockCount = 2,
+                translatedText = EpubExporter.encodeEditedBlocks(
+                    listOf("Luzes do Norte", "Um conto de inverno sobre coragem."),
+                ),
+            ),
+            ChunkTranslationInput(
+                spineIndex = Epub.TOC_SPINE_INDEX,
+                startBlockIndex = 0,
+                endBlockIndex = 2,
+                blockCount = 3,
+                translatedText = EpubExporter.encodeEditedBlocks(
+                    listOf("Parte I: Neve", "Capítulo 1: Amanhecer", "Parte II: Degelo"),
+                ),
+            ),
+        )
+
+        val report2 = EpubExporter.exportPtBrFromChunks(
+            originalFile = epub2Orig,
+            outputFile = epub2Out,
+            chunkTranslations = epub2Chunks,
+            mode = EpubExportMode.BILINGUAL,
+        )
+        assertTrue("EPUB 2 bilíngue deve validar: ${report2.issues}", report2.valid)
+
+        Epub.open(epub2Out).use { exported ->
+            assertEquals("Northern Lights — Luzes do Norte", exported.title)
+            assertEquals(listOf("en", "pt-BR"), exported.languages)
+            assertEquals("Part I: Snow — Parte I: Neve", exported.toc[0].title)
+            assertEquals("Chapter 1: Dawn — Capítulo 1: Amanhecer", exported.toc[0].children[0].title)
+            assertEquals("Part II: Thaw — Parte II: Degelo", exported.toc[1].title)
+        }
+    }
+
+    @Test
+    fun legacyJobWithoutMetadataOrTocChunksFallsBackCleanlyAndUpdatesLanguage() {
+        val originalFile = tmp.newFile("legacy_job_orig.epub")
+        val monoOut = tmp.newFile("legacy_job_mono.epub")
+        val biOut = tmp.newFile("legacy_job_bi.epub")
+        createEpub3WithMetadataAndNestedNav(originalFile)
+
+        // Legacy job: contains only spine body chunk, no metadata or TOC chunks.
+        val legacyChunks = listOf(
+            ChunkTranslationInput(
+                spineIndex = 0,
+                startBlockIndex = 0,
+                endBlockIndex = 2,
+                blockCount = 3,
+                translatedText = EpubExporter.encodeEditedBlocks(
+                    listOf("Parte I: Partida", "Capítulo 1: Porto", "Primeiro parágrafo."),
+                ),
+            ),
+        )
+
+        val monoReport = EpubExporter.exportPtBrFromChunks(originalFile, monoOut, legacyChunks, EpubExportMode.MONOLINGUAL)
+        assertTrue("Legacy monolingual export must validate: ${monoReport.issues}", monoReport.valid)
+        Epub.open(monoOut).use { exported ->
+            assertEquals("The Wind & The Sea", exported.title)
+            assertEquals("A journey across stormy waters.", exported.description)
+            assertEquals("pt-BR", exported.language)
+            assertEquals(listOf("pt-BR"), exported.languages)
+            assertEquals(listOf("Part I: Departure", "Part II: Open Water"), exported.toc.map { it.title })
+            assertEquals(listOf("Chapter 1: Harbor"), exported.toc[0].children.map { it.title })
+            assertEquals(listOf("p1", "p2"), exported.toc.map { it.fragment })
+        }
+
+        val biReport = EpubExporter.exportPtBrFromChunks(originalFile, biOut, legacyChunks, EpubExportMode.BILINGUAL)
+        assertTrue("Legacy bilingual export must validate: ${biReport.issues}", biReport.valid)
+        Epub.open(biOut).use { exported ->
+            assertEquals("The Wind & The Sea", exported.title)
+            assertEquals(listOf("en", "pt-BR"), exported.languages)
+            assertEquals(listOf("Part I: Departure", "Part II: Open Water"), exported.toc.map { it.title })
+        }
+    }
+
+    @Test
+    fun partialTocTranslationRewritesTranslatedLabelsAndKeepsUntranslatedOriginals() {
+        val originalFile = tmp.newFile("partial_toc_orig.epub")
+        val outputFile = tmp.newFile("partial_toc_out.epub")
+        createEpub3WithMetadataAndNestedNav(originalFile)
+
+        val partialChunks = listOf(
+            ChunkTranslationInput(
+                spineIndex = Epub.TOC_SPINE_INDEX,
+                startBlockIndex = 0,
+                endBlockIndex = 2,
+                blockCount = 3,
+                translatedText = EpubExporter.encodeEditedBlocks(
+                    listOf("Parte I: Partida", "   ", "Parte II: Mar Aberto"),
+                ),
+            ),
+        )
+
+        val report = EpubExporter.exportPtBrFromChunks(originalFile, outputFile, partialChunks)
+        assertTrue(report.issues.toString(), report.valid)
+
+        Epub.open(outputFile).use { exported ->
+            assertEquals("Parte I: Partida", exported.toc[0].title)
+            assertEquals("Chapter 1: Harbor", exported.toc[0].children[0].title)
+            assertEquals("Parte II: Mar Aberto", exported.toc[1].title)
         }
     }
 }

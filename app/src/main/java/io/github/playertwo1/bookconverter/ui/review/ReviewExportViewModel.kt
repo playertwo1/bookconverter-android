@@ -121,7 +121,11 @@ internal data class FilteredReviewSnapshot(
 
 internal const val REVIEW_SEARCH_DEBOUNCE_MS = 200L
 
-internal fun fallbackChapterLabel(spineIndex: Int): String = "Capítulo ${spineIndex + 1}"
+internal fun fallbackChapterLabel(spineIndex: Int): String = when (spineIndex) {
+    Epub.METADATA_SPINE_INDEX -> "Metadados"
+    Epub.TOC_SPINE_INDEX -> "Sumário"
+    else -> "Capítulo ${spineIndex + 1}"
+}
 
 internal fun chapterLabelFor(
     spineIndex: Int,
@@ -218,9 +222,11 @@ internal fun filterReviewBlocks(
 }
 
 internal fun buildFullBookText(blocks: List<ReviewBlockItem>): String =
-    blocks.joinToString("\n\n") { item ->
-        (item.translatedText?.takeIf { it.isNotBlank() } ?: item.originalText).trim()
-    }
+    blocks
+        .filter { it.spineIndex >= 0 }
+        .joinToString("\n\n") { item ->
+            (item.translatedText?.takeIf { it.isNotBlank() } ?: item.originalText).trim()
+        }
 
 @OptIn(FlowPreview::class)
 internal class ReviewFilterController(

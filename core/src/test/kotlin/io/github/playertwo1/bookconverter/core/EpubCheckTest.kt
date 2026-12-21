@@ -322,4 +322,48 @@ class EpubCheckTest {
 
     assertEquals("KF8 aliases EPUBCheck errors", 0, errors(epub))
   }
+
+  @Test
+  fun localizedMetadataAndTocPassEpubCheckForEpub2AndEpub3InMonolingualAndBilingualModes() {
+    for (version in listOf("3.0", "2.0")) {
+      val original = book("localized-$version.epub", version)
+      assertEquals("Original $version fixture must be valid", 0, errors(original))
+
+      val translations = mapOf(
+        "${Epub.METADATA_SPINE_INDEX}:0" to "Livro Fictício",
+        "${Epub.TOC_SPINE_INDEX}:0" to "Capítulo c1 Traduzido",
+        "${Epub.TOC_SPINE_INDEX}:1" to "Capítulo c2 Traduzido",
+        "${Epub.TOC_SPINE_INDEX}:2" to "Capítulo c3 Traduzido",
+        "0:0" to "Capítulo um",
+        "2:0" to "Capítulo três",
+      )
+
+      val monoOut = File(tmp.root, "localized-mono-$version.epub")
+      val monoReport = EpubExporter.exportPtBr(original, monoOut, translations, EpubExportMode.MONOLINGUAL)
+      assertTrue("Mono $version validation issues: ${monoReport.issues}", monoReport.valid)
+      assertEquals("Mono $version EPUBCheck errors", 0, errors(monoOut))
+      Epub.open(monoOut).use { exported ->
+        assertEquals("Livro Fictício", exported.title)
+        assertEquals("pt-BR", exported.language)
+        assertEquals(listOf("Capítulo c1 Traduzido", "Capítulo c2 Traduzido", "Capítulo c3 Traduzido"), exported.toc.map { it.title })
+      }
+
+      val biOut = File(tmp.root, "localized-bi-$version.epub")
+      val biReport = EpubExporter.exportPtBr(original, biOut, translations, EpubExportMode.BILINGUAL)
+      assertTrue("Bilingual $version validation issues: ${biReport.issues}", biReport.valid)
+      assertEquals("Bilingual $version EPUBCheck errors", 0, errors(biOut))
+      Epub.open(biOut).use { exported ->
+        assertEquals("Fictitious Book — Livro Fictício", exported.title)
+        assertEquals(listOf("en", "pt-BR"), exported.languages)
+        assertEquals(
+          listOf(
+            "Chapter c1 — Capítulo c1 Traduzido",
+            "Chapter c2 — Capítulo c2 Traduzido",
+            "Chapter c3 — Capítulo c3 Traduzido",
+          ),
+          exported.toc.map { it.title },
+        )
+      }
+    }
+  }
 }
