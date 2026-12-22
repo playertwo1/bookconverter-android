@@ -2,10 +2,10 @@ package io.github.playertwo1.bookconverter.ui.verify
 
 import io.github.playertwo1.bookconverter.core.epub.EpubException
 import io.github.playertwo1.bookconverter.core.epub.Verification
+import io.github.playertwo1.bookconverter.core.provider.Provider
 import io.github.playertwo1.bookconverter.data.Book
 import io.github.playertwo1.bookconverter.data.JobStatus
 import io.github.playertwo1.bookconverter.data.TranslationJob
-import io.github.playertwo1.bookconverter.data.TranslationProvider
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -31,7 +31,7 @@ class VerificationViewModelTest {
         id = id,
         bookId = 1L,
         status = status,
-        provider = TranslationProvider.OPENAI,
+        provider = Provider.OPENAI.name,
         modelId = "gpt-4o",
         blockTotal = blockTotal,
         blockDone = blockDone,
