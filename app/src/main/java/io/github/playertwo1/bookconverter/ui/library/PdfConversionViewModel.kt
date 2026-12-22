@@ -293,6 +293,34 @@ internal object PdfConversionStateTransitions {
 
     fun dismissFeedback(state: PdfConversionUiState): PdfConversionUiState =
         state.copy(feedback = null)
+
+    data class TitleChangeResult(
+        val state: PdfConversionUiState,
+        val staleOutputFile: File? = null,
+    )
+
+    fun titleChanged(state: PdfConversionUiState, newTitle: String): TitleChangeResult {
+        val existingOutput = state.outputFile
+        if (existingOutput != null && newTitle.trim() != state.title.trim()) {
+            return TitleChangeResult(
+                state = state.copy(
+                    title = newTitle,
+                    outputFile = null,
+                    feedback = PdfConversionFeedback.Info(
+                        "O título foi alterado. Gere o EPUB novamente para aplicar o novo título.",
+                    ),
+                ),
+                staleOutputFile = existingOutput,
+            )
+        }
+        return TitleChangeResult(
+            state = state.copy(
+                title = newTitle,
+                feedback = if (existingOutput != null) state.feedback else null,
+            ),
+            staleOutputFile = null,
+        )
+    }
 }
 
 internal const val SCANNED_PDF_UNAVAILABLE_MESSAGE =
@@ -510,7 +538,21 @@ class PdfConversionViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun setTitle(value: String) { _state.update { it.copy(title = value, feedback = null) } }
+    fun setTitle(value: String) {
+        if (_state.value.busy) return
+        var staleOutput: File? = null
+        _state.update { current ->
+            val result = PdfConversionStateTransitions.titleChanged(current, value)
+            staleOutput = result.staleOutputFile
+            result.state
+        }
+        val fileToDelete = staleOutput
+        if (fileToDelete != null) {
+            viewModelScope.launch(Dispatchers.IO) {
+                deleteFilesRecursively(listOf(fileToDelete))
+            }
+        }
+    }
     fun setIncompleteAllowed(value: Boolean) { _state.update { it.copy(allowIncomplete = value) } }
     fun dismissFeedback() { _state.update(PdfConversionStateTransitions::dismissFeedback) }
     fun setPreviewPageInput(value: String) {
@@ -655,6 +697,10 @@ class PdfConversionViewModel(app: Application) : AndroidViewModel(app) {
         val state = _state.value
         val directory = sessionDir ?: return
         if (!state.analysisComplete) return
+        if (state.title.isBlank()) {
+            _state.update(PdfConversionStateTransitions::analyzeMissingTitle)
+            return
+        }
         if (state.incompletePages.isNotEmpty() && !state.allowIncomplete) {
             _state.update(PdfConversionStateTransitions::convertIncompleteUnconfirmed)
             return
@@ -715,17 +761,13 @@ class PdfConversionViewModel(app: Application) : AndroidViewModel(app) {
                     }
                     return@launch
                 }
-                val completedSession = if (sessionDir === directory) {
-                    sessionDir = null
-                    directory
-                } else {
-                    directory
-                }
                 val replacedOutput = _state.value.outputFile?.takeIf { it != output }
                 finalized = null
                 _state.update { PdfConversionStateTransitions.convertSucceeded(it, output) }
-                withContext(NonCancellable + Dispatchers.IO) {
-                    deleteFilesRecursively(listOfNotNull(completedSession, replacedOutput))
+                if (replacedOutput != null) {
+                    withContext(NonCancellable + Dispatchers.IO) {
+                        deleteFilesRecursively(listOf(replacedOutput))
+                    }
                 }
             } catch (cancel: CancellationException) {
                 val orphans = listOfNotNull(staged, finalized)
@@ -754,7 +796,9 @@ class PdfConversionViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun addToLibrary(onAdded: (Long) -> Unit) {
-        val file = _state.value.outputFile ?: return
+        val currentState = _state.value
+        val file = currentState.outputFile ?: return
+        val exportFileName = suggestedEpubFileName(currentState.title)
         val previousJob = job
         activeGeneration++
         previousJob?.cancel()
@@ -768,7 +812,7 @@ class PdfConversionViewModel(app: Application) : AndroidViewModel(app) {
                         file.inputStream().buffered().use { input ->
                             importEpub(
                                 input,
-                                file.name,
+                                exportFileName,
                                 File(getApplication<Application>().filesDir, "books"),
                                 database.books(),
                                 seriesDao = database.series(),
@@ -833,5 +877,21 @@ class PdfConversionViewModel(app: Application) : AndroidViewModel(app) {
             ioDispatcher = Dispatchers.IO,
         )
         super.onCleared()
+    }
+
+    companion object {
+        private val INVALID_FILE_NAME_CHARS = Regex("""[\\/:*?"<>|]""")
+
+        fun suggestedEpubFileName(title: String): String {
+            val sanitized = title.trim()
+                .replace(INVALID_FILE_NAME_CHARS, "_")
+                .trim('.')
+                .ifBlank { "livro-convertido" }
+            return if (sanitized.endsWith(".epub", ignoreCase = true)) {
+                sanitized
+            } else {
+                "$sanitized.epub"
+            }
+        }
     }
 }
