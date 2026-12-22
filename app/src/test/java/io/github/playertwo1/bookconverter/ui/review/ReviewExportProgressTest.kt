@@ -2,6 +2,7 @@ package io.github.playertwo1.bookconverter.ui.review
 
 import io.github.playertwo1.bookconverter.core.epub.EpubExportMode
 import io.github.playertwo1.bookconverter.core.epub.ExportValidationReport
+import io.github.playertwo1.bookconverter.ui.components.shouldStackExportControls
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async

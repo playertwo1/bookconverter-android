@@ -3,6 +3,7 @@ package io.github.playertwo1.bookconverter.data
 import androidx.room.Room
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import io.github.playertwo1.bookconverter.core.provider.Provider
 import io.github.playertwo1.bookconverter.core.provider.ProviderClient
 import io.github.playertwo1.bookconverter.core.provider.Translation
 import io.github.playertwo1.bookconverter.core.translate.Effort
@@ -258,7 +259,7 @@ class SeriesAndExportTest {
             val job = TranslationJob(
                 bookId = bookId,
                 status = JobStatus.RUNNING,
-                provider = TranslationProvider.OPENAI,
+                provider = Provider.OPENAI.name,
                 modelId = "gpt-4o",
                 blockTotal = 4,
                 createdAt = now,

@@ -7,6 +7,7 @@ import androidx.test.platform.app.InstrumentationRegistry
 import io.github.playertwo1.bookconverter.core.epub.ChunkTranslationInput
 import io.github.playertwo1.bookconverter.core.epub.Epub
 import io.github.playertwo1.bookconverter.core.epub.EpubExporter
+import io.github.playertwo1.bookconverter.core.provider.Provider
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
@@ -203,7 +204,7 @@ class ReviewAndEpubExportTest {
             val job = TranslationJob(
                 bookId = bookId,
                 status = JobStatus.COMPLETED,
-                provider = TranslationProvider.OPENAI,
+                provider = Provider.OPENAI.name,
                 modelId = "gpt-4o",
                 blockTotal = 4,
                 blockDone = 0,
