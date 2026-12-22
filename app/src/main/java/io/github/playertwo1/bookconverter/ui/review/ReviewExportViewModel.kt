@@ -147,6 +147,32 @@ internal data class FilteredReviewSnapshot(
 
 internal const val REVIEW_SEARCH_DEBOUNCE_MS = 200L
 
+internal data class RetranslationTarget(
+    val provider: Provider,
+    val model: String,
+)
+
+internal fun resolveRetranslationTarget(
+    jobProviderName: String,
+    jobModelId: String?,
+    hasKey: (Provider) -> Boolean,
+    lastProvider: Provider?,
+    lastModel: (Provider) -> String?,
+): RetranslationTarget? {
+    val jobProvider = runCatching { Provider.valueOf(jobProviderName) }.getOrNull()
+    val provider = jobProvider?.takeIf(hasKey)
+        ?: lastProvider?.takeIf(hasKey)
+        ?: Provider.entries.firstOrNull(hasKey)
+        ?: return null
+    val preferredModel = jobModelId.takeIf { jobProvider != null && provider == jobProvider }
+    val model = resolveSavedOrFallbackModel(
+        provider = provider,
+        preferredModel = preferredModel,
+        savedModel = lastModel(provider),
+    )
+    return RetranslationTarget(provider = provider, model = model)
+}
+
 internal fun fallbackChapterLabel(spineIndex: Int): String = "Capítulo ${spineIndex + 1}"
 
 internal fun chapterLabelFor(
@@ -758,18 +784,17 @@ class ReviewExportViewModel(private val app: Application) : AndroidViewModel(app
                     val sourceBlocks = EpubExporter.decodeChunkBlocks(chunk.sourceText, chunk.blockCount)
                     val originalBlock = sourceBlocks?.getOrNull(blockInChunkIndex) ?: chunk.sourceText
 
-                    val provider = runCatching { Provider.valueOf(currentJob.provider) }.getOrNull()?.takeIf { settings.hasKey(it) }
-                        ?: settings.lastProvider?.takeIf { settings.hasKey(it) }
-                        ?: Provider.entries.firstOrNull { settings.hasKey(it) }
-                        ?: error("Nenhum provedor configurado. Configure uma chave em Ajustes.")
+                    val target = resolveRetranslationTarget(
+                        jobProviderName = currentJob.provider,
+                        jobModelId = currentJob.modelId,
+                        hasKey = settings::hasKey,
+                        lastProvider = settings.lastProvider,
+                        lastModel = settings::lastModel,
+                    ) ?: error("Nenhum provedor configurado. Configure uma chave em Ajustes.")
+                    val provider = target.provider
+                    val model = target.model
 
                     val client: ProviderClient = settings.client(provider) ?: error("Credencial ausente ou sessão expirada para ${provider.label}")
-
-                    val model = resolveSavedOrFallbackModel(
-                        provider = provider,
-                        preferredModel = currentJob.modelId,
-                        savedModel = settings.lastModel(provider),
-                    )
 
                     val jobGlossary = Glossary.parseSnapshot(currentJob.glossarySnapshot)
                     val matched = Glossary.matchTerms(originalBlock, jobGlossary)
