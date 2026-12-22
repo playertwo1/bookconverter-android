@@ -26,9 +26,11 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -37,6 +39,12 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Snackbar
+import androidx.compose.material3.SnackbarDuration
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
+import androidx.compose.material3.SnackbarVisuals
 import androidx.compose.material3.Surface as M3Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -54,6 +62,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -80,6 +89,35 @@ import io.github.playertwo1.bookconverter.ui.theme.PrimaryButton
 import io.github.playertwo1.bookconverter.ui.theme.bookconverterTextFieldColors
 import kotlinx.coroutines.launch
 
+internal data class ReviewBlockEditDraft(
+    val chunkId: Long,
+    val blockInChunkIndex: Int,
+    val globalIndex: Int,
+    val originalText: String,
+    val isUntranslated: Boolean,
+    val initialTranslatedText: String,
+)
+
+internal fun createReviewBlockEditDraft(item: ReviewBlockItem): ReviewBlockEditDraft {
+    val translated = item.translatedText?.takeIf { it.isNotBlank() }
+    return ReviewBlockEditDraft(
+        chunkId = item.chunkId,
+        blockInChunkIndex = item.blockInChunkIndex,
+        globalIndex = item.globalIndex,
+        originalText = item.originalText,
+        isUntranslated = translated == null,
+        initialTranslatedText = translated.orEmpty(),
+    )
+}
+
+private class ReviewSnackbarVisuals(
+    override val message: String,
+    override val actionLabel: String?,
+    override val withDismissAction: Boolean,
+    override val duration: SnackbarDuration,
+    val isError: Boolean,
+) : SnackbarVisuals
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun ReviewExportScreen(
@@ -100,13 +138,6 @@ fun ReviewExportScreen(
     }
 
     val uiState by vm.uiState.collectAsStateWithLifecycle()
-
-    var showChapterDialog by rememberSaveable { mutableStateOf(false) }
-
-    var editingChunkId by rememberSaveable { mutableStateOf<Long?>(null) }
-    var editingBlockIndex by rememberSaveable { mutableIntStateOf(0) }
-    var editingGlobalIndex by rememberSaveable { mutableIntStateOf(0) }
-    var editingText by rememberSaveable { mutableStateOf("") }
 
     val safeTitle = remember(uiState.book?.title) {
         EpubExportPipeline.sanitizeTitle(uiState.book?.title)
@@ -136,6 +167,104 @@ fun ReviewExportScreen(
         }
     }
 
+    ReviewExportContent(
+        uiState = uiState,
+        onBack = onBack,
+        onSetExportMode = vm::setExportMode,
+        onSaveEpub = {
+            createDocumentLauncher.launch(
+                ReviewEpubExportNaming.fileName(safeTitle, uiState.exportMode),
+            )
+        },
+        onShareEpub = {
+            coroutineScope.launch {
+                val shareMode = uiState.exportMode
+                val shareResult = vm.prepareShareExport()
+                if (shareResult != null) {
+                    val (uri, _) = shareResult
+                    val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                        type = "application/epub+zip"
+                        putExtra(Intent.EXTRA_STREAM, uri)
+                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    }
+                    val chooser = Intent.createChooser(
+                        sendIntent,
+                        ReviewEpubExportNaming.shareChooserTitle(shareMode),
+                    ).apply {
+                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    }
+                    context.startActivity(chooser)
+                }
+            }
+        },
+        onUploadToDrive = vm::uploadToDrive,
+        onExportDocx = { createDocxLauncher.launch("$safeTitle-pt-BR.docx") },
+        onExportPdf = { createPdfLauncher.launch("$safeTitle-pt-BR.pdf") },
+        onClearStatusMessage = vm::clearStatusMessage,
+        onClearErrorMessage = vm::clearErrorMessage,
+        onSearchQueryChange = vm::setSearchQuery,
+        onSetFilter = vm::setFilter,
+        onSetSelectedSpineIndex = vm::setSelectedSpineIndex,
+        onResetFilters = vm::resetFilters,
+        onSaveEditedBlock = vm::saveEditedBlock,
+        onRetranslateBlock = vm::retranslateBlock,
+        onConsumeBlockFeedback = vm::consumeBlockFeedback,
+        onRetryBlockFeedback = vm::retryBlockFeedback,
+        modifier = modifier,
+    )
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun ReviewExportContent(
+    uiState: ReviewExportUiState,
+    onBack: () -> Unit,
+    onSetExportMode: (EpubExportMode) -> Unit = {},
+    onSaveEpub: () -> Unit = {},
+    onShareEpub: () -> Unit = {},
+    onUploadToDrive: (String) -> Unit = {},
+    onExportDocx: () -> Unit = {},
+    onExportPdf: () -> Unit = {},
+    onClearStatusMessage: () -> Unit = {},
+    onClearErrorMessage: () -> Unit = {},
+    onSearchQueryChange: (String) -> Unit = {},
+    onSetFilter: (ReviewFilter) -> Unit = {},
+    onSetSelectedSpineIndex: (Int?) -> Unit = {},
+    onResetFilters: () -> Unit = {},
+    onSaveEditedBlock: (chunkId: Long, blockInChunkIndex: Int, newText: String) -> Unit = { _, _, _ -> },
+    onRetranslateBlock: (chunkId: Long, blockInChunkIndex: Int) -> Unit = { _, _ -> },
+    onConsumeBlockFeedback: (Long) -> Unit = {},
+    onRetryBlockFeedback: (ReviewBlockRetryAction) -> Unit = {},
+    modifier: Modifier = Modifier,
+) {
+    val snackbarHostState = remember { SnackbarHostState() }
+
+    LaunchedEffect(uiState.blockFeedback?.id) {
+        val feedback = uiState.blockFeedback ?: return@LaunchedEffect
+        val result = snackbarHostState.showSnackbar(
+            ReviewSnackbarVisuals(
+                message = feedback.message,
+                actionLabel = if (feedback.retryAction != null) "Tentar novamente" else null,
+                withDismissAction = true,
+                duration = if (feedback.isError) SnackbarDuration.Long else SnackbarDuration.Short,
+                isError = feedback.isError,
+            ),
+        )
+        onConsumeBlockFeedback(feedback.id)
+        if (result == SnackbarResult.ActionPerformed && feedback.retryAction != null) {
+            onRetryBlockFeedback(feedback.retryAction)
+        }
+    }
+
+    var showChapterDialog by rememberSaveable { mutableStateOf(false) }
+
+    var editingChunkId by rememberSaveable { mutableStateOf<Long?>(null) }
+    var editingBlockIndex by rememberSaveable { mutableIntStateOf(0) }
+    var editingGlobalIndex by rememberSaveable { mutableIntStateOf(0) }
+    var editingOriginalText by rememberSaveable { mutableStateOf("") }
+    var editingIsUntranslated by rememberSaveable { mutableStateOf(false) }
+    var editingText by rememberSaveable { mutableStateOf("") }
+
     val selectedChapterTitle = remember(uiState.selectedSpineIndex, uiState.chapterTitlesBySpine) {
         uiState.selectedSpineIndex?.let { spineIdx ->
             chapterLabelFor(spineIdx, uiState.chapterTitlesBySpine)
@@ -144,8 +273,10 @@ fun ReviewExportScreen(
 
     AdaptiveInsetContainer(modifier = modifier) {
         LazyColumn(
-            modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 8.dp, bottom = 40.dp),
+            modifier = Modifier
+                .fillMaxSize()
+                .testTag("review_blocks_list"),
+            contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 8.dp, bottom = 88.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
             // Top Bar
@@ -316,7 +447,7 @@ fun ReviewExportScreen(
                                 AdaptiveFilterPill(
                                     label = "Apenas pt-BR",
                                     selected = uiState.exportMode == EpubExportMode.MONOLINGUAL,
-                                    onClick = { vm.setExportMode(EpubExportMode.MONOLINGUAL) },
+                                    onClick = { onSetExportMode(EpubExportMode.MONOLINGUAL) },
                                     enabled = !uiState.isExporting,
                                     modifier = itemModifier,
                                     shape = RoundedCornerShape(10.dp),
@@ -329,7 +460,7 @@ fun ReviewExportScreen(
                                 AdaptiveFilterPill(
                                     label = "Bilíngue",
                                     selected = uiState.exportMode == EpubExportMode.BILINGUAL,
-                                    onClick = { vm.setExportMode(EpubExportMode.BILINGUAL) },
+                                    onClick = { onSetExportMode(EpubExportMode.BILINGUAL) },
                                     enabled = !uiState.isExporting,
                                     modifier = itemModifier,
                                     shape = RoundedCornerShape(10.dp),
@@ -352,11 +483,7 @@ fun ReviewExportScreen(
                         AdaptiveTwoColumnRow(
                             first = { itemModifier ->
                                 PrimaryButton(
-                                    onClick = {
-                                        createDocumentLauncher.launch(
-                                            ReviewEpubExportNaming.fileName(safeTitle, uiState.exportMode),
-                                        )
-                                    },
+                                    onClick = onSaveEpub,
                                     modifier = itemModifier.semantics {
                                         contentDescription = saveEpubDescription
                                     },
@@ -373,27 +500,7 @@ fun ReviewExportScreen(
                             },
                             second = { itemModifier ->
                                 AdaptiveOutlinedButton(
-                                    onClick = {
-                                        coroutineScope.launch {
-                                            val shareMode = uiState.exportMode
-                                            val shareResult = vm.prepareShareExport()
-                                            if (shareResult != null) {
-                                                val (uri, _) = shareResult
-                                                val sendIntent = Intent(Intent.ACTION_SEND).apply {
-                                                    type = "application/epub+zip"
-                                                    putExtra(Intent.EXTRA_STREAM, uri)
-                                                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                                                }
-                                                val chooser = Intent.createChooser(
-                                                    sendIntent,
-                                                    ReviewEpubExportNaming.shareChooserTitle(shareMode),
-                                                ).apply {
-                                                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                                                }
-                                                context.startActivity(chooser)
-                                            }
-                                        }
-                                    },
+                                    onClick = onShareEpub,
                                     modifier = itemModifier.semantics {
                                         contentDescription = shareEpubDescription
                                     },
@@ -416,7 +523,7 @@ fun ReviewExportScreen(
                         Spacer(Modifier.height(10.dp))
 
                         AdaptiveOutlinedButton(
-                            onClick = { vm.uploadToDrive("EPUB") },
+                            onClick = { onUploadToDrive("EPUB") },
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .semantics { contentDescription = driveEpubDescription },
@@ -482,9 +589,7 @@ fun ReviewExportScreen(
                         AdaptiveTwoColumnRow(
                             first = { itemModifier ->
                                 AdaptiveOutlinedButton(
-                                    onClick = {
-                                        createDocxLauncher.launch("$safeTitle-pt-BR.docx")
-                                    },
+                                    onClick = onExportDocx,
                                     modifier = itemModifier.semantics {
                                         contentDescription = "Exportar DOCX apenas em pt-BR"
                                     },
@@ -504,9 +609,7 @@ fun ReviewExportScreen(
                             },
                             second = { itemModifier ->
                                 AdaptiveOutlinedButton(
-                                    onClick = {
-                                        createPdfLauncher.launch("$safeTitle-pt-BR.pdf")
-                                    },
+                                    onClick = onExportPdf,
                                     modifier = itemModifier.semantics {
                                         contentDescription = "Exportar PDF apenas em pt-BR"
                                     },
@@ -529,7 +632,7 @@ fun ReviewExportScreen(
                         Spacer(Modifier.height(10.dp))
 
                         AdaptiveOutlinedButton(
-                            onClick = { vm.uploadToDrive("PDF") },
+                            onClick = { onUploadToDrive("PDF") },
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .semantics { contentDescription = "Enviar PDF apenas em pt-BR para o Google Drive" },
@@ -629,7 +732,7 @@ fun ReviewExportScreen(
                             Box(
                                 modifier = Modifier
                                     .size(48.dp)
-                                    .clickable(role = Role.Button, onClickLabel = "Fechar") { vm.clearStatusMessage() }
+                                    .clickable(role = Role.Button, onClickLabel = "Fechar") { onClearStatusMessage() }
                                     .semantics { contentDescription = "Fechar mensagem de status" },
                                 contentAlignment = Alignment.Center,
                             ) {
@@ -660,7 +763,7 @@ fun ReviewExportScreen(
                             Box(
                                 modifier = Modifier
                                     .size(48.dp)
-                                    .clickable(role = Role.Button, onClickLabel = "Fechar") { vm.clearErrorMessage() }
+                                    .clickable(role = Role.Button, onClickLabel = "Fechar") { onClearErrorMessage() }
                                     .semantics { contentDescription = "Fechar mensagem de erro" },
                                 contentAlignment = Alignment.Center,
                             ) {
@@ -675,7 +778,7 @@ fun ReviewExportScreen(
             item(key = "search_bar") {
                 OutlinedTextField(
                     value = uiState.searchQuery,
-                    onValueChange = vm::setSearchQuery,
+                    onValueChange = onSearchQueryChange,
                     singleLine = true,
                     placeholder = {
                         Text(
@@ -690,7 +793,7 @@ fun ReviewExportScreen(
                                 modifier = Modifier
                                     .size(AdaptiveControlsDefaults.MinTouchTargetHeight)
                                     .clickable(role = Role.Button, onClickLabel = "Limpar busca") {
-                                        vm.setSearchQuery("")
+                                        onSearchQueryChange("")
                                     }
                                     .semantics { contentDescription = "Limpar busca" },
                                 contentAlignment = Alignment.Center,
@@ -727,7 +830,7 @@ fun ReviewExportScreen(
                     AdaptiveFilterPill(
                         label = "Todos (${uiState.totalBlocksCount})",
                         selected = uiState.filter == ReviewFilter.TODOS,
-                        onClick = { vm.setFilter(ReviewFilter.TODOS) },
+                        onClick = { onSetFilter(ReviewFilter.TODOS) },
                         shape = RoundedCornerShape(12.dp),
                         unselectedContainerColor = BookconverterTheme.colors.field,
                         selectedContentColor = BookconverterTheme.colors.textPrimary,
@@ -737,7 +840,7 @@ fun ReviewExportScreen(
                     AdaptiveFilterPill(
                         label = "Pendentes ($pendingCount)",
                         selected = uiState.filter == ReviewFilter.PENDENTES,
-                        onClick = { vm.setFilter(ReviewFilter.PENDENTES) },
+                        onClick = { onSetFilter(ReviewFilter.PENDENTES) },
                         shape = RoundedCornerShape(12.dp),
                         unselectedContainerColor = BookconverterTheme.colors.field,
                         selectedContentColor = BookconverterTheme.colors.textPrimary,
@@ -747,7 +850,7 @@ fun ReviewExportScreen(
                     AdaptiveFilterPill(
                         label = "Traduzidos (${uiState.translatedBlocksCount})",
                         selected = uiState.filter == ReviewFilter.TRADUZIDOS,
-                        onClick = { vm.setFilter(ReviewFilter.TRADUZIDOS) },
+                        onClick = { onSetFilter(ReviewFilter.TRADUZIDOS) },
                         shape = RoundedCornerShape(12.dp),
                         unselectedContainerColor = BookconverterTheme.colors.field,
                         selectedContentColor = BookconverterTheme.colors.textPrimary,
@@ -831,7 +934,7 @@ fun ReviewExportScreen(
                         )
                         if (uiState.hasActiveFilters) {
                             TextButton(
-                                onClick = vm::resetFilters,
+                                onClick = onResetFilters,
                                 modifier = Modifier
                                     .defaultMinSize(minHeight = AdaptiveControlsDefaults.MinTouchTargetHeight)
                                     .semantics { contentDescription = "Limpar todos os filtros" },
@@ -877,7 +980,7 @@ fun ReviewExportScreen(
                         )
                         if (hasSearchOrChapterFilter || uiState.hasActiveFilters) {
                             TextButton(
-                                onClick = vm::resetFilters,
+                                onClick = onResetFilters,
                                 modifier = Modifier
                                     .defaultMinSize(minHeight = AdaptiveControlsDefaults.MinTouchTargetHeight)
                                     .semantics { contentDescription = "Limpar filtros e mostrar todos os blocos" },
@@ -901,18 +1004,42 @@ fun ReviewExportScreen(
                         chapterLabel = chapterLabelFor(blockItem.spineIndex, uiState.chapterTitlesBySpine),
                         isRetranslating = uiState.retranslatingBlockKey == "${blockItem.chunkId}:${blockItem.blockInChunkIndex}",
                         onEdit = {
-                            editingChunkId = blockItem.chunkId
-                            editingBlockIndex = blockItem.blockInChunkIndex
-                            editingGlobalIndex = blockItem.globalIndex
-                            editingText = blockItem.translatedText?.takeIf { it.isNotBlank() } ?: blockItem.originalText
+                            val draft = createReviewBlockEditDraft(blockItem)
+                            editingChunkId = draft.chunkId
+                            editingBlockIndex = draft.blockInChunkIndex
+                            editingGlobalIndex = draft.globalIndex
+                            editingOriginalText = draft.originalText
+                            editingIsUntranslated = draft.isUntranslated
+                            editingText = draft.initialTranslatedText
                         },
                         onRetranslate = {
-                            vm.retranslateBlock(blockItem.chunkId, blockItem.blockInChunkIndex)
+                            onRetranslateBlock(blockItem.chunkId, blockItem.blockInChunkIndex)
                         },
                     )
                 }
             }
             }
+        }
+
+        SnackbarHost(
+            hostState = snackbarHostState,
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .padding(16.dp)
+                .testTag("review_snackbar_host"),
+        ) { data ->
+            val isError = (data.visuals as? ReviewSnackbarVisuals)?.isError == true
+            Snackbar(
+                snackbarData = data,
+                containerColor = BookconverterTheme.colors.surface,
+                contentColor = BookconverterTheme.colors.textPrimary,
+                actionColor = if (isError) {
+                    BookconverterTheme.colors.danger
+                } else {
+                    BookconverterTheme.colors.accentText
+                },
+                dismissActionContentColor = BookconverterTheme.colors.textSecondary,
+            )
         }
 
         // Chapter Selector Dialog
@@ -942,7 +1069,7 @@ fun ReviewExportScreen(
                         label = "Todos os capítulos (${uiState.totalBlocksCount})",
                         selected = uiState.selectedSpineIndex == null,
                         onClick = {
-                            vm.setSelectedSpineIndex(null)
+                            onSetSelectedSpineIndex(null)
                             showChapterDialog = false
                         },
                     )
@@ -951,7 +1078,7 @@ fun ReviewExportScreen(
                             label = "${chapter.title} (${chapter.blockCount})",
                             selected = uiState.selectedSpineIndex == chapter.spineIndex,
                             onClick = {
-                                vm.setSelectedSpineIndex(chapter.spineIndex)
+                                onSetSelectedSpineIndex(chapter.spineIndex)
                                 showChapterDialog = false
                             },
                         )
@@ -969,7 +1096,7 @@ fun ReviewExportScreen(
                     PrimaryButton(
                         onClick = {
                             editingChunkId?.let { chunkId ->
-                                vm.saveEditedBlock(chunkId, editingBlockIndex, editingText)
+                                onSaveEditedBlock(chunkId, editingBlockIndex, editingText)
                             }
                             editingChunkId = null
                         },
@@ -991,18 +1118,95 @@ fun ReviewExportScreen(
                     }
                 },
             ) {
+                if (editingIsUntranslated) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(BookconverterTheme.colors.warningSoft)
+                            .border(1.dp, BookconverterTheme.colors.warning, RoundedCornerShape(8.dp))
+                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                    ) {
+                        Text(
+                            text = "Bloco pendente · ainda não traduzido",
+                            fontSize = 12.sp,
+                            color = BookconverterTheme.colors.warning,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    }
+                    Spacer(Modifier.height(10.dp))
+                }
+                Text(
+                    text = "ORIGINAL",
+                    fontSize = 11.sp,
+                    color = BookconverterTheme.colors.textTertiary,
+                    fontWeight = FontWeight.Bold,
+                    letterSpacing = 0.5.sp,
+                )
+                Spacer(Modifier.height(4.dp))
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 140.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(BookconverterTheme.colors.field)
+                        .border(1.dp, BookconverterTheme.colors.stroke, RoundedCornerShape(8.dp))
+                        .verticalScroll(rememberScrollState())
+                        .padding(10.dp)
+                        .testTag("edit_dialog_original_text"),
+                ) {
+                    Text(
+                        text = editingOriginalText,
+                        fontSize = 13.sp,
+                        color = BookconverterTheme.colors.textPrimary,
+                        lineHeight = 18.sp,
+                    )
+                }
+                if (editingIsUntranslated && editingOriginalText.isNotBlank()) {
+                    Spacer(Modifier.height(8.dp))
+                    AdaptiveOutlinedButton(
+                        onClick = { editingText = editingOriginalText },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .semantics { contentDescription = "Copiar texto original para o campo de tradução" },
+                        minHeight = AdaptiveControlsDefaults.MinTouchTargetHeight,
+                        border = BorderStroke(1.dp, BookconverterTheme.colors.stroke),
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = BookconverterTheme.colors.textPrimary),
+                        shape = RoundedCornerShape(8.dp),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                    ) {
+                        Text(
+                            text = "Copiar original para o editor",
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Medium,
+                        )
+                    }
+                }
+                Spacer(Modifier.height(12.dp))
                 Text(
                     text = "Ajuste o texto traduzido (pt-BR):",
                     fontSize = 12.sp,
                     color = BookconverterTheme.colors.textSecondary,
                 )
-                Spacer(Modifier.height(8.dp))
+                Spacer(Modifier.height(6.dp))
                 OutlinedTextField(
                     value = editingText,
                     onValueChange = { editingText = it },
+                    placeholder = {
+                        Text(
+                            text = if (editingIsUntranslated) {
+                                "Digite a tradução em pt-BR…"
+                            } else {
+                                "Texto traduzido (pt-BR)…"
+                            },
+                            fontSize = 13.sp,
+                            color = BookconverterTheme.colors.textTertiary,
+                        )
+                    },
                     modifier = Modifier
                         .fillMaxWidth()
-                        .heightIn(min = 140.dp, max = 260.dp),
+                        .heightIn(min = 120.dp, max = 220.dp)
+                        .testTag("edit_dialog_translation_field"),
                     colors = bookconverterTextFieldColors(containerColor = BookconverterTheme.colors.field),
                     shape = RoundedCornerShape(10.dp),
                 )
