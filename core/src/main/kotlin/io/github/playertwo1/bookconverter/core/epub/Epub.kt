@@ -5,6 +5,7 @@ import org.jsoup.Jsoup
 import org.jsoup.nodes.Document
 import org.jsoup.nodes.Element
 import org.jsoup.nodes.Node
+import org.jsoup.parser.ParseSettings
 import org.jsoup.parser.Parser
 import org.jsoup.parser.Tag
 import java.io.ByteArrayInputStream
@@ -247,6 +248,8 @@ class Epub private constructor(
   val title: String?,
   val author: String?,
   val language: String?,
+  val languages: List<String> = listOfNotNull(language),
+  val description: String? = null,
   val series: String? = null,
   val isbn: String? = null,
   val version: String?,
@@ -281,6 +284,39 @@ class Epub private constructor(
 
   /** Block IDs are stable: "spine:index" plus the text hash, derived only from the file's bytes. */
   fun blocks(): List<Block> = spine.indices.flatMap { i -> blocksOf(i, parse(spine[i])).map { it.first } }
+
+  /**
+   * Extracts translatable OPF metadata fields (`dc:title` and `dc:description`) in document order
+   * using [METADATA_SPINE_INDEX].
+   */
+  fun metadataBlocks(): List<Block> {
+    val opfBytes = archive.readBytesOrNull(opfPath) ?: return emptyList()
+    val opf = xml(opfBytes)
+    return translatableMetadataElements(opf).mapIndexed { index, el ->
+      val text = el.text().trim()
+      Block(spineIndex = METADATA_SPINE_INDEX, index = index, html = text, text = text)
+    }
+  }
+
+  /**
+   * Extracts translatable TOC entry labels from the primary navigation document
+   * (EPUB 3 `nav.xhtml` if present and non-empty, otherwise EPUB 2 `toc.ncx`) in pre-order DFS
+   * using [TOC_SPINE_INDEX].
+   */
+  fun tocBlocks(): List<Block> {
+    val opfBytes = archive.readBytesOrNull(opfPath) ?: return emptyList()
+    val opf = xml(opfBytes)
+    val opfDir = opfPath.substringBeforeLast('/', "")
+    val manifest = byLocal(opf, "item").associateBy { it.attr("id") }
+    val labels = extractPrimaryTocLabelElements(archive, opf, opfDir, manifest)
+    return labels.mapIndexed { index, el ->
+      val text = el.text().trim()
+      Block(spineIndex = TOC_SPINE_INDEX, index = index, html = text, text = text)
+    }
+  }
+
+  /** Extracts OPF metadata and TOC label blocks in deterministic order for chunking. */
+  fun metadataAndTocBlocks(): List<Block> = metadataBlocks() + tocBlocks()
 
   /** Extracts non-blank plain-text leaf blocks from a single spine document without HTML serialization. */
   internal fun spineTextBlocks(spineIndex: Int): List<String> {
@@ -449,8 +485,15 @@ class Epub private constructor(
       }
     }
 
+    rewriteExistingTocLabels(this, archive, overrides, mode) { idx ->
+      replaceByIndex(TOC_SPINE_INDEX, idx)
+    }
+
     val overlay = OverlayEpubArchive(archive, overrides)
     val warnings = (tocWarnings + writeGeneratedToc(this, overlay, overrides)).distinct()
+    rewriteOpfMetadata(this, overlay, overrides, mode) { idx ->
+      replaceByIndex(METADATA_SPINE_INDEX, idx)
+    }
     val modifiedSpineIndices = BooleanArray(spine.size) { i -> spine[i] in overrides }
 
     FileOutputStream(outputFile).buffered().use { out ->
@@ -502,6 +545,8 @@ class Epub private constructor(
     private val INLINE_BILINGUAL_TAGS = setOf("li", "td", "th", "dt", "dd", "figcaption")
     internal const val BILINGUAL_CLASS = "bc-bilingual-trans"
     internal const val BILINGUAL_LANG = "pt-BR"
+    const val METADATA_SPINE_INDEX = -2
+    const val TOC_SPINE_INDEX = -1
     private const val BILINGUAL_CSS =
       ".$BILINGUAL_CLASS { color: inherit; opacity: 0.82; } " +
         "p.$BILINGUAL_CLASS { margin-top: 0.25em; margin-bottom: 0.85em; padding-left: 0.65em; border-left: 2px solid #888888; }"
@@ -595,12 +640,18 @@ class Epub private constructor(
       val packageElement = byLocal(opf, "package").firstOrNull()
         ?: throw EpubException("OPF sem elemento package")
       val tocResult = readToc(archive, opf, opfDir, manifest, spine)
+      val metadataEl = byLocal(opf, "metadata").firstOrNull()
+      val languages = (metadataEl?.let { byLocal(it, "language") } ?: byLocal(opf, "language"))
+        .map { it.text().trim() }
+        .filter { it.isNotEmpty() }
       return Epub(
         archive = archive,
         opfPath = opfPath,
-        title = byLocal(opf, "title").firstOrNull()?.text(),
-        author = byLocal(opf, "creator").firstOrNull()?.text(),
-        language = byLocal(opf, "language").firstOrNull()?.text(),
+        title = (metadataEl?.let { byLocal(it, "title") } ?: byLocal(opf, "title")).firstOrNull()?.text(),
+        author = (metadataEl?.let { byLocal(it, "creator") } ?: byLocal(opf, "creator")).firstOrNull()?.text(),
+        language = languages.firstOrNull(),
+        languages = languages,
+        description = (metadataEl?.let { byLocal(it, "description") } ?: byLocal(opf, "description")).firstOrNull()?.text(),
         series = extractSeries(opf),
         isbn = extractIsbn(opf),
         version = packageElement.attr("version").takeIf { it.isNotBlank() },
@@ -931,6 +982,282 @@ class Epub private constructor(
     private fun encodeFragment(value: String): String = value.replace(" ", "%20")
 
     private fun escapeXml(value: String): String = value.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;")
+
+    private fun translatableMetadataElements(opf: Document): List<Element> {
+      val metadata = byLocal(opf, "metadata").firstOrNull() ?: return emptyList()
+      return metadata.allElements.filter { el ->
+        val local = el.tagName().substringAfter(':')
+        (local == "title" || local == "description") && el.text().isNotBlank()
+      }
+    }
+
+    private fun navTocEntryPathAndDoc(
+      entries: EpubEntrySource,
+      opfDir: String,
+      items: Collection<Element>,
+    ): Pair<String, Document>? {
+      val item = items.firstOrNull { "nav" in it.attr("properties").trim().split(Regex("\\s+")) } ?: return null
+      val navPath = resolve(opfDir, item.attr("href"))
+      val bytes = entries.readBytesOrNull(navPath) ?: return null
+      return navPath to xml(bytes)
+    }
+
+    private fun collectNavLabelElementsFromDoc(doc: Document): List<Element> {
+      val navs = byLocal(doc, "nav")
+      val toc = navs.firstOrNull { "toc" in it.attr("epub:type").trim().split(Regex("\\s+")) }
+        ?: navs.firstOrNull()
+        ?: return emptyList()
+      val list = toc.getElementsByTag("ol").firstOrNull() ?: return emptyList()
+      val out = ArrayList<Element>()
+      collectNavLabelElements(list, out)
+      return out
+    }
+
+    private fun collectNavLabelElements(list: Element, out: MutableList<Element>) {
+      for (li in list.children()) {
+        if (li.normalName() != "li") continue
+        val a = li.children().firstOrNull { it.normalName() == "a" && it.hasAttr("href") }
+        val span = li.children().firstOrNull { it.normalName() == "span" }
+        val nestedList = li.children().firstOrNull { it.normalName() == "ol" }
+        if (a == null && nestedList == null) continue
+        val labelEl = when {
+          a != null && a.text().isNotBlank() -> a
+          span != null && span.text().isNotBlank() -> span
+          else -> null
+        }
+        if (labelEl != null) {
+          out.add(labelEl)
+        }
+        if (nestedList != null) {
+          collectNavLabelElements(nestedList, out)
+        }
+      }
+    }
+
+    private fun ncxEntryPathAndDoc(
+      entries: EpubEntrySource,
+      opf: Document,
+      opfDir: String,
+      manifest: Map<String, Element>,
+    ): Pair<String, Document>? {
+      val item = byLocal(opf, "spine").firstOrNull()?.attr("toc")?.let { manifest[it] }
+        ?: manifest.values.firstOrNull { it.attr("media-type") == "application/x-dtbncx+xml" }
+        ?: return null
+      val ncxPath = resolve(opfDir, item.attr("href"))
+      val bytes = entries.readBytesOrNull(ncxPath) ?: return null
+      return ncxPath to xml(bytes)
+    }
+
+    private fun collectNcxLabelElementsFromDoc(doc: Document): List<Element> {
+      val map = byLocal(doc, "navMap").firstOrNull() ?: return emptyList()
+      val out = ArrayList<Element>()
+      collectNcxLabelElements(map, out)
+      return out
+    }
+
+    private fun collectNcxLabelElements(parent: Element, out: MutableList<Element>) {
+      for (child in parent.children()) {
+        if (child.tagName().substringAfter(':') != "navPoint") continue
+        val navLabel = child.children().firstOrNull { it.tagName().substringAfter(':') == "navLabel" }
+        val textEl = navLabel?.children()?.firstOrNull { it.tagName().substringAfter(':') == "text" }
+        if (textEl != null && textEl.text().isNotBlank()) {
+          out.add(textEl)
+        }
+        collectNcxLabelElements(child, out)
+      }
+    }
+
+    private fun extractPrimaryTocLabelElements(
+      entries: EpubEntrySource,
+      opf: Document,
+      opfDir: String,
+      manifest: Map<String, Element>,
+    ): List<Element> {
+      navTocEntryPathAndDoc(entries, opfDir, manifest.values)?.let { (_, doc) ->
+        val navLabels = collectNavLabelElementsFromDoc(doc)
+        if (navLabels.isNotEmpty()) return navLabels
+      }
+      ncxEntryPathAndDoc(entries, opf, opfDir, manifest)?.let { (_, doc) ->
+        val ncxLabels = collectNcxLabelElementsFromDoc(doc)
+        if (ncxLabels.isNotEmpty()) return ncxLabels
+      }
+      return emptyList()
+    }
+
+    private fun cleanPlainText(raw: String): String {
+      val trimmed = raw.trim()
+      if (trimmed.isEmpty()) return ""
+      return if ('<' in trimmed && '>' in trimmed) {
+        Jsoup.parseBodyFragment(trimmed).text().trim().ifEmpty { trimmed }
+      } else {
+        trimmed
+      }
+    }
+
+    private fun formatLocalizedLabel(
+      original: String,
+      translated: String,
+      mode: EpubExportMode,
+    ): String {
+      val cleaned = cleanPlainText(translated)
+      if (cleaned.isEmpty()) return original
+      return when (mode) {
+        EpubExportMode.MONOLINGUAL -> cleaned
+        EpubExportMode.BILINGUAL -> {
+          val origTrimmed = original.trim()
+          if (origTrimmed.isEmpty() || cleaned.equals(origTrimmed, ignoreCase = true)) {
+            cleaned
+          } else {
+            "$origTrimmed — $cleaned"
+          }
+        }
+      }
+    }
+
+    private fun rewriteExistingTocLabels(
+      book: Epub,
+      entries: EpubEntrySource,
+      overrides: LinkedHashMap<String, ByteArray>,
+      mode: EpubExportMode,
+      replaceTocByIndex: (Int) -> String?,
+    ) {
+      val opfBytes = entries.readBytesOrNull(book.opfPath) ?: return
+      val opf = xml(opfBytes)
+      val opfDir = book.opfPath.substringBeforeLast('/', "")
+      val manifest = byLocal(opf, "item").associateBy { it.attr("id") }
+
+      val navEntry = navTocEntryPathAndDoc(entries, opfDir, manifest.values)
+      val navLabels = navEntry?.let { collectNavLabelElementsFromDoc(it.second) }.orEmpty()
+
+      if (navEntry != null && navLabels.isNotEmpty()) {
+        var navChanged = false
+        val translatedByOriginal = LinkedHashMap<String, String>()
+        navLabels.forEachIndexed { idx, el ->
+          val replacement = replaceTocByIndex(idx)?.takeIf { it.isNotBlank() } ?: return@forEachIndexed
+          val original = el.text().trim()
+          val formatted = formatLocalizedLabel(original, replacement, mode)
+          if (formatted != original) {
+            el.text(formatted)
+            navChanged = true
+          }
+          translatedByOriginal.putIfAbsent(original, formatted)
+        }
+        if (navChanged) {
+          overrides[navEntry.first] = serialize(navEntry.second)
+          // If an EPUB 3 book also ships a legacy NCX alongside nav.xhtml, keep its labels in sync.
+          val ncxEntry = ncxEntryPathAndDoc(entries, opf, opfDir, manifest)
+          if (ncxEntry != null) {
+            val ncxLabels = collectNcxLabelElementsFromDoc(ncxEntry.second)
+            var ncxChanged = false
+            ncxLabels.forEachIndexed { idx, el ->
+              val original = el.text().trim()
+              val formatted = if (ncxLabels.size == navLabels.size) {
+                replaceTocByIndex(idx)?.takeIf { it.isNotBlank() }?.let {
+                  formatLocalizedLabel(original, it, mode)
+                }
+              } else {
+                translatedByOriginal[original]
+              }
+              if (formatted != null && formatted != original) {
+                el.text(formatted)
+                ncxChanged = true
+              }
+            }
+            if (ncxChanged) {
+              overrides[ncxEntry.first] = serialize(ncxEntry.second)
+            }
+          }
+        }
+        return
+      }
+
+      val ncxEntry = ncxEntryPathAndDoc(entries, opf, opfDir, manifest) ?: return
+      val ncxLabels = collectNcxLabelElementsFromDoc(ncxEntry.second)
+      if (ncxLabels.isEmpty()) return
+      var ncxChanged = false
+      ncxLabels.forEachIndexed { idx, el ->
+        val replacement = replaceTocByIndex(idx)?.takeIf { it.isNotBlank() } ?: return@forEachIndexed
+        val original = el.text().trim()
+        val formatted = formatLocalizedLabel(original, replacement, mode)
+        if (formatted != original) {
+          el.text(formatted)
+          ncxChanged = true
+        }
+      }
+      if (ncxChanged) {
+        overrides[ncxEntry.first] = serialize(ncxEntry.second)
+      }
+    }
+
+    private fun rewriteOpfMetadata(
+      book: Epub,
+      entries: EpubEntrySource,
+      overrides: LinkedHashMap<String, ByteArray>,
+      mode: EpubExportMode,
+      replaceMetadataByIndex: (Int) -> String?,
+    ) {
+      val opfPath = book.opfPath.takeIf { it in entries } ?: return
+      val opf = xml(entries.readBytes(opfPath))
+      val pkg = byLocal(opf, "package").firstOrNull() ?: return
+      val metadata = byLocal(pkg, "metadata").firstOrNull() ?: return
+
+      var changed = false
+      val metadataElements = translatableMetadataElements(opf)
+      metadataElements.forEachIndexed { idx, el ->
+        val replacement = replaceMetadataByIndex(idx)?.takeIf { it.isNotBlank() } ?: return@forEachIndexed
+        val original = el.text().trim()
+        val formatted = formatLocalizedLabel(original, replacement, mode)
+        if (formatted != original) {
+          el.text(formatted)
+          changed = true
+        }
+      }
+
+      val existingLanguages = byLocal(metadata, "language")
+      val dcNamespaceDeclaredOnAncestor = pkg.hasAttr("xmlns:dc") || metadata.hasAttr("xmlns:dc")
+      when (mode) {
+        EpubExportMode.MONOLINGUAL -> {
+          if (existingLanguages.isEmpty()) {
+            val langEl = Element(Tag.valueOf("dc:language", ParseSettings.preserveCase), "").text(BILINGUAL_LANG)
+            if (!dcNamespaceDeclaredOnAncestor) {
+              langEl.attr("xmlns:dc", "http://purl.org/dc/elements/1.1/")
+            }
+            metadata.appendChild(langEl)
+            changed = true
+          } else {
+            val primary = existingLanguages.first()
+            if (primary.text().trim() != BILINGUAL_LANG) {
+              primary.text(BILINGUAL_LANG)
+              changed = true
+            }
+            if (existingLanguages.size > 1) {
+              for (extra in existingLanguages.drop(1)) {
+                extra.remove()
+              }
+              changed = true
+            }
+          }
+        }
+        EpubExportMode.BILINGUAL -> {
+          val alreadyHasPtBr = existingLanguages.any { it.text().trim().equals(BILINGUAL_LANG, ignoreCase = true) }
+          if (!alreadyHasPtBr) {
+            val tagName = existingLanguages.firstOrNull()?.tagName() ?: "dc:language"
+            val langEl = Element(Tag.valueOf(tagName, ParseSettings.preserveCase), "").text(BILINGUAL_LANG)
+            if (tagName.startsWith("dc:") && !dcNamespaceDeclaredOnAncestor) {
+              val ns = existingLanguages.firstOrNull()?.attr("xmlns:dc")?.takeIf { it.isNotBlank() }
+                ?: "http://purl.org/dc/elements/1.1/"
+              langEl.attr("xmlns:dc", ns)
+            }
+            metadata.appendChild(langEl)
+            changed = true
+          }
+        }
+      }
+
+      if (changed) {
+        overrides[opfPath] = serialize(opf)
+      }
+    }
 
     private fun readZip(input: InputStream): LinkedHashMap<String, ByteArray> {
       val entries = LinkedHashMap<String, ByteArray>()

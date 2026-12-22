@@ -77,11 +77,17 @@ object EpubExporter {
         chunkTranslations: List<ChunkTranslationInput>,
     ): Map<String, String> {
         val blockCountsBySpine = originalBook.countBlocksBySpine()
+        var metadataCount: Int? = null
+        var tocCount: Int? = null
         val result = LinkedHashMap<String, String>()
         for (chunk in chunkTranslations) {
             val blocks = decodeChunkBlocks(chunk.translatedText, chunk.blockCount) ?: continue
             if (blocks.size == chunk.blockCount) {
-                val spineBlockCount = blockCountsBySpine.getOrNull(chunk.spineIndex) ?: continue
+                val spineBlockCount = when (chunk.spineIndex) {
+                    Epub.METADATA_SPINE_INDEX -> metadataCount ?: originalBook.metadataBlocks().size.also { metadataCount = it }
+                    Epub.TOC_SPINE_INDEX -> tocCount ?: originalBook.tocBlocks().size.also { tocCount = it }
+                    else -> blockCountsBySpine.getOrNull(chunk.spineIndex)
+                } ?: continue
                 for (offset in 0 until chunk.blockCount) {
                     val blockText = blocks[offset]
                     if (blockText.isBlank()) continue
@@ -147,7 +153,10 @@ object EpubExporter {
      * Rules:
      * - [originalFile] is NEVER modified.
      * - Untranslated blocks fall back to original HTML.
-     * - Images, CSS, OPF, NCX/NAV, and uncompressed first-entry mimetype are preserved.
+     * - Images, CSS, manifest/spine structure, and uncompressed first-entry mimetype are preserved.
+     * - OPF `dc:title`/`dc:description` and existing NCX/NAV TOC labels are rewritten when translations
+     *   for [Epub.METADATA_SPINE_INDEX] / [Epub.TOC_SPINE_INDEX] are provided; `dc:language` is updated
+     *   for the exported mode.
      * - Structural validation verifies spine count, block count, order, and non-empty chapters.
      */
     fun exportPtBr(

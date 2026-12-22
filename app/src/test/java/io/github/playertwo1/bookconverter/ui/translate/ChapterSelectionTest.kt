@@ -1,6 +1,7 @@
 package io.github.playertwo1.bookconverter.ui.translate
 
 import io.github.playertwo1.bookconverter.core.epub.Block
+import io.github.playertwo1.bookconverter.core.epub.Epub
 import io.github.playertwo1.bookconverter.core.epub.TocEntry
 import io.github.playertwo1.bookconverter.core.provider.Provider
 import io.github.playertwo1.bookconverter.core.translate.Chunk
@@ -287,5 +288,41 @@ class ChapterSelectionTest {
         } finally {
             scope.cancel()
         }
+    }
+
+    @Test
+    fun queuedChunksIncludesMetadataAndTocAheadOfSelectedChaptersWithoutPollutingChapterList() {
+        val metaChunk = chunkFor(spineIndex = Epub.METADATA_SPINE_INDEX, blockIndex = 0, text = "Book Title")
+        val tocChunk = chunkFor(spineIndex = Epub.TOC_SPINE_INDEX, blockIndex = 0, text = "Chapter 1")
+        val ch0 = chunkFor(spineIndex = 0, blockIndex = 0, text = "Body paragraph 1.")
+        val ch1 = chunkFor(spineIndex = 1, blockIndex = 0, text = "Body paragraph 2.")
+
+        // Defensively passing sentinel chunks into buildTranslationChapters must ignore them.
+        val chapters = buildTranslationChapters(
+            spine = listOf("c0.xhtml", "c1.xhtml"),
+            toc = listOf(TocEntry("Chapter 1", "c0.xhtml"), TocEntry("Chapter 2", "c1.xhtml")),
+            chunks = listOf(metaChunk, tocChunk, ch0, ch1),
+        )
+        assertEquals(listOf(0, 1), chapters.map { it.spineIndex })
+
+        val state = NewTranslationState(
+            book = sampleBook(),
+            chunks = listOf(ch0, ch1),
+            metadataAndTocChunks = listOf(metaChunk, tocChunk),
+            chapters = chapters,
+            selectedSpineIndices = setOf(1),
+            provider = Provider.OPENAI,
+            model = "gpt-5",
+        )
+        assertEquals(listOf(ch1), state.selectedChunks)
+        assertEquals(listOf(metaChunk, tocChunk, ch1), state.queuedChunks)
+
+        val entities = buildTranslationChunkEntities(state.queuedChunks, now = 999L)
+        assertEquals(listOf(0, 1, 2), entities.map { it.chunkIndex })
+        assertEquals(listOf(Epub.METADATA_SPINE_INDEX, Epub.TOC_SPINE_INDEX, 1), entities.map { it.spineIndex })
+
+        // When zero chapters are selected, queuedChunks is empty too.
+        val emptyState = state.copy(selectedSpineIndices = emptySet())
+        assertTrue(emptyState.queuedChunks.isEmpty())
     }
 }

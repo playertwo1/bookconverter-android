@@ -25,7 +25,10 @@ fun buildTranslationChapters(
     chunks: List<Chunk>,
 ): List<TranslationChapter> {
     if (chunks.isEmpty()) return emptyList()
-    val chunksBySpine = chunks.groupBy { it.blocks.first().spineIndex }
+    val chunksBySpine = chunks
+        .filter { it.blocks.first().spineIndex >= 0 }
+        .groupBy { it.blocks.first().spineIndex }
+    if (chunksBySpine.isEmpty()) return emptyList()
     val tocTitlesByPath = indexTocTitles(toc)
 
     val orderedIndices = LinkedHashSet<Int>()

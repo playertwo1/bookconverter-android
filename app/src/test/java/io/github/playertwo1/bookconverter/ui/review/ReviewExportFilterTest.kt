@@ -1,5 +1,6 @@
 package io.github.playertwo1.bookconverter.ui.review
 
+import io.github.playertwo1.bookconverter.core.epub.Epub
 import io.github.playertwo1.bookconverter.core.epub.TocEntry
 import io.github.playertwo1.bookconverter.data.ChunkStatus
 import kotlinx.coroutines.Dispatchers
@@ -303,5 +304,27 @@ class ReviewExportFilterTest {
             )
         }
         return bos.toByteArray()
+    }
+
+    @Test
+    fun metadataAndTocSentinelSpineIndicesUseReadableLabelsAndAreExcludedFromFullBookText() {
+        assertEquals("Metadados", chapterLabelFor(Epub.METADATA_SPINE_INDEX, emptyMap()))
+        assertEquals("Sumário", chapterLabelFor(Epub.TOC_SPINE_INDEX, emptyMap()))
+
+        val blocks = listOf(
+            block(1L, 1, Epub.METADATA_SPINE_INDEX, "Original Title", "Título Traduzido"),
+            block(2L, 2, Epub.TOC_SPINE_INDEX, "Chapter 1", "Capítulo 1"),
+            block(3L, 3, 0, "First body paragraph.", "Primeiro parágrafo do corpo."),
+        )
+        val options = buildChapterOptions(blocks, mapOf(0 to "Prólogo"))
+        assertEquals(
+            listOf(
+                ReviewChapterOption(spineIndex = Epub.METADATA_SPINE_INDEX, title = "Metadados", blockCount = 1),
+                ReviewChapterOption(spineIndex = Epub.TOC_SPINE_INDEX, title = "Sumário", blockCount = 1),
+                ReviewChapterOption(spineIndex = 0, title = "Prólogo", blockCount = 1),
+            ),
+            options,
+        )
+        assertEquals("Primeiro parágrafo do corpo.", buildFullBookText(blocks))
     }
 }

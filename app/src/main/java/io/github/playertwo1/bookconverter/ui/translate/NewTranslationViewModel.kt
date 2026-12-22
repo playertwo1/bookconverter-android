@@ -96,6 +96,8 @@ data class NewTranslationState(
     val book: Book? = null,
     /** Null while the EPUB is being read. */
     val chunks: List<Chunk>? = null,
+    /** Compact OPF metadata and TOC label chunks queued alongside selected spine chunks. */
+    val metadataAndTocChunks: List<Chunk> = emptyList(),
     val chapters: List<TranslationChapter> = emptyList(),
     /** Null means all translatable chunks are selected; emptySet means zero chapters selected. */
     val selectedSpineIndices: Set<Int>? = null,
@@ -143,6 +145,13 @@ data class NewTranslationState(
             if (selected.isEmpty()) return emptyList()
             return all.filter { it.blocks.first().spineIndex in selected }
         }
+    /** All chunks queued for translation: OPF metadata + TOC labels followed by selected spine chunks. */
+    val queuedChunks: List<Chunk>
+        get() {
+            val spineSelected = selectedChunks
+            if (spineSelected.isEmpty()) return emptyList()
+            return metadataAndTocChunks + spineSelected
+        }
     val selectedChapterCount: Int
         get() = chapters.count { it.spineIndex in effectiveSelectedSpineIndices }
     val allChaptersSelected: Boolean
@@ -175,8 +184,8 @@ data class NewTranslationState(
 
     fun withRecalculatedPreview(): NewTranslationState {
         val done = preview as? PreviewState.Done ?: return this
-        val selected = selectedChunks
-        val nextEstimate = if (selected.isEmpty()) null else estimate(done.result, selected, normalizedCustomInstructions)
+        val queued = queuedChunks
+        val nextEstimate = if (queued.isEmpty()) null else estimate(done.result, queued, normalizedCustomInstructions)
         return copy(preview = done.copy(estimate = nextEstimate))
     }
 }
@@ -185,6 +194,7 @@ internal data class LoadedBookContent(
     val book: Book,
     val chunks: List<Chunk>,
     val chapters: List<TranslationChapter>,
+    val metadataAndTocChunks: List<Chunk> = emptyList(),
 )
 
 internal class BookLoadRunner(
@@ -204,6 +214,7 @@ internal class BookLoadRunner(
                 loadError = null,
                 book = null,
                 chunks = null,
+                metadataAndTocChunks = emptyList(),
                 chapters = emptyList(),
                 selectedSpineIndices = null,
             )
@@ -232,7 +243,7 @@ internal class BookLoadRunner(
                     Result.failure(e)
                 }
             }
-            loaded.onSuccess { (book, chunks, chapters) ->
+            loaded.onSuccess { (book, chunks, chapters, metadataAndTocChunks) ->
                 if (state.value.loadError != null) return@onSuccess
                 val alreadyEnriched = book.hasEnrichedMetadata()
                 val defaultSelection = chapters.mapTo(linkedSetOf()) { it.spineIndex }
@@ -241,6 +252,7 @@ internal class BookLoadRunner(
                     st.copy(
                         book = book,
                         chunks = chunks,
+                        metadataAndTocChunks = metadataAndTocChunks,
                         chapters = chapters,
                         selectedSpineIndices = defaultSelection,
                         selectedSeriesId = selectedId,
@@ -336,12 +348,18 @@ class NewTranslationViewModel internal constructor(
             Epub.open(File(book.privatePath)).use { epub ->
                 val blocks = epub.blocks()
                 val chunks = chunk(blocks)
+                val metadataAndTocChunks = chunk(epub.metadataAndTocBlocks())
                 val chapters = buildTranslationChapters(
                     spine = epub.spine,
                     toc = epub.toc,
                     chunks = chunks,
                 )
-                LoadedBookContent(book = book, chunks = chunks, chapters = chapters)
+                LoadedBookContent(
+                    book = book,
+                    chunks = chunks,
+                    chapters = chapters,
+                    metadataAndTocChunks = metadataAndTocChunks,
+                )
             }
         },
     )
@@ -767,9 +785,9 @@ class NewTranslationViewModel internal constructor(
         val p = s.provider ?: return
         val model = s.model ?: return
         val sample = s.sample ?: return
-        val selectedChunks = s.selectedChunks
+        val queuedChunks = s.queuedChunks
         val customInstructions = s.normalizedCustomInstructions
-        if (selectedChunks.isEmpty() || !s.canPreview) return
+        if (queuedChunks.isEmpty() || !s.canPreview) return
         _state.update { it.copy(preview = PreviewState.Running) }
         viewModelScope.launch {
             val next = withContext(Dispatchers.IO) {
@@ -812,7 +830,7 @@ class NewTranslationViewModel internal constructor(
                         customInstructions = customInstructions,
                     )
                     if (r.effortRejected && s.effort != null) settings.rejectEffort(p, model, s.effort)
-                    PreviewState.Done(r, estimate(r, selectedChunks, customInstructions))
+                    PreviewState.Done(r, estimate(r, queuedChunks, customInstructions))
                 }.getOrElse { e ->
                     when (e) {
                         is ProviderError -> PreviewState.Failed(e.userMessage)
@@ -825,9 +843,9 @@ class NewTranslationViewModel internal constructor(
                 if (st.provider != p || st.model != model || st.normalizedCustomInstructions != customInstructions) return@update st
                 val done = next as? PreviewState.Done
                 val recalculated = if (done != null) {
-                    val currentSelected = st.selectedChunks
+                    val currentQueued = st.queuedChunks
                     done.copy(
-                        estimate = if (currentSelected.isEmpty()) null else estimate(done.result, currentSelected, st.normalizedCustomInstructions)
+                        estimate = if (currentQueued.isEmpty()) null else estimate(done.result, currentQueued, st.normalizedCustomInstructions)
                     )
                 } else {
                     next
@@ -847,10 +865,10 @@ class NewTranslationViewModel internal constructor(
     fun startTranslation(onStarted: () -> Unit) {
         val s = _state.value
         val book = s.book ?: return
-        val selectedChunks = s.selectedChunks
+        val queuedChunks = s.queuedChunks
         val provider = s.provider ?: return
         val model = s.model ?: return
-        if (selectedChunks.isEmpty() || s.starting || s.batchCeilingConflict) return
+        if (queuedChunks.isEmpty() || s.starting || s.batchCeilingConflict) return
 
         _state.update { it.copy(starting = true, startError = null) }
         viewModelScope.launch {
@@ -891,7 +909,7 @@ class NewTranslationViewModel internal constructor(
                         modelId = model,
                         effort = s.effort,
                         tokenBudget = tokenBudget,
-                        blockTotal = selectedChunks.size,
+                        blockTotal = queuedChunks.size,
                         blockDone = 0,
                         inputTokens = 0,
                         outputTokens = 0,
@@ -906,7 +924,7 @@ class NewTranslationViewModel internal constructor(
                         executionMode = if (s.batchMode) "BATCH" else "SYNC",
                     )
 
-                    val chunkEntities = buildTranslationChunkEntities(selectedChunks, now)
+                    val chunkEntities = buildTranslationChunkEntities(queuedChunks, now)
 
                     val dao = db.translations()
                     dao.createJobWithChunks(job, chunkEntities)
