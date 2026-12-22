@@ -11,6 +11,8 @@ import androidx.work.OneTimeWorkRequest
 import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.WorkManager
 import io.github.playertwo1.bookconverter.data.AppDatabase
+import io.github.playertwo1.bookconverter.data.BookDeleteResult
+import io.github.playertwo1.bookconverter.data.BookDeleter
 import io.github.playertwo1.bookconverter.data.JobStatus
 import io.github.playertwo1.bookconverter.data.TranslationDao
 import java.util.concurrent.TimeUnit
@@ -153,6 +155,9 @@ object QueueManager {
         dao.deleteJob(jobId)
         cancelWorkIfIdle(context, dao)
     }
+
+    suspend fun deleteBook(context: Context, bookId: Long): BookDeleteResult =
+        BookDeleter.deleteBook(context, bookId)
 
     private suspend fun cancelWorkIfIdle(context: Context, dao: TranslationDao) {
         cancelWorkIfIdle(

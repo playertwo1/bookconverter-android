@@ -78,6 +78,7 @@ fun AppScaffold(
     var showScannedPdf by rememberSaveable { mutableStateOf(false) }
     var pendingScannedPdfUri by rememberSaveable { mutableStateOf<String?>(null) }
     var restoreBannerMessage by rememberSaveable { mutableStateOf(initialRestoreMessage) }
+    var libraryStatusMessage by rememberSaveable { mutableStateOf<String?>(null) }
     val activeStoreKeys = remember(openBookId, translateBookId, reviewJobId) {
         buildSet {
             openBookId?.let { add(ScreenStoreKeys.verify(it)) }
@@ -173,6 +174,11 @@ fun AppScaffold(
                             openBookId = null
                             tab = Tab.Atividade
                         },
+                        onBookDeleted = { message ->
+                            openBookId = null
+                            tab = Tab.Biblioteca
+                            libraryStatusMessage = message
+                        },
                     )
                 }
             }
@@ -193,6 +199,8 @@ fun AppScaffold(
                         },
                         restoreBannerMessage = restoreBannerMessage,
                         onDismissRestoreBanner = { restoreBannerMessage = null },
+                        externalMessage = libraryStatusMessage,
+                        onConsumeExternalMessage = { libraryStatusMessage = null },
                     )
                     Tab.Series -> SeriesScreen()
                     Tab.Atividade -> ActivityScreen(onReviewExport = { reviewJobId = it })

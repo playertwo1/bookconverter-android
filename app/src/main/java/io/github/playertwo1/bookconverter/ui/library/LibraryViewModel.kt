@@ -8,10 +8,14 @@ import androidx.lifecycle.viewModelScope
 import io.github.playertwo1.bookconverter.core.epub.EpubException
 import io.github.playertwo1.bookconverter.data.AppDatabase
 import io.github.playertwo1.bookconverter.data.Book
+import io.github.playertwo1.bookconverter.data.BookDeleteResult
 import io.github.playertwo1.bookconverter.data.BookTranslationSummary
 import io.github.playertwo1.bookconverter.data.JobStatus
 import io.github.playertwo1.bookconverter.data.importEpub
+import io.github.playertwo1.bookconverter.ui.components.formatBookDeletedMessage
+import io.github.playertwo1.bookconverter.worker.QueueManager
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -39,6 +43,8 @@ data class LibraryBookItem(
     val hasCompletedTranslation: Boolean,
     val latestCompletedJobId: Long? = null,
     val activeJobHasProgress: Boolean = false,
+    val totalTranslations: Int = 0,
+    val activeOrQueuedTranslations: Int = 0,
 )
 
 data class BookTranslationResolution(
@@ -46,6 +52,8 @@ data class BookTranslationResolution(
     val hasCompleted: Boolean,
     val latestCompletedJobId: Long? = null,
     val activeJobHasProgress: Boolean = false,
+    val totalTranslations: Int = 0,
+    val activeOrQueuedTranslations: Int = 0,
 )
 
 data class BookRowActions(
@@ -93,6 +101,8 @@ fun resolveBookTranslationStatus(
     val ordered = jobs.sortedByDescending { it.updatedAt }
     val latestCompletedJobId = ordered.firstOrNull { it.status == JobStatus.COMPLETED }?.jobId
     val hasCompleted = latestCompletedJobId != null
+    val totalTranslations = jobs.size
+    val activeOrQueuedTranslations = jobs.count { it.status in JobStatus.RUNNABLE_STATUSES }
 
     ordered.firstOrNull { it.status in JobStatus.IN_PROGRESS_STATUSES }?.let { active ->
         return BookTranslationResolution(
@@ -103,6 +113,8 @@ fun resolveBookTranslationStatus(
             hasCompleted = hasCompleted,
             latestCompletedJobId = latestCompletedJobId,
             activeJobHasProgress = active.blockDone > 0,
+            totalTranslations = totalTranslations,
+            activeOrQueuedTranslations = activeOrQueuedTranslations,
         )
     }
 
@@ -112,6 +124,8 @@ fun resolveBookTranslationStatus(
             hasCompleted = hasCompleted,
             latestCompletedJobId = latestCompletedJobId,
             activeJobHasProgress = queued.blockDone > 0,
+            totalTranslations = totalTranslations,
+            activeOrQueuedTranslations = activeOrQueuedTranslations,
         )
     }
 
@@ -121,6 +135,8 @@ fun resolveBookTranslationStatus(
             hasCompleted = true,
             latestCompletedJobId = completed.jobId,
             activeJobHasProgress = false,
+            totalTranslations = totalTranslations,
+            activeOrQueuedTranslations = activeOrQueuedTranslations,
         )
     }
 
@@ -133,6 +149,8 @@ fun resolveBookTranslationStatus(
             hasCompleted = hasCompleted,
             latestCompletedJobId = latestCompletedJobId,
             activeJobHasProgress = paused.blockDone > 0,
+            totalTranslations = totalTranslations,
+            activeOrQueuedTranslations = activeOrQueuedTranslations,
         )
     }
 
@@ -141,7 +159,42 @@ fun resolveBookTranslationStatus(
         hasCompleted = hasCompleted,
         latestCompletedJobId = latestCompletedJobId,
         activeJobHasProgress = false,
+        totalTranslations = totalTranslations,
+        activeOrQueuedTranslations = activeOrQueuedTranslations,
     )
+}
+
+internal class LibraryDeleteController(
+    private val scope: CoroutineScope,
+    private val deleteAction: suspend (Long) -> BookDeleteResult,
+    private val onMessage: (String) -> Unit,
+) {
+    private val _deletingBookId = MutableStateFlow<Long?>(null)
+    val deletingBookId: StateFlow<Long?> = _deletingBookId.asStateFlow()
+
+    fun deleteBook(bookId: Long, onFinished: () -> Unit = {}) {
+        if (_deletingBookId.value != null) return
+        scope.launch {
+            _deletingBookId.value = bookId
+            try {
+                when (val result = deleteAction(bookId)) {
+                    is BookDeleteResult.Deleted -> {
+                        onMessage(formatBookDeletedMessage(result.bookTitle, result.sizeBytes))
+                    }
+                    BookDeleteResult.NotFound -> {
+                        onMessage("O livro já não está na biblioteca.")
+                    }
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (e: Exception) {
+                onMessage("Falha ao excluir livro: " + (e.message ?: e.javaClass.simpleName))
+            } finally {
+                _deletingBookId.value = null
+                onFinished()
+            }
+        }
+    }
 }
 
 class LibraryViewModel(app: Application) : AndroidViewModel(app) {
@@ -165,6 +218,8 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
                 hasCompletedTranslation = resolution.hasCompleted,
                 latestCompletedJobId = resolution.latestCompletedJobId,
                 activeJobHasProgress = resolution.activeJobHasProgress,
+                totalTranslations = resolution.totalTranslations,
+                activeOrQueuedTranslations = resolution.activeOrQueuedTranslations,
             )
         }
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
@@ -178,8 +233,23 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
     private val _importing = MutableStateFlow(false)
     val importing: StateFlow<Boolean> = _importing.asStateFlow()
 
+    private val deleteController = LibraryDeleteController(
+        scope = viewModelScope,
+        deleteAction = { bookId -> QueueManager.deleteBook(getApplication<Application>(), bookId) },
+        onMessage = { _message.value = it },
+    )
+    val deletingBookId: StateFlow<Long?> = deleteController.deletingBookId
+
     fun setFilter(filter: LibraryFilter) {
         _filter.value = filter
+    }
+
+    fun deleteBook(bookId: Long, onFinished: () -> Unit = {}) {
+        deleteController.deleteBook(bookId, onFinished)
+    }
+
+    fun showMessage(text: String) {
+        _message.value = text
     }
 
     fun import(uri: Uri, onImported: (Long) -> Unit) {

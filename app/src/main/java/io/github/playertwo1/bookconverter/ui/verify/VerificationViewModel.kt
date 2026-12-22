@@ -8,9 +8,12 @@ import io.github.playertwo1.bookconverter.core.epub.EpubException
 import io.github.playertwo1.bookconverter.core.epub.Verification
 import io.github.playertwo1.bookconverter.data.AppDatabase
 import io.github.playertwo1.bookconverter.data.Book
+import io.github.playertwo1.bookconverter.data.BookDeleteResult
 import io.github.playertwo1.bookconverter.data.Series
 import io.github.playertwo1.bookconverter.data.TranslationJob
 import io.github.playertwo1.bookconverter.data.matchExistingSeriesForAuthor
+import io.github.playertwo1.bookconverter.ui.components.formatBookDeletedMessage
+import io.github.playertwo1.bookconverter.worker.QueueManager
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
@@ -42,12 +45,19 @@ internal class VerificationRunner(
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
     private val jobsFlow: Flow<List<TranslationJob>> = emptyFlow(),
     private val verifyAction: suspend () -> VerifyState,
+    private val deleteAction: suspend () -> BookDeleteResult = { BookDeleteResult.NotFound },
 ) {
     private val _state = MutableStateFlow<VerifyState>(VerifyState.Loading)
     val state: StateFlow<VerifyState> = _state.asStateFlow()
 
     private val _jobs = MutableStateFlow<List<TranslationJob>>(emptyList())
     val jobs: StateFlow<List<TranslationJob>> = _jobs.asStateFlow()
+
+    private val _deleting = MutableStateFlow(false)
+    val deleting: StateFlow<Boolean> = _deleting.asStateFlow()
+
+    private val _deleteError = MutableStateFlow<String?>(null)
+    val deleteError: StateFlow<String?> = _deleteError.asStateFlow()
 
     private var verifyJob: Job? = null
 
@@ -94,6 +104,31 @@ internal class VerificationRunner(
             if (current is VerifyState.Ready) transform(current) else current
         }
     }
+
+    fun deleteBook(onDeleted: (String) -> Unit, onFinished: () -> Unit = {}) {
+        if (_deleting.value) return
+        scope.launch {
+            _deleting.value = true
+            _deleteError.value = null
+            try {
+                when (val result = withContext(ioDispatcher) { deleteAction() }) {
+                    is BookDeleteResult.Deleted -> {
+                        onDeleted(formatBookDeletedMessage(result.bookTitle, result.sizeBytes))
+                    }
+                    BookDeleteResult.NotFound -> {
+                        onDeleted("O livro já não está na biblioteca.")
+                    }
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (e: Exception) {
+                _deleteError.value = "Falha ao excluir livro: " + (e.message ?: e.javaClass.simpleName)
+            } finally {
+                _deleting.value = false
+                onFinished()
+            }
+        }
+    }
 }
 
 class VerificationViewModel(app: Application, private val bookId: Long) : AndroidViewModel(app) {
@@ -110,9 +145,12 @@ class VerificationViewModel(app: Application, private val bookId: Long) : Androi
             val series = book.seriesId?.let { seriesDao.byId(it) }
             VerifyState.Ready(book, v, series)
         },
+        deleteAction = { QueueManager.deleteBook(app, bookId) },
     )
     val state: StateFlow<VerifyState> = runner.state
     val jobs: StateFlow<List<TranslationJob>> = runner.jobs
+    val deleting: StateFlow<Boolean> = runner.deleting
+    val deleteError: StateFlow<String?> = runner.deleteError
 
     init {
         verify()
@@ -124,6 +162,10 @@ class VerificationViewModel(app: Application, private val bookId: Long) : Androi
 
     fun retry() {
         runner.retry()
+    }
+
+    fun deleteBook(onDeleted: (String) -> Unit, onFinished: () -> Unit = {}) {
+        runner.deleteBook(onDeleted = onDeleted, onFinished = onFinished)
     }
 
     fun createSeriesForBook(name: String, author: String?) {
