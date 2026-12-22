@@ -3,8 +3,11 @@ package io.github.playertwo1.bookconverter.ui.components
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.FlowRowScope
@@ -26,6 +29,7 @@ import androidx.compose.material3.ButtonColors
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CheckboxColors
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface as M3Surface
 import androidx.compose.material3.Switch
@@ -38,9 +42,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
@@ -502,4 +508,159 @@ fun AdaptiveSwitchRow(
             colors = switchColors,
         )
     }
+}
+
+internal fun shouldStackExportControls(
+    maxWidthDp: Float,
+    fontScale: Float,
+    minTwoColumnWidthDp: Float = 300f,
+    maxTwoColumnFontScale: Float = 1.15f,
+): Boolean = maxWidthDp < minTwoColumnWidthDp || fontScale > maxTwoColumnFontScale
+
+/**
+ * Displays two controls side-by-side when space allows and stacks them
+ * vertically on narrow widths or elevated font scales to prevent cramped labels.
+ */
+@Composable
+fun AdaptiveTwoColumnRow(
+    modifier: Modifier = Modifier,
+    minTwoColumnWidth: Dp = 300.dp,
+    maxTwoColumnFontScale: Float = 1.15f,
+    spacing: Dp = 10.dp,
+    first: @Composable (Modifier) -> Unit,
+    second: @Composable (Modifier) -> Unit,
+) {
+    val fontScale = LocalDensity.current.fontScale
+    BoxWithConstraints(modifier = modifier.fillMaxWidth()) {
+        val stackVertically = shouldStackExportControls(
+            maxWidthDp = maxWidth.value,
+            fontScale = fontScale,
+            minTwoColumnWidthDp = minTwoColumnWidth.value,
+            maxTwoColumnFontScale = maxTwoColumnFontScale,
+        )
+        if (stackVertically) {
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(spacing),
+            ) {
+                first(Modifier.fillMaxWidth())
+                second(Modifier.fillMaxWidth())
+            }
+        } else {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(spacing),
+            ) {
+                first(Modifier.weight(1f))
+                second(Modifier.weight(1f))
+            }
+        }
+    }
+}
+
+/**
+ * Dropdown trigger row enforcing a 48dp minimum touch target height, TalkBack
+ * expanded/collapsed [stateDescription], flexible label/value column, and a
+ * decorative action cue hidden from accessibility services.
+ */
+@Composable
+fun AdaptiveDropdownSelectorRow(
+    label: String,
+    expanded: Boolean,
+    onClick: () -> Unit,
+    onClickLabel: String,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    showActionCue: Boolean = true,
+    actionCueText: String = "Trocar ▾",
+    valueContent: @Composable () -> Unit,
+) {
+    val themeColors = BookconverterTheme.colors
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .defaultMinSize(minHeight = AdaptiveControlsDefaults.MinTouchTargetHeight)
+            .clip(RoundedCornerShape(8.dp))
+            .semantics {
+                stateDescription = if (expanded) "Expandido" else "Recolhido"
+            }
+            .clickable(
+                enabled = enabled,
+                role = Role.Button,
+                onClickLabel = onClickLabel,
+                onClick = onClick,
+            )
+            .padding(vertical = 4.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(Modifier.weight(1f).padding(end = 8.dp)) {
+            Text(
+                text = label,
+                color = themeColors.textSecondary,
+                fontSize = 13.sp,
+            )
+            valueContent()
+        }
+        if (showActionCue) {
+            Text(
+                text = actionCueText,
+                color = if (enabled) themeColors.accentText else themeColors.textTertiary,
+                fontSize = 13.sp,
+                modifier = Modifier.clearAndSetSemantics {},
+            )
+        }
+    }
+}
+
+/**
+ * Dropdown menu item with [selected] accessibility semantics, accent foreground
+ * styling, and a decorative checkmark indicator for the active choice.
+ */
+@Composable
+fun AdaptiveSelectableDropdownMenuItem(
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    subtitle: String? = null,
+    enabled: Boolean = true,
+) {
+    val themeColors = BookconverterTheme.colors
+    DropdownMenuItem(
+        text = {
+            Column {
+                Text(
+                    text = label,
+                    color = if (selected) themeColors.accentText else themeColors.textPrimary,
+                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                )
+                if (!subtitle.isNullOrBlank()) {
+                    Text(
+                        text = subtitle,
+                        color = themeColors.textSecondary,
+                        fontSize = 11.sp,
+                    )
+                }
+            }
+        },
+        trailingIcon = if (selected) {
+            {
+                Text(
+                    text = "✓",
+                    color = themeColors.accentText,
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.clearAndSetSemantics {},
+                )
+            }
+        } else {
+            null
+        },
+        onClick = onClick,
+        modifier = modifier
+            .defaultMinSize(minHeight = AdaptiveControlsDefaults.MinTouchTargetHeight)
+            .semantics { this.selected = selected },
+        enabled = enabled,
+    )
 }
