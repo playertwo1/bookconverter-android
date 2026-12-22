@@ -49,6 +49,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDecoration
@@ -63,8 +64,12 @@ import io.github.playertwo1.bookconverter.data.label
 import io.github.playertwo1.bookconverter.data.privacyUrl
 import io.github.playertwo1.bookconverter.data.shortLabel
 import io.github.playertwo1.bookconverter.ui.components.AdaptiveControlsDefaults
+import io.github.playertwo1.bookconverter.ui.components.AdaptiveDropdownSelectorRow
 import io.github.playertwo1.bookconverter.ui.components.AdaptiveFormDialog
 import io.github.playertwo1.bookconverter.ui.components.AdaptiveInsetContainer
+import io.github.playertwo1.bookconverter.ui.components.AdaptiveOutlinedButton
+import io.github.playertwo1.bookconverter.ui.components.AdaptiveSelectableDropdownMenuItem
+import io.github.playertwo1.bookconverter.ui.components.AdaptiveTwoColumnRow
 import io.github.playertwo1.bookconverter.ui.count
 import io.github.playertwo1.bookconverter.ui.theme.BookconverterTheme
 import io.github.playertwo1.bookconverter.ui.theme.PrimaryButton
@@ -150,6 +155,7 @@ fun QuickTranslateScreen(
         OutlinedTextField(
             value = state.title,
             onValueChange = viewModel::setTitle,
+            enabled = state.canEditOutput,
             label = { Text("Título (opcional)") },
             placeholder = { Text("Ex.: Capítulo 1 ou Artigo") },
             singleLine = true,
@@ -186,13 +192,23 @@ fun QuickTranslateScreen(
                             }
                         }
                     },
+                    enabled = state.canEditSourceInputs,
                     modifier = Modifier.defaultMinSize(minHeight = AdaptiveControlsDefaults.MinTouchTargetHeight),
                 ) {
-                    Text("Colar", color = BookconverterTheme.colors.accentText, fontSize = 13.sp)
+                    Text(
+                        "Colar",
+                        color = if (state.canEditSourceInputs) {
+                            BookconverterTheme.colors.accentText
+                        } else {
+                            BookconverterTheme.colors.textTertiary
+                        },
+                        fontSize = 13.sp,
+                    )
                 }
                 if (state.sourceText.isNotEmpty()) {
                     TextButton(
                         onClick = viewModel::clearSourceText,
+                        enabled = state.canEditSourceInputs,
                         modifier = Modifier.defaultMinSize(minHeight = AdaptiveControlsDefaults.MinTouchTargetHeight),
                     ) {
                         Text("Limpar", color = BookconverterTheme.colors.textTertiary, fontSize = 13.sp)
@@ -204,6 +220,7 @@ fun QuickTranslateScreen(
         OutlinedTextField(
             value = state.sourceText,
             onValueChange = viewModel::setSourceText,
+            enabled = state.canEditSourceInputs,
             placeholder = { Text("Cole ou digite aqui o texto em inglês…") },
             minLines = 5,
             maxLines = 12,
@@ -230,66 +247,42 @@ fun QuickTranslateScreen(
         ) {
             Column(Modifier.padding(16.dp)) {
                 var providerMenuExpanded by remember { mutableStateOf(false) }
-                val canSelectProvider = !state.isTranslating && state.availableProviders.isNotEmpty()
+                val canSelectProvider = state.canEditSourceInputs && state.availableProviders.isNotEmpty()
+                val providerExpanded = providerMenuExpanded && canSelectProvider
 
                 Box {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .defaultMinSize(minHeight = AdaptiveControlsDefaults.MinTouchTargetHeight)
-                            .clip(RoundedCornerShape(8.dp))
-                            .clickable(
-                                enabled = canSelectProvider,
-                                role = Role.Button,
-                                onClickLabel = "Selecionar provedor",
-                            ) { providerMenuExpanded = true }
-                            .padding(vertical = 4.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
+                    AdaptiveDropdownSelectorRow(
+                        label = "Provedor ativo",
+                        expanded = providerExpanded,
+                        enabled = canSelectProvider,
+                        showActionCue = state.availableProviders.isNotEmpty(),
+                        onClickLabel = "Selecionar provedor",
+                        onClick = { providerMenuExpanded = true },
                     ) {
-                        Column(Modifier.weight(1f).padding(end = 8.dp)) {
-                            Text("Provedor ativo", color = BookconverterTheme.colors.textSecondary, fontSize = 13.sp)
-                            Text(
-                                text = state.selectedProvider?.shortLabel
-                                    ?: state.providerLabel.ifBlank { "Nenhum provedor" },
-                                color = if (state.hasCredentials) {
-                                    if (state.isTranslating) BookconverterTheme.colors.textTertiary else BookconverterTheme.colors.textPrimary
-                                } else {
-                                    BookconverterTheme.colors.danger
-                                },
-                                fontSize = 14.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                        if (state.availableProviders.isNotEmpty()) {
-                            Text(
-                                "Trocar ▾",
-                                color = if (canSelectProvider) BookconverterTheme.colors.accentText else BookconverterTheme.colors.textTertiary,
-                                fontSize = 13.sp,
-                            )
-                        }
+                        Text(
+                            text = state.selectedProvider?.shortLabel
+                                ?: state.providerLabel.ifBlank { "Nenhum provedor" },
+                            color = if (state.hasCredentials) {
+                                if (state.isTranslating) BookconverterTheme.colors.textTertiary else BookconverterTheme.colors.textPrimary
+                            } else {
+                                BookconverterTheme.colors.danger
+                            },
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
                     }
 
                     DropdownMenu(
-                        expanded = providerMenuExpanded && canSelectProvider,
+                        expanded = providerExpanded,
                         onDismissRequest = { providerMenuExpanded = false },
                         modifier = Modifier.background(BookconverterTheme.colors.surface),
                     ) {
                         state.availableProviders.forEach { provider ->
-                            DropdownMenuItem(
-                                text = {
-                                    Text(
-                                        provider.label,
-                                        color = if (provider == state.selectedProvider) {
-                                            BookconverterTheme.colors.accentText
-                                        } else {
-                                            BookconverterTheme.colors.textPrimary
-                                        },
-                                        fontWeight = if (provider == state.selectedProvider) FontWeight.SemiBold else FontWeight.Normal,
-                                    )
-                                },
+                            AdaptiveSelectableDropdownMenuItem(
+                                label = provider.label,
+                                selected = provider == state.selectedProvider,
                                 onClick = {
                                     viewModel.selectProvider(provider)
                                     providerMenuExpanded = false
@@ -303,83 +296,59 @@ fun QuickTranslateScreen(
                     Spacer(Modifier.height(8.dp))
 
                     var modelMenuExpanded by remember { mutableStateOf(false) }
-                    val canSelectModel = !state.isTranslating && !state.isLoadingModels && state.availableModels.isNotEmpty()
+                    val canSelectModel = state.canEditSourceInputs && !state.isLoadingModels && state.availableModels.isNotEmpty()
+                    val modelExpanded = modelMenuExpanded && canSelectModel
 
                     Box {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .defaultMinSize(minHeight = AdaptiveControlsDefaults.MinTouchTargetHeight)
-                                .clip(RoundedCornerShape(8.dp))
-                                .clickable(
-                                    enabled = canSelectModel,
-                                    role = Role.Button,
-                                    onClickLabel = "Selecionar modelo",
-                                ) { modelMenuExpanded = true }
-                                .padding(vertical = 4.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically,
+                        AdaptiveDropdownSelectorRow(
+                            label = "Modelo",
+                            expanded = modelExpanded,
+                            enabled = canSelectModel,
+                            showActionCue = state.availableModels.isNotEmpty(),
+                            onClickLabel = "Selecionar modelo",
+                            onClick = { modelMenuExpanded = true },
                         ) {
-                            Column(Modifier.weight(1f).padding(end = 8.dp)) {
-                                Text("Modelo", color = BookconverterTheme.colors.textSecondary, fontSize = 13.sp)
-                                if (state.isLoadingModels) {
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                    ) {
-                                        CircularProgressIndicator(
-                                            modifier = Modifier.size(14.dp),
-                                            color = BookconverterTheme.colors.accent,
-                                            strokeWidth = 2.dp,
-                                        )
-                                        Text(
-                                            text = "Carregando modelos…",
-                                            color = BookconverterTheme.colors.textSecondary,
-                                            fontSize = 14.sp,
-                                        )
-                                    }
-                                } else {
+                            if (state.isLoadingModels) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(14.dp),
+                                        color = BookconverterTheme.colors.accent,
+                                        strokeWidth = 2.dp,
+                                    )
                                     Text(
-                                        text = state.selectedModel ?: "Padrão do provedor",
-                                        color = if (state.isTranslating) {
-                                            BookconverterTheme.colors.textTertiary
-                                        } else {
-                                            BookconverterTheme.colors.textPrimary
-                                        },
+                                        text = "Carregando modelos…",
+                                        color = BookconverterTheme.colors.textSecondary,
                                         fontSize = 14.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
                                     )
                                 }
-                            }
-                            if (state.availableModels.isNotEmpty()) {
+                            } else {
                                 Text(
-                                    "Trocar ▾",
-                                    color = if (canSelectModel) BookconverterTheme.colors.accentText else BookconverterTheme.colors.textTertiary,
-                                    fontSize = 13.sp,
+                                    text = state.selectedModel ?: "Padrão do provedor",
+                                    color = if (state.isTranslating) {
+                                        BookconverterTheme.colors.textTertiary
+                                    } else {
+                                        BookconverterTheme.colors.textPrimary
+                                    },
+                                    fontSize = 14.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
                                 )
                             }
                         }
 
                         DropdownMenu(
-                            expanded = modelMenuExpanded && canSelectModel,
+                            expanded = modelExpanded,
                             onDismissRequest = { modelMenuExpanded = false },
                             modifier = Modifier.background(BookconverterTheme.colors.surface),
                         ) {
                             state.availableModels.forEach { modelId ->
-                                DropdownMenuItem(
-                                    text = {
-                                        Text(
-                                            modelId,
-                                            color = if (modelId == state.selectedModel) {
-                                                BookconverterTheme.colors.accentText
-                                            } else {
-                                                BookconverterTheme.colors.textPrimary
-                                            },
-                                            fontWeight = if (modelId == state.selectedModel) FontWeight.SemiBold else FontWeight.Normal,
-                                        )
-                                    },
+                                AdaptiveSelectableDropdownMenuItem(
+                                    label = modelId,
+                                    selected = modelId == state.selectedModel,
                                     onClick = {
                                         viewModel.selectModel(modelId)
                                         modelMenuExpanded = false
@@ -441,59 +410,52 @@ fun QuickTranslateScreen(
 
                 var seriesMenuExpanded by remember { mutableStateOf(false) }
                 val selectedSeries = state.seriesList.find { it.id == state.selectedSeriesId }
+                val canSelectSeries = state.canEditSourceInputs
+                val seriesExpanded = seriesMenuExpanded && canSelectSeries
 
                 Box {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .defaultMinSize(minHeight = AdaptiveControlsDefaults.MinTouchTargetHeight)
-                            .clip(RoundedCornerShape(8.dp))
-                            .clickable(
-                                role = Role.Button,
-                                onClickLabel = "Selecionar série",
-                            ) { seriesMenuExpanded = true }
-                            .padding(vertical = 4.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
+                    AdaptiveDropdownSelectorRow(
+                        label = "Série (glossário/estilo)",
+                        expanded = seriesExpanded,
+                        enabled = canSelectSeries,
+                        onClickLabel = "Selecionar série",
+                        onClick = { seriesMenuExpanded = true },
                     ) {
-                        Column(Modifier.weight(1f).padding(end = 8.dp)) {
-                            Text("Série (glossário/estilo)", color = BookconverterTheme.colors.textSecondary, fontSize = 13.sp)
-                            Text(
-                                text = selectedSeries?.name ?: "Nenhuma série selecionada",
-                                color = if (selectedSeries != null) BookconverterTheme.colors.accentText else BookconverterTheme.colors.textPrimary,
-                                fontSize = 14.sp,
-                                fontWeight = FontWeight.SemiBold,
-                            )
-                        }
-                        Text("Trocar ▾", color = BookconverterTheme.colors.accentText, fontSize = 13.sp)
+                        Text(
+                            text = selectedSeries?.name ?: "Nenhuma série selecionada",
+                            color = when {
+                                !canSelectSeries -> BookconverterTheme.colors.textTertiary
+                                selectedSeries != null -> BookconverterTheme.colors.accentText
+                                else -> BookconverterTheme.colors.textPrimary
+                            },
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
                     }
 
                     DropdownMenu(
-                        expanded = seriesMenuExpanded,
+                        expanded = seriesExpanded,
                         onDismissRequest = { seriesMenuExpanded = false },
                         modifier = Modifier.background(BookconverterTheme.colors.surface),
                     ) {
-                        DropdownMenuItem(
-                            text = { Text("Nenhuma (sem glossário/estilo)", color = BookconverterTheme.colors.textPrimary) },
+                        AdaptiveSelectableDropdownMenuItem(
+                            label = "Nenhuma (sem glossário/estilo)",
+                            selected = state.selectedSeriesId == null,
                             onClick = {
                                 viewModel.selectSeries(null)
                                 seriesMenuExpanded = false
                             },
                         )
                         state.seriesList.forEach { s ->
-                            DropdownMenuItem(
-                                text = {
-                                    Column {
-                                        Text(s.name, color = BookconverterTheme.colors.textPrimary, fontWeight = FontWeight.SemiBold)
-                                        if (s.styleNotes.isNotBlank()) {
-                                            Text(
-                                                s.styleNotes.take(40) + if (s.styleNotes.length > 40) "…" else "",
-                                                color = BookconverterTheme.colors.textSecondary,
-                                                fontSize = 11.sp,
-                                            )
-                                        }
-                                    }
-                                },
+                            val stylePreview = s.styleNotes
+                                .takeIf { it.isNotBlank() }
+                                ?.let { notes -> notes.take(40) + if (notes.length > 40) "…" else "" }
+                            AdaptiveSelectableDropdownMenuItem(
+                                label = s.name,
+                                subtitle = stylePreview,
+                                selected = s.id == state.selectedSeriesId,
                                 onClick = {
                                     viewModel.selectSeries(s.id)
                                     seriesMenuExpanded = false
@@ -700,6 +662,7 @@ fun QuickTranslateScreen(
             OutlinedTextField(
                 value = state.translatedText,
                 onValueChange = viewModel::setTranslatedText,
+                enabled = state.canEditOutput,
                 minLines = 5,
                 maxLines = 15,
                 colors = bookconverterTextFieldColors(placeholderColor = BookconverterTheme.colors.textTertiary),
@@ -726,62 +689,70 @@ fun QuickTranslateScreen(
             )
             Spacer(Modifier.height(8.dp))
 
-            val exportControlsEnabled = !state.isExporting && !state.isUploadingToDrive
+            val exportControlsEnabled = state.canExport
 
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    ExportButton(
-                        label = ExportFormat.TXT.label,
-                        modifier = Modifier.weight(1f),
-                        enabled = exportControlsEnabled,
-                        onClick = {
-                            txtLauncher.launch(suggestedFileName(state.title, ExportFormat.TXT))
-                        },
-                    )
-                    ExportButton(
-                        label = ExportFormat.DOC.label,
-                        modifier = Modifier.weight(1f),
-                        enabled = exportControlsEnabled,
-                        onClick = {
-                            docLauncher.launch(suggestedFileName(state.title, ExportFormat.DOC))
-                        },
-                    )
-                }
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    ExportButton(
-                        label = ExportFormat.PDF.label,
-                        modifier = Modifier.weight(1f),
-                        enabled = exportControlsEnabled,
-                        onClick = {
-                            pdfLauncher.launch(suggestedFileName(state.title, ExportFormat.PDF))
-                        },
-                    )
-                    ExportButton(
-                        label = ExportFormat.MD.label,
-                        modifier = Modifier.weight(1f),
-                        enabled = exportControlsEnabled,
-                        onClick = {
-                            mdLauncher.launch(suggestedFileName(state.title, ExportFormat.MD))
-                        },
-                    )
-                }
+                AdaptiveTwoColumnRow(
+                    spacing = 8.dp,
+                    first = { itemModifier ->
+                        ExportButton(
+                            label = ExportFormat.TXT.label,
+                            modifier = itemModifier,
+                            enabled = exportControlsEnabled,
+                            onClick = {
+                                txtLauncher.launch(suggestedFileName(state.title, ExportFormat.TXT))
+                            },
+                        )
+                    },
+                    second = { itemModifier ->
+                        ExportButton(
+                            label = ExportFormat.DOC.label,
+                            modifier = itemModifier,
+                            enabled = exportControlsEnabled,
+                            onClick = {
+                                docLauncher.launch(suggestedFileName(state.title, ExportFormat.DOC))
+                            },
+                        )
+                    },
+                )
+                AdaptiveTwoColumnRow(
+                    spacing = 8.dp,
+                    first = { itemModifier ->
+                        ExportButton(
+                            label = ExportFormat.PDF.label,
+                            modifier = itemModifier,
+                            enabled = exportControlsEnabled,
+                            onClick = {
+                                pdfLauncher.launch(suggestedFileName(state.title, ExportFormat.PDF))
+                            },
+                        )
+                    },
+                    second = { itemModifier ->
+                        ExportButton(
+                            label = ExportFormat.MD.label,
+                            modifier = itemModifier,
+                            enabled = exportControlsEnabled,
+                            onClick = {
+                                mdLauncher.launch(suggestedFileName(state.title, ExportFormat.MD))
+                            },
+                        )
+                    },
+                )
 
                 var driveMenuExpanded by remember { mutableStateOf(false) }
+                val driveExpanded = driveMenuExpanded && exportControlsEnabled
 
                 Box(modifier = Modifier.fillMaxWidth()) {
-                    OutlinedButton(
+                    AdaptiveOutlinedButton(
                         onClick = { driveMenuExpanded = true },
                         enabled = exportControlsEnabled,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .defaultMinSize(minHeight = 48.dp)
-                            .semantics { contentDescription = "Enviar para o Google Drive" },
+                            .semantics {
+                                contentDescription = "Enviar para o Google Drive"
+                                stateDescription = if (driveExpanded) "Expandido" else "Recolhido"
+                            },
+                        minHeight = AdaptiveControlsDefaults.MinTouchTargetHeight,
                         shape = RoundedCornerShape(12.dp),
                         border = BorderStroke(1.dp, BookconverterTheme.colors.stroke),
                         colors = ButtonDefaults.outlinedButtonColors(
@@ -791,11 +762,16 @@ fun QuickTranslateScreen(
                             disabledContentColor = BookconverterTheme.colors.textTertiary,
                         ),
                     ) {
-                        Text("Enviar p/ Drive ▾", fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                        Text(
+                            "Enviar p/ Drive ▾",
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Medium,
+                            textAlign = TextAlign.Center,
+                        )
                     }
 
                     DropdownMenu(
-                        expanded = driveMenuExpanded && exportControlsEnabled,
+                        expanded = driveExpanded,
                         onDismissRequest = { driveMenuExpanded = false },
                         modifier = Modifier.background(BookconverterTheme.colors.surface),
                     ) {
@@ -913,10 +889,11 @@ private fun ExportButton(
     enabled: Boolean = true,
     onClick: () -> Unit,
 ) {
-    OutlinedButton(
+    AdaptiveOutlinedButton(
         onClick = onClick,
         enabled = enabled,
-        modifier = modifier.defaultMinSize(minHeight = 48.dp),
+        modifier = modifier,
+        minHeight = AdaptiveControlsDefaults.MinTouchTargetHeight,
         shape = RoundedCornerShape(12.dp),
         border = BorderStroke(1.dp, BookconverterTheme.colors.stroke),
         colors = ButtonDefaults.outlinedButtonColors(
@@ -926,7 +903,12 @@ private fun ExportButton(
             disabledContentColor = BookconverterTheme.colors.textTertiary,
         ),
     ) {
-        Text(label, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+        Text(
+            text = label,
+            fontSize = 13.sp,
+            fontWeight = FontWeight.Medium,
+            textAlign = TextAlign.Center,
+        )
     }
 }
 
