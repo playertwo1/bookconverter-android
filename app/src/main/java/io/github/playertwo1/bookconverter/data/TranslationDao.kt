@@ -222,6 +222,26 @@ interface TranslationDao {
     @Query("DELETE FROM TranslationJob WHERE id = :jobId")
     suspend fun deleteJob(jobId: Long)
 
+    @Query(
+        """
+        UPDATE TranslationJob
+        SET status = '${JobStatus.CANCELLED}',
+            failureReason = NULL,
+            updatedAt = :updatedAt
+        WHERE bookId = :bookId
+          AND status IN (
+              '${JobStatus.RUNNING}',
+              '${JobStatus.WAITING_BATCH}',
+              '${JobStatus.WAITING_NETWORK}',
+              '${JobStatus.WAITING_RATE_LIMIT}',
+              '${JobStatus.QUEUED}',
+              '${JobStatus.PAUSED}',
+              '${JobStatus.PAUSED_BUDGET}'
+          )
+        """
+    )
+    suspend fun cancelActiveJobsForBook(bookId: Long, updatedAt: Long): Int
+
     @Query("UPDATE TranslationChunk SET status = 'PENDING', updatedAt = :updatedAt WHERE jobId = :jobId AND status = 'IN_PROGRESS'")
     suspend fun reconcileInProgress(jobId: Long, updatedAt: Long)
 

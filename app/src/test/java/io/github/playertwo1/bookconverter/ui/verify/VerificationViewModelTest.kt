@@ -3,6 +3,7 @@ package io.github.playertwo1.bookconverter.ui.verify
 import io.github.playertwo1.bookconverter.core.epub.EpubException
 import io.github.playertwo1.bookconverter.core.epub.Verification
 import io.github.playertwo1.bookconverter.data.Book
+import io.github.playertwo1.bookconverter.data.BookDeleteResult
 import io.github.playertwo1.bookconverter.data.JobStatus
 import io.github.playertwo1.bookconverter.data.TranslationJob
 import io.github.playertwo1.bookconverter.data.TranslationProvider
@@ -15,6 +16,8 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.util.concurrent.atomic.AtomicInteger
@@ -204,6 +207,66 @@ class VerificationViewModelTest {
             waitUntil { runner.state.value is VerifyState.Ready }
             val ready = runner.state.value as VerifyState.Ready
             assertEquals(listOf(queuedJob), ready.jobs)
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun deleteBookSuccessInvokesCallbackAndClearsDeletingFlag() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        val gate = CompletableDeferred<BookDeleteResult>()
+        val deletedMessages = mutableListOf<String>()
+        var finishedCalls = 0
+
+        try {
+            val runner = VerificationRunner(
+                scope = scope,
+                ioDispatcher = Dispatchers.Unconfined,
+                verifyAction = { VerifyState.Ready(sampleBook(), sampleVerification(), null) },
+                deleteAction = { gate.await() },
+            )
+
+            runner.deleteBook(
+                onDeleted = { deletedMessages += it },
+                onFinished = { finishedCalls++ },
+            )
+            assertTrue(runner.deleting.value)
+            assertNull(runner.deleteError.value)
+
+            gate.complete(BookDeleteResult.Deleted(1L, "Moby Dick", 1024L, true))
+            assertFalse(runner.deleting.value)
+            assertNull(runner.deleteError.value)
+            assertEquals(1, finishedCalls)
+            assertEquals(1, deletedMessages.size)
+            assertTrue(deletedMessages.single().contains("Moby Dick"))
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun deleteBookFailureSetsDeleteErrorWithoutInvokingOnDeleted() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        var deletedCalled = false
+        var finishedCalls = 0
+
+        try {
+            val runner = VerificationRunner(
+                scope = scope,
+                ioDispatcher = Dispatchers.Unconfined,
+                verifyAction = { VerifyState.Ready(sampleBook(), sampleVerification(), null) },
+                deleteAction = { throw IllegalStateException("Permissão negada") },
+            )
+
+            runner.deleteBook(
+                onDeleted = { deletedCalled = true },
+                onFinished = { finishedCalls++ },
+            )
+            assertFalse(runner.deleting.value)
+            assertFalse(deletedCalled)
+            assertEquals(1, finishedCalls)
+            assertEquals("Falha ao excluir livro: Permissão negada", runner.deleteError.value)
         } finally {
             scope.cancel()
         }

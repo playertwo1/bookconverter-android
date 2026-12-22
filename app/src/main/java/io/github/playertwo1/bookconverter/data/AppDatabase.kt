@@ -78,6 +78,9 @@ interface BookDao {
 
     @Query("SELECT * FROM Book WHERE seriesId = :seriesId ORDER BY importedAt DESC")
     suspend fun booksInSeries(seriesId: Long): List<Book>
+
+    @Query("DELETE FROM Book WHERE id = :bookId")
+    suspend fun deleteById(bookId: Long): Int
 }
 
 // Every version bump needs a Migration plus a step in MigrationTest; there is no destructive fallback on purpose.

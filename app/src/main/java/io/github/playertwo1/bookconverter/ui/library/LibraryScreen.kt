@@ -32,7 +32,11 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -52,6 +56,8 @@ import io.github.playertwo1.bookconverter.ui.components.AdaptiveControlsDefaults
 import io.github.playertwo1.bookconverter.ui.components.AdaptiveFilterPill
 import io.github.playertwo1.bookconverter.ui.components.AdaptiveInsetContainer
 import io.github.playertwo1.bookconverter.ui.components.AdaptiveOutlinedButton
+import io.github.playertwo1.bookconverter.ui.components.BookDeleteImpact
+import io.github.playertwo1.bookconverter.ui.components.DeleteBookConfirmDialog
 import io.github.playertwo1.bookconverter.ui.languageLabel
 import io.github.playertwo1.bookconverter.ui.sizeLabel
 import io.github.playertwo1.bookconverter.ui.theme.BookconverterTheme
@@ -68,14 +74,25 @@ fun LibraryScreen(
     onOpenScannedPdf: () -> Unit = {},
     restoreBannerMessage: String? = null,
     onDismissRestoreBanner: () -> Unit = {},
+    externalMessage: String? = null,
+    onConsumeExternalMessage: () -> Unit = {},
     vm: LibraryViewModel = viewModel(),
 ) {
     val bookItems by vm.bookItems.collectAsStateWithLifecycle()
     val filter by vm.filter.collectAsStateWithLifecycle()
     val message by vm.message.collectAsStateWithLifecycle()
     val importing by vm.importing.collectAsStateWithLifecycle()
+    val deletingBookId by vm.deletingBookId.collectAsStateWithLifecycle()
+    var pendingDeleteBookId by rememberSaveable { mutableStateOf<Long?>(null) }
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) vm.import(uri, onOpenBook)
+    }
+
+    LaunchedEffect(externalMessage) {
+        if (!externalMessage.isNullOrBlank()) {
+            vm.showMessage(externalMessage)
+            onConsumeExternalMessage()
+        }
     }
 
     val translatedCount = bookItems.count { it.hasCompletedTranslation }
@@ -254,9 +271,11 @@ fun LibraryScreen(
                     items(visibleItems, key = { it.book.id }) { item ->
                         BookRow(
                             item = item,
+                            deleting = deletingBookId == item.book.id,
                             onOpen = onOpenBook,
                             onReviewExport = onReviewExport,
                             onOpenActivity = onOpenActivity,
+                            onRequestDelete = { pendingDeleteBookId = item.book.id },
                         )
                     }
                 }
@@ -268,15 +287,40 @@ fun LibraryScreen(
             }
         }
     }
+
+    val pendingDeleteItem = pendingDeleteBookId?.let { targetId ->
+        bookItems.firstOrNull { it.book.id == targetId }
+    }
+    if (pendingDeleteItem != null) {
+        DeleteBookConfirmDialog(
+            impact = BookDeleteImpact(
+                bookId = pendingDeleteItem.book.id,
+                bookTitle = pendingDeleteItem.book.title,
+                sizeBytes = pendingDeleteItem.book.sizeBytes,
+                totalTranslations = pendingDeleteItem.totalTranslations,
+                activeOrQueuedTranslations = pendingDeleteItem.activeOrQueuedTranslations,
+                belongsToSeries = pendingDeleteItem.book.seriesId != null,
+            ),
+            deleting = deletingBookId == pendingDeleteItem.book.id,
+            onConfirm = {
+                vm.deleteBook(pendingDeleteItem.book.id) {
+                    pendingDeleteBookId = null
+                }
+            },
+            onDismiss = { pendingDeleteBookId = null },
+        )
+    }
 }
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun BookRow(
     item: LibraryBookItem,
+    deleting: Boolean,
     onOpen: (Long) -> Unit,
     onReviewExport: (Long) -> Unit,
     onOpenActivity: () -> Unit,
+    onRequestDelete: () -> Unit,
 ) {
     val book = item.book
     val details = listOfNotNull(book.author, book.format, sizeLabel(book.sizeBytes), languageLabel(book.language))
@@ -290,7 +334,6 @@ private fun BookRow(
     }
     val borderColor = if (item.hasCompletedTranslation) BookconverterTheme.colors.positive.copy(alpha = 0.35f) else BookconverterTheme.colors.stroke
     val actions = resolveBookRowActions(item)
-    val hasInlineActions = actions.reviewJobId != null || actions.showOpenActivity
 
     M3Surface(
         modifier = Modifier
@@ -304,13 +347,13 @@ private fun BookRow(
             Row(
                 Modifier
                     .fillMaxWidth()
-                    .clickable(onClickLabel = "Ver verificação", role = Role.Button) { onOpen(book.id) }
+                    .clickable(enabled = !deleting, onClickLabel = "Ver verificação", role = Role.Button) { onOpen(book.id) }
                     .defaultMinSize(minHeight = 64.dp)
                     .padding(
                         start = 16.dp,
                         top = 16.dp,
                         end = 16.dp,
-                        bottom = if (hasInlineActions) 12.dp else 16.dp,
+                        bottom = 12.dp,
                     ),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -332,62 +375,83 @@ private fun BookRow(
                 }
                 Text("›", color = BookconverterTheme.colors.textSecondary, fontSize = 20.sp, modifier = Modifier.padding(start = 8.dp))
             }
-            if (hasInlineActions) {
-                FlowRow(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(start = 16.dp, end = 16.dp, bottom = 12.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
+            FlowRow(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 16.dp, end = 16.dp, bottom = 12.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                actions.reviewJobId?.let { reviewId ->
+                    val isCompleted = item.hasCompletedTranslation
+                    AdaptiveOutlinedButton(
+                        onClick = { onReviewExport(reviewId) },
+                        enabled = !deleting,
+                        modifier = Modifier.semantics {
+                            contentDescription = "Revisar ou exportar ${book.title}"
+                        },
+                        minHeight = AdaptiveControlsDefaults.MinTouchTargetHeight,
+                        shape = RoundedCornerShape(12.dp),
+                        border = BorderStroke(
+                            1.dp,
+                            if (isCompleted) BookconverterTheme.colors.positive.copy(alpha = 0.45f) else BookconverterTheme.colors.stroke,
+                        ),
+                        colors = ButtonDefaults.outlinedButtonColors(
+                            containerColor = if (isCompleted) BookconverterTheme.colors.positiveSoft else BookconverterTheme.colors.field,
+                            contentColor = if (isCompleted) BookconverterTheme.colors.positive else BookconverterTheme.colors.textPrimary,
+                        ),
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
+                    ) {
+                        Text(
+                            text = "Revisar / Exportar",
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    }
+                }
+                if (actions.showOpenActivity) {
+                    AdaptiveOutlinedButton(
+                        onClick = onOpenActivity,
+                        enabled = !deleting,
+                        modifier = Modifier.semantics {
+                            contentDescription = "Ver atividade de ${book.title}"
+                        },
+                        minHeight = AdaptiveControlsDefaults.MinTouchTargetHeight,
+                        shape = RoundedCornerShape(12.dp),
+                        border = BorderStroke(1.dp, BookconverterTheme.colors.stroke),
+                        colors = ButtonDefaults.outlinedButtonColors(
+                            containerColor = BookconverterTheme.colors.field,
+                            contentColor = BookconverterTheme.colors.textPrimary,
+                        ),
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
+                    ) {
+                        Text(
+                            text = "Ver atividade",
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    }
+                }
+                AdaptiveOutlinedButton(
+                    onClick = onRequestDelete,
+                    enabled = !deleting,
+                    modifier = Modifier.semantics {
+                        contentDescription = "Excluir livro ${book.title}"
+                    },
+                    minHeight = AdaptiveControlsDefaults.MinTouchTargetHeight,
+                    shape = RoundedCornerShape(12.dp),
+                    border = BorderStroke(1.dp, BookconverterTheme.colors.danger.copy(alpha = 0.45f)),
+                    colors = ButtonDefaults.outlinedButtonColors(
+                        containerColor = BookconverterTheme.colors.dangerSoft,
+                        contentColor = BookconverterTheme.colors.danger,
+                    ),
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
                 ) {
-                    actions.reviewJobId?.let { reviewId ->
-                        val isCompleted = item.hasCompletedTranslation
-                        AdaptiveOutlinedButton(
-                            onClick = { onReviewExport(reviewId) },
-                            modifier = Modifier.semantics {
-                                contentDescription = "Revisar ou exportar ${book.title}"
-                            },
-                            minHeight = AdaptiveControlsDefaults.MinTouchTargetHeight,
-                            shape = RoundedCornerShape(12.dp),
-                            border = BorderStroke(
-                                1.dp,
-                                if (isCompleted) BookconverterTheme.colors.positive.copy(alpha = 0.45f) else BookconverterTheme.colors.stroke,
-                            ),
-                            colors = ButtonDefaults.outlinedButtonColors(
-                                containerColor = if (isCompleted) BookconverterTheme.colors.positiveSoft else BookconverterTheme.colors.field,
-                                contentColor = if (isCompleted) BookconverterTheme.colors.positive else BookconverterTheme.colors.textPrimary,
-                            ),
-                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
-                        ) {
-                            Text(
-                                text = "Revisar / Exportar",
-                                fontSize = 13.sp,
-                                fontWeight = FontWeight.SemiBold,
-                            )
-                        }
-                    }
-                    if (actions.showOpenActivity) {
-                        AdaptiveOutlinedButton(
-                            onClick = onOpenActivity,
-                            modifier = Modifier.semantics {
-                                contentDescription = "Ver atividade de ${book.title}"
-                            },
-                            minHeight = AdaptiveControlsDefaults.MinTouchTargetHeight,
-                            shape = RoundedCornerShape(12.dp),
-                            border = BorderStroke(1.dp, BookconverterTheme.colors.stroke),
-                            colors = ButtonDefaults.outlinedButtonColors(
-                                containerColor = BookconverterTheme.colors.field,
-                                contentColor = BookconverterTheme.colors.textPrimary,
-                            ),
-                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
-                        ) {
-                            Text(
-                                text = "Ver atividade",
-                                fontSize = 13.sp,
-                                fontWeight = FontWeight.SemiBold,
-                            )
-                        }
-                    }
+                    Text(
+                        text = if (deleting) "Excluindo…" else "Excluir",
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    )
                 }
             }
         }
