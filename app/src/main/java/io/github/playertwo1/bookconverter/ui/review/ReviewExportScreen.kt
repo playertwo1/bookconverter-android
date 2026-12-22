@@ -10,7 +10,6 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -55,7 +54,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -76,6 +74,7 @@ import io.github.playertwo1.bookconverter.ui.components.AdaptiveFormDialog
 import io.github.playertwo1.bookconverter.ui.components.AdaptiveInsetContainer
 import io.github.playertwo1.bookconverter.ui.components.AdaptiveOutlinedButton
 import io.github.playertwo1.bookconverter.ui.components.AdaptiveSelectableOptionRow
+import io.github.playertwo1.bookconverter.ui.components.AdaptiveTwoColumnRow
 import io.github.playertwo1.bookconverter.ui.theme.BookconverterTheme
 import io.github.playertwo1.bookconverter.ui.theme.PrimaryButton
 import io.github.playertwo1.bookconverter.ui.theme.bookconverterTextFieldColors
@@ -1007,50 +1006,6 @@ fun ReviewExportScreen(
                     colors = bookconverterTextFieldColors(containerColor = BookconverterTheme.colors.field),
                     shape = RoundedCornerShape(10.dp),
                 )
-            }
-        }
-    }
-}
-
-internal fun shouldStackExportControls(
-    maxWidthDp: Float,
-    fontScale: Float,
-    minTwoColumnWidthDp: Float = 300f,
-    maxTwoColumnFontScale: Float = 1.15f,
-): Boolean = maxWidthDp < minTwoColumnWidthDp || fontScale > maxTwoColumnFontScale
-
-@Composable
-private fun AdaptiveTwoColumnRow(
-    modifier: Modifier = Modifier,
-    minTwoColumnWidth: Dp = 300.dp,
-    maxTwoColumnFontScale: Float = 1.15f,
-    spacing: Dp = 10.dp,
-    first: @Composable (Modifier) -> Unit,
-    second: @Composable (Modifier) -> Unit,
-) {
-    val fontScale = LocalDensity.current.fontScale
-    BoxWithConstraints(modifier = modifier.fillMaxWidth()) {
-        val stackVertically = shouldStackExportControls(
-            maxWidthDp = maxWidth.value,
-            fontScale = fontScale,
-            minTwoColumnWidthDp = minTwoColumnWidth.value,
-            maxTwoColumnFontScale = maxTwoColumnFontScale,
-        )
-        if (stackVertically) {
-            Column(
-                modifier = Modifier.fillMaxWidth(),
-                verticalArrangement = Arrangement.spacedBy(spacing),
-            ) {
-                first(Modifier.fillMaxWidth())
-                second(Modifier.fillMaxWidth())
-            }
-        } else {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(spacing),
-            ) {
-                first(Modifier.weight(1f))
-                second(Modifier.weight(1f))
             }
         }
     }

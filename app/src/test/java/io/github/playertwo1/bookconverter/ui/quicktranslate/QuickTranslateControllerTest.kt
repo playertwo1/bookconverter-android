@@ -1,22 +1,27 @@
 package io.github.playertwo1.bookconverter.ui.quicktranslate
 
+import io.github.playertwo1.bookconverter.core.provider.DriveUploadedFile
 import io.github.playertwo1.bookconverter.core.provider.ErrorKind
 import io.github.playertwo1.bookconverter.core.provider.Provider
 import io.github.playertwo1.bookconverter.core.provider.ProviderClient
 import io.github.playertwo1.bookconverter.core.provider.ProviderError
 import io.github.playertwo1.bookconverter.core.provider.Translation
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.asCoroutineDispatcher
+import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.File
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
@@ -555,6 +560,207 @@ class QuickTranslateControllerTest {
             assertEquals("Gemini: Hello effort fallback", controller.state.value.translatedText)
         } finally {
             scope.cancel()
+        }
+    }
+
+    @Test
+    fun textAndSeriesMutatorsIgnoreUpdatesWhileTranslatingAndUnlockAfterCompletion() = runBlocking {
+        val ioExecutor = Executors.newSingleThreadExecutor { r -> Thread(r, "test-quick-translate-guard-io") }
+        val ioDispatcher = ioExecutor.asCoroutineDispatcher()
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val translateStarted = CountDownLatch(1)
+        val releaseTranslate = CountDownLatch(1)
+
+        val settings = FakeSettingsGateway(
+            keys = mutableSetOf(Provider.OPENAI),
+            lastProvider = Provider.OPENAI,
+            lastModels = mutableMapOf(Provider.OPENAI to "gpt-4o-mini"),
+            consentedProviders = mutableSetOf(Provider.OPENAI),
+            clients = mutableMapOf(
+                Provider.OPENAI to FakeProviderClient(
+                    listModelsBlock = { listOf("gpt-4o-mini") },
+                    translateBlock = { model, _, text, _ ->
+                        translateStarted.countDown()
+                        releaseTranslate.await(3, TimeUnit.SECONDS)
+                        Translation(text = "PT:$text", inputTokens = 4, outputTokens = 6, model = model)
+                    },
+                ),
+            ),
+        )
+        try {
+            val state = MutableStateFlow(
+                QuickTranslateUiState(
+                    title = "Capítulo 1",
+                    sourceText = "Original text",
+                    translatedText = "Tradução anterior",
+                    selectedSeriesId = 7L,
+                ),
+            )
+            val controller = QuickTranslateController(
+                scope = scope,
+                settings = settings,
+                stateFlow = state,
+                ioDispatcher = ioDispatcher,
+            )
+
+            controller.translate()
+            assertTrue(translateStarted.await(3, TimeUnit.SECONDS))
+            assertTrue(controller.state.value.isTranslating)
+            assertFalse(controller.state.value.canEditSourceInputs)
+            assertFalse(controller.state.value.canEditOutput)
+            assertFalse(controller.state.value.canExport)
+
+            // All guarded mutators and Drive upload must be ignored while translating.
+            controller.setTitle("Título alterado")
+            controller.setSourceText("Texto alterado")
+            controller.clearSourceText()
+            controller.selectSeries(42L)
+            controller.setTranslatedText("Tradução editada")
+            assertNull(controller.uploadToDrive(ExportFormat.TXT))
+
+            assertEquals("Capítulo 1", controller.state.value.title)
+            assertEquals("Original text", controller.state.value.sourceText)
+            assertEquals(7L, controller.state.value.selectedSeriesId)
+            assertEquals("Tradução anterior", controller.state.value.translatedText)
+
+            releaseTranslate.countDown()
+            waitUntil { !controller.state.value.isTranslating }
+
+            assertTrue(controller.state.value.canEditSourceInputs)
+            assertTrue(controller.state.value.canEditOutput)
+            assertTrue(controller.state.value.canExport)
+            assertEquals("PT:Original text", controller.state.value.translatedText)
+
+            // Mutators unlock immediately once translation finishes.
+            controller.setTitle("Capítulo 1 revisado")
+            controller.selectSeries(42L)
+            controller.setTranslatedText("PT:Original text (revisado)")
+            controller.setSourceText("Next passage")
+            assertEquals("Capítulo 1 revisado", controller.state.value.title)
+            assertEquals(42L, controller.state.value.selectedSeriesId)
+            assertEquals("PT:Original text (revisado)", controller.state.value.translatedText)
+            assertEquals("Next passage", controller.state.value.sourceText)
+
+            controller.clearSourceText()
+            assertEquals("", controller.state.value.sourceText)
+        } finally {
+            scope.cancel()
+            ioExecutor.shutdownNow()
+        }
+    }
+
+    @Test
+    fun titleAndTranslatedTextIgnoreUpdatesWhileExportingOrUploadingToDrive() = runBlocking {
+        val ioExecutor = Executors.newSingleThreadExecutor { r -> Thread(r, "test-quick-translate-export-guard-io") }
+        val ioDispatcher = ioExecutor.asCoroutineDispatcher()
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val exportStarted = CompletableDeferred<Unit>()
+        val releaseExport = CompletableDeferred<Unit>()
+        val uploadStarted = CompletableDeferred<Unit>()
+        val releaseUpload = CompletableDeferred<Unit>()
+
+        val state = MutableStateFlow(
+            QuickTranslateUiState(
+                title = "Capítulo 2",
+                sourceText = "Source passage",
+                translatedText = "Passagem traduzida",
+                selectedSeriesId = 3L,
+            ),
+        )
+        val exportCoordinator = QuickTranslateExportCoordinator(state)
+        val controller = QuickTranslateController(
+            scope = scope,
+            settings = FakeSettingsGateway(),
+            stateFlow = state,
+            ioDispatcher = ioDispatcher,
+            exportCoordinator = exportCoordinator,
+            createDriveGateway = {
+                object : QuickTranslateDriveGateway {
+                    override val isConnected: Boolean = true
+                    override val selectedFolderName: String = "Traduções"
+                    override suspend fun uploadToConfiguredFolder(
+                        fileName: String,
+                        mimeType: String,
+                        file: File,
+                    ): DriveUploadedFile {
+                        uploadStarted.complete(Unit)
+                        releaseUpload.await()
+                        return DriveUploadedFile(id = "1", name = fileName, webViewLink = null)
+                    }
+
+                    override suspend fun uploadToConfiguredFolder(
+                        fileName: String,
+                        mimeType: String,
+                        bytes: ByteArray,
+                    ): DriveUploadedFile {
+                        uploadStarted.complete(Unit)
+                        releaseUpload.await()
+                        return DriveUploadedFile(id = "1", name = fileName, webViewLink = null)
+                    }
+                }
+            },
+        )
+        try {
+            // 1. Guarded during local export.
+            val exportJob = async(Dispatchers.Default) {
+                exportCoordinator.runExport(
+                    progressText = "Exportando…",
+                    onError = { "Erro: ${it.message}" },
+                ) {
+                    exportStarted.complete(Unit)
+                    releaseExport.await()
+                    "Exportado em TXT com sucesso!"
+                }
+            }
+
+            exportStarted.await()
+            assertTrue(controller.state.value.isExporting)
+            assertTrue(controller.state.value.canEditSourceInputs)
+            assertFalse(controller.state.value.canEditOutput)
+            assertFalse(controller.state.value.canExport)
+
+            controller.setTitle("Título bloqueado")
+            controller.setTranslatedText("Tradução bloqueada")
+            assertEquals("Capítulo 2", controller.state.value.title)
+            assertEquals("Passagem traduzida", controller.state.value.translatedText)
+
+            // Source and series edits remain allowed when not translating.
+            controller.setSourceText("Next source")
+            controller.selectSeries(9L)
+            assertEquals("Next source", controller.state.value.sourceText)
+            assertEquals(9L, controller.state.value.selectedSeriesId)
+
+            releaseExport.complete(Unit)
+            assertTrue(exportJob.await())
+            assertTrue(controller.state.value.canEditOutput)
+
+            // 2. Guarded during Drive upload.
+            val uploadJob = controller.uploadToDrive(ExportFormat.TXT)
+            assertTrue(uploadJob != null)
+            uploadStarted.await()
+            assertTrue(controller.state.value.isUploadingToDrive)
+            assertFalse(controller.state.value.canEditOutput)
+            assertFalse(controller.state.value.canExport)
+
+            controller.setTitle("Título bloqueado no Drive")
+            controller.setTranslatedText("Tradução bloqueada no Drive")
+            assertEquals("Capítulo 2", controller.state.value.title)
+            assertEquals("Passagem traduzida", controller.state.value.translatedText)
+
+            releaseUpload.complete(Unit)
+            uploadJob!!.join()
+            assertFalse(controller.state.value.isUploadingToDrive)
+            assertTrue(controller.state.value.canEditOutput)
+            assertTrue(controller.state.value.canExport)
+
+            // Unlocked after Drive upload completes.
+            controller.setTitle("Capítulo 2 final")
+            controller.setTranslatedText("Passagem traduzida final")
+            assertEquals("Capítulo 2 final", controller.state.value.title)
+            assertEquals("Passagem traduzida final", controller.state.value.translatedText)
+        } finally {
+            scope.cancel()
+            ioExecutor.shutdownNow()
         }
     }
 }

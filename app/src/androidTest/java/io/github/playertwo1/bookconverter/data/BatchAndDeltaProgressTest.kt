@@ -7,6 +7,7 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import io.github.playertwo1.bookconverter.core.epub.EpubExporter
 import io.github.playertwo1.bookconverter.core.provider.BatchItemResult
+import io.github.playertwo1.bookconverter.core.provider.Provider
 import io.github.playertwo1.bookconverter.worker.TranslationRunner
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -72,7 +73,7 @@ class BatchAndDeltaProgressTest {
         val job = TranslationJob(
             bookId = bookId,
             status = JobStatus.RUNNING,
-            provider = TranslationProvider.OPENAI,
+            provider = Provider.OPENAI.name,
             modelId = "gpt-4o",
             blockTotal = chunkCount,
             createdAt = now,
@@ -498,7 +499,7 @@ class BatchAndDeltaProgressTest {
                 TranslationJob(
                     bookId = bookId,
                     status = JobStatus.RUNNING,
-                    provider = TranslationProvider.OPENAI,
+                    provider = Provider.OPENAI.name,
                     modelId = "gpt-4o",
                     blockTotal = 3,
                     createdAt = now,
@@ -634,7 +635,7 @@ class BatchAndDeltaProgressTest {
                 TranslationJob(
                     bookId = bookId,
                     status = JobStatus.RUNNING,
-                    provider = TranslationProvider.OPENAI,
+                    provider = Provider.OPENAI.name,
                     modelId = "gpt-4o",
                     blockTotal = chunkCount,
                     createdAt = now,

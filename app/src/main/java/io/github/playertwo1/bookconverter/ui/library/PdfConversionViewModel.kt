@@ -14,14 +14,21 @@ import io.github.playertwo1.bookconverter.data.PdfTextSourceFactory
 import io.github.playertwo1.bookconverter.data.importEpub
 import io.github.playertwo1.bookconverter.ui.runSuspendCatching
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlin.coroutines.coroutineContext
 import java.io.File
 import java.io.IOException
 import java.util.UUID
@@ -293,6 +300,94 @@ internal const val SCANNED_PDF_UNAVAILABLE_MESSAGE =
 
 private class ScannedPdfUnavailableException : IOException(SCANNED_PDF_UNAVAILABLE_MESSAGE)
 
+private const val STALE_CACHE_TTL_MILLIS = 24L * 60 * 60 * 1000
+
+internal fun sweepStalePdfConversionCache(
+    cacheDir: File,
+    cutoffMillis: Long,
+) {
+    cacheDir.listFiles()
+        ?.filter { (it.name.startsWith("pdf-convert-") || it.name.startsWith("pdf-source-")) && it.lastModified() < cutoffMillis }
+        ?.forEach { it.deleteRecursively() }
+    val exportDir = ExportCacheDirs.pdfConversion(cacheDir)
+    if (exportDir.isDirectory) {
+        exportDir.listFiles()
+            ?.filter { it.lastModified() < cutoffMillis }
+            ?.forEach { it.deleteRecursively() }
+    }
+}
+
+internal fun deleteFilesRecursively(files: Collection<File>) {
+    files.forEach { file ->
+        runCatching { file.deleteRecursively() }
+    }
+}
+
+internal suspend fun cancelAndDeleteOnIo(
+    previousJob: Job?,
+    files: Collection<File>,
+    ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+) {
+    withContext(NonCancellable) {
+        previousJob?.cancelAndJoin()
+        if (files.isNotEmpty()) {
+            withContext(ioDispatcher) {
+                deleteFilesRecursively(files)
+            }
+        }
+    }
+}
+
+internal fun teardownOnCleared(
+    previousJob: Job?,
+    files: Collection<File>,
+    ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+): Job {
+    previousJob?.cancel()
+    return CoroutineScope(SupervisorJob() + ioDispatcher).launch {
+        previousJob?.cancelAndJoin()
+        deleteFilesRecursively(files)
+    }
+}
+
+internal suspend fun <T> stagePdfWithCleanup(
+    ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+    stageCopy: () -> File,
+    readCopy: suspend (File) -> T,
+): Pair<File, T> {
+    var privateCopy: File? = null
+    return try {
+        val result = withContext(ioDispatcher) {
+            val staged = stageCopy()
+            privateCopy = staged
+            coroutineContext.ensureActive()
+            readCopy(staged)
+        }
+        coroutineContext.ensureActive()
+        val committed = requireNotNull(privateCopy)
+        privateCopy = null
+        committed to result
+    } catch (cancel: CancellationException) {
+        val orphan = privateCopy
+        privateCopy = null
+        if (orphan != null) {
+            withContext(NonCancellable + ioDispatcher) {
+                runCatching { orphan.delete() }
+            }
+        }
+        throw cancel
+    } catch (error: Exception) {
+        val orphan = privateCopy
+        privateCopy = null
+        if (orphan != null) {
+            withContext(NonCancellable + ioDispatcher) {
+                runCatching { orphan.delete() }
+            }
+        }
+        throw error
+    }
+}
+
 internal suspend fun runAddToLibrary(
     state: MutableStateFlow<PdfConversionUiState>,
     importBookId: suspend () -> Long,
@@ -301,6 +396,7 @@ internal suspend fun runAddToLibrary(
     state.update { it.copy(busy = true, phase = "Adicionando à biblioteca", feedback = null) }
     runSuspendCatching {
         val bookId = importBookId()
+        coroutineContext.ensureActive()
         state.update(PdfConversionStateTransitions::addToLibrarySucceeded)
         onAdded(bookId)
     }.onFailure { error ->
@@ -308,6 +404,21 @@ internal suspend fun runAddToLibrary(
     }
 }
 
+internal suspend fun runSaveTo(
+    state: MutableStateFlow<PdfConversionUiState>,
+    ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+    saveAction: suspend () -> Unit,
+): Boolean = withContext(ioDispatcher) {
+    runSuspendCatching {
+        saveAction()
+        coroutineContext.ensureActive()
+        state.update(PdfConversionStateTransitions::saveSucceeded)
+        true
+    }.getOrElse { error ->
+        state.update { PdfConversionStateTransitions.saveError(it, error.message) }
+        false
+    }
+}
 class PdfConversionViewModel(app: Application) : AndroidViewModel(app) {
     private val resolver = app.contentResolver
     private val database = AppDatabase.get(app)
@@ -316,31 +427,59 @@ class PdfConversionViewModel(app: Application) : AndroidViewModel(app) {
     private var sourceFile: File? = null
     private var sessionDir: File? = null
     private var job: Job? = null
+    private var activeGeneration: Long = 0L
 
     init {
-        val cutoff = System.currentTimeMillis() - 24L * 60 * 60 * 1000
-        app.cacheDir.listFiles()?.filter { (it.name.startsWith("pdf-convert-") || it.name.startsWith("pdf-source-")) && it.lastModified() < cutoff }?.forEach { it.deleteRecursively() }
+        val cacheDir = app.cacheDir
+        val cutoffMillis = System.currentTimeMillis() - STALE_CACHE_TTL_MILLIS
+        viewModelScope.launch(Dispatchers.IO) {
+            sweepStalePdfConversionCache(cacheDir = cacheDir, cutoffMillis = cutoffMillis)
+        }
     }
 
     fun selectPdf(uri: Uri) {
-        job?.cancel()
-        clearSession()
-        sourceFile?.delete()
+        val previousJob = job
+        val oldSessionDir = sessionDir
+        sessionDir = null
+        val oldSourceFile = sourceFile
         sourceFile = null
-        _state.value.outputFile?.delete()
+        val oldOutputFile = _state.value.outputFile
+        val generation = ++activeGeneration
+        previousJob?.cancel()
         _state.value = PdfConversionUiState(sourceUri = uri, busy = true, phase = "Lendo prévia")
-        job = viewModelScope.launch {
+        val filesToDelete = listOfNotNull(oldSessionDir, oldSourceFile, oldOutputFile)
+        job = viewModelScope.launch(start = CoroutineStart.UNDISPATCHED) {
+            var stagedSource: File? = null
             try {
+                cancelAndDeleteOnIo(previousJob, filesToDelete)
+                coroutineContext.ensureActive()
                 val info = withContext(Dispatchers.IO) { PdfTextSourceFactory.info(resolver, uri) }
-                val pageCount = withContext(Dispatchers.IO) {
-                    val privateCopy = PdfTextSourceFactory.stage(resolver, uri, getApplication<Application>().cacheDir)
-                    sourceFile = privateCopy
-                    PdfTextSourceFactory.openPrivateCopy(privateCopy).use { source ->
-                        val count = source.pageCount
-                        val previews = (0 until minOf(2, count)).map { PdfPagePreview(it + 1, source.textForPage(it)) }
-                        count to previews
+                val (privateCopy, pageCount) = stagePdfWithCleanup(
+                    stageCopy = {
+                        PdfTextSourceFactory.stage(resolver, uri, getApplication<Application>().cacheDir)
+                    },
+                    readCopy = { staged ->
+                        PdfTextSourceFactory.openPrivateCopy(staged).use { source ->
+                            val count = source.pageCount
+                            val previews = (0 until minOf(2, count)).map {
+                                coroutineContext.ensureActive()
+                                PdfPagePreview(it + 1, source.textForPage(it))
+                            }
+                            count to previews
+                        }
+                    },
+                )
+                stagedSource = privateCopy
+                coroutineContext.ensureActive()
+                if (activeGeneration != generation) {
+                    withContext(NonCancellable + Dispatchers.IO) {
+                        runCatching { privateCopy.delete() }
                     }
+                    stagedSource = null
+                    return@launch
                 }
+                sourceFile = privateCopy
+                stagedSource = null
                 _state.value = PdfConversionStateTransitions.selectPdfLoaded(
                     sourceUri = uri,
                     fileName = info.name,
@@ -348,11 +487,25 @@ class PdfConversionViewModel(app: Application) : AndroidViewModel(app) {
                     previews = pageCount.second,
                 )
             } catch (cancel: CancellationException) {
+                val orphan = stagedSource
+                stagedSource = null
+                if (orphan != null) {
+                    withContext(NonCancellable + Dispatchers.IO) {
+                        runCatching { orphan.delete() }
+                    }
+                }
                 throw cancel
             } catch (error: Exception) {
-                sourceFile?.delete()
-                sourceFile = null
-                _state.value = PdfConversionStateTransitions.selectPdfError(error.message)
+                val orphan = stagedSource
+                stagedSource = null
+                if (orphan != null) {
+                    withContext(NonCancellable + Dispatchers.IO) {
+                        runCatching { orphan.delete() }
+                    }
+                }
+                if (activeGeneration == generation) {
+                    _state.value = PdfConversionStateTransitions.selectPdfError(error.message)
+                }
             }
         }
     }
@@ -379,8 +532,12 @@ class PdfConversionViewModel(app: Application) : AndroidViewModel(app) {
             _state.update { PdfConversionStateTransitions.inspectPageAlreadyLoaded(it, number) }
             return
         }
-        job?.cancel()
+        val previousJob = job
+        val generation = ++activeGeneration
+        previousJob?.cancel()
         job = viewModelScope.launch {
+            cancelAndDeleteOnIo(previousJob, emptyList())
+            coroutineContext.ensureActive()
             _state.update { it.copy(busy = true, phase = "Lendo página $number", feedback = null) }
             try {
                 val preview = withContext(Dispatchers.IO) {
@@ -388,11 +545,16 @@ class PdfConversionViewModel(app: Application) : AndroidViewModel(app) {
                         PdfPagePreview(number, source.textForPage(number - 1))
                     }
                 }
-                _state.update { PdfConversionStateTransitions.inspectPageLoaded(it, preview) }
+                coroutineContext.ensureActive()
+                if (activeGeneration == generation) {
+                    _state.update { PdfConversionStateTransitions.inspectPageLoaded(it, preview) }
+                }
             } catch (cancel: CancellationException) {
                 throw cancel
             } catch (error: Exception) {
-                _state.update { PdfConversionStateTransitions.inspectPageError(it, error.message) }
+                if (activeGeneration == generation) {
+                    _state.update { PdfConversionStateTransitions.inspectPageError(it, error.message) }
+                }
             }
         }
     }
@@ -403,24 +565,31 @@ class PdfConversionViewModel(app: Application) : AndroidViewModel(app) {
             _state.update(PdfConversionStateTransitions::analyzeMissingTitle)
             return
         }
-        job?.cancel()
-        clearSession()
-        job = viewModelScope.launch {
-            _state.update {
-                it.copy(
-                    busy = true,
-                    phase = "Analisando páginas",
-                    progress = 0,
-                    analysisComplete = false,
-                    scannedPdfDetected = false,
-                    feedback = null,
-                )
-            }
-            val directory = File(getApplication<Application>().cacheDir, "pdf-convert-${UUID.randomUUID()}")
-            sessionDir = directory
+        val previousJob = job
+        val oldSessionDir = sessionDir
+        sessionDir = null
+        val generation = ++activeGeneration
+        previousJob?.cancel()
+        val filesToDelete = listOfNotNull(oldSessionDir)
+        job = viewModelScope.launch(start = CoroutineStart.UNDISPATCHED) {
+            var directory: File? = null
             try {
-                withContext(Dispatchers.IO) {
-                    if (!directory.mkdirs()) throw IOException("Não foi possível criar a área temporária privada")
+                cancelAndDeleteOnIo(previousJob, filesToDelete)
+                coroutineContext.ensureActive()
+                _state.update {
+                    it.copy(
+                        busy = true,
+                        phase = "Analisando páginas",
+                        progress = 0,
+                        analysisComplete = false,
+                        scannedPdfDetected = false,
+                        feedback = null,
+                    )
+                }
+                val workingDir = File(getApplication<Application>().cacheDir, "pdf-convert-${UUID.randomUUID()}")
+                directory = workingDir
+                val missing = withContext(Dispatchers.IO) {
+                    if (!workingDir.mkdirs()) throw IOException("Não foi possível criar a área temporária privada")
                     var totalBytes = 0L
                     var extractedCount = 0
                     val missing = ArrayList<Int>()
@@ -434,26 +603,49 @@ class PdfConversionViewModel(app: Application) : AndroidViewModel(app) {
                                 throw IOException("O texto extraído excede os limites de segurança")
                             }
                             if (text.isBlank()) missing += index + 1 else extractedCount++
-                            File(directory, "page-${index + 1}.txt").writeBytes(bytes)
+                            File(workingDir, "page-${index + 1}.txt").writeBytes(bytes)
                             _state.update { it.copy(progress = index + 1, phase = "Analisando páginas") }
                         }
                     }
                     if (extractedCount == 0) throw ScannedPdfUnavailableException()
                     missing
-                }.also { missing ->
-                    _state.update { PdfConversionStateTransitions.analyzeCompleted(it, missing) }
                 }
+                coroutineContext.ensureActive()
+                if (activeGeneration != generation) {
+                    withContext(NonCancellable + Dispatchers.IO) {
+                        deleteFilesRecursively(listOf(workingDir))
+                    }
+                    directory = null
+                    return@launch
+                }
+                sessionDir = workingDir
+                directory = null
+                _state.update { PdfConversionStateTransitions.analyzeCompleted(it, missing) }
             } catch (cancel: CancellationException) {
-                clearSession(directory)
+                val orphanDir = directory
+                directory = null
+                if (orphanDir != null) {
+                    withContext(NonCancellable + Dispatchers.IO) {
+                        deleteFilesRecursively(listOf(orphanDir))
+                    }
+                }
                 throw cancel
             } catch (error: Exception) {
-                clearSession(directory)
-                _state.update {
-                    PdfConversionStateTransitions.analyzeError(
-                        state = it,
-                        scannedPdfDetected = error is ScannedPdfUnavailableException,
-                        errorMessage = error.message,
-                    )
+                val orphanDir = directory
+                directory = null
+                if (orphanDir != null) {
+                    withContext(NonCancellable + Dispatchers.IO) {
+                        deleteFilesRecursively(listOf(orphanDir))
+                    }
+                }
+                if (activeGeneration == generation) {
+                    _state.update {
+                        PdfConversionStateTransitions.analyzeError(
+                            state = it,
+                            scannedPdfDetected = error is ScannedPdfUnavailableException,
+                            errorMessage = error.message,
+                        )
+                    }
                 }
             }
         }
@@ -467,10 +659,15 @@ class PdfConversionViewModel(app: Application) : AndroidViewModel(app) {
             _state.update(PdfConversionStateTransitions::convertIncompleteUnconfirmed)
             return
         }
-        job?.cancel()
+        val previousJob = job
+        val generation = ++activeGeneration
+        previousJob?.cancel()
         job = viewModelScope.launch {
             var staged: File? = null
+            var finalized: File? = null
             try {
+                cancelAndDeleteOnIo(previousJob, emptyList())
+                coroutineContext.ensureActive()
                 _state.update { it.copy(busy = true, phase = "Montando EPUB", progress = 0, feedback = null) }
                 val output = withContext(Dispatchers.IO) {
                     val spoolBytes = directory.listFiles().orEmpty().sumOf { it.length() }
@@ -504,24 +701,66 @@ class PdfConversionViewModel(app: Application) : AndroidViewModel(app) {
                     val finalFile = File(dir, "converted-${UUID.randomUUID()}.epub")
                     if (!staged!!.renameTo(finalFile)) throw IOException("Não foi possível finalizar o EPUB validado")
                     staged = null
+                    finalized = finalFile
                     finalFile
                 }
-                clearSession()
+                coroutineContext.ensureActive()
+                if (activeGeneration != generation) {
+                    val orphan = finalized
+                    finalized = null
+                    if (orphan != null) {
+                        withContext(NonCancellable + Dispatchers.IO) {
+                            deleteFilesRecursively(listOf(orphan))
+                        }
+                    }
+                    return@launch
+                }
+                val completedSession = if (sessionDir === directory) {
+                    sessionDir = null
+                    directory
+                } else {
+                    directory
+                }
+                val replacedOutput = _state.value.outputFile?.takeIf { it != output }
+                finalized = null
                 _state.update { PdfConversionStateTransitions.convertSucceeded(it, output) }
+                withContext(NonCancellable + Dispatchers.IO) {
+                    deleteFilesRecursively(listOfNotNull(completedSession, replacedOutput))
+                }
             } catch (cancel: CancellationException) {
-                staged?.delete()
+                val orphans = listOfNotNull(staged, finalized)
+                staged = null
+                finalized = null
+                if (orphans.isNotEmpty()) {
+                    withContext(NonCancellable + Dispatchers.IO) {
+                        deleteFilesRecursively(orphans)
+                    }
+                }
                 throw cancel
             } catch (error: Exception) {
-                staged?.delete()
-                _state.update { PdfConversionStateTransitions.convertError(it, error.message) }
+                val orphans = listOfNotNull(staged, finalized)
+                staged = null
+                finalized = null
+                if (orphans.isNotEmpty()) {
+                    withContext(NonCancellable + Dispatchers.IO) {
+                        deleteFilesRecursively(orphans)
+                    }
+                }
+                if (activeGeneration == generation) {
+                    _state.update { PdfConversionStateTransitions.convertError(it, error.message) }
+                }
             }
         }
     }
 
     fun addToLibrary(onAdded: (Long) -> Unit) {
         val file = _state.value.outputFile ?: return
-        job?.cancel()
+        val previousJob = job
+        activeGeneration++
+        previousJob?.cancel()
         job = viewModelScope.launch {
+            cancelAndDeleteOnIo(previousJob, emptyList())
+            coroutineContext.ensureActive()
             runAddToLibrary(
                 state = _state,
                 importBookId = {
@@ -544,49 +783,55 @@ class PdfConversionViewModel(app: Application) : AndroidViewModel(app) {
 
     suspend fun saveTo(uri: Uri): Boolean {
         val file = _state.value.outputFile ?: return false
-        return withContext(Dispatchers.IO) {
-            runSuspendCatching {
-                val output = resolver.openOutputStream(uri, "w") ?: throw IOException("Não foi possível abrir o destino")
-                output.use { target -> file.inputStream().use { source -> source.copyTo(target) } }
-                _state.update(PdfConversionStateTransitions::saveSucceeded)
-                true
-            }.getOrElse { error ->
-                _state.update { PdfConversionStateTransitions.saveError(it, error.message) }
-                false
-            }
+        return runSaveTo(state = _state) {
+            val output = resolver.openOutputStream(uri, "w") ?: throw IOException("Não foi possível abrir o destino")
+            output.use { target -> file.inputStream().use { source -> source.copyTo(target) } }
         }
     }
 
     fun reset() {
-        job?.cancel()
-        sourceFile?.delete()
+        val previousJob = job
+        val oldSourceFile = sourceFile
         sourceFile = null
-        clearSession()
-        _state.value.outputFile?.delete()
+        val oldSessionDir = sessionDir
+        sessionDir = null
+        val oldOutputFile = _state.value.outputFile
+        activeGeneration++
+        previousJob?.cancel()
         _state.value = PdfConversionUiState()
+        val filesToDelete = listOfNotNull(oldSessionDir, oldSourceFile, oldOutputFile)
+        job = viewModelScope.launch(start = CoroutineStart.UNDISPATCHED) {
+            cancelAndDeleteOnIo(previousJob, filesToDelete)
+        }
     }
 
     fun cancelCurrent() {
-        job?.cancel()
-        val current = sessionDir
-        if (current != null) clearSession(current)
+        val previousJob = job
+        val oldSessionDir = sessionDir
+        sessionDir = null
+        activeGeneration++
+        previousJob?.cancel()
         _state.update(PdfConversionStateTransitions::cancelled)
-    }
-
-    private fun clearSession(expected: File? = null) {
-        if (expected == null || sessionDir === expected) {
-            sessionDir?.deleteRecursively()
-            sessionDir = null
-        } else {
-            expected.deleteRecursively()
+        val filesToDelete = listOfNotNull(oldSessionDir)
+        job = viewModelScope.launch(start = CoroutineStart.UNDISPATCHED) {
+            cancelAndDeleteOnIo(previousJob, filesToDelete)
         }
     }
 
     override fun onCleared() {
-        job?.cancel()
-        sourceFile?.delete()
-        clearSession()
-        _state.value.outputFile?.delete()
+        val previousJob = job
+        job = null
+        val oldSourceFile = sourceFile
+        sourceFile = null
+        val oldSessionDir = sessionDir
+        sessionDir = null
+        val oldOutputFile = _state.value.outputFile
+        activeGeneration++
+        teardownOnCleared(
+            previousJob = previousJob,
+            files = listOfNotNull(oldSessionDir, oldSourceFile, oldOutputFile),
+            ioDispatcher = Dispatchers.IO,
+        )
         super.onCleared()
     }
 }

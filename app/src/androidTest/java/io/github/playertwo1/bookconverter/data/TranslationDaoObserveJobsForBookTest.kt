@@ -3,6 +3,7 @@ package io.github.playertwo1.bookconverter.data
 import androidx.room.Room
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import io.github.playertwo1.bookconverter.core.provider.Provider
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
@@ -46,7 +47,7 @@ class TranslationDaoObserveJobsForBookTest {
                 TranslationJob(
                     bookId = bookA,
                     status = JobStatus.COMPLETED,
-                    provider = TranslationProvider.OPENAI,
+                    provider = Provider.OPENAI.name,
                     modelId = "gpt-4o",
                     blockTotal = 20,
                     blockDone = 20,
@@ -58,7 +59,7 @@ class TranslationDaoObserveJobsForBookTest {
                 TranslationJob(
                     bookId = bookA,
                     status = JobStatus.RUNNING,
-                    provider = TranslationProvider.ANTHROPIC,
+                    provider = Provider.ANTHROPIC.name,
                     modelId = "claude-3-5-sonnet",
                     blockTotal = 20,
                     blockDone = 5,
@@ -70,7 +71,7 @@ class TranslationDaoObserveJobsForBookTest {
                 TranslationJob(
                     bookId = bookB,
                     status = JobStatus.COMPLETED,
-                    provider = TranslationProvider.GEMINI,
+                    provider = Provider.GEMINI.name,
                     modelId = "gemini-2.5-pro",
                     blockTotal = 10,
                     blockDone = 10,

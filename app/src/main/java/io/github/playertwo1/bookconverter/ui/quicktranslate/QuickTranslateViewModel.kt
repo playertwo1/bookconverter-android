@@ -70,7 +70,16 @@ data class QuickTranslateUiState(
     val tokensSummary: String? = null,
     val errorMessage: String? = null,
     val statusMessage: String? = null,
-)
+) {
+    val canEditSourceInputs: Boolean
+        get() = !isTranslating
+
+    val canEditOutput: Boolean
+        get() = !isTranslating && !isExporting && !isUploadingToDrive
+
+    val canExport: Boolean
+        get() = !isTranslating && !isExporting && !isUploadingToDrive
+}
 
 internal interface QuickTranslateSettingsGateway {
     fun hasKey(provider: Provider): Boolean
@@ -165,23 +174,33 @@ internal class QuickTranslateController(
     private var modelsJob: Job? = null
 
     fun setTitle(title: String) {
-        stateFlow.update { it.copy(title = title) }
+        stateFlow.update { current ->
+            if (!current.canEditOutput) current else current.copy(title = title)
+        }
     }
 
     fun setSourceText(text: String) {
-        stateFlow.update { it.copy(sourceText = text, errorMessage = null) }
+        stateFlow.update { current ->
+            if (!current.canEditSourceInputs) current else current.copy(sourceText = text, errorMessage = null)
+        }
     }
 
     fun setTranslatedText(text: String) {
-        stateFlow.update { it.copy(translatedText = text) }
+        stateFlow.update { current ->
+            if (!current.canEditOutput) current else current.copy(translatedText = text)
+        }
     }
 
     fun selectSeries(seriesId: Long?) {
-        stateFlow.update { it.copy(selectedSeriesId = seriesId) }
+        stateFlow.update { current ->
+            if (!current.canEditSourceInputs) current else current.copy(selectedSeriesId = seriesId)
+        }
     }
 
     fun clearSourceText() {
-        stateFlow.update { it.copy(sourceText = "", errorMessage = null) }
+        stateFlow.update { current ->
+            if (!current.canEditSourceInputs) current else current.copy(sourceText = "", errorMessage = null)
+        }
     }
 
     fun clearError() {
@@ -705,7 +724,7 @@ internal class QuickTranslateController(
 
     fun uploadToDrive(format: ExportFormat): Job? {
         val current = stateFlow.value
-        if (current.isExporting || current.isUploadingToDrive) return null
+        if (!current.canExport) return null
         val textToExport = current.translatedText
         if (textToExport.isBlank()) {
             stateFlow.update { it.copy(errorMessage = "Nenhum texto traduzido para enviar.") }
@@ -954,7 +973,7 @@ class QuickTranslateViewModel(app: Application) : AndroidViewModel(app) {
 
     fun exportToUri(uri: Uri, format: ExportFormat) {
         val current = _uiState.value
-        if (current.isExporting || current.isUploadingToDrive) return
+        if (!current.canExport) return
         val textToExport = current.translatedText
         if (textToExport.isBlank()) {
             _uiState.update { it.copy(errorMessage = "Nenhum texto traduzido para exportar.") }
