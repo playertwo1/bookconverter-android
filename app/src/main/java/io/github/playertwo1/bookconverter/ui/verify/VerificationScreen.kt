@@ -62,6 +62,8 @@ import io.github.playertwo1.bookconverter.ui.components.AdaptiveControlsDefaults
 import io.github.playertwo1.bookconverter.ui.components.AdaptiveFormDialog
 import io.github.playertwo1.bookconverter.ui.components.AdaptiveInsetContainer
 import io.github.playertwo1.bookconverter.ui.components.AdaptiveOutlinedButton
+import io.github.playertwo1.bookconverter.ui.components.BookDeleteImpact
+import io.github.playertwo1.bookconverter.ui.components.DeleteBookConfirmDialog
 import io.github.playertwo1.bookconverter.ui.components.JobStatusBadge
 import io.github.playertwo1.bookconverter.ui.count
 import io.github.playertwo1.bookconverter.ui.languageLabel
@@ -78,10 +80,13 @@ fun VerificationScreen(
     onStartTranslation: (Long) -> Unit,
     onReviewExport: (Long) -> Unit = {},
     onOpenActivity: () -> Unit = {},
+    onBookDeleted: (String) -> Unit = {},
 ) {
     val app = LocalContext.current.applicationContext as Application
     val vm: VerificationViewModel = viewModel(key = "verify-$bookId") { VerificationViewModel(app, bookId) }
     val state by vm.state.collectAsStateWithLifecycle()
+    val deleting by vm.deleting.collectAsStateWithLifecycle()
+    val deleteError by vm.deleteError.collectAsStateWithLifecycle()
 
     AdaptiveInsetContainer {
         Column(
@@ -165,10 +170,15 @@ fun VerificationScreen(
                 v = s.v,
                 series = s.series,
                 jobs = s.jobs,
+                deleting = deleting,
+                deleteError = deleteError,
                 onStartTranslation = onStartTranslation,
                 onReviewExport = onReviewExport,
                 onOpenActivity = onOpenActivity,
                 onCreateSeries = vm::createSeriesForBook,
+                onDeleteBook = { onFinished ->
+                    vm.deleteBook(onDeleted = onBookDeleted, onFinished = onFinished)
+                },
             )
         }
         }
@@ -181,12 +191,16 @@ private fun ReadyContent(
     v: Verification,
     series: Series?,
     jobs: List<TranslationJob>,
+    deleting: Boolean,
+    deleteError: String?,
     onStartTranslation: (Long) -> Unit,
     onReviewExport: (Long) -> Unit,
     onOpenActivity: () -> Unit,
     onCreateSeries: (String, String?) -> Unit,
+    onDeleteBook: (onFinished: () -> Unit) -> Unit,
 ) {
     var showCreateSeriesDialog by rememberSaveable(book.id) { mutableStateOf(false) }
+    var showDeleteBookDialog by rememberSaveable(book.id) { mutableStateOf(false) }
     Spacer(Modifier.height(16.dp))
     Card {
         Box(Modifier.size(8.dp).clip(CircleShape).background(BookconverterTheme.colors.accent))
@@ -274,6 +288,7 @@ private fun ReadyContent(
         Spacer(Modifier.height(10.dp))
         OutlinedButton(
             onClick = { showCreateSeriesDialog = true },
+            enabled = !deleting,
             modifier = Modifier.fillMaxWidth().defaultMinSize(minHeight = 48.dp),
             shape = RoundedCornerShape(16.dp),
             border = BorderStroke(1.dp, BookconverterTheme.colors.stroke),
@@ -284,6 +299,53 @@ private fun ReadyContent(
     }
     Spacer(Modifier.height(24.dp))
 
+    // Section: Zona de Perigo (Excluir Livro)
+    M3Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(bottom = 24.dp),
+        color = BookconverterTheme.colors.surface,
+        shape = RoundedCornerShape(16.dp),
+        border = BorderStroke(1.dp, BookconverterTheme.colors.stroke),
+    ) {
+        Column(Modifier.padding(16.dp)) {
+            Text(
+                text = "Zona de Perigo",
+                fontFamily = Serif,
+                fontWeight = FontWeight.Bold,
+                fontSize = 16.sp,
+                color = BookconverterTheme.colors.danger,
+            )
+            Text(
+                text = "A exclusão removerá este livro da biblioteca, apagará o arquivo armazenado e todas as traduções associadas.",
+                color = BookconverterTheme.colors.textSecondary,
+                fontSize = 12.sp,
+                modifier = Modifier.padding(top = 2.dp, bottom = 12.dp),
+            )
+            deleteError?.let { errorMsg ->
+                Text(
+                    text = errorMsg,
+                    color = BookconverterTheme.colors.danger,
+                    fontSize = 12.sp,
+                    modifier = Modifier.padding(bottom = 10.dp),
+                )
+            }
+            OutlinedButton(
+                onClick = { showDeleteBookDialog = true },
+                enabled = !deleting,
+                border = BorderStroke(1.dp, BookconverterTheme.colors.danger),
+                shape = RoundedCornerShape(12.dp),
+                colors = ButtonDefaults.outlinedButtonColors(contentColor = BookconverterTheme.colors.danger),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .defaultMinSize(minHeight = AdaptiveControlsDefaults.MinTouchTargetHeight)
+                    .semantics { contentDescription = "Excluir livro ${book.title}" },
+            ) {
+                Text(if (deleting) "Excluindo…" else "Excluir livro", fontSize = 14.sp)
+            }
+        }
+    }
+
     if (showCreateSeriesDialog) {
         CreateBookSeriesDialog(
             initialName = suggestSeriesName(book.title),
@@ -293,6 +355,24 @@ private fun ReadyContent(
                 onCreateSeries(name, author)
             },
             onDismiss = { showCreateSeriesDialog = false },
+        )
+    }
+
+    if (showDeleteBookDialog) {
+        DeleteBookConfirmDialog(
+            impact = BookDeleteImpact(
+                bookId = book.id,
+                bookTitle = book.title,
+                sizeBytes = book.sizeBytes,
+                totalTranslations = jobs.size,
+                activeOrQueuedTranslations = jobs.count { it.status in JobStatus.RUNNABLE_STATUSES },
+                belongsToSeries = series != null || book.seriesId != null,
+            ),
+            deleting = deleting,
+            onConfirm = {
+                onDeleteBook { showDeleteBookDialog = false }
+            },
+            onDismiss = { showDeleteBookDialog = false },
         )
     }
 }
