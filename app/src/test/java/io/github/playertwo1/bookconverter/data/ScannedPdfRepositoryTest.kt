@@ -15,6 +15,7 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import java.io.ByteArrayInputStream
+import java.io.File
 import java.io.IOException
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -290,5 +291,106 @@ class ScannedPdfRepositoryTest {
 
         assertTrue(caughtCancellation)
         assertEquals("Session must close native resources on cancellation", 1, closeCalls.get())
+    }
+
+    @Test
+    fun sweepStaleScannedPdfWorkDirDeletesExpiredStageAndDocFilesAndPreservesFreshActiveAndNonPdfFiles() {
+        assertEquals(24L * 60 * 60 * 1000, ScannedPdfRepository.STALE_CACHE_TTL_MILLIS)
+
+        val workDir = tempFolder.newFolder("scanned-pdf-work")
+        val cutoff = 1_700_000_000_000L
+        val expiredTime = cutoff - 60_000L
+        val freshTime = cutoff + 60_000L
+        val activeHash = "active1234567890"
+
+        val expiredStage = File(workDir, "stage-1111.pdf").apply {
+            writeText("old-stage")
+            setLastModified(expiredTime)
+        }
+        val expiredDoc = File(workDir, "deadbeef1234.pdf").apply {
+            writeText("old-doc")
+            setLastModified(expiredTime)
+        }
+        val expiredActiveDoc = File(workDir, "$activeHash.pdf").apply {
+            writeText("active-doc")
+            setLastModified(expiredTime)
+        }
+        val freshStage = File(workDir, "stage-2222.pdf").apply {
+            writeText("fresh-stage")
+            setLastModified(freshTime)
+        }
+        val freshDoc = File(workDir, "cafebabe5678.pdf").apply {
+            writeText("fresh-doc")
+            setLastModified(freshTime)
+        }
+        val expiredNonPdf = File(workDir, "notes.txt").apply {
+            writeText("keep")
+            setLastModified(expiredTime)
+        }
+        val expiredSubdir = File(workDir, "nested").apply {
+            mkdirs()
+            setLastModified(expiredTime)
+        }
+
+        sweepStaleScannedPdfWorkDir(
+            workDir = workDir,
+            cutoffMillis = cutoff,
+            activeDocHash = activeHash,
+        )
+
+        assertFalse("Expired stage-*.pdf must be deleted", expiredStage.exists())
+        assertFalse("Expired <docHash>.pdf must be deleted", expiredDoc.exists())
+        assertTrue("Active <docHash>.pdf must be preserved even if older than cutoff", expiredActiveDoc.exists())
+        assertTrue("Fresh stage-*.pdf must be preserved", freshStage.exists())
+        assertTrue("Fresh <docHash>.pdf must be preserved", freshDoc.exists())
+        assertTrue("Non-PDF files must be preserved", expiredNonPdf.exists())
+        assertTrue("Subdirectories must be preserved", expiredSubdir.isDirectory)
+    }
+
+    @Test
+    fun sweepStaleScannedPdfWorkDirIsSafeNoOpWhenDirectoryDoesNotExist() {
+        val missingDir = File(tempFolder.root, "non-existent-scanned-pdf-work")
+        assertFalse(missingDir.exists())
+
+        sweepStaleScannedPdfWorkDir(
+            workDir = missingDir,
+            cutoffMillis = System.currentTimeMillis(),
+            activeDocHash = "abc123",
+        )
+
+        assertFalse(missingDir.exists())
+    }
+
+    @Test
+    fun commitTempStageToFinalRefreshesLastModifiedWhenReusingExistingFile() {
+        val workDir = tempFolder.newFolder("reuse-mtime-refresh")
+        val cutoff = 1_700_000_000_000L
+        val expiredTime = cutoff - 60_000L
+        val freshTime = cutoff + 60_000L
+
+        val finalStage = File(workDir, "reusedhash.pdf").apply {
+            writeText("existing-pdf")
+            setLastModified(expiredTime)
+        }
+        val tempStage = File(workDir, "stage-temp.pdf").apply {
+            writeText("new-temp-copy")
+        }
+
+        commitTempStageToFinal(
+            tempStage = tempStage,
+            finalStage = finalStage,
+            nowMillis = freshTime,
+        )
+
+        assertFalse("Temp stage file must be deleted when reusing finalStage", tempStage.exists())
+        assertTrue("Reused finalStage must remain on disk", finalStage.exists())
+        assertTrue(
+            "Reused finalStage lastModified must be refreshed past cutoff",
+            finalStage.lastModified() >= cutoff,
+        )
+
+        // A subsequent sweep at cutoff must preserve the refreshed file
+        sweepStaleScannedPdfWorkDir(workDir = workDir, cutoffMillis = cutoff)
+        assertTrue("Refreshed finalStage must survive stale sweep", finalStage.exists())
     }
 }

@@ -26,15 +26,20 @@ import io.github.playertwo1.bookconverter.data.ScannedPageStatus
 import io.github.playertwo1.bookconverter.data.ScannedPdfRepository
 import io.github.playertwo1.bookconverter.data.ScannedPdfSession
 import io.github.playertwo1.bookconverter.data.ScannedPdfSessionStore
+import io.github.playertwo1.bookconverter.data.StagedScannedPdf
 import io.github.playertwo1.bookconverter.ui.runSuspendCatching
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -48,6 +53,7 @@ import java.io.IOException
 import java.util.Collections
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
 
 class ScannedPdfViewModel(app: Application) : AndroidViewModel(app) {
 
@@ -63,9 +69,12 @@ class ScannedPdfViewModel(app: Application) : AndroidViewModel(app) {
     val previewBitmap: StateFlow<Bitmap?> = _previewBitmap.asStateFlow()
 
     private var stagedFile: File? = null
+    @Volatile
     private var currentDocHash: String? = null
+    private var importJob: Job? = null
     private var processingJob: Job? = null
     private var bitmapJob: Job? = null
+    private val activeImportGeneration = AtomicLong(0L)
 
     private val persistence = SessionPersistenceController(
         scope = viewModelScope,
@@ -95,6 +104,13 @@ class ScannedPdfViewModel(app: Application) : AndroidViewModel(app) {
 
     init {
         refreshProviders()
+        val cutoffMillis = System.currentTimeMillis() - ScannedPdfRepository.STALE_CACHE_TTL_MILLIS
+        viewModelScope.launch(Dispatchers.IO) {
+            repository.sweepStaleWorkFiles(
+                activeDocHash = currentDocHash,
+                cutoffMillis = cutoffMillis,
+            )
+        }
     }
 
     fun refreshProviders() {
@@ -106,75 +122,97 @@ class ScannedPdfViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun importPdf(uri: Uri) {
+        persistence.flushPendingSaveAsync()
+        val generation = activeImportGeneration.incrementAndGet()
+        val previousImportJob = importJob
+        val previousProcessingJob = processingJob
+        processingJob = null
+        val previousBitmapJob = bitmapJob
+        bitmapJob = null
+        previousImportJob?.cancel()
+        previousProcessingJob?.cancel()
+        previousBitmapJob?.cancel()
+        replacePreviewBitmap(_previewBitmap, null)
         _uiState.update { it.copy(isBusy = true, errorMessage = null, statusText = "Validando PDF…") }
-        viewModelScope.launch {
-            runSuspendCatching {
-                persistence.flushPendingSave()
-                val staged = withContext(Dispatchers.IO) { repository.stageAndInspect(uri) }
-                stagedFile = staged.stagedFile
-                currentDocHash = staged.docHash
+        importJob = viewModelScope.launch(start = CoroutineStart.UNDISPATCHED) {
+            performScannedPdfImport(
+                generation = generation,
+                activeGeneration = activeImportGeneration,
+                previousImportJob = previousImportJob,
+                previousProcessingJob = previousProcessingJob,
+                previousBitmapJob = previousBitmapJob,
+                flushPendingSave = { persistence.flushPendingSave() },
+                stageAndInspect = { repository.stageAndInspect(uri) },
+                loadOrCreateSession = { staged ->
+                    val existing = sessionStore.load(staged.docHash)
+                    if (existing != null && existing.pageCount == staged.pageCount) {
+                        existing
+                    } else {
+                        val baseTitle = staged.displayName.removeSuffix(".pdf").removeSuffix(".PDF").ifBlank { "PDF editável" }
+                        ScannedPdfSession(
+                            docHash = staged.docHash,
+                            displayName = staged.displayName,
+                            title = baseTitle,
+                            pageCount = staged.pageCount,
+                            selectedPages = (1..staged.pageCount).toList(),
+                            pages = (1..staged.pageCount).map { num ->
+                                SavedScannedPage(pageNumber = num, stableId = "${staged.docHash.take(12)}-p$num")
+                            },
+                        ).also { sessionStore.save(it) }
+                    }
+                },
+                currentDocHash = { currentDocHash },
+                cleanupStaged = repository::cleanupStaged,
+                onCommit = { staged, session ->
+                    stagedFile = staged.stagedFile
+                    currentDocHash = staged.docHash
 
-                val existing = withContext(Dispatchers.IO) { sessionStore.load(staged.docHash) }
-                val session = if (existing != null && existing.pageCount == staged.pageCount) {
-                    existing
-                } else {
-                    val baseTitle = staged.displayName.removeSuffix(".pdf").removeSuffix(".PDF").ifBlank { "PDF editável" }
-                    ScannedPdfSession(
-                        docHash = staged.docHash,
-                        displayName = staged.displayName,
-                        title = baseTitle,
-                        pageCount = staged.pageCount,
-                        selectedPages = (1..staged.pageCount).toList(),
-                        pages = (1..staged.pageCount).map { num ->
-                            SavedScannedPage(pageNumber = num, stableId = "${staged.docHash.take(12)}-p$num")
-                        },
-                    ).also { withContext(Dispatchers.IO) { sessionStore.save(it) } }
-                }
+                    val selectedSet = session.selectedPages.toSet()
+                    val uiPages = session.pages.map { p ->
+                        ScannedPageUi(
+                            pageNumber = p.pageNumber,
+                            stableId = p.stableId,
+                            selected = p.pageNumber in selectedSet,
+                            status = p.status,
+                            text = p.text,
+                            unreadableMarker = p.unreadableMarker.orEmpty(),
+                            error = p.error,
+                        )
+                    }
+                    val completedCount = uiPages.count { it.status == ScannedPageStatus.TRANSCRIBED || it.status == ScannedPageStatus.APPROVED }
+                    val nextStep = if (completedCount > 0) ScannedPdfStep.REVIEW else ScannedPdfStep.CONFIGURE
+                    val firstReview = uiPages.firstOrNull { it.status == ScannedPageStatus.TRANSCRIBED || it.status == ScannedPageStatus.APPROVED }?.pageNumber ?: 1
 
-                val selectedSet = session.selectedPages.toSet()
-                val uiPages = session.pages.map { p ->
-                    ScannedPageUi(
-                        pageNumber = p.pageNumber,
-                        stableId = p.stableId,
-                        selected = p.pageNumber in selectedSet,
-                        status = p.status,
-                        text = p.text,
-                        unreadableMarker = p.unreadableMarker.orEmpty(),
-                        error = p.error,
-                    )
-                }
-                val completedCount = uiPages.count { it.status == ScannedPageStatus.TRANSCRIBED || it.status == ScannedPageStatus.APPROVED }
-                val nextStep = if (completedCount > 0) ScannedPdfStep.REVIEW else ScannedPdfStep.CONFIGURE
-                val firstReview = uiPages.firstOrNull { it.status == ScannedPageStatus.TRANSCRIBED || it.status == ScannedPageStatus.APPROVED }?.pageNumber ?: 1
-
-                _uiState.update { state ->
-                    state.copy(
-                        step = nextStep,
-                        isBusy = false,
-                        statusText = if (completedCount > 0) "Sessão retomada: $completedCount página(s) já concluídas serão preservadas." else null,
-                        displayName = session.displayName,
-                        title = session.title,
-                        pageCount = session.pageCount,
-                        previewCompleted = session.previewCompleted,
-                        selectedModel = session.selectedModel ?: state.selectedModel,
-                        pages = uiPages,
-                        activeReviewPage = firstReview,
-                        canShareOrSave = false,
-                        exportedReportSummary = null,
-                    )
-                }
-                if (nextStep == ScannedPdfStep.REVIEW) {
-                    loadPreviewBitmap(firstReview)
-                }
-            }.onFailure { e ->
-                _uiState.update {
-                    it.copy(
-                        isBusy = false,
-                        statusText = null,
-                        errorMessage = e.message ?: "Não foi possível abrir o PDF selecionado.",
-                    )
-                }
-            }
+                    _uiState.update { state ->
+                        state.copy(
+                            step = nextStep,
+                            isBusy = false,
+                            statusText = if (completedCount > 0) "Sessão retomada: $completedCount página(s) já concluídas serão preservadas." else null,
+                            displayName = session.displayName,
+                            title = session.title,
+                            pageCount = session.pageCount,
+                            previewCompleted = session.previewCompleted,
+                            selectedModel = session.selectedModel ?: state.selectedModel,
+                            pages = uiPages,
+                            activeReviewPage = firstReview,
+                            canShareOrSave = false,
+                            exportedReportSummary = null,
+                        )
+                    }
+                    if (nextStep == ScannedPdfStep.REVIEW) {
+                        loadPreviewBitmap(firstReview)
+                    }
+                },
+                onFailure = { e ->
+                    _uiState.update {
+                        it.copy(
+                            isBusy = false,
+                            statusText = null,
+                            errorMessage = e.message ?: "Não foi possível abrir o PDF selecionado.",
+                        )
+                    }
+                },
+            )
         }
     }
 
@@ -328,9 +366,11 @@ class ScannedPdfViewModel(app: Application) : AndroidViewModel(app) {
             )
         }
 
+        val generation = activeImportGeneration.get()
         processingJob = viewModelScope.launch {
             try {
                 persistence.flushPendingSave()
+                if (activeImportGeneration.get() != generation) return@launch
                 val rendered = ArrayList<PdfImagePage>(targets.size)
                 var totalBytes = 0L
                 withContext(Dispatchers.IO) {
@@ -343,10 +383,13 @@ class ScannedPdfViewModel(app: Application) : AndroidViewModel(app) {
                                 throw IOException("O lote selecionado excede 16 MiB de imagens. Selecione menos páginas por vez e retome depois.")
                             }
                             rendered += PdfImagePage(page.stableId, page.pageNumber, jpeg)
-                            _uiState.update { it.copy(statusText = "Renderizando página ${page.pageNumber} (${idx + 1}/${targets.size})…") }
+                            if (activeImportGeneration.get() == generation) {
+                                _uiState.update { it.copy(statusText = "Renderizando página ${page.pageNumber} (${idx + 1}/${targets.size})…") }
+                            }
                         }
                     }
                 }
+                if (activeImportGeneration.get() != generation) return@launch
 
                 val selectedIds = rendered.map { it.stableId }.toSet()
                 val consent = PdfAgentConsent(
@@ -358,6 +401,7 @@ class ScannedPdfViewModel(app: Application) : AndroidViewModel(app) {
 
                 val completed = AtomicInteger(0)
                 val appliedPageNumbers = Collections.synchronizedSet(mutableSetOf<Int>())
+                val isStillActive = { activeImportGeneration.get() == generation }
                 val transcriber = ChatGptPdfImageTranscriber.create(
                     settings = settings,
                     selectedModel = _uiState.value.selectedModel,
@@ -369,15 +413,18 @@ class ScannedPdfViewModel(app: Application) : AndroidViewModel(app) {
                             completed = completed,
                             appliedPageNumbers = appliedPageNumbers,
                             onPersist = ::persistCurrentSessionDebounced,
+                            isActive = isStillActive,
                         )
                     },
                 )
                 val workflow = PdfTranscriptionWorkflow(PdfAgentRegistry(listOf(transcriber)))
                 val transcripts = workflow.transcribe(rendered, selectedIds, consent)
+                if (activeImportGeneration.get() != generation) return@launch
                 val missingTranscripts = transcripts.filter { it.pageNumber !in appliedPageNumbers }
 
                 val firstPage = targets.first().pageNumber
                 _uiState.update { cur ->
+                    if (activeImportGeneration.get() != generation) return@update cur
                     cur.copy(
                         pages = if (missingTranscripts.isEmpty()) {
                             cur.pages
@@ -394,41 +441,46 @@ class ScannedPdfViewModel(app: Application) : AndroidViewModel(app) {
                         },
                     )
                 }
+                if (activeImportGeneration.get() != generation) return@launch
                 persistCurrentSession()
                 loadPreviewBitmap(firstPage)
-            } catch (_: CancellationException) {
-                persistence.flushPendingSaveAsync()
-                _uiState.update {
-                    it.copy(
-                        step = ScannedPdfStep.CONFIGURE,
-                        statusText = "Envio cancelado. Páginas já concluídas foram preservadas para retomada.",
-                    )
-                }
+            } catch (cancel: CancellationException) {
+                applyProcessingCancellation(
+                    generation = generation,
+                    activeGeneration = activeImportGeneration,
+                    uiState = _uiState,
+                    flushPendingSaveAsync = persistence::flushPendingSaveAsync,
+                )
+                throw cancel
             } catch (e: ProviderError) {
-                persistence.flushPendingSaveAsync()
-                _uiState.update {
-                    it.copy(
-                        step = if (it.pages.any { p -> p.status == ScannedPageStatus.TRANSCRIBED || p.status == ScannedPageStatus.APPROVED }) {
-                            ScannedPdfStep.REVIEW
-                        } else {
-                            ScannedPdfStep.CONFIGURE
-                        },
-                        errorMessage = e.userMessage,
-                        statusText = null,
-                    )
+                if (activeImportGeneration.get() == generation) {
+                    persistence.flushPendingSaveAsync()
+                    _uiState.update {
+                        it.copy(
+                            step = if (it.pages.any { p -> p.status == ScannedPageStatus.TRANSCRIBED || p.status == ScannedPageStatus.APPROVED }) {
+                                ScannedPdfStep.REVIEW
+                            } else {
+                                ScannedPdfStep.CONFIGURE
+                            },
+                            errorMessage = e.userMessage,
+                            statusText = null,
+                        )
+                    }
                 }
             } catch (e: Exception) {
-                persistence.flushPendingSaveAsync()
-                _uiState.update {
-                    it.copy(
-                        step = if (it.pages.any { p -> p.status == ScannedPageStatus.TRANSCRIBED || p.status == ScannedPageStatus.APPROVED }) {
-                            ScannedPdfStep.REVIEW
-                        } else {
-                            ScannedPdfStep.CONFIGURE
-                        },
-                        errorMessage = e.message ?: "Falha durante a transcrição",
-                        statusText = null,
-                    )
+                if (activeImportGeneration.get() == generation) {
+                    persistence.flushPendingSaveAsync()
+                    _uiState.update {
+                        it.copy(
+                            step = if (it.pages.any { p -> p.status == ScannedPageStatus.TRANSCRIBED || p.status == ScannedPageStatus.APPROVED }) {
+                                ScannedPdfStep.REVIEW
+                            } else {
+                                ScannedPdfStep.CONFIGURE
+                            },
+                            errorMessage = e.message ?: "Falha durante a transcrição",
+                            statusText = null,
+                        )
+                    }
                 }
             }
         }
@@ -592,12 +644,19 @@ class ScannedPdfViewModel(app: Application) : AndroidViewModel(app) {
 
     private fun loadPreviewBitmap(pageNumber: Int) {
         val file = stagedFile ?: return
+        val generation = activeImportGeneration.get()
         bitmapJob?.cancel()
         bitmapJob = viewModelScope.launch {
             val bmp = withContext(Dispatchers.IO) {
                 runCatching { repository.renderPageBitmap(file, pageNumber) }.getOrNull()
             }
-            replacePreviewBitmap(_previewBitmap, bmp)
+            ensureActive()
+            replacePreviewBitmapIfActive(
+                target = _previewBitmap,
+                next = bmp,
+                generation = generation,
+                activeGeneration = activeImportGeneration,
+            )
         }
     }
 
@@ -636,8 +695,12 @@ class ScannedPdfViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private fun discardSession() {
+        activeImportGeneration.incrementAndGet()
+        importJob?.cancel()
+        importJob = null
         cancelProcessing()
         bitmapJob?.cancel()
+        bitmapJob = null
         replacePreviewBitmap(_previewBitmap, null)
         val hash = currentDocHash
         stagedFile = null
@@ -662,11 +725,17 @@ class ScannedPdfViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     override fun onCleared() {
+        activeImportGeneration.incrementAndGet()
+        importJob?.cancel()
+        importJob = null
         cancelProcessing()
         modelsController.cancel()
         bitmapJob?.cancel()
+        bitmapJob = null
         replacePreviewBitmap(_previewBitmap, null)
         val docHash = currentDocHash
+        stagedFile = null
+        currentDocHash = null
         persistence.flushPendingOnCleared(
             afterFlush = { repository.cleanupStaged(docHash) },
         )
@@ -809,6 +878,99 @@ internal fun formatSessionSaveError(error: IOException): String =
         ?.let { "Não foi possível salvar o progresso da sessão: $it" }
         ?: "Não foi possível salvar o progresso da sessão no dispositivo."
 
+internal suspend fun performScannedPdfImport(
+    generation: Long,
+    activeGeneration: AtomicLong,
+    previousImportJob: Job?,
+    previousProcessingJob: Job?,
+    previousBitmapJob: Job?,
+    flushPendingSave: suspend () -> Unit,
+    stageAndInspect: () -> StagedScannedPdf,
+    loadOrCreateSession: (StagedScannedPdf) -> ScannedPdfSession,
+    currentDocHash: () -> String?,
+    cleanupStaged: (String?) -> Unit,
+    onCommit: (StagedScannedPdf, ScannedPdfSession) -> Unit,
+    onFailure: (Exception) -> Unit,
+    ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+) {
+    val stagedForCleanup = AtomicReference<String?>(null)
+    suspend fun cleanupOrphanIfNeeded() {
+        val orphan = stagedForCleanup.getAndSet(null) ?: return
+        if (orphan != currentDocHash()) {
+            withContext(NonCancellable + ioDispatcher) {
+                runCatching { cleanupStaged(orphan) }
+            }
+        }
+    }
+
+    try {
+        withContext(NonCancellable) {
+            previousImportJob?.cancelAndJoin()
+            previousProcessingJob?.cancelAndJoin()
+            previousBitmapJob?.cancelAndJoin()
+        }
+        currentCoroutineContext().ensureActive()
+        if (activeGeneration.get() != generation) return
+
+        flushPendingSave()
+        currentCoroutineContext().ensureActive()
+        if (activeGeneration.get() != generation) return
+
+        val staged = withContext(ioDispatcher) {
+            val result = stageAndInspect()
+            stagedForCleanup.set(result.docHash)
+            result
+        }
+        currentCoroutineContext().ensureActive()
+        if (activeGeneration.get() != generation) {
+            cleanupOrphanIfNeeded()
+            return
+        }
+
+        val session = withContext(ioDispatcher) { loadOrCreateSession(staged) }
+        currentCoroutineContext().ensureActive()
+        if (activeGeneration.get() != generation) {
+            cleanupOrphanIfNeeded()
+            return
+        }
+
+        val replacedDocHash = currentDocHash()
+        stagedForCleanup.set(null)
+        onCommit(staged, session)
+
+        if (replacedDocHash != null && replacedDocHash != staged.docHash) {
+            withContext(NonCancellable + ioDispatcher) {
+                runCatching { cleanupStaged(replacedDocHash) }
+            }
+        }
+    } catch (cancel: CancellationException) {
+        cleanupOrphanIfNeeded()
+        throw cancel
+    } catch (e: Exception) {
+        cleanupOrphanIfNeeded()
+        if (activeGeneration.get() == generation) {
+            onFailure(e)
+        }
+    }
+}
+
+internal fun applyProcessingCancellation(
+    generation: Long,
+    activeGeneration: AtomicLong,
+    uiState: MutableStateFlow<ScannedPdfUiState>,
+    flushPendingSaveAsync: () -> Unit,
+) {
+    if (activeGeneration.get() != generation) return
+    flushPendingSaveAsync()
+    uiState.update { state ->
+        if (activeGeneration.get() != generation) return@update state
+        state.copy(
+            step = ScannedPdfStep.CONFIGURE,
+            statusText = "Envio cancelado. Páginas já concluídas foram preservadas para retomada.",
+        )
+    }
+}
+
 internal fun recordTranscribedPage(
     uiState: MutableStateFlow<ScannedPdfUiState>,
     transcript: PdfPageTranscript,
@@ -816,10 +978,13 @@ internal fun recordTranscribedPage(
     completed: AtomicInteger,
     appliedPageNumbers: MutableSet<Int>,
     onPersist: () -> Unit,
+    isActive: () -> Boolean = { true },
 ) {
+    if (!isActive()) return
     val done = completed.incrementAndGet()
     appliedPageNumbers += transcript.pageNumber
     uiState.update { state ->
+        if (!isActive()) return@update state
         val nextProgress = maxOf(state.progressCurrent, done)
         state.copy(
             pages = applyTranscriptsToPages(state.pages, listOf(transcript)),
@@ -827,7 +992,9 @@ internal fun recordTranscribedPage(
             statusText = "Página ${transcript.pageNumber} transcrita ($nextProgress/$totalTargets).",
         )
     }
-    onPersist()
+    if (isActive()) {
+        onPersist()
+    }
 }
 
 internal fun applyTranscriptsToPages(
@@ -850,6 +1017,16 @@ internal fun applyTranscriptsToPages(
 
 internal fun <T> replacePreviewBitmap(target: MutableStateFlow<T?>, next: T?) {
     target.value = next
+}
+
+internal fun <T> replacePreviewBitmapIfActive(
+    target: MutableStateFlow<T?>,
+    next: T?,
+    generation: Long,
+    activeGeneration: AtomicLong,
+) {
+    if (activeGeneration.get() != generation) return
+    replacePreviewBitmap(target, next)
 }
 
 internal class SessionPersistenceController(

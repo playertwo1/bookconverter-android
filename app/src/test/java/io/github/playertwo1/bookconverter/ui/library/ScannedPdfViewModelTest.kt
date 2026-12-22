@@ -9,7 +9,10 @@ import io.github.playertwo1.bookconverter.data.SavedScannedPage
 import io.github.playertwo1.bookconverter.data.ScannedPageStatus
 import io.github.playertwo1.bookconverter.data.ScannedPdfSession
 import io.github.playertwo1.bookconverter.data.ScannedPdfSessionStore
+import io.github.playertwo1.bookconverter.data.StagedScannedPdf
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.asCoroutineDispatcher
@@ -18,6 +21,7 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
@@ -1419,6 +1423,356 @@ class ScannedPdfViewModelTest {
             ioDispatcher.close()
             ioExecutor.shutdownNow()
         }
+    }
+
+    @Test
+    fun overlappingImportCancelsPriorJobsAndSerializesBeforeStagingReplacement() = runBlocking {
+        val workDir = tempFolder.newFolder("import-overlap")
+        val activeGeneration = AtomicLong(0L)
+        val currentHash = AtomicReference<String?>(null)
+        val committedHashes = CopyOnWriteArrayList<String>()
+        val events = CopyOnWriteArrayList<String>()
+
+        val firstStageStarted = CountDownLatch(1)
+        val releaseFirstStage = CountDownLatch(1)
+        val processingStarted = CountDownLatch(1)
+        val bitmapStarted = CountDownLatch(1)
+
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        try {
+            val processingJob = scope.launch {
+                processingStarted.countDown()
+                try {
+                    delay(10_000L)
+                } finally {
+                    events += "processing-ended"
+                }
+            }
+            val bitmapJob = scope.launch {
+                bitmapStarted.countDown()
+                try {
+                    delay(10_000L)
+                } finally {
+                    events += "bitmap-ended"
+                }
+            }
+            assertTrue(processingStarted.await(5, TimeUnit.SECONDS))
+            assertTrue(bitmapStarted.await(5, TimeUnit.SECONDS))
+
+            val gen1 = activeGeneration.incrementAndGet()
+            val firstImportJob = scope.launch(start = CoroutineStart.UNDISPATCHED) {
+                performScannedPdfImport(
+                    generation = gen1,
+                    activeGeneration = activeGeneration,
+                    previousImportJob = null,
+                    previousProcessingJob = null,
+                    previousBitmapJob = null,
+                    flushPendingSave = {},
+                    stageAndInspect = {
+                        firstStageStarted.countDown()
+                        releaseFirstStage.await(5, TimeUnit.SECONDS)
+                        val f = File(workDir, "docA.pdf").apply { writeText("pdf-a") }
+                        StagedScannedPdf("docA", "a.pdf", 2, 5L, f)
+                    },
+                    loadOrCreateSession = { sampleSession(docHash = it.docHash, title = "Doc A") },
+                    currentDocHash = { currentHash.get() },
+                    cleanupStaged = { hash ->
+                        if (hash != null) File(workDir, "$hash.pdf").delete()
+                    },
+                    onCommit = { staged, _ ->
+                        currentHash.set(staged.docHash)
+                        committedHashes += staged.docHash
+                    },
+                    onFailure = { throw AssertionError("First import should not report failure on cancellation", it) },
+                )
+            }
+            assertTrue(firstStageStarted.await(5, TimeUnit.SECONDS))
+
+            // Start overlapping second import while first import, processing, and bitmap are active
+            val gen2 = activeGeneration.incrementAndGet()
+            firstImportJob.cancel()
+            processingJob.cancel()
+            bitmapJob.cancel()
+
+            val secondImportJob = scope.launch(start = CoroutineStart.UNDISPATCHED) {
+                performScannedPdfImport(
+                    generation = gen2,
+                    activeGeneration = activeGeneration,
+                    previousImportJob = firstImportJob,
+                    previousProcessingJob = processingJob,
+                    previousBitmapJob = bitmapJob,
+                    flushPendingSave = { events += "second-flush" },
+                    stageAndInspect = {
+                        events += "second-stage"
+                        val f = File(workDir, "docB.pdf").apply { writeText("pdf-b") }
+                        StagedScannedPdf("docB", "b.pdf", 2, 5L, f)
+                    },
+                    loadOrCreateSession = { sampleSession(docHash = it.docHash, title = "Doc B") },
+                    currentDocHash = { currentHash.get() },
+                    cleanupStaged = { hash ->
+                        if (hash != null) File(workDir, "$hash.pdf").delete()
+                    },
+                    onCommit = { staged, _ ->
+                        currentHash.set(staged.docHash)
+                        committedHashes += staged.docHash
+                    },
+                    onFailure = { throw AssertionError("Second import should succeed", it) },
+                )
+            }
+
+            // Release the first import so it unwinds and cleans up its orphaned docA.pdf
+            releaseFirstStage.countDown()
+            secondImportJob.join()
+
+            assertEquals(listOf("docB"), committedHashes)
+            assertEquals("docB", currentHash.get())
+            assertFalse("Cancelled first import's orphan docA.pdf must be deleted", File(workDir, "docA.pdf").exists())
+            assertTrue("Latest import's docB.pdf must remain", File(workDir, "docB.pdf").exists())
+
+            val stageIndex = events.indexOf("second-stage")
+            assertTrue("processingJob must finish before second import stages", events.indexOf("processing-ended") in 0 until stageIndex)
+            assertTrue("bitmapJob must finish before second import stages", events.indexOf("bitmap-ended") in 0 until stageIndex)
+        } finally {
+            releaseFirstStage.countDown()
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun switchingDocumentsDeletesPreviousStagedPdfWhileReimportingSameHashPreservesIt() = runBlocking {
+        val workDir = tempFolder.newFolder("import-switch-and-reimport")
+        val activeGeneration = AtomicLong(0L)
+        val currentHash = AtomicReference<String?>(null)
+        val cleanedHashes = CopyOnWriteArrayList<String>()
+
+        val cleanup: (String?) -> Unit = { hash ->
+            if (hash != null) {
+                cleanedHashes += hash
+                File(workDir, "$hash.pdf").delete()
+            }
+        }
+
+        // 1. Import docA
+        val gen1 = activeGeneration.incrementAndGet()
+        performScannedPdfImport(
+            generation = gen1,
+            activeGeneration = activeGeneration,
+            previousImportJob = null,
+            previousProcessingJob = null,
+            previousBitmapJob = null,
+            flushPendingSave = {},
+            stageAndInspect = {
+                val f = File(workDir, "docA.pdf").apply { writeText("pdf-a") }
+                StagedScannedPdf("docA", "a.pdf", 2, 5L, f)
+            },
+            loadOrCreateSession = { sampleSession(docHash = it.docHash, title = "Doc A") },
+            currentDocHash = { currentHash.get() },
+            cleanupStaged = cleanup,
+            onCommit = { staged, _ -> currentHash.set(staged.docHash) },
+            onFailure = { throw AssertionError("Unexpected failure", it) },
+        )
+        assertTrue(File(workDir, "docA.pdf").exists())
+        assertTrue(cleanedHashes.isEmpty())
+
+        // 2. Re-import same docA hash: must NOT delete docA.pdf
+        val gen2 = activeGeneration.incrementAndGet()
+        performScannedPdfImport(
+            generation = gen2,
+            activeGeneration = activeGeneration,
+            previousImportJob = null,
+            previousProcessingJob = null,
+            previousBitmapJob = null,
+            flushPendingSave = {},
+            stageAndInspect = {
+                val f = File(workDir, "docA.pdf")
+                StagedScannedPdf("docA", "a.pdf", 2, 5L, f)
+            },
+            loadOrCreateSession = { sampleSession(docHash = it.docHash, title = "Doc A") },
+            currentDocHash = { currentHash.get() },
+            cleanupStaged = cleanup,
+            onCommit = { staged, _ -> currentHash.set(staged.docHash) },
+            onFailure = { throw AssertionError("Unexpected failure", it) },
+        )
+        assertTrue("Re-importing same hash must keep docA.pdf", File(workDir, "docA.pdf").exists())
+        assertTrue("cleanupStaged must not be called for same hash", cleanedHashes.isEmpty())
+
+        // 3. Switch to docB: must delete docA.pdf and keep docB.pdf
+        val gen3 = activeGeneration.incrementAndGet()
+        performScannedPdfImport(
+            generation = gen3,
+            activeGeneration = activeGeneration,
+            previousImportJob = null,
+            previousProcessingJob = null,
+            previousBitmapJob = null,
+            flushPendingSave = {},
+            stageAndInspect = {
+                val f = File(workDir, "docB.pdf").apply { writeText("pdf-b") }
+                StagedScannedPdf("docB", "b.pdf", 2, 5L, f)
+            },
+            loadOrCreateSession = { sampleSession(docHash = it.docHash, title = "Doc B") },
+            currentDocHash = { currentHash.get() },
+            cleanupStaged = cleanup,
+            onCommit = { staged, _ -> currentHash.set(staged.docHash) },
+            onFailure = { throw AssertionError("Unexpected failure", it) },
+        )
+        assertFalse("Previous docA.pdf must be deleted when switching to docB", File(workDir, "docA.pdf").exists())
+        assertTrue("New docB.pdf must exist", File(workDir, "docB.pdf").exists())
+        assertEquals(listOf("docA"), cleanedHashes)
+    }
+
+    @Test
+    fun cancelledImportCleansUpOrphanStagedFileInNonCancellableWithoutDeletingActiveSession() = runBlocking {
+        val workDir = tempFolder.newFolder("import-orphan-cleanup")
+        val activeFile = File(workDir, "docActive.pdf").apply { writeText("active") }
+        val activeGeneration = AtomicLong(1L)
+        val currentHash = AtomicReference<String?>("docActive")
+        val loadStarted = CountDownLatch(1)
+        val allowLoadToFinish = CountDownLatch(1)
+        val failureCalled = AtomicBoolean(false)
+
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        try {
+            val gen = activeGeneration.incrementAndGet()
+            val importJob = scope.launch(start = CoroutineStart.UNDISPATCHED) {
+                performScannedPdfImport(
+                    generation = gen,
+                    activeGeneration = activeGeneration,
+                    previousImportJob = null,
+                    previousProcessingJob = null,
+                    previousBitmapJob = null,
+                    flushPendingSave = {},
+                    stageAndInspect = {
+                        val f = File(workDir, "docOrphan.pdf").apply { writeText("orphan") }
+                        StagedScannedPdf("docOrphan", "orphan.pdf", 2, 6L, f)
+                    },
+                    loadOrCreateSession = {
+                        loadStarted.countDown()
+                        allowLoadToFinish.await(5, TimeUnit.SECONDS)
+                        sampleSession(docHash = it.docHash, title = "Orphan")
+                    },
+                    currentDocHash = { currentHash.get() },
+                    cleanupStaged = { hash ->
+                        if (hash != null) File(workDir, "$hash.pdf").delete()
+                    },
+                    onCommit = { staged, _ -> currentHash.set(staged.docHash) },
+                    onFailure = { failureCalled.set(true) },
+                )
+            }
+
+            assertTrue(loadStarted.await(5, TimeUnit.SECONDS))
+            assertTrue("Orphan file exists before cancellation", File(workDir, "docOrphan.pdf").exists())
+
+            // Cancel while session loading is in flight
+            activeGeneration.incrementAndGet()
+            importJob.cancel()
+            allowLoadToFinish.countDown()
+            importJob.join()
+
+            assertFalse("Orphan staged PDF must be deleted on cancellation", File(workDir, "docOrphan.pdf").exists())
+            assertTrue("Previously active staged PDF must remain intact", activeFile.exists())
+            assertEquals("docActive", currentHash.get())
+            assertFalse("Cancelled import must not invoke onFailure", failureCalled.get())
+        } finally {
+            allowLoadToFinish.countDown()
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun staleCallbacksAndProcessingCancellationAreRejectedAfterGenerationAdvances() = runBlocking {
+        val activeGeneration = AtomicLong(1L)
+        val oldGeneration = 1L
+
+        val uiState = MutableStateFlow(
+            ScannedPdfUiState(
+                step = ScannedPdfStep.TRANSCRIBING,
+                isBusy = true,
+                statusText = "Validando PDF…",
+                pages = listOf(ScannedPageUi(1, "p1", selected = true)),
+            ),
+        )
+        val previewFlow = MutableStateFlow<String?>(null)
+        val flushCalled = AtomicBoolean(false)
+        val persistCalled = AtomicBoolean(false)
+        val completed = AtomicInteger(0)
+        val applied = java.util.Collections.synchronizedSet(mutableSetOf<Int>())
+
+        // Advance generation as if a new importPdf() started
+        activeGeneration.incrementAndGet()
+
+        // 1. Cancelled processingJob handler must not overwrite new import status text
+        applyProcessingCancellation(
+            generation = oldGeneration,
+            activeGeneration = activeGeneration,
+            uiState = uiState,
+            flushPendingSaveAsync = { flushCalled.set(true) },
+        )
+        assertFalse(flushCalled.get())
+        assertEquals("Validando PDF…", uiState.value.statusText)
+        assertEquals(ScannedPdfStep.TRANSCRIBING, uiState.value.step)
+
+        // 2. Stale onPageTranscribed callback must be rejected
+        recordTranscribedPage(
+            uiState = uiState,
+            transcript = PdfPageTranscript(
+                pageId = "p1",
+                pageNumber = 1,
+                blocks = listOf(PdfTranscriptBlock("b0", 0, "Texto obsoleto")),
+            ),
+            totalTargets = 1,
+            completed = completed,
+            appliedPageNumbers = applied,
+            onPersist = { persistCalled.set(true) },
+            isActive = { activeGeneration.get() == oldGeneration },
+        )
+        assertFalse(persistCalled.get())
+        assertEquals(0, completed.get())
+        assertTrue(applied.isEmpty())
+        assertEquals("", uiState.value.pages.first().text)
+        assertEquals("Validando PDF…", uiState.value.statusText)
+
+        // 3. Stale bitmap render must be rejected
+        replacePreviewBitmapIfActive(
+            target = previewFlow,
+            next = "stale-bitmap",
+            generation = oldGeneration,
+            activeGeneration = activeGeneration,
+        )
+        assertNull(previewFlow.value)
+
+        // 4. Stale import failure must not invoke onFailure and must clean up orphan
+        val workDir = tempFolder.newFolder("stale-failure")
+        val failureInvoked = AtomicBoolean(false)
+        performScannedPdfImport(
+            generation = oldGeneration,
+            activeGeneration = activeGeneration,
+            previousImportJob = null,
+            previousProcessingJob = null,
+            previousBitmapJob = null,
+            flushPendingSave = {},
+            stageAndInspect = { throw IOException("Falha obsoleta") },
+            loadOrCreateSession = { sampleSession(docHash = it.docHash) },
+            currentDocHash = { null },
+            cleanupStaged = { hash -> if (hash != null) File(workDir, "$hash.pdf").delete() },
+            onCommit = { _, _ -> throw AssertionError("Should not commit") },
+            onFailure = { failureInvoked.set(true) },
+        )
+        assertFalse("Stale import failure must not invoke onFailure", failureInvoked.get())
+
+        // 5. User-initiated cancellation on the current generation still updates state normally
+        val currentGen = activeGeneration.get()
+        applyProcessingCancellation(
+            generation = currentGen,
+            activeGeneration = activeGeneration,
+            uiState = uiState,
+            flushPendingSaveAsync = { flushCalled.set(true) },
+        )
+        assertTrue(flushCalled.get())
+        assertEquals(ScannedPdfStep.CONFIGURE, uiState.value.step)
+        assertEquals(
+            "Envio cancelado. Páginas já concluídas foram preservadas para retomada.",
+            uiState.value.statusText,
+        )
     }
 
     private suspend fun awaitCondition(timeoutMs: Long = 3_000L, predicate: () -> Boolean) {
