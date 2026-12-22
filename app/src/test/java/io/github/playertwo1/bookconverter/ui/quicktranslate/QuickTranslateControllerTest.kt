@@ -379,6 +379,191 @@ class QuickTranslateControllerTest {
     }
 
     @Test
+    fun translateFallbackWithPriorConsentClearsStaleModelAndFallsBackWhenListModelsFails() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        val usedModels = CopyOnWriteArrayList<String>()
+        val settings = FakeSettingsGateway(
+            keys = mutableSetOf(Provider.OPENAI, Provider.ANTHROPIC),
+            lastProvider = Provider.OPENAI,
+            lastModels = mutableMapOf(Provider.OPENAI to "gpt-4o"),
+            consentedProviders = mutableSetOf(Provider.OPENAI, Provider.ANTHROPIC),
+            clients = mutableMapOf(
+                Provider.OPENAI to FakeProviderClient(
+                    listModelsBlock = { listOf("gpt-4o", "gpt-4o-mini") },
+                ),
+                Provider.ANTHROPIC to FakeProviderClient(
+                    listModelsBlock = { throw RuntimeException("offline") },
+                    translateBlock = { model, _, text, _ ->
+                        usedModels += model
+                        Translation(text = "Claude: $text", inputTokens = 4, outputTokens = 6, model = model)
+                    },
+                ),
+            ),
+        )
+        try {
+            val controller = QuickTranslateController(
+                scope = scope,
+                settings = settings,
+                ioDispatcher = Dispatchers.Unconfined,
+            )
+            controller.refreshSettings()
+            assertEquals(Provider.OPENAI, controller.state.value.selectedProvider)
+            assertEquals("gpt-4o", controller.state.value.selectedModel)
+            assertEquals(listOf("gpt-4o", "gpt-4o-mini"), controller.state.value.availableModels)
+
+            // Remove active provider credentials without calling refreshSettings().
+            settings.keys.remove(Provider.OPENAI)
+            controller.setSourceText("Hello fallback")
+            controller.translate()
+
+            assertEquals(listOf("claude-3-5-haiku-20241022"), usedModels)
+            assertEquals(Provider.ANTHROPIC, controller.state.value.selectedProvider)
+            assertEquals("claude-3-5-haiku-20241022", controller.state.value.selectedModel)
+            assertEquals("Claude (claude-3-5-haiku-20241022)", controller.state.value.providerLabel)
+            assertTrue(controller.state.value.availableModels.isEmpty())
+            assertEquals("claude-3-5-haiku-20241022", settings.lastModel(Provider.ANTHROPIC))
+            assertEquals("Claude: Hello fallback", controller.state.value.translatedText)
+            assertFalse(controller.state.value.isTranslating)
+            assertNull(controller.state.value.errorMessage)
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun translateFallbackWithConsentPromptClearsStaleModelBeforeAndAfterAcceptConsent() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        val usedModels = CopyOnWriteArrayList<String>()
+        val settings = FakeSettingsGateway(
+            keys = mutableSetOf(Provider.OPENAI, Provider.ANTHROPIC),
+            lastProvider = Provider.OPENAI,
+            lastModels = mutableMapOf(
+                Provider.OPENAI to "gpt-4o",
+                Provider.ANTHROPIC to "claude-3-5-sonnet-20241022",
+            ),
+            consentedProviders = mutableSetOf(Provider.OPENAI),
+            clients = mutableMapOf(
+                Provider.OPENAI to FakeProviderClient(
+                    listModelsBlock = { listOf("gpt-4o", "gpt-4o-mini") },
+                ),
+                Provider.ANTHROPIC to FakeProviderClient(
+                    listModelsBlock = { listOf("claude-3-5-sonnet-20241022", "claude-3-5-haiku-20241022") },
+                    translateBlock = { model, _, text, _ ->
+                        usedModels += model
+                        Translation(text = "Claude: $text", inputTokens = 3, outputTokens = 5, model = model)
+                    },
+                ),
+            ),
+        )
+        try {
+            val controller = QuickTranslateController(
+                scope = scope,
+                settings = settings,
+                ioDispatcher = Dispatchers.Unconfined,
+            )
+            controller.refreshSettings()
+            assertEquals(Provider.OPENAI, controller.state.value.selectedProvider)
+            assertEquals("gpt-4o", controller.state.value.selectedModel)
+
+            // Remove active provider credentials; fallback provider has not been consented yet.
+            settings.keys.remove(Provider.OPENAI)
+            controller.setSourceText("Hello consent fallback")
+            controller.translate()
+
+            assertTrue(controller.state.value.askConsent)
+            assertEquals(Provider.ANTHROPIC, controller.state.value.selectedProvider)
+            assertEquals("claude-3-5-sonnet-20241022", controller.state.value.selectedModel)
+            assertEquals("Claude (claude-3-5-sonnet-20241022)", controller.state.value.providerLabel)
+            assertTrue(controller.state.value.availableModels.isEmpty())
+            assertNull(controller.state.value.modelsError)
+            assertTrue(usedModels.isEmpty())
+
+            controller.acceptConsent()
+            assertFalse(controller.state.value.askConsent)
+            assertTrue(settings.consented(Provider.ANTHROPIC))
+            assertEquals(listOf("claude-3-5-sonnet-20241022"), usedModels)
+            assertEquals("Claude: Hello consent fallback", controller.state.value.translatedText)
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun translateFallbackQueriesAndRecordsRejectedEffortsOnlyUnderFallbackProviderAndModel() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        val queriedPairs = CopyOnWriteArrayList<Pair<Provider, String>>()
+        val rejectedPairs = CopyOnWriteArrayList<Triple<Provider, String, String>>()
+        val translateModels = CopyOnWriteArrayList<Pair<String, String?>>()
+
+        val baseSettings = FakeSettingsGateway(
+            keys = mutableSetOf(Provider.OPENAI, Provider.GEMINI),
+            lastProvider = Provider.OPENAI,
+            lastModels = mutableMapOf(
+                Provider.OPENAI to "gpt-4o",
+                Provider.GEMINI to "gemini-2.5-flash",
+            ),
+            consentedProviders = mutableSetOf(Provider.OPENAI, Provider.GEMINI),
+            clients = mutableMapOf(
+                Provider.OPENAI to FakeProviderClient(
+                    listModelsBlock = { listOf("gpt-4o") },
+                ),
+                Provider.GEMINI to FakeProviderClient(
+                    listModelsBlock = { listOf("gemini-2.5-flash") },
+                    translateBlock = { model, _, text, effort ->
+                        translateModels += model to effort
+                        if (effort != null) {
+                            throw ProviderError(400, "effort not supported", ErrorKind.EFFORT_REJECTED)
+                        }
+                        Translation(text = "Gemini: $text", inputTokens = 2, outputTokens = 3, model = model)
+                    },
+                ),
+            ),
+        )
+        val trackingSettings = object : QuickTranslateSettingsGateway by baseSettings {
+            override fun rejectedEfforts(provider: Provider, model: String): Set<String> {
+                queriedPairs += provider to model
+                return baseSettings.rejectedEfforts(provider, model)
+            }
+
+            override fun rejectEffort(provider: Provider, model: String, effort: String) {
+                rejectedPairs += Triple(provider, model, effort)
+                baseSettings.rejectEffort(provider, model, effort)
+            }
+        }
+        try {
+            val controller = QuickTranslateController(
+                scope = scope,
+                settings = trackingSettings,
+                ioDispatcher = Dispatchers.Unconfined,
+            )
+            controller.refreshSettings()
+            assertEquals(Provider.OPENAI, controller.state.value.selectedProvider)
+            assertEquals("gpt-4o", controller.state.value.selectedModel)
+
+            baseSettings.keys.remove(Provider.OPENAI)
+            controller.setSourceText("Hello effort fallback")
+            controller.translate()
+
+            assertEquals(
+                listOf("gemini-2.5-flash" to "medium", "gemini-2.5-flash" to null),
+                translateModels,
+            )
+            assertEquals(listOf(Provider.GEMINI to "gemini-2.5-flash"), queriedPairs)
+            assertEquals(
+                listOf(
+                    Triple(Provider.GEMINI, "gemini-2.5-flash", "medium"),
+                    Triple(Provider.GEMINI, "gemini-2.5-flash", "effort"),
+                ),
+                rejectedPairs,
+            )
+            assertTrue(baseSettings.rejectedEfforts(Provider.GEMINI, "gpt-4o").isEmpty())
+            assertEquals("Gemini: Hello effort fallback", controller.state.value.translatedText)
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test
     fun textAndSeriesMutatorsIgnoreUpdatesWhileTranslatingAndUnlockAfterCompletion() = runBlocking {
         val ioExecutor = Executors.newSingleThreadExecutor { r -> Thread(r, "test-quick-translate-guard-io") }
         val ioDispatcher = ioExecutor.asCoroutineDispatcher()

@@ -40,7 +40,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -65,6 +64,7 @@ import io.github.playertwo1.bookconverter.ui.components.AdaptiveInsetContainer
 import io.github.playertwo1.bookconverter.ui.components.AdaptiveOutlinedButton
 import io.github.playertwo1.bookconverter.ui.components.BookDeleteImpact
 import io.github.playertwo1.bookconverter.ui.components.DeleteBookConfirmDialog
+import io.github.playertwo1.bookconverter.ui.components.JobStatusBadge
 import io.github.playertwo1.bookconverter.ui.count
 import io.github.playertwo1.bookconverter.ui.languageLabel
 import io.github.playertwo1.bookconverter.ui.sizeLabel
@@ -486,7 +486,7 @@ private fun BookTranslationJobCard(
                         fontSize = 13.sp,
                     )
                 }
-                TranslationJobStatusBadge(status = job.status)
+                JobStatusBadge(status = job.status)
             }
 
             val showReview = job.blockDone > 0
@@ -548,40 +548,6 @@ private fun BookTranslationJobCard(
                 }
             }
         }
-    }
-}
-
-@Composable
-private fun TranslationJobStatusBadge(status: String) {
-    val badge: Triple<String, Color, Color> = when (status) {
-        JobStatus.RUNNING -> Triple("Traduzindo…", BookconverterTheme.colors.accentSoft, BookconverterTheme.colors.accentText)
-        JobStatus.WAITING_BATCH -> Triple("Aguardando Batch", BookconverterTheme.colors.accentSoft, BookconverterTheme.colors.accentText)
-        JobStatus.WAITING_NETWORK -> Triple("Sem conexão", BookconverterTheme.colors.warningSoft, BookconverterTheme.colors.warning)
-        JobStatus.WAITING_RATE_LIMIT -> Triple("Aguardando API", BookconverterTheme.colors.warningSoft, BookconverterTheme.colors.warning)
-        JobStatus.PAUSED -> Triple("Pausado", BookconverterTheme.colors.field, BookconverterTheme.colors.textSecondary)
-        JobStatus.PAUSED_BUDGET -> Triple("Teto atingido", BookconverterTheme.colors.dangerSoft, BookconverterTheme.colors.danger)
-        JobStatus.QUEUED -> Triple("Na fila", BookconverterTheme.colors.field, BookconverterTheme.colors.textSecondary)
-        JobStatus.COMPLETED -> Triple("Concluído", BookconverterTheme.colors.positiveSoft, BookconverterTheme.colors.positive)
-        JobStatus.FAILED -> Triple("Falhou", BookconverterTheme.colors.dangerSoft, BookconverterTheme.colors.danger)
-        JobStatus.CANCELLED -> Triple("Cancelado", BookconverterTheme.colors.field, BookconverterTheme.colors.textSecondary)
-        else -> Triple(status, BookconverterTheme.colors.field, BookconverterTheme.colors.textSecondary)
-    }
-
-    Box(
-        modifier = Modifier
-            .clip(RoundedCornerShape(50))
-            .background(badge.second)
-            .padding(horizontal = 10.dp, vertical = 4.dp),
-        contentAlignment = Alignment.Center,
-    ) {
-        Text(
-            text = badge.first,
-            color = badge.third,
-            fontSize = 11.sp,
-            fontWeight = FontWeight.SemiBold,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
     }
 }
 
