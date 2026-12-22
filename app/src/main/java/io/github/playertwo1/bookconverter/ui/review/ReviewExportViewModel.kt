@@ -445,7 +445,18 @@ internal class ReviewBatchRetranslationRunner(
     private val dispatcher: CoroutineDispatcher = Dispatchers.Default,
 ) {
     private var batchJob: Job? = null
-    private val cancelRequested = AtomicBoolean(false)
+    private val runGeneration = AtomicLong(0L)
+    @Volatile
+    private var activeCancelFlag: AtomicBoolean? = null
+
+    private inline fun updateStateIfCurrent(
+        generation: Long,
+        transform: (ReviewActionState) -> ReviewActionState,
+    ) {
+        state.update { current ->
+            if (runGeneration.get() != generation) current else transform(current)
+        }
+    }
 
     fun start(
         targets: List<ReviewBlockKey>,
@@ -459,7 +470,9 @@ internal class ReviewBatchRetranslationRunner(
             return false
         }
 
-        cancelRequested.set(false)
+        val generation = runGeneration.incrementAndGet()
+        val runCancelled = AtomicBoolean(false)
+        activeCancelFlag = runCancelled
         state.update {
             it.copy(
                 errorMessage = null,
@@ -488,12 +501,12 @@ internal class ReviewBatchRetranslationRunner(
                 precheck()
 
                 for (target in snapshot) {
-                    if (cancelRequested.get() || !currentCoroutineContext().isActive) {
+                    if (runCancelled.get() || !currentCoroutineContext().isActive) {
                         wasCancelled = true
                         break
                     }
 
-                    state.update {
+                    updateStateIfCurrent(generation) {
                         it.copy(
                             batchRetranslate = it.batchRetranslate.copy(
                                 activeBlockKey = target.key,
@@ -509,7 +522,7 @@ internal class ReviewBatchRetranslationRunner(
                         } else {
                             failed.add(target)
                         }
-                        state.update {
+                        updateStateIfCurrent(generation) {
                             it.copy(
                                 batchRetranslate = it.batchRetranslate.copy(
                                     completedCount = completedCount,
@@ -526,7 +539,7 @@ internal class ReviewBatchRetranslationRunner(
                         failed.add(target)
                         if (isFatalCredentialError(e)) {
                             fatalError = (e as? ProviderError)?.userMessage ?: e.message ?: "Credencial inválida."
-                            state.update {
+                            updateStateIfCurrent(generation) {
                                 it.copy(
                                     errorMessage = fatalError,
                                     batchRetranslate = it.batchRetranslate.copy(
@@ -539,7 +552,7 @@ internal class ReviewBatchRetranslationRunner(
                             }
                             break
                         } else {
-                            state.update {
+                            updateStateIfCurrent(generation) {
                                 it.copy(
                                     batchRetranslate = it.batchRetranslate.copy(
                                         completedCount = completedCount,
@@ -551,7 +564,7 @@ internal class ReviewBatchRetranslationRunner(
                         }
                     }
 
-                    if (cancelRequested.get()) {
+                    if (runCancelled.get()) {
                         wasCancelled = true
                         break
                     }
@@ -560,12 +573,12 @@ internal class ReviewBatchRetranslationRunner(
                 wasCancelled = true
             } catch (e: Exception) {
                 fatalError = (e as? ProviderError)?.userMessage ?: e.message ?: e.javaClass.simpleName
-                state.update {
+                updateStateIfCurrent(generation) {
                     it.copy(errorMessage = fatalError)
                 }
             } finally {
-                val cancelledFinal = wasCancelled || (cancelRequested.get() && completedCount < snapshot.size)
-                state.update {
+                val cancelledFinal = wasCancelled || (runCancelled.get() && completedCount < snapshot.size)
+                updateStateIfCurrent(generation) {
                     it.copy(
                         batchRetranslate = BatchRetranslateState(
                             isRunning = false,
@@ -586,7 +599,7 @@ internal class ReviewBatchRetranslationRunner(
 
     fun cancel() {
         if (!state.value.batchRetranslate.isRunning) return
-        cancelRequested.set(true)
+        activeCancelFlag?.set(true)
         batchJob?.cancel()
     }
 
@@ -598,7 +611,9 @@ internal class ReviewBatchRetranslationRunner(
     }
 
     fun reset() {
-        cancelRequested.set(true)
+        runGeneration.incrementAndGet()
+        activeCancelFlag?.set(true)
+        activeCancelFlag = null
         batchJob?.cancel()
         batchJob = null
         state.update {
