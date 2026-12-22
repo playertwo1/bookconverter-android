@@ -39,6 +39,7 @@ import androidx.compose.material3.Surface as M3Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -49,6 +50,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.SpanStyle
@@ -91,17 +93,36 @@ import io.github.playertwo1.bookconverter.ui.theme.PrimaryButton
 import io.github.playertwo1.bookconverter.ui.theme.Serif
 import io.github.playertwo1.bookconverter.ui.theme.bookconverterTextFieldColors
 
+internal fun handleSeriesDetailBack(
+    isNotesModified: Boolean,
+    onShowDiscardDialog: () -> Unit,
+    onBack: () -> Unit,
+) {
+    if (isNotesModified) {
+        onShowDiscardDialog()
+    } else {
+        onBack()
+    }
+}
+
+internal fun filterGlossaryEntries(
+    entries: List<GlossaryEntry>,
+    query: String,
+): List<GlossaryEntry> {
+    val trimmed = query.trim()
+    if (trimmed.isEmpty()) return entries
+    return entries.filter { entry ->
+        entry.sourceTerm.contains(trimmed, ignoreCase = true) ||
+            entry.targetTerm.contains(trimmed, ignoreCase = true)
+    }
+}
+
 @Composable
 fun SeriesScreen(
+    onOpenSeries: (Long) -> Unit = {},
     modifier: Modifier = Modifier,
     vm: SeriesViewModel = viewModel(),
 ) {
-    val selectedSeriesId by vm.selectedSeriesId.collectAsStateWithLifecycle()
-    val selectedSeries by vm.selectedSeries.collectAsStateWithLifecycle()
-    val selectedGlossary by vm.selectedGlossary.collectAsStateWithLifecycle()
-    val selectedMemoryEntries by vm.selectedMemoryEntries.collectAsStateWithLifecycle()
-    val isExtractingMemory by vm.isExtractingMemory.collectAsStateWithLifecycle()
-    val extractionProgress by vm.extractionProgress.collectAsStateWithLifecycle()
     val seriesList by vm.seriesList.collectAsStateWithLifecycle()
     val allBooks by vm.allBooks.collectAsStateWithLifecycle()
     val message by vm.message.collectAsStateWithLifecycle()
@@ -111,63 +132,22 @@ fun SeriesScreen(
     var pendingBookForSeries by remember { mutableStateOf<Book?>(null) }
     val unlinkedBooks = remember(allBooks) { allBooks.filter { it.seriesId == null } }
 
-    if (selectedSeriesId != null && selectedSeries != null) {
-        BackHandler { vm.selectSeries(null) }
-        SeriesDetailScreen(
-            series = selectedSeries!!,
-            glossary = selectedGlossary,
-            memoryEntries = selectedMemoryEntries,
-            isExtractingMemory = isExtractingMemory,
-            extractionProgress = extractionProgress,
-            allBooks = allBooks,
-            message = message,
-            metadataLookupState = metadataLookupState,
-            onDismissMessage = { vm.clearMessage() },
-            onBack = { vm.selectSeries(null) },
-            onUpdateSeries = { id, name, author, notes, summary, keepSummary ->
-                vm.updateSeries(id, name, author, notes, summary, keepSummary)
-            },
-            onDeleteSeries = { id -> vm.deleteSeries(id) },
-            onToggleBook = { book -> vm.toggleBookSeries(book, selectedSeries!!.id) },
-            onSaveTerm = { entryId, src, tgt, notes ->
-                vm.saveGlossaryEntry(entryId, selectedSeries!!.id, src, tgt, notes)
-            },
-            onDeleteTerm = { entryId -> vm.deleteGlossaryEntry(entryId, selectedSeries!!.id) },
-            onImportTxt = { uri -> vm.importGlossaryTxt(selectedSeries!!.id, uri) },
-            onExportTxt = { uri -> vm.exportGlossaryTxt(selectedSeries!!.id, uri) },
-            onExtractMemory = { book -> vm.extractMemoryFromBook(selectedSeries!!.id, book) },
-            onCancelExtraction = { vm.cancelMemoryExtraction() },
-            onApproveProposal = { entryId, editedTarget -> vm.approveProposal(entryId, editedTarget) },
-            onRejectProposal = { entryId -> vm.rejectProposal(entryId) },
-            onDeleteMemoryEntry = { entryId -> vm.deleteMemoryEntry(entryId) },
-            onUpdateMemoryEntry = { entryId, newTarget -> vm.updateMemoryEntry(entryId, newTarget) },
-            onSearchBookMetadata = vm::searchBookMetadata,
-            onCancelBookMetadataSearch = vm::cancelBookMetadataSearch,
-            onClearBookMetadataSearch = vm::clearBookMetadataSearch,
-            onUnlinkMetadata = { bookId -> vm.unlinkMetadata(selectedSeries!!.id, bookId) },
-            onApplyBookAndSeriesMetadata = { bookId, selection ->
-                vm.applyBookAndSeriesMetadata(selectedSeries!!.id, bookId, selection)
-            },
-            modifier = modifier,
-        )
-    } else {
-        SeriesListScreen(
-            seriesList = seriesList,
-            unlinkedBooks = unlinkedBooks,
-            message = message,
-            onDismissMessage = { vm.clearMessage() },
-            onOpenCreate = {
-                pendingBookForSeries = null
-                showCreateDialog = true
-            },
-            onCreateFromBook = { book ->
-                pendingBookForSeries = book
-                showCreateDialog = true
-            },
-            onSelectSeries = { id -> vm.selectSeries(id) },
-            modifier = modifier,
-        )
-    }
+    SeriesListScreen(
+        seriesList = seriesList,
+        unlinkedBooks = unlinkedBooks,
+        message = message,
+        onDismissMessage = { vm.clearMessage() },
+        onOpenCreate = {
+            pendingBookForSeries = null
+            showCreateDialog = true
+        },
+        onCreateFromBook = { book ->
+            pendingBookForSeries = book
+            showCreateDialog = true
+        },
+        onSelectSeries = onOpenSeries,
+        modifier = modifier,
+    )
 
     if (showCreateDialog) {
         val targetBook = pendingBookForSeries
@@ -191,6 +171,7 @@ fun SeriesScreen(
                     linkBookId = bookId ?: targetBook?.id,
                     summary = summary,
                     metadataSelection = selection,
+                    onCreated = onOpenSeries,
                 )
             },
             onDismiss = {
@@ -199,6 +180,83 @@ fun SeriesScreen(
                 vm.clearBookMetadataSearch()
             },
         )
+    }
+}
+
+@Composable
+fun SeriesDetailRoute(
+    seriesId: Long,
+    onBack: () -> Unit,
+    modifier: Modifier = Modifier,
+    vm: SeriesViewModel = viewModel(),
+) {
+    LaunchedEffect(seriesId) {
+        vm.selectSeries(seriesId)
+    }
+
+    val selectedSeries by vm.selectedSeries.collectAsStateWithLifecycle()
+    val selectedGlossary by vm.selectedGlossary.collectAsStateWithLifecycle()
+    val selectedMemoryEntries by vm.selectedMemoryEntries.collectAsStateWithLifecycle()
+    val isExtractingMemory by vm.isExtractingMemory.collectAsStateWithLifecycle()
+    val extractionProgress by vm.extractionProgress.collectAsStateWithLifecycle()
+    val allBooks by vm.allBooks.collectAsStateWithLifecycle()
+    val message by vm.message.collectAsStateWithLifecycle()
+    val metadataLookupState by vm.metadataLookupState.collectAsStateWithLifecycle()
+
+    val exitDetail: () -> Unit = {
+        vm.selectSeries(null)
+        onBack()
+    }
+
+    val series = selectedSeries?.takeIf { it.id == seriesId }
+    if (series != null) {
+        SeriesDetailScreen(
+            series = series,
+            glossary = selectedGlossary,
+            memoryEntries = selectedMemoryEntries,
+            isExtractingMemory = isExtractingMemory,
+            extractionProgress = extractionProgress,
+            allBooks = allBooks,
+            message = message,
+            metadataLookupState = metadataLookupState,
+            onDismissMessage = { vm.clearMessage() },
+            onBack = exitDetail,
+            onUpdateSeries = { id, name, author, notes, summary, keepSummary ->
+                vm.updateSeries(id, name, author, notes, summary, keepSummary)
+            },
+            onDeleteSeries = { id -> vm.deleteSeries(id, onDeleted = exitDetail) },
+            onToggleBook = { book -> vm.toggleBookSeries(book, series.id) },
+            onSaveTerm = { entryId, src, tgt, notes ->
+                vm.saveGlossaryEntry(entryId, series.id, src, tgt, notes)
+            },
+            onDeleteTerm = { entryId -> vm.deleteGlossaryEntry(entryId, series.id) },
+            onImportTxt = { uri -> vm.importGlossaryTxt(series.id, uri) },
+            onExportTxt = { uri -> vm.exportGlossaryTxt(series.id, uri) },
+            onExtractMemory = { book -> vm.extractMemoryFromBook(series.id, book) },
+            onCancelExtraction = { vm.cancelMemoryExtraction() },
+            onApproveProposal = { entryId, editedTarget -> vm.approveProposal(entryId, editedTarget) },
+            onRejectProposal = { entryId -> vm.rejectProposal(entryId) },
+            onDeleteMemoryEntry = { entryId -> vm.deleteMemoryEntry(entryId) },
+            onUpdateMemoryEntry = { entryId, newTarget -> vm.updateMemoryEntry(entryId, newTarget) },
+            onSearchBookMetadata = vm::searchBookMetadata,
+            onCancelBookMetadataSearch = vm::cancelBookMetadataSearch,
+            onClearBookMetadataSearch = vm::clearBookMetadataSearch,
+            onUnlinkMetadata = { bookId -> vm.unlinkMetadata(series.id, bookId) },
+            onApplyBookAndSeriesMetadata = { bookId, selection ->
+                vm.applyBookAndSeriesMetadata(series.id, bookId, selection)
+            },
+            modifier = modifier,
+        )
+    } else {
+        BackHandler(onBack = exitDetail)
+        AdaptiveInsetContainer(modifier = modifier) {
+            Box(
+                modifier = Modifier.fillMaxSize(),
+                contentAlignment = Alignment.Center,
+            ) {
+                CircularProgressIndicator(color = BookconverterTheme.colors.accent)
+            }
+        }
     }
 }
 
@@ -450,7 +508,14 @@ private fun SeriesCard(
                     }
                 }
             }
-            Text("›", color = BookconverterTheme.colors.textSecondary, fontSize = 22.sp, modifier = Modifier.padding(start = 8.dp))
+            Text(
+                "›",
+                color = BookconverterTheme.colors.textSecondary,
+                fontSize = 22.sp,
+                modifier = Modifier
+                    .padding(start = 8.dp)
+                    .clearAndSetSemantics {},
+            )
         }
     }
 }
@@ -494,18 +559,28 @@ private fun SeriesDetailScreen(
     var showLinkBooksDialog by rememberSaveable { mutableStateOf(false) }
     var showMetadataLookup by rememberSaveable { mutableStateOf(false) }
     var lookupInitialBookId by rememberSaveable { mutableStateOf<Long?>(null) }
-    var termToEdit by remember { mutableStateOf<GlossaryEntry?>(null) }
+    var termIdToEdit by rememberSaveable { mutableStateOf<Long?>(null) }
     var termIdToDelete by rememberSaveable { mutableStateOf<Long?>(null) }
     var showAddTermDialog by rememberSaveable { mutableStateOf(false) }
     var showDeleteSeriesDialog by rememberSaveable { mutableStateOf(false) }
+    var showDiscardNotesDialog by rememberSaveable { mutableStateOf(false) }
 
     var showPickBookDialog by rememberSaveable { mutableStateOf(false) }
-    var entryToEdit by remember { mutableStateOf<SeriesMemoryEntry?>(null) }
+    var entryIdToEdit by rememberSaveable { mutableStateOf<Long?>(null) }
     var memoryEntryIdToDelete by rememberSaveable { mutableStateOf<Long?>(null) }
     var memoryFilter by rememberSaveable { mutableStateOf("PENDING") }
+    var glossaryQuery by rememberSaveable(series.id) { mutableStateOf("") }
 
-    var notesText by remember(series.id, series.styleNotes) { mutableStateOf(series.styleNotes) }
+    var notesText by rememberSaveable(series.id, series.styleNotes) { mutableStateOf(series.styleNotes) }
     val isNotesModified = notesText != series.styleNotes
+    val handleBack: () -> Unit = {
+        handleSeriesDetailBack(
+            isNotesModified = isNotesModified,
+            onShowDiscardDialog = { showDiscardNotesDialog = true },
+            onBack = onBack,
+        )
+    }
+    BackHandler(onBack = handleBack)
 
     val linkedBooks = remember(allBooks, series.id) {
         allBooks
@@ -514,6 +589,19 @@ private fun SeriesDetailScreen(
                 compareBy<Book> { it.seriesPosition?.toDoubleOrNull() ?: Double.MAX_VALUE }
                     .thenBy { it.title.lowercase() }
             )
+    }
+    val filteredGlossary = remember(glossary, glossaryQuery) {
+        filterGlossaryEntries(glossary, glossaryQuery)
+    }
+    val pendingCount = remember(memoryEntries) { memoryEntries.count { it.status == MemoryStatus.PENDING } }
+    val approvedCount = remember(memoryEntries) { memoryEntries.count { it.status == MemoryStatus.APPROVED } }
+    val allCount = memoryEntries.size
+    val filteredEntries = remember(memoryEntries, memoryFilter) {
+        when (memoryFilter) {
+            "PENDING" -> memoryEntries.filter { it.status == MemoryStatus.PENDING }
+            "APPROVED" -> memoryEntries.filter { it.status == MemoryStatus.APPROVED }
+            else -> memoryEntries
+        }
     }
     val seriesCharacters = remember(series.charactersJson) { parseNamedItems(series.charactersJson) }
     val seriesLocations = remember(series.locationsJson) { parseNamedItems(series.locationsJson) }
@@ -533,10 +621,10 @@ private fun SeriesDetailScreen(
     AdaptiveInsetContainer(modifier = modifier) {
         LazyColumn(
             modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(start = 24.dp, end = 24.dp, top = 16.dp, bottom = 96.dp),
+            contentPadding = PaddingValues(start = 24.dp, end = 24.dp, top = 16.dp, bottom = 32.dp),
         ) {
         // Navigation & Title Row
-        item {
+        item(key = "series-detail-header") {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -547,11 +635,16 @@ private fun SeriesDetailScreen(
                     modifier = Modifier
                         .size(48.dp)
                         .clip(CircleShape)
-                        .clickable(role = Role.Button, onClickLabel = "Voltar", onClick = onBack)
+                        .clickable(role = Role.Button, onClickLabel = "Voltar", onClick = handleBack)
                         .semantics { contentDescription = "Voltar" },
                     contentAlignment = Alignment.Center,
                 ) {
-                    Text("‹", fontSize = 28.sp, color = BookconverterTheme.colors.textPrimary)
+                    Text(
+                        "‹",
+                        fontSize = 28.sp,
+                        color = BookconverterTheme.colors.textPrimary,
+                        modifier = Modifier.clearAndSetSemantics {},
+                    )
                 }
                 Spacer(Modifier.width(8.dp))
                 Column(Modifier.weight(1f)) {
@@ -702,11 +795,11 @@ private fun SeriesDetailScreen(
         }
 
         // Section: Livros da Série
-        item {
+        item(key = "linked-books-header") {
             M3Surface(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(bottom = 16.dp),
+                    .padding(bottom = if (linkedBooks.isEmpty()) 16.dp else 8.dp),
                 color = BookconverterTheme.colors.surface,
                 shape = RoundedCornerShape(16.dp),
                 border = BorderStroke(1.dp, BookconverterTheme.colors.stroke),
@@ -769,127 +862,137 @@ private fun SeriesDetailScreen(
                             Text("Desvincular informações da série")
                         }
                     }
-                    Spacer(Modifier.height(12.dp))
                     if (linkedBooks.isEmpty()) {
+                        Spacer(Modifier.height(12.dp))
                         Text(
                             text = "Nenhum livro vinculado a esta série. Vincule livros importados da sua biblioteca para compartilhar o glossário e estilo.",
                             color = BookconverterTheme.colors.textTertiary,
                             fontSize = 13.sp,
                         )
-                    } else {
-                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            linkedBooks.forEach { book ->
-                                val bookCharacters = parseNamedItems(book.charactersJson)
-                                val bookLocations = parseNamedItems(book.locationsJson)
-                                val bookAttr = formatSourceAttribution(
-                                    metadataSourcesJson = book.metadataSourcesJson,
-                                    charactersJson = book.charactersJson,
-                                    locationsJson = book.locationsJson,
-                                )
-                                Column(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clip(RoundedCornerShape(12.dp))
-                                        .background(BookconverterTheme.colors.field)
-                                        .border(1.dp, BookconverterTheme.colors.stroke, RoundedCornerShape(12.dp))
-                                        .padding(12.dp),
-                                ) {
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                    ) {
-                                        Column(Modifier.weight(1f)) {
-                                            val displayTitle = if (!book.seriesPosition.isNullOrBlank()) {
-                                                "Livro ${book.seriesPosition} · ${book.title}"
-                                            } else {
-                                                book.title
-                                            }
-                                            Text(
-                                                text = displayTitle,
-                                                color = BookconverterTheme.colors.textPrimary,
-                                                fontSize = 14.sp,
-                                                fontWeight = FontWeight.Medium,
-                                                maxLines = 2,
-                                                overflow = TextOverflow.Ellipsis,
-                                            )
-                                            val details = listOfNotNull(
-                                                book.author,
-                                                book.publishedDate,
-                                                book.publisher,
-                                                book.isbn?.let { "ISBN $it" },
-                                                book.format,
-                                                sizeLabel(book.sizeBytes),
-                                            ).joinToString(" · ")
-                                            Text(details, color = BookconverterTheme.colors.textSecondary, fontSize = 12.sp)
-                                        }
-                                        TextButton(
-                                            onClick = { onToggleBook(book) },
-                                            colors = ButtonDefaults.textButtonColors(contentColor = BookconverterTheme.colors.textSecondary),
-                                            modifier = Modifier.defaultMinSize(minHeight = 48.dp),
-                                        ) {
-                                            Text("Desvincular", fontSize = 12.sp)
-                                        }
-                                    }
-                                    if (book.hasLinkedMetadata()) {
-                                        TextButton(
-                                            onClick = { unlinkBookId = book.id; showUnlinkMetadata = true },
-                                            modifier = Modifier.defaultMinSize(minHeight = 48.dp),
-                                        ) {
-                                            Text("Desvincular informações")
-                                        }
-                                    }
-                                    if (!book.summary.isNullOrBlank()) {
-                                        Text(
-                                            text = book.summary,
-                                            color = BookconverterTheme.colors.textSecondary,
-                                            fontSize = 12.sp,
-                                            maxLines = 3,
-                                            overflow = TextOverflow.Ellipsis,
-                                            modifier = Modifier.padding(top = 6.dp),
-                                        )
-                                    }
-                                    if (bookCharacters.isNotEmpty()) {
-                                        Text(
-                                            text = "Personagens: ${bookCharacters.joinToString(", ") { it.name }}",
-                                            color = BookconverterTheme.colors.textSecondary,
-                                            fontSize = 11.sp,
-                                            maxLines = 2,
-                                            overflow = TextOverflow.Ellipsis,
-                                            modifier = Modifier.padding(top = 4.dp),
-                                        )
-                                    }
-                                    if (bookLocations.isNotEmpty()) {
-                                        Text(
-                                            text = "Locais: ${bookLocations.joinToString(", ") { it.name }}",
-                                            color = BookconverterTheme.colors.textSecondary,
-                                            fontSize = 11.sp,
-                                            maxLines = 2,
-                                            overflow = TextOverflow.Ellipsis,
-                                            modifier = Modifier.padding(top = 2.dp),
-                                        )
-                                    }
-                                    if (bookAttr != null) {
-                                        Text(
-                                            text = bookAttr,
-                                            color = BookconverterTheme.colors.textTertiary,
-                                            fontSize = 11.sp,
-                                            modifier = Modifier.padding(top = 4.dp),
-                                        )
-                                    }
-                                }
-                            }
-                        }
                     }
                 }
             }
         }
+        if (linkedBooks.isNotEmpty()) {
+            items(linkedBooks, key = { "linked-book-${it.id}" }) { book ->
+                val bookCharacters = remember(book.charactersJson) { parseNamedItems(book.charactersJson) }
+                val bookLocations = remember(book.locationsJson) { parseNamedItems(book.locationsJson) }
+                val bookAttr = remember(book.metadataSourcesJson, book.charactersJson, book.locationsJson) {
+                    formatSourceAttribution(
+                        metadataSourcesJson = book.metadataSourcesJson,
+                        charactersJson = book.charactersJson,
+                        locationsJson = book.locationsJson,
+                    )
+                }
+                M3Surface(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(bottom = 8.dp),
+                    color = BookconverterTheme.colors.surface,
+                    shape = RoundedCornerShape(12.dp),
+                    border = BorderStroke(1.dp, BookconverterTheme.colors.stroke),
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(12.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(Modifier.weight(1f)) {
+                                val displayTitle = if (!book.seriesPosition.isNullOrBlank()) {
+                                    "Livro ${book.seriesPosition} · ${book.title}"
+                                } else {
+                                    book.title
+                                }
+                                Text(
+                                    text = displayTitle,
+                                    color = BookconverterTheme.colors.textPrimary,
+                                    fontSize = 14.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                val details = listOfNotNull(
+                                    book.author,
+                                    book.publishedDate,
+                                    book.publisher,
+                                    book.isbn?.let { "ISBN $it" },
+                                    book.format,
+                                    sizeLabel(book.sizeBytes),
+                                ).joinToString(" · ")
+                                Text(details, color = BookconverterTheme.colors.textSecondary, fontSize = 12.sp)
+                            }
+                            TextButton(
+                                onClick = { onToggleBook(book) },
+                                colors = ButtonDefaults.textButtonColors(contentColor = BookconverterTheme.colors.textSecondary),
+                                modifier = Modifier.defaultMinSize(minHeight = 48.dp),
+                            ) {
+                                Text("Desvincular", fontSize = 12.sp)
+                            }
+                        }
+                        if (book.hasLinkedMetadata()) {
+                            TextButton(
+                                onClick = { unlinkBookId = book.id; showUnlinkMetadata = true },
+                                modifier = Modifier.defaultMinSize(minHeight = 48.dp),
+                            ) {
+                                Text("Desvincular informações")
+                            }
+                        }
+                        if (!book.summary.isNullOrBlank()) {
+                            Text(
+                                text = book.summary,
+                                color = BookconverterTheme.colors.textSecondary,
+                                fontSize = 12.sp,
+                                maxLines = 3,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.padding(top = 6.dp),
+                            )
+                        }
+                        if (bookCharacters.isNotEmpty()) {
+                            Text(
+                                text = "Personagens: ${bookCharacters.joinToString(", ") { it.name }}",
+                                color = BookconverterTheme.colors.textSecondary,
+                                fontSize = 11.sp,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.padding(top = 4.dp),
+                            )
+                        }
+                        if (bookLocations.isNotEmpty()) {
+                            Text(
+                                text = "Locais: ${bookLocations.joinToString(", ") { it.name }}",
+                                color = BookconverterTheme.colors.textSecondary,
+                                fontSize = 11.sp,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.padding(top = 2.dp),
+                            )
+                        }
+                        if (bookAttr != null) {
+                            Text(
+                                text = bookAttr,
+                                color = BookconverterTheme.colors.textTertiary,
+                                fontSize = 11.sp,
+                                modifier = Modifier.padding(top = 4.dp),
+                            )
+                        }
+                    }
+                }
+            }
+            item(key = "linked-books-spacer") {
+                Spacer(Modifier.height(8.dp))
+            }
+        }
 
         // Section: Glossário
-        item {
+        item(key = "glossary-header") {
             M3Surface(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(bottom = 16.dp),
+                    .padding(bottom = if (filteredGlossary.isEmpty()) 16.dp else 8.dp),
                 color = BookconverterTheme.colors.surface,
                 shape = RoundedCornerShape(16.dp),
                 border = BorderStroke(1.dp, BookconverterTheme.colors.stroke),
@@ -975,97 +1078,127 @@ private fun SeriesDetailScreen(
                             Text("Exportar .txt", fontSize = 12.sp, maxLines = 2)
                         }
                     }
-                    Spacer(Modifier.height(16.dp))
+                    if (glossary.isNotEmpty() || glossaryQuery.isNotEmpty()) {
+                        Spacer(Modifier.height(12.dp))
+                        OutlinedTextField(
+                            value = glossaryQuery,
+                            onValueChange = { glossaryQuery = it },
+                            label = { Text("Buscar no glossário") },
+                            placeholder = { Text("Filtrar por termo original ou tradução…") },
+                            singleLine = true,
+                            trailingIcon = if (glossaryQuery.isNotEmpty()) {
+                                {
+                                    TextButton(
+                                        onClick = { glossaryQuery = "" },
+                                        modifier = Modifier
+                                            .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                                            .semantics { contentDescription = "Limpar busca do glossário" },
+                                        colors = ButtonDefaults.textButtonColors(contentColor = BookconverterTheme.colors.textSecondary),
+                                    ) {
+                                        Text("✕", fontSize = 14.sp, modifier = Modifier.clearAndSetSemantics {})
+                                    }
+                                }
+                            } else {
+                                null
+                            },
+                            colors = bookconverterTextFieldColors(containerColor = BookconverterTheme.colors.field),
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
                     if (glossary.isEmpty()) {
+                        Spacer(Modifier.height(12.dp))
                         Text(
                             text = "Nenhum termo cadastrado. Adicione termos manualmente ou importe um arquivo .txt compatível com desktop (Original → Traduzido).",
                             color = BookconverterTheme.colors.textTertiary,
                             fontSize = 13.sp,
                         )
-                    } else {
-                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            glossary.forEach { entry ->
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clip(RoundedCornerShape(12.dp))
-                                        .background(BookconverterTheme.colors.field)
-                                        .border(1.dp, BookconverterTheme.colors.stroke, RoundedCornerShape(12.dp))
-                                        .padding(12.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    Column(Modifier.weight(1f)) {
-                                        val textPrimary = BookconverterTheme.colors.textPrimary
-                                        val accentText = BookconverterTheme.colors.accentText
-                                        Text(
-                                            text = buildAnnotatedString {
-                                                withStyle(SpanStyle(color = textPrimary, fontWeight = FontWeight.SemiBold)) {
-                                                    append(entry.sourceTerm)
-                                                }
-                                                withStyle(SpanStyle(color = accentText, fontWeight = FontWeight.Bold)) {
-                                                    append(" → ")
-                                                }
-                                                withStyle(SpanStyle(color = textPrimary)) {
-                                                    append(entry.targetTerm)
-                                                }
-                                            },
-                                            fontSize = 14.sp,
-                                        )
-                                        if (!entry.notes.isNullOrBlank()) {
-                                            Text(
-                                                text = entry.notes,
-                                                color = BookconverterTheme.colors.textSecondary,
-                                                fontSize = 11.sp,
-                                                modifier = Modifier.padding(top = 2.dp),
-                                            )
-                                        }
+                    } else if (filteredGlossary.isEmpty()) {
+                        Spacer(Modifier.height(12.dp))
+                        Text(
+                            text = "Nenhum termo encontrado para \"${glossaryQuery.trim()}\".",
+                            color = BookconverterTheme.colors.textTertiary,
+                            fontSize = 13.sp,
+                        )
+                    }
+                }
+            }
+        }
+        if (filteredGlossary.isNotEmpty()) {
+            items(filteredGlossary, key = { "glossary-${it.id}" }) { entry ->
+                M3Surface(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(bottom = 8.dp),
+                    color = BookconverterTheme.colors.surface,
+                    shape = RoundedCornerShape(12.dp),
+                    border = BorderStroke(1.dp, BookconverterTheme.colors.stroke),
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            val textPrimary = BookconverterTheme.colors.textPrimary
+                            val accentText = BookconverterTheme.colors.accentText
+                            Text(
+                                text = buildAnnotatedString {
+                                    withStyle(SpanStyle(color = textPrimary, fontWeight = FontWeight.SemiBold)) {
+                                        append(entry.sourceTerm)
                                     }
-                                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                                        TextButton(
-                                            onClick = { termToEdit = entry },
-                                            modifier = Modifier.defaultMinSize(minHeight = 48.dp),
-                                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
-                                            colors = ButtonDefaults.textButtonColors(contentColor = BookconverterTheme.colors.textSecondary),
-                                        ) {
-                                            Text("Editar", fontSize = 12.sp)
-                                        }
-                                        TextButton(
-                                            onClick = { termIdToDelete = entry.id },
-                                            modifier = Modifier
-                                                .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
-                                                .semantics { contentDescription = "Excluir termo" },
-                                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
-                                            colors = ButtonDefaults.textButtonColors(contentColor = BookconverterTheme.colors.danger),
-                                        ) {
-                                            Text("✕", fontSize = 14.sp)
-                                        }
+                                    withStyle(SpanStyle(color = accentText, fontWeight = FontWeight.Bold)) {
+                                        append(" → ")
                                     }
-                                }
+                                    withStyle(SpanStyle(color = textPrimary)) {
+                                        append(entry.targetTerm)
+                                    }
+                                },
+                                fontSize = 14.sp,
+                            )
+                            if (!entry.notes.isNullOrBlank()) {
+                                Text(
+                                    text = entry.notes,
+                                    color = BookconverterTheme.colors.textSecondary,
+                                    fontSize = 11.sp,
+                                    modifier = Modifier.padding(top = 2.dp),
+                                )
+                            }
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                            TextButton(
+                                onClick = { termIdToEdit = entry.id },
+                                modifier = Modifier.defaultMinSize(minHeight = 48.dp),
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                                colors = ButtonDefaults.textButtonColors(contentColor = BookconverterTheme.colors.textSecondary),
+                            ) {
+                                Text("Editar", fontSize = 12.sp)
+                            }
+                            TextButton(
+                                onClick = { termIdToDelete = entry.id },
+                                modifier = Modifier
+                                    .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                                    .semantics { contentDescription = "Excluir termo" },
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                                colors = ButtonDefaults.textButtonColors(contentColor = BookconverterTheme.colors.danger),
+                            ) {
+                                Text("✕", fontSize = 14.sp)
                             }
                         }
                     }
                 }
             }
+            item(key = "glossary-spacer") {
+                Spacer(Modifier.height(8.dp))
+            }
         }
 
         // Section: Memória por IA (D2)
-        item {
-            val pendingCount = remember(memoryEntries) { memoryEntries.count { it.status == MemoryStatus.PENDING } }
-            val approvedCount = remember(memoryEntries) { memoryEntries.count { it.status == MemoryStatus.APPROVED } }
-            val allCount = memoryEntries.size
-
-            val filteredEntries = remember(memoryEntries, memoryFilter) {
-                when (memoryFilter) {
-                    "PENDING" -> memoryEntries.filter { it.status == MemoryStatus.PENDING }
-                    "APPROVED" -> memoryEntries.filter { it.status == MemoryStatus.APPROVED }
-                    else -> memoryEntries
-                }
-            }
-
+        item(key = "memory-header") {
             M3Surface(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(bottom = 16.dp),
+                    .padding(bottom = if (filteredEntries.isEmpty()) 16.dp else 8.dp),
                 color = BookconverterTheme.colors.surface,
                 shape = RoundedCornerShape(16.dp),
                 border = BorderStroke(1.dp, BookconverterTheme.colors.stroke),
@@ -1178,9 +1311,8 @@ private fun SeriesDetailScreen(
                         }
                     }
 
-                    Spacer(Modifier.height(16.dp))
-
                     if (filteredEntries.isEmpty()) {
+                        Spacer(Modifier.height(16.dp))
                         val emptyMsg = when {
                             memoryEntries.isEmpty() -> "Nenhuma proposta de memória extraída ainda. Toque em \"+ Extrair de um livro\" para que a IA analise personagens, termos e estilo a partir de qualquer livro importado."
                             memoryFilter == "PENDING" -> "Nenhuma proposta pendente de revisão."
@@ -1193,227 +1325,231 @@ private fun SeriesDetailScreen(
                             fontSize = 13.sp,
                             modifier = Modifier.padding(vertical = 8.dp),
                         )
-                    } else {
-                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                            filteredEntries.forEach { entry ->
-                                M3Surface(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    color = BookconverterTheme.colors.field,
-                                    shape = RoundedCornerShape(12.dp),
-                                    border = BorderStroke(1.dp, BookconverterTheme.colors.stroke),
-                                ) {
-                                    Column(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .padding(12.dp),
-                                    ) {
-                                        // Badges row
-                                        Row(
-                                            modifier = Modifier.fillMaxWidth(),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                        ) {
-                                            Box(
-                                                modifier = Modifier
-                                                    .clip(RoundedCornerShape(4.dp))
-                                                    .background(BookconverterTheme.colors.accentSoft)
-                                                    .padding(horizontal = 6.dp, vertical = 2.dp)
-                                            ) {
-                                                Text(
-                                                    text = memoryCategoryLabel(entry.category),
-                                                    color = BookconverterTheme.colors.accentText,
-                                                    fontSize = 11.sp,
-                                                    fontWeight = FontWeight.Bold,
-                                                )
-                                            }
-                                            val (statusBg, statusColor) = when (entry.status) {
-                                                MemoryStatus.APPROVED -> BookconverterTheme.colors.positiveSoft to BookconverterTheme.colors.positive
-                                                MemoryStatus.REJECTED -> BookconverterTheme.colors.dangerSoft to BookconverterTheme.colors.danger
-                                                else -> BookconverterTheme.colors.warningSoft to BookconverterTheme.colors.warning
-                                            }
-                                            Box(
-                                                modifier = Modifier
-                                                    .clip(RoundedCornerShape(4.dp))
-                                                    .background(statusBg)
-                                                    .padding(horizontal = 6.dp, vertical = 2.dp)
-                                            ) {
-                                                Text(
-                                                    text = memoryStatusLabel(entry.status),
-                                                    color = statusColor,
-                                                    fontSize = 11.sp,
-                                                    fontWeight = FontWeight.Bold,
-                                                )
-                                            }
-                                            Spacer(Modifier.width(2.dp))
-                                            Text(
-                                                text = "· ${entry.sourceBookTitle}",
-                                                color = BookconverterTheme.colors.textSecondary,
-                                                fontSize = 12.sp,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis,
-                                                modifier = Modifier.weight(1f),
-                                            )
-                                        }
+                    }
+                }
+            }
+        }
+        if (filteredEntries.isNotEmpty()) {
+            items(filteredEntries, key = { "memory-${it.id}" }) { entry ->
+                M3Surface(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(bottom = 10.dp),
+                    color = BookconverterTheme.colors.surface,
+                    shape = RoundedCornerShape(12.dp),
+                    border = BorderStroke(1.dp, BookconverterTheme.colors.stroke),
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(12.dp),
+                    ) {
+                        // Badges row
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(4.dp))
+                                    .background(BookconverterTheme.colors.accentSoft)
+                                    .padding(horizontal = 6.dp, vertical = 2.dp)
+                            ) {
+                                Text(
+                                    text = memoryCategoryLabel(entry.category),
+                                    color = BookconverterTheme.colors.accentText,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold,
+                                )
+                            }
+                            val (statusBg, statusColor) = when (entry.status) {
+                                MemoryStatus.APPROVED -> BookconverterTheme.colors.positiveSoft to BookconverterTheme.colors.positive
+                                MemoryStatus.REJECTED -> BookconverterTheme.colors.dangerSoft to BookconverterTheme.colors.danger
+                                else -> BookconverterTheme.colors.warningSoft to BookconverterTheme.colors.warning
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(4.dp))
+                                    .background(statusBg)
+                                    .padding(horizontal = 6.dp, vertical = 2.dp)
+                            ) {
+                                Text(
+                                    text = memoryStatusLabel(entry.status),
+                                    color = statusColor,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold,
+                                )
+                            }
+                            Spacer(Modifier.width(2.dp))
+                            Text(
+                                text = "· ${entry.sourceBookTitle}",
+                                color = BookconverterTheme.colors.textSecondary,
+                                fontSize = 12.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
 
-                                        Spacer(Modifier.height(8.dp))
+                        Spacer(Modifier.height(8.dp))
 
-                                        // Term mapping
-                                        val textPrimary = BookconverterTheme.colors.textPrimary
-                                        val accentText = BookconverterTheme.colors.accentText
-                                        Text(
-                                            text = buildAnnotatedString {
-                                                withStyle(SpanStyle(color = textPrimary, fontWeight = FontWeight.SemiBold)) {
-                                                    append(entry.sourceTerm)
-                                                }
-                                                withStyle(SpanStyle(color = accentText, fontWeight = FontWeight.Bold)) {
-                                                    append(" → ")
-                                                }
-                                                withStyle(SpanStyle(color = textPrimary)) {
-                                                    append(entry.targetTerm)
-                                                }
-                                            },
-                                            fontSize = 15.sp,
-                                        )
-
-                                        if (!entry.notes.isNullOrBlank()) {
-                                            Text(
-                                                text = entry.notes,
-                                                color = BookconverterTheme.colors.textSecondary,
-                                                fontSize = 12.sp,
-                                                modifier = Modifier.padding(top = 2.dp),
-                                            )
-                                        }
-
-                                        // Excerpt & Source Book
-                                        Spacer(Modifier.height(8.dp))
-                                        M3Surface(
-                                            color = BookconverterTheme.colors.surface,
-                                            shape = RoundedCornerShape(8.dp),
-                                            border = BorderStroke(1.dp, BookconverterTheme.colors.stroke),
-                                            modifier = Modifier.fillMaxWidth(),
-                                        ) {
-                                            Column(Modifier.padding(10.dp)) {
-                                                Text(
-                                                    text = "Trecho original em \"${entry.sourceBookTitle}\":",
-                                                    color = BookconverterTheme.colors.textTertiary,
-                                                    fontSize = 11.sp,
-                                                    fontWeight = FontWeight.Medium,
-                                                )
-                                                Spacer(Modifier.height(3.dp))
-                                                Text(
-                                                    text = "“${entry.excerpt}”",
-                                                    color = BookconverterTheme.colors.textSecondary,
-                                                    fontSize = 12.sp,
-                                                    fontStyle = FontStyle.Italic,
-                                                )
-                                            }
-                                        }
-
-                                        // Conflict Warning Banner
-                                        if (!entry.conflictWarning.isNullOrBlank()) {
-                                            Spacer(Modifier.height(8.dp))
-                                            M3Surface(
-                                                color = BookconverterTheme.colors.danger.copy(alpha = 0.12f),
-                                                shape = RoundedCornerShape(8.dp),
-                                                border = BorderStroke(1.dp, BookconverterTheme.colors.danger.copy(alpha = 0.45f)),
-                                                modifier = Modifier.fillMaxWidth(),
-                                            ) {
-                                                Row(
-                                                    modifier = Modifier.padding(8.dp),
-                                                    verticalAlignment = Alignment.CenterVertically,
-                                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                                ) {
-                                                    Text("⚠", color = BookconverterTheme.colors.danger, fontSize = 13.sp)
-                                                    Text(
-                                                        text = entry.conflictWarning,
-                                                        color = BookconverterTheme.colors.danger,
-                                                        fontSize = 12.sp,
-                                                        fontWeight = FontWeight.Medium,
-                                                    )
-                                                }
-                                            }
-                                        }
-
-                                        // Action buttons (>= 48dp touch targets)
-                                        Spacer(Modifier.height(10.dp))
-                                        FlowRow(
-                                            modifier = Modifier.fillMaxWidth(),
-                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                            verticalArrangement = Arrangement.spacedBy(6.dp),
-                                            itemVerticalAlignment = Alignment.CenterVertically,
-                                        ) {
-                                            if (entry.status == MemoryStatus.PENDING) {
-                                                Button(
-                                                    onClick = { onApproveProposal(entry.id, null) },
-                                                    colors = ButtonDefaults.buttonColors(
-                                                        containerColor = BookconverterTheme.colors.positive,
-                                                        contentColor = BookconverterTheme.colors.onPositive,
-                                                    ),
-                                                    shape = RoundedCornerShape(8.dp),
-                                                    modifier = Modifier.defaultMinSize(minHeight = 48.dp),
-                                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                                                ) {
-                                                    Text("Aprovar", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-                                                }
-                                                OutlinedButton(
-                                                    onClick = { entryToEdit = entry },
-                                                    border = BorderStroke(1.dp, BookconverterTheme.colors.stroke),
-                                                    shape = RoundedCornerShape(8.dp),
-                                                    colors = ButtonDefaults.outlinedButtonColors(contentColor = BookconverterTheme.colors.textPrimary),
-                                                    modifier = Modifier.defaultMinSize(minHeight = 48.dp),
-                                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                                                ) {
-                                                    Text("Editar", fontSize = 13.sp)
-                                                }
-                                                TextButton(
-                                                    onClick = { onRejectProposal(entry.id) },
-                                                    colors = ButtonDefaults.textButtonColors(contentColor = BookconverterTheme.colors.danger),
-                                                    modifier = Modifier.defaultMinSize(minHeight = 48.dp),
-                                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
-                                                ) {
-                                                    Text("Rejeitar", fontSize = 13.sp)
-                                                }
-                                            } else if (entry.status == MemoryStatus.APPROVED) {
-                                                OutlinedButton(
-                                                    onClick = { entryToEdit = entry },
-                                                    border = BorderStroke(1.dp, BookconverterTheme.colors.stroke),
-                                                    shape = RoundedCornerShape(8.dp),
-                                                    colors = ButtonDefaults.outlinedButtonColors(contentColor = BookconverterTheme.colors.textSecondary),
-                                                    modifier = Modifier.defaultMinSize(minHeight = 48.dp),
-                                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                                                ) {
-                                                    Text("Editar tradução", fontSize = 12.sp)
-                                                }
-                                            } else if (entry.status == MemoryStatus.REJECTED) {
-                                                OutlinedButton(
-                                                    onClick = { onApproveProposal(entry.id, null) },
-                                                    border = BorderStroke(1.dp, BookconverterTheme.colors.positive),
-                                                    shape = RoundedCornerShape(8.dp),
-                                                    colors = ButtonDefaults.outlinedButtonColors(contentColor = BookconverterTheme.colors.positive),
-                                                    modifier = Modifier.defaultMinSize(minHeight = 48.dp),
-                                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                                                ) {
-                                                    Text("Reconsiderar", fontSize = 12.sp)
-                                                }
-                                            }
-
-                                            TextButton(
-                                                onClick = { memoryEntryIdToDelete = entry.id },
-                                                modifier = Modifier
-                                                    .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
-                                                    .semantics { contentDescription = "Excluir proposta de memória" },
-                                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
-                                                colors = ButtonDefaults.textButtonColors(contentColor = BookconverterTheme.colors.danger),
-                                            ) {
-                                                Text("✕", fontSize = 14.sp)
-                                            }
-                                        }
-                                    }
+                        // Term mapping
+                        val textPrimary = BookconverterTheme.colors.textPrimary
+                        val accentText = BookconverterTheme.colors.accentText
+                        Text(
+                            text = buildAnnotatedString {
+                                withStyle(SpanStyle(color = textPrimary, fontWeight = FontWeight.SemiBold)) {
+                                    append(entry.sourceTerm)
                                 }
+                                withStyle(SpanStyle(color = accentText, fontWeight = FontWeight.Bold)) {
+                                    append(" → ")
+                                }
+                                withStyle(SpanStyle(color = textPrimary)) {
+                                    append(entry.targetTerm)
+                                }
+                            },
+                            fontSize = 15.sp,
+                        )
+
+                        if (!entry.notes.isNullOrBlank()) {
+                            Text(
+                                text = entry.notes,
+                                color = BookconverterTheme.colors.textSecondary,
+                                fontSize = 12.sp,
+                                modifier = Modifier.padding(top = 2.dp),
+                            )
+                        }
+
+                        // Excerpt & Source Book
+                        Spacer(Modifier.height(8.dp))
+                        M3Surface(
+                            color = BookconverterTheme.colors.field,
+                            shape = RoundedCornerShape(8.dp),
+                            border = BorderStroke(1.dp, BookconverterTheme.colors.stroke),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Column(Modifier.padding(10.dp)) {
+                                Text(
+                                    text = "Trecho original em \"${entry.sourceBookTitle}\":",
+                                    color = BookconverterTheme.colors.textTertiary,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Medium,
+                                )
+                                Spacer(Modifier.height(3.dp))
+                                Text(
+                                    text = "“${entry.excerpt}”",
+                                    color = BookconverterTheme.colors.textSecondary,
+                                    fontSize = 12.sp,
+                                    fontStyle = FontStyle.Italic,
+                                )
+                            }
+                        }
+
+                        // Conflict Warning Banner
+                        if (!entry.conflictWarning.isNullOrBlank()) {
+                            Spacer(Modifier.height(8.dp))
+                            M3Surface(
+                                color = BookconverterTheme.colors.danger.copy(alpha = 0.12f),
+                                shape = RoundedCornerShape(8.dp),
+                                border = BorderStroke(1.dp, BookconverterTheme.colors.danger.copy(alpha = 0.45f)),
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    Text("⚠", color = BookconverterTheme.colors.danger, fontSize = 13.sp)
+                                    Text(
+                                        text = entry.conflictWarning,
+                                        color = BookconverterTheme.colors.danger,
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Medium,
+                                    )
+                                }
+                            }
+                        }
+
+                        // Action buttons (>= 48dp touch targets)
+                        Spacer(Modifier.height(10.dp))
+                        FlowRow(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                            itemVerticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            if (entry.status == MemoryStatus.PENDING) {
+                                Button(
+                                    onClick = { onApproveProposal(entry.id, null) },
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = BookconverterTheme.colors.positive,
+                                        contentColor = BookconverterTheme.colors.onPositive,
+                                    ),
+                                    shape = RoundedCornerShape(8.dp),
+                                    modifier = Modifier.defaultMinSize(minHeight = 48.dp),
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                ) {
+                                    Text("Aprovar", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                                }
+                                OutlinedButton(
+                                    onClick = { entryIdToEdit = entry.id },
+                                    border = BorderStroke(1.dp, BookconverterTheme.colors.stroke),
+                                    shape = RoundedCornerShape(8.dp),
+                                    colors = ButtonDefaults.outlinedButtonColors(contentColor = BookconverterTheme.colors.textPrimary),
+                                    modifier = Modifier.defaultMinSize(minHeight = 48.dp),
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                ) {
+                                    Text("Editar", fontSize = 13.sp)
+                                }
+                                TextButton(
+                                    onClick = { onRejectProposal(entry.id) },
+                                    colors = ButtonDefaults.textButtonColors(contentColor = BookconverterTheme.colors.danger),
+                                    modifier = Modifier.defaultMinSize(minHeight = 48.dp),
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
+                                ) {
+                                    Text("Rejeitar", fontSize = 13.sp)
+                                }
+                            } else if (entry.status == MemoryStatus.APPROVED) {
+                                OutlinedButton(
+                                    onClick = { entryIdToEdit = entry.id },
+                                    border = BorderStroke(1.dp, BookconverterTheme.colors.stroke),
+                                    shape = RoundedCornerShape(8.dp),
+                                    colors = ButtonDefaults.outlinedButtonColors(contentColor = BookconverterTheme.colors.textSecondary),
+                                    modifier = Modifier.defaultMinSize(minHeight = 48.dp),
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                ) {
+                                    Text("Editar tradução", fontSize = 12.sp)
+                                }
+                            } else if (entry.status == MemoryStatus.REJECTED) {
+                                OutlinedButton(
+                                    onClick = { onApproveProposal(entry.id, null) },
+                                    border = BorderStroke(1.dp, BookconverterTheme.colors.positive),
+                                    shape = RoundedCornerShape(8.dp),
+                                    colors = ButtonDefaults.outlinedButtonColors(contentColor = BookconverterTheme.colors.positive),
+                                    modifier = Modifier.defaultMinSize(minHeight = 48.dp),
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                ) {
+                                    Text("Reconsiderar", fontSize = 12.sp)
+                                }
+                            }
+
+                            TextButton(
+                                onClick = { memoryEntryIdToDelete = entry.id },
+                                modifier = Modifier
+                                    .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                                    .semantics { contentDescription = "Excluir proposta de memória" },
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
+                                colors = ButtonDefaults.textButtonColors(contentColor = BookconverterTheme.colors.danger),
+                            ) {
+                                Text("✕", fontSize = 14.sp)
                             }
                         }
                     }
                 }
+            }
+            item(key = "memory-spacer") {
+                Spacer(Modifier.height(6.dp))
             }
         }
 
@@ -1549,14 +1685,61 @@ private fun SeriesDetailScreen(
         )
     }
 
-    termToEdit?.let { entry ->
-        AddEditTermDialog(
-            initialEntry = entry,
-            onSave = { src, tgt, notes ->
-                termToEdit = null
-                onSaveTerm(entry.id, src, tgt, notes)
+    termIdToEdit?.let { entryId ->
+        val entry = glossary.firstOrNull { it.id == entryId }
+        if (entry != null) {
+            AddEditTermDialog(
+                initialEntry = entry,
+                onSave = { src, tgt, notes ->
+                    termIdToEdit = null
+                    onSaveTerm(entry.id, src, tgt, notes)
+                },
+                onDismiss = { termIdToEdit = null },
+            )
+        }
+    }
+
+    if (showDiscardNotesDialog) {
+        AlertDialog(
+            onDismissRequest = { showDiscardNotesDialog = false },
+            containerColor = BookconverterTheme.colors.surface,
+            titleContentColor = BookconverterTheme.colors.textPrimary,
+            textContentColor = BookconverterTheme.colors.textSecondary,
+            shape = RoundedCornerShape(16.dp),
+            title = {
+                Text(
+                    text = "Descartar alterações?",
+                    fontFamily = Serif,
+                    fontWeight = FontWeight.Bold,
+                    color = BookconverterTheme.colors.textPrimary,
+                )
             },
-            onDismiss = { termToEdit = null },
+            text = {
+                Text(
+                    text = "Você tem alterações não salvas nas notas de estilo. Deseja descartá-las e sair?",
+                    color = BookconverterTheme.colors.textSecondary,
+                    fontSize = 14.sp,
+                )
+            },
+            confirmButton = {
+                DangerButton(
+                    onClick = {
+                        showDiscardNotesDialog = false
+                        onBack()
+                    },
+                ) {
+                    Text("Descartar", fontWeight = FontWeight.SemiBold)
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { showDiscardNotesDialog = false },
+                    colors = ButtonDefaults.textButtonColors(contentColor = BookconverterTheme.colors.textSecondary),
+                    modifier = Modifier.defaultMinSize(minHeight = AdaptiveControlsDefaults.MinTouchTargetHeight),
+                ) {
+                    Text("Continuar editando")
+                }
+            },
         )
     }
 
@@ -1621,19 +1804,22 @@ private fun SeriesDetailScreen(
         }
     }
 
-    entryToEdit?.let { entry ->
-        EditMemoryProposalDialog(
-            entry = entry,
-            onApproveWithEdit = { entryId, editedTarget ->
-                entryToEdit = null
-                onApproveProposal(entryId, editedTarget)
-            },
-            onUpdateOnly = { entryId, newTarget ->
-                entryToEdit = null
-                onUpdateMemoryEntry(entryId, newTarget)
-            },
-            onDismiss = { entryToEdit = null },
-        )
+    entryIdToEdit?.let { entryId ->
+        val entry = memoryEntries.firstOrNull { it.id == entryId }
+        if (entry != null) {
+            EditMemoryProposalDialog(
+                entry = entry,
+                onApproveWithEdit = { id, editedTarget ->
+                    entryIdToEdit = null
+                    onApproveProposal(id, editedTarget)
+                },
+                onUpdateOnly = { id, newTarget ->
+                    entryIdToEdit = null
+                    onUpdateMemoryEntry(id, newTarget)
+                },
+                onDismiss = { entryIdToEdit = null },
+            )
+        }
     }
 }
 
@@ -2040,10 +2226,10 @@ private fun AddEditTermDialog(
     onSave: (source: String, target: String, notes: String?) -> Unit,
     onDismiss: () -> Unit,
 ) {
-    var source by remember(initialEntry) { mutableStateOf(initialEntry?.sourceTerm.orEmpty()) }
-    var target by remember(initialEntry) { mutableStateOf(initialEntry?.targetTerm.orEmpty()) }
-    var notes by remember(initialEntry) { mutableStateOf(initialEntry?.notes.orEmpty()) }
-    var showError by rememberSaveable { mutableStateOf(false) }
+    var source by rememberSaveable(initialEntry?.id) { mutableStateOf(initialEntry?.sourceTerm.orEmpty()) }
+    var target by rememberSaveable(initialEntry?.id) { mutableStateOf(initialEntry?.targetTerm.orEmpty()) }
+    var notes by rememberSaveable(initialEntry?.id) { mutableStateOf(initialEntry?.notes.orEmpty()) }
+    var showError by rememberSaveable(initialEntry?.id) { mutableStateOf(false) }
 
     AdaptiveFormDialog(
         title = if (initialEntry == null) "Novo termo" else "Editar termo",
@@ -2227,7 +2413,12 @@ private fun PickBookForExtractionDialog(
                                         )
                                     }
                                     Spacer(Modifier.width(8.dp))
-                                    Text("›", color = BookconverterTheme.colors.accentText, fontSize = 20.sp)
+                                    Text(
+                                        "›",
+                                        color = BookconverterTheme.colors.accentText,
+                                        fontSize = 20.sp,
+                                        modifier = Modifier.clearAndSetSemantics {},
+                                    )
                                 }
                             }
                         }

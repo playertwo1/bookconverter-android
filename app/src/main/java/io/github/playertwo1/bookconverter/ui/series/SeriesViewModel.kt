@@ -401,7 +401,7 @@ class SeriesViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun deleteSeries(seriesId: Long) {
+    fun deleteSeries(seriesId: Long, onDeleted: () -> Unit = {}) {
         viewModelScope.launch {
             runSuspendCatching {
                 seriesDao.deleteSeries(seriesId)
@@ -409,6 +409,7 @@ class SeriesViewModel(app: Application) : AndroidViewModel(app) {
                     _selectedSeriesId.value = null
                 }
                 _message.value = "Série excluída. Os livros foram mantidos na biblioteca."
+                onDeleted()
             }.onFailure { e ->
                 _message.value = "Erro ao excluir série: ${e.message ?: e.javaClass.simpleName}"
             }
