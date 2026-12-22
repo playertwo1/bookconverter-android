@@ -9,6 +9,7 @@ import io.github.playertwo1.bookconverter.core.provider.BatchProviderClient
 import io.github.playertwo1.bookconverter.core.provider.BatchRequestItem
 import io.github.playertwo1.bookconverter.core.provider.BatchStatus
 import io.github.playertwo1.bookconverter.core.provider.ErrorKind
+import io.github.playertwo1.bookconverter.core.provider.Provider
 import io.github.playertwo1.bookconverter.core.provider.ProviderClient
 import io.github.playertwo1.bookconverter.core.provider.ProviderError
 import io.github.playertwo1.bookconverter.core.provider.Translation
@@ -196,7 +197,7 @@ class TranslationChaosTest {
             val job = TranslationJob(
                 bookId = bookId,
                 status = JobStatus.RUNNING,
-                provider = TranslationProvider.OPENAI,
+                provider = Provider.OPENAI.name,
                 modelId = "gpt-4o",
                 blockTotal = 200,
                 createdAt = System.currentTimeMillis(),
@@ -289,7 +290,7 @@ class TranslationChaosTest {
             val job = TranslationJob(
                 bookId = bookId,
                 status = JobStatus.RUNNING,
-                provider = TranslationProvider.OPENAI,
+                provider = Provider.OPENAI.name,
                 modelId = "gpt-4o",
                 blockTotal = 5,
                 createdAt = System.currentTimeMillis(),
@@ -382,7 +383,7 @@ class TranslationChaosTest {
             val jobNetwork = TranslationJob(
                 bookId = bookId,
                 status = JobStatus.RUNNING,
-                provider = TranslationProvider.OPENAI,
+                provider = Provider.OPENAI.name,
                 modelId = "gpt-4o",
                 blockTotal = 2,
                 createdAt = System.currentTimeMillis(),
@@ -415,7 +416,7 @@ class TranslationChaosTest {
             val jobRate = TranslationJob(
                 bookId = bookId,
                 status = JobStatus.RUNNING,
-                provider = TranslationProvider.OPENAI,
+                provider = Provider.OPENAI.name,
                 modelId = "gpt-4o",
                 blockTotal = 2,
                 createdAt = System.currentTimeMillis(),
@@ -448,7 +449,7 @@ class TranslationChaosTest {
             val jobBudget = TranslationJob(
                 bookId = bookId,
                 status = JobStatus.RUNNING,
-                provider = TranslationProvider.OPENAI,
+                provider = Provider.OPENAI.name,
                 modelId = "gpt-4o",
                 tokenBudget = 100L,
                 blockTotal = 3,
@@ -528,7 +529,7 @@ class TranslationChaosTest {
             val job1 = TranslationJob(
                 bookId = book1,
                 status = JobStatus.QUEUED,
-                provider = TranslationProvider.OPENAI,
+                provider = Provider.OPENAI.name,
                 modelId = "gpt-4o",
                 blockTotal = 10,
                 createdAt = 1000L,
@@ -537,7 +538,7 @@ class TranslationChaosTest {
             val job2 = TranslationJob(
                 bookId = book2,
                 status = JobStatus.QUEUED,
-                provider = TranslationProvider.OPENAI,
+                provider = Provider.OPENAI.name,
                 modelId = "gpt-4o",
                 blockTotal = 10,
                 createdAt = 2000L,
@@ -666,7 +667,7 @@ class TranslationChaosTest {
                 TranslationJob(
                     bookId = batchBook,
                     status = JobStatus.WAITING_BATCH,
-                    provider = TranslationProvider.OPENAI,
+                    provider = Provider.OPENAI.name,
                     modelId = "gpt-4o",
                     blockTotal = 2,
                     createdAt = 1000L,
@@ -680,7 +681,7 @@ class TranslationChaosTest {
                 TranslationJob(
                     bookId = syncBook,
                     status = JobStatus.QUEUED,
-                    provider = TranslationProvider.OPENAI,
+                    provider = Provider.OPENAI.name,
                     modelId = "gpt-4o",
                     blockTotal = 2,
                     createdAt = 2000L,
@@ -737,7 +738,7 @@ class TranslationChaosTest {
                 TranslationJob(
                     bookId = book1,
                     status = JobStatus.QUEUED,
-                    provider = TranslationProvider.OPENAI,
+                    provider = Provider.OPENAI.name,
                     modelId = "gpt-4o",
                     blockTotal = 2,
                     createdAt = 1000L,
@@ -750,7 +751,7 @@ class TranslationChaosTest {
                 TranslationJob(
                     bookId = book2,
                     status = JobStatus.QUEUED,
-                    provider = TranslationProvider.OPENAI,
+                    provider = Provider.OPENAI.name,
                     modelId = "gpt-4o",
                     blockTotal = 2,
                     createdAt = 2000L,
@@ -866,7 +867,7 @@ class TranslationChaosTest {
                 TranslationJob(
                     bookId = batchBook,
                     status = JobStatus.WAITING_BATCH,
-                    provider = TranslationProvider.OPENAI,
+                    provider = Provider.OPENAI.name,
                     modelId = "gpt-4o",
                     blockTotal = 1,
                     createdAt = 1000L,
@@ -880,7 +881,7 @@ class TranslationChaosTest {
                 TranslationJob(
                     bookId = syncBook,
                     status = JobStatus.QUEUED,
-                    provider = TranslationProvider.OPENAI,
+                    provider = Provider.OPENAI.name,
                     modelId = "gpt-4o",
                     blockTotal = 1,
                     createdAt = 2000L,
@@ -952,7 +953,7 @@ class TranslationChaosTest {
             val job = TranslationJob(
                 bookId = bookId,
                 status = JobStatus.RUNNING,
-                provider = TranslationProvider.OPENAI,
+                provider = Provider.OPENAI.name,
                 modelId = "gpt-4o",
                 blockTotal = 10,
                 createdAt = System.currentTimeMillis(),
@@ -1016,7 +1017,7 @@ class TranslationChaosTest {
             val job = TranslationJob(
                 bookId = bookId,
                 status = JobStatus.RUNNING,
-                provider = TranslationProvider.OPENAI,
+                provider = Provider.OPENAI.name,
                 modelId = "gpt-4o",
                 blockTotal = 200,
                 createdAt = System.currentTimeMillis(),

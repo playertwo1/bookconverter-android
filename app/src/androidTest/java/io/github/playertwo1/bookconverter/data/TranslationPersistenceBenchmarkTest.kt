@@ -5,6 +5,7 @@ import androidx.room.Room
 import androidx.room.withTransaction
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import io.github.playertwo1.bookconverter.core.provider.Provider
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -56,7 +57,7 @@ class TranslationPersistenceBenchmarkTest {
         val job = TranslationJob(
             bookId = bookId,
             status = JobStatus.RUNNING,
-            provider = TranslationProvider.OPENAI,
+            provider = Provider.OPENAI.name,
             modelId = "gpt-4o",
             blockTotal = chunkCount,
             createdAt = now,

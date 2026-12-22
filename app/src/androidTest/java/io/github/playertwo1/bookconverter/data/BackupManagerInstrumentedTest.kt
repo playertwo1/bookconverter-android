@@ -4,6 +4,7 @@ import android.database.sqlite.SQLiteDatabase
 import android.net.Uri
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import io.github.playertwo1.bookconverter.core.provider.Provider
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -118,7 +119,7 @@ class BackupManagerInstrumentedTest {
                 TranslationJob(
                     bookId = walBookId,
                     status = JobStatus.PAUSED,
-                    provider = TranslationProvider.OPENAI,
+                    provider = Provider.OPENAI.name,
                     modelId = "gpt-5",
                     blockTotal = 10,
                     blockDone = 3,

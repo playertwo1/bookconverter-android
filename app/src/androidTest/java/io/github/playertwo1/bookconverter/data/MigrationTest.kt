@@ -5,6 +5,7 @@ import androidx.room.Room
 import androidx.room.testing.MigrationTestHelper
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import io.github.playertwo1.bookconverter.core.provider.Provider
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
@@ -93,7 +94,7 @@ class MigrationTest {
             val job = TranslationJob(
                 bookId = 1,
                 status = JobStatus.QUEUED,
-                provider = TranslationProvider.OPENAI,
+                provider = Provider.OPENAI.name,
                 modelId = "gpt-4o",
                 blockTotal = 2,
                 createdAt = 1000L,
@@ -698,7 +699,7 @@ class MigrationTest {
             val job = TranslationJob(
                 bookId = 1,
                 status = JobStatus.WAITING_BATCH,
-                provider = TranslationProvider.OPENAI,
+                provider = Provider.OPENAI.name,
                 modelId = "gpt-4o",
                 blockTotal = 1,
                 createdAt = 1000L,
@@ -944,7 +945,7 @@ class MigrationTest {
                 TranslationJob(
                     bookId = 1,
                     status = JobStatus.QUEUED,
-                    provider = TranslationProvider.OPENAI,
+                    provider = Provider.OPENAI.name,
                     modelId = "gpt-4o",
                     blockTotal = 5,
                     createdAt = 2000L,
