@@ -1080,6 +1080,7 @@ internal fun ReviewExportContent(
                 ) { blockItem ->
                     val blockKey = "${blockItem.chunkId}:${blockItem.blockInChunkIndex}"
                     val isBlockRetranslating = uiState.retranslatingBlockKey == blockKey ||
+                        blockKey in uiState.batchRetranslate.activeBlockKeys ||
                         uiState.batchRetranslate.activeBlockKey == blockKey
                     val canRetranslateBlock = !isBlockRetranslating &&
                         !uiState.batchRetranslate.isRunning &&

@@ -1,15 +1,29 @@
 package io.github.playertwo1.bookconverter.ui.review
 
+import io.github.playertwo1.bookconverter.core.epub.EpubExporter
 import io.github.playertwo1.bookconverter.core.provider.ErrorKind
+import io.github.playertwo1.bookconverter.core.provider.Provider
+import io.github.playertwo1.bookconverter.core.provider.ProviderClient
 import io.github.playertwo1.bookconverter.core.provider.ProviderError
+import io.github.playertwo1.bookconverter.core.provider.Translation
+import io.github.playertwo1.bookconverter.core.translate.Glossary
+import io.github.playertwo1.bookconverter.core.translate.GlossaryTerm
+import io.github.playertwo1.bookconverter.core.translate.Prompt
+import io.github.playertwo1.bookconverter.core.translate.TranslationEngine
+import io.github.playertwo1.bookconverter.data.ChunkStatus
+import io.github.playertwo1.bookconverter.data.TranslationChunk
+import io.github.playertwo1.bookconverter.data.TranslationJob
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -17,7 +31,10 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.atomic.AtomicInteger
+import kotlin.system.measureNanoTime
 
 class ReviewBatchRetranslationTest {
 
@@ -373,4 +390,616 @@ class ReviewBatchRetranslationTest {
         assertFalse(isFatalCredentialError(ProviderError(null, "network", ErrorKind.NETWORK)))
         assertFalse(isFatalCredentialError(IllegalStateException("generic")))
     }
+
+    @Test
+    fun mergeEditedBlocksMergesMultipleIndicesPreservesUnchangedAndValidatesBounds() {
+        val existing = EpubExporter.encodeEditedBlocks(listOf("Existente 0", "", "Existente 2", ""))
+
+        val partial = mergeEditedBlocks(
+            existingTranslatedText = existing,
+            blockCount = 4,
+            updatesByBlockIndex = mapOf(1 to "  Novo 1  ", 3 to "Novo 3"),
+        )
+        assertNotNull(partial)
+        assertTrue(partial!!.allBlocksTranslated)
+        assertEquals(
+            listOf("Existente 0", "Novo 1", "Existente 2", "Novo 3"),
+            EpubExporter.decodeChunkBlocks(partial.encodedText, 4),
+        )
+
+        val clearedAll = mergeEditedBlocks(
+            existingTranslatedText = partial.encodedText,
+            blockCount = 4,
+            updatesByBlockIndex = mapOf(0 to " ", 1 to "", 2 to "\t", 3 to ""),
+        )
+        assertNotNull(clearedAll)
+        assertFalse(clearedAll!!.allBlocksTranslated)
+        assertNull(clearedAll.encodedText)
+
+        assertNull(mergeEditedBlocks(existing, 4, emptyMap()))
+        assertNull(mergeEditedBlocks(existing, 4, mapOf(-1 to "bad")))
+        assertNull(mergeEditedBlocks(existing, 4, mapOf(4 to "bad")))
+    }
+
+    @Test
+    fun startByChunkGroupsBlocksByChunkPreservingOrderAndDeduplicating() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        try {
+            val state = MutableStateFlow(ReviewActionState())
+            val runner = ReviewBatchRetranslationRunner(scope, state, Dispatchers.Default)
+
+            val receivedGroups = CopyOnWriteArrayList<Pair<Long, List<Int>>>()
+            val targets = listOf(
+                ReviewBlockKey(10L, 0),
+                ReviewBlockKey(20L, 1),
+                ReviewBlockKey(10L, 2),
+                ReviewBlockKey(10L, 0), // duplicate
+                ReviewBlockKey(20L, 0),
+            )
+
+            assertTrue(
+                runner.startByChunk(
+                    targets = targets,
+                    maxConcurrency = 1,
+                ) { chunkId, blocks ->
+                    receivedGroups.add(chunkId to blocks.map { it.blockInChunkIndex })
+                    BatchChunkRetranslationResult(succeeded = blocks)
+                },
+            )
+
+            val finished = withTimeout(2_000L) {
+                state.first { !it.batchRetranslate.isRunning && it.batchRetranslate.isFinished }
+            }
+
+            assertEquals(
+                listOf(
+                    10L to listOf(0, 2),
+                    20L to listOf(1, 0),
+                ),
+                receivedGroups.toList(),
+            )
+            assertEquals(4, finished.batchRetranslate.totalCount)
+            assertEquals(4, finished.batchRetranslate.completedCount)
+            assertEquals(4, finished.batchRetranslate.succeededCount)
+            assertTrue(finished.batchRetranslate.failedBlockKeys.isEmpty())
+            assertTrue(finished.batchRetranslate.activeBlockKeys.isEmpty())
+            assertNull(finished.batchRetranslate.activeBlockKey)
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun startByChunkEnforcesBoundedConcurrencyAndTracksAllActiveBlockKeys() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        try {
+            val state = MutableStateFlow(ReviewActionState())
+            val runner = ReviewBatchRetranslationRunner(scope, state, Dispatchers.Default)
+
+            val inFlight = AtomicInteger(0)
+            val maxObserved = AtomicInteger(0)
+            val reachedFour = CompletableDeferred<Unit>()
+            val releaseWave = CompletableDeferred<Unit>()
+
+            val targets = (1L..8L).flatMap { chunkId ->
+                listOf(ReviewBlockKey(chunkId, 0), ReviewBlockKey(chunkId, 1))
+            }
+
+            assertTrue(
+                runner.startByChunk(
+                    targets = targets,
+                    maxConcurrency = TranslationEngine.DEFAULT_MAX_CONCURRENCY,
+                ) { _, blocks ->
+                    val current = inFlight.incrementAndGet()
+                    maxObserved.accumulateAndGet(current, ::maxOf)
+                    if (current == TranslationEngine.DEFAULT_MAX_CONCURRENCY) {
+                        reachedFour.complete(Unit)
+                    }
+                    releaseWave.await()
+                    delay(10L)
+                    inFlight.decrementAndGet()
+                    BatchChunkRetranslationResult(succeeded = blocks)
+                },
+            )
+
+            withTimeout(2_000L) { reachedFour.await() }
+            val activeState = state.value.batchRetranslate
+            assertTrue(activeState.isRunning)
+            assertNotNull(activeState.activeBlockKey)
+            assertEquals(TranslationEngine.DEFAULT_MAX_CONCURRENCY * 2, activeState.activeBlockKeys.size)
+            assertTrue(activeState.activeBlockKey in activeState.activeBlockKeys)
+
+            releaseWave.complete(Unit)
+            val finished = withTimeout(2_000L) {
+                state.first { !it.batchRetranslate.isRunning && it.batchRetranslate.isFinished }
+            }
+
+            assertEquals(TranslationEngine.DEFAULT_MAX_CONCURRENCY, maxObserved.get())
+            assertEquals(16, finished.batchRetranslate.succeededCount)
+            assertEquals(16, finished.batchRetranslate.completedCount)
+            assertTrue(finished.batchRetranslate.activeBlockKeys.isEmpty())
+            assertNull(finished.batchRetranslate.activeBlockKey)
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun translateAndSaveChunkBlocksFallsBackPerBlockOnBadOutputAndPreservesHealthyBlocks() = runBlocking {
+        val chunk = TranslationChunk(
+            id = 100L,
+            jobId = 7L,
+            chunkIndex = 0,
+            spineIndex = 0,
+            startBlockIndex = 0,
+            endBlockIndex = 2,
+            blockCount = 3,
+            sourceText = EpubExporter.encodeEditedBlocks(listOf("First sword", "Broken block", "Third shield")),
+            translatedText = null,
+            status = ChunkStatus.PENDING,
+            updatedAt = 0L,
+        )
+
+        val requestCount = AtomicInteger(0)
+        val savedWrites = CopyOnWriteArrayList<Triple<String?, Boolean, Long>>()
+        val fakeClient = object : ProviderClient {
+            override fun listModels(): List<String> = listOf("gpt-test")
+            override fun translate(model: String, system: String, text: String, effort: String?): Translation {
+                requestCount.incrementAndGet()
+                return when {
+                    text.contains("⟦2⟧") -> {
+                        // Malformed multi-block response triggers BAD_OUTPUT
+                        Translation("⟦1⟧\nResposta incompleta sem outros marcadores", model, 10, 10)
+                    }
+                    text.contains("Broken block") -> {
+                        throw ProviderError(500, "temporary error on single block", ErrorKind.SERVER)
+                    }
+                    text.contains("First sword") -> {
+                        Translation("⟦1⟧\nPrimeira espada", model, 5, 5)
+                    }
+                    else -> {
+                        Translation("⟦1⟧\nTerceiro escudo", model, 5, 5)
+                    }
+                }
+            }
+        }
+
+        val ctx = ResolvedRetranslationContext(
+            job = testTranslationJob(id = 7L),
+            provider = Provider.OPENAI,
+            client = fakeClient,
+            model = "gpt-test",
+            glossaryIndex = Glossary.buildIndex(listOf(GlossaryTerm(source = "sword", target = "espada"))),
+        )
+
+        val result = translateAndSaveChunkBlocksCore(
+            chunkId = 100L,
+            blockIndices = listOf(0, 1, 2),
+            ctx = ctx,
+            loadChunk = { chunk },
+            saveChunk = { _, _, translatedText, updatedAt, markCompleted ->
+                savedWrites.add(Triple(translatedText, markCompleted, updatedAt))
+            },
+            nowMs = { 1234L },
+        )
+
+        // 1 failed chunk request + 3 fallback single-block requests
+        assertEquals(4, requestCount.get())
+        // All healthy fallback blocks persisted in a single SQLite write
+        assertEquals(1, savedWrites.size)
+        val (savedText, markCompleted, _) = savedWrites.first()
+        assertFalse(markCompleted)
+        assertEquals(
+            listOf("Primeira espada", "", "Terceiro escudo"),
+            EpubExporter.decodeChunkBlocks(savedText, 3),
+        )
+        assertEquals(
+            listOf(ReviewBlockKey(100L, 0), ReviewBlockKey(100L, 2)),
+            result.succeeded,
+        )
+        assertEquals(listOf(ReviewBlockKey(100L, 1)), result.failed)
+    }
+
+    @Test
+    fun startByChunkHandlesPartialChunkFailuresAndFailedOnlyRetry() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        try {
+            val state = MutableStateFlow(ReviewActionState())
+            val runner = ReviewBatchRetranslationRunner(scope, state, Dispatchers.Default)
+
+            val targets = listOf(
+                ReviewBlockKey(1L, 0),
+                ReviewBlockKey(1L, 1),
+                ReviewBlockKey(2L, 0),
+                ReviewBlockKey(2L, 1),
+                ReviewBlockKey(3L, 0),
+            )
+
+            assertTrue(
+                runner.startByChunk(targets = targets, maxConcurrency = 2) { chunkId, blocks ->
+                    when (chunkId) {
+                        2L -> throw ProviderError(429, "rate limit", ErrorKind.RATE_LIMIT)
+                        else -> BatchChunkRetranslationResult(succeeded = blocks)
+                    }
+                },
+            )
+
+            val afterFirst = withTimeout(2_000L) {
+                state.first { !it.batchRetranslate.isRunning && it.batchRetranslate.isFinished }
+            }
+
+            assertEquals(5, afterFirst.batchRetranslate.totalCount)
+            assertEquals(5, afterFirst.batchRetranslate.completedCount)
+            assertEquals(3, afterFirst.batchRetranslate.succeededCount)
+            assertEquals(
+                listOf(ReviewBlockKey(2L, 0), ReviewBlockKey(2L, 1)),
+                afterFirst.batchRetranslate.failedBlockKeys,
+            )
+            assertNull(afterFirst.batchRetranslate.fatalErrorMessage)
+
+            val retriedChunks = CopyOnWriteArrayList<Long>()
+            assertTrue(
+                runner.startByChunk(targets = afterFirst.batchRetranslate.failedBlockKeys) { chunkId, blocks ->
+                    retriedChunks.add(chunkId)
+                    BatchChunkRetranslationResult(succeeded = blocks)
+                },
+            )
+
+            val afterRetry = withTimeout(2_000L) {
+                state.first {
+                    !it.batchRetranslate.isRunning &&
+                        it.batchRetranslate.totalCount == 2 &&
+                        it.batchRetranslate.completedCount == 2
+                }
+            }
+
+            assertEquals(listOf(2L), retriedChunks.toList())
+            assertEquals(2, afterRetry.batchRetranslate.succeededCount)
+            assertTrue(afterRetry.batchRetranslate.failedBlockKeys.isEmpty())
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun startByChunkCancellationStopsPendingChunksAndLetsFinishedChunkPersistInNonCancellable() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        try {
+            val state = MutableStateFlow(ReviewActionState())
+            val runner = ReviewBatchRetranslationRunner(scope, state, Dispatchers.Default)
+
+            val startedChunks = CopyOnWriteArrayList<Long>()
+            val persistedChunks = CopyOnWriteArrayList<Long>()
+            val chunk1InNonCancellable = CompletableDeferred<Unit>()
+            val chunk2Started = CompletableDeferred<Unit>()
+            val allowChunk1Persist = CompletableDeferred<Unit>()
+            val chunk2Gate = CompletableDeferred<Unit>()
+
+            val targets = (1L..4L).map { ReviewBlockKey(it, 0) }
+
+            assertTrue(
+                runner.startByChunk(targets = targets, maxConcurrency = 2) { chunkId, blocks ->
+                    startedChunks.add(chunkId)
+                    when (chunkId) {
+                        1L -> {
+                            withContext(NonCancellable) {
+                                chunk1InNonCancellable.complete(Unit)
+                                allowChunk1Persist.await()
+                                persistedChunks.add(1L)
+                            }
+                            BatchChunkRetranslationResult(succeeded = blocks)
+                        }
+                        2L -> {
+                            chunk2Started.complete(Unit)
+                            chunk2Gate.await()
+                            BatchChunkRetranslationResult(succeeded = blocks)
+                        }
+                        else -> BatchChunkRetranslationResult(succeeded = blocks)
+                    }
+                },
+            )
+
+            withTimeout(2_000L) {
+                chunk1InNonCancellable.await()
+                chunk2Started.await()
+            }
+
+            runner.cancel()
+            allowChunk1Persist.complete(Unit)
+
+            val afterCancel = withTimeout(2_000L) {
+                state.first { !it.batchRetranslate.isRunning }
+            }
+
+            assertFalse(afterCancel.batchRetranslate.isRunning)
+            assertTrue(afterCancel.batchRetranslate.cancelled)
+            assertTrue(afterCancel.batchRetranslate.activeBlockKeys.isEmpty())
+            assertNull(afterCancel.batchRetranslate.activeBlockKey)
+            assertEquals(listOf(1L), persistedChunks.toList())
+            assertFalse("Pending chunk 3 must not start after cancel", 3L in startedChunks)
+            assertFalse("Pending chunk 4 must not start after cancel", 4L in startedChunks)
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun startByChunkFatalCredentialErrorCancelsSiblingWorkersAndAbortsQueuedChunks() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        try {
+            val state = MutableStateFlow(ReviewActionState())
+            val runner = ReviewBatchRetranslationRunner(scope, state, Dispatchers.Default)
+
+            val startedChunks = CopyOnWriteArrayList<Long>()
+            val siblingStarted = CompletableDeferred<Unit>()
+            val siblingCancelled = CompletableDeferred<Boolean>()
+
+            val targets = (1L..6L).map { ReviewBlockKey(it, 0) }
+
+            assertTrue(
+                runner.startByChunk(targets = targets, maxConcurrency = 2) { chunkId, blocks ->
+                    startedChunks.add(chunkId)
+                    when (chunkId) {
+                        1L -> {
+                            siblingStarted.complete(Unit)
+                            try {
+                                delay(10_000L)
+                                siblingCancelled.complete(false)
+                                BatchChunkRetranslationResult(succeeded = blocks)
+                            } finally {
+                                siblingCancelled.complete(true)
+                            }
+                        }
+                        2L -> {
+                            siblingStarted.await()
+                            throw ProviderError(401, "invalid api key", ErrorKind.INVALID_KEY)
+                        }
+                        else -> BatchChunkRetranslationResult(succeeded = blocks)
+                    }
+                },
+            )
+
+            val finished = withTimeout(2_000L) {
+                state.first { !it.batchRetranslate.isRunning && it.batchRetranslate.isFinished }
+            }
+
+            assertTrue(withTimeout(2_000L) { siblingCancelled.await() })
+            assertNotNull(finished.batchRetranslate.fatalErrorMessage)
+            assertNotNull(finished.errorMessage)
+            assertFalse(finished.batchRetranslate.cancelled)
+            assertEquals(listOf(ReviewBlockKey(2L, 0)), finished.batchRetranslate.failedBlockKeys)
+            assertFalse("Queued chunk 3 must not start after fatal error", 3L in startedChunks)
+            assertFalse("Queued chunk 4 must not start after fatal error", 4L in startedChunks)
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun effortRejectionIsCachedAndSharedAcrossConcurrentChunkWorkers() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        try {
+            val state = MutableStateFlow(ReviewActionState())
+            val runner = ReviewBatchRetranslationRunner(scope, state, Dispatchers.Default)
+
+            val persistCalls = AtomicInteger(0)
+            val effortsSeen = CopyOnWriteArrayList<String?>()
+            val fakeClient = object : ProviderClient {
+                override fun listModels(): List<String> = listOf("gpt-test")
+                override fun translate(model: String, system: String, text: String, effort: String?): Translation {
+                    effortsSeen.add(effort)
+                    if (effort != null) {
+                        throw ProviderError(400, "effort is not supported", ErrorKind.EFFORT_REJECTED)
+                    }
+                    val count = Regex("⟦(\\d+)⟧").findAll(text).count().coerceAtLeast(1)
+                    val out = (1..count).joinToString("\n\n") { i -> "⟦$i⟧\nTraduzido $i" }
+                    return Translation(out, model, 10, 10)
+                }
+            }
+
+            val chunks = (1L..4L).associateWith { chunkId ->
+                TranslationChunk(
+                    id = chunkId,
+                    jobId = 1L,
+                    chunkIndex = chunkId.toInt() - 1,
+                    spineIndex = 0,
+                    startBlockIndex = 0,
+                    endBlockIndex = 1,
+                    blockCount = 2,
+                    sourceText = EpubExporter.encodeEditedBlocks(listOf("A $chunkId", "B $chunkId")),
+                    translatedText = null,
+                    status = ChunkStatus.PENDING,
+                    updatedAt = 0L,
+                )
+            }
+
+            val ctx = ResolvedRetranslationContext(
+                job = testTranslationJob(id = 1L, effort = "high"),
+                provider = Provider.OPENAI,
+                client = fakeClient,
+                model = "gpt-test",
+                glossaryIndex = Glossary.buildIndex(emptyList()),
+                initialRejectedEfforts = emptySet(),
+                onPersistRejectedEffort = { persistCalls.incrementAndGet() },
+            )
+
+            val targets = chunks.keys.flatMap { chunkId ->
+                listOf(ReviewBlockKey(chunkId, 0), ReviewBlockKey(chunkId, 1))
+            }
+
+            // Run sequentially first chunk -> triggers effort downgrade, remaining 3 reuse cached downgrade
+            assertTrue(
+                runner.startByChunk(targets = targets, maxConcurrency = 1) { chunkId, blocks ->
+                    translateAndSaveChunkBlocksCore(
+                        chunkId = chunkId,
+                        blockIndices = blocks.map { it.blockInChunkIndex },
+                        ctx = ctx,
+                        loadChunk = { chunks[it] },
+                        saveChunk = { _, _, _, _, _ -> },
+                    )
+                },
+            )
+
+            val finished = withTimeout(2_000L) {
+                state.first { !it.batchRetranslate.isRunning && it.batchRetranslate.isFinished }
+            }
+
+            assertEquals(8, finished.batchRetranslate.succeededCount)
+            assertEquals(1, persistCalls.get())
+            assertEquals(listOf("high", null, null, null, null), effortsSeen.toList())
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun benchmark40BlocksAcross8ChunksReducesRequestsWritesAndWallClockByOver15x() = runBlocking {
+        val chunkCount = 8
+        val blocksPerChunk = 5
+        val simulatedLlmDelayMs = 50L
+        val chunksById = ConcurrentHashMap<Long, TranslationChunk>()
+        for (c in 0 until chunkCount) {
+            val chunkId = c + 1L
+            val sourceBlocks = (0 until blocksPerChunk).map { b -> "Chunk $chunkId block $b with Dragon" }
+            chunksById[chunkId] = TranslationChunk(
+                id = chunkId,
+                jobId = 42L,
+                chunkIndex = c,
+                spineIndex = 0,
+                startBlockIndex = c * blocksPerChunk,
+                endBlockIndex = c * blocksPerChunk + blocksPerChunk - 1,
+                blockCount = blocksPerChunk,
+                sourceText = EpubExporter.encodeEditedBlocks(sourceBlocks),
+                translatedText = null,
+                status = ChunkStatus.PENDING,
+                updatedAt = 0L,
+            )
+        }
+        val targets = (1L..chunkCount.toLong()).flatMap { chunkId ->
+            (0 until blocksPerChunk).map { blockIdx -> ReviewBlockKey(chunkId, blockIdx) }
+        }
+        assertEquals(40, targets.size)
+
+        // Baseline: serial per-block retranslation (1 LLM request + 1 SQLite write per block)
+        val serialRequests = AtomicInteger(0)
+        val serialWrites = AtomicInteger(0)
+        val serialScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val serialNanos = try {
+            val state = MutableStateFlow(ReviewActionState())
+            val runner = ReviewBatchRetranslationRunner(serialScope, state, Dispatchers.IO)
+            measureNanoTime {
+                runner.start(targets = targets) { target ->
+                    serialRequests.incrementAndGet()
+                    delay(simulatedLlmDelayMs)
+                    val chunk = chunksById.getValue(target.chunkId)
+                    val merged = mergeEditedBlock(
+                        existingTranslatedText = chunk.translatedText,
+                        blockCount = chunk.blockCount,
+                        blockInChunkIndex = target.blockInChunkIndex,
+                        newBlockText = "Traduzido ${target.chunkId}:${target.blockInChunkIndex}",
+                    )!!
+                    serialWrites.incrementAndGet()
+                    chunksById[target.chunkId] = chunk.copy(translatedText = merged.encodedText)
+                    true
+                }
+                withTimeout(10_000L) {
+                    state.first { !it.batchRetranslate.isRunning && it.batchRetranslate.isFinished }
+                }
+            }
+        } finally {
+            serialScope.cancel()
+        }
+
+        // Reset chunks for chunked concurrent run
+        chunksById.replaceAll { _, chunk -> chunk.copy(translatedText = null) }
+
+        val chunkedRequests = AtomicInteger(0)
+        val chunkedWrites = AtomicInteger(0)
+        val glossaryIndex = Glossary.buildIndex(listOf(GlossaryTerm(source = "Dragon", target = "Dragão")))
+        val fakeClient = object : ProviderClient {
+            override fun listModels(): List<String> = listOf("gpt-test")
+            override fun translate(model: String, system: String, text: String, effort: String?): Translation {
+                chunkedRequests.incrementAndGet()
+                Thread.sleep(simulatedLlmDelayMs)
+                assertTrue(system.contains("Dragon → Dragão"))
+                val decoded = Prompt.decode(text, blocksPerChunk)
+                val reply = EpubExporter.encodeEditedBlocks(decoded.map { "PT:$it" })
+                return Translation(reply, model, 50, 50)
+            }
+        }
+        val ctx = ResolvedRetranslationContext(
+            job = testTranslationJob(id = 42L),
+            provider = Provider.OPENAI,
+            client = fakeClient,
+            model = "gpt-test",
+            glossaryIndex = glossaryIndex,
+        )
+
+        val chunkedScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val chunkedNanos = try {
+            val state = MutableStateFlow(ReviewActionState())
+            val runner = ReviewBatchRetranslationRunner(chunkedScope, state, Dispatchers.IO)
+            measureNanoTime {
+                runner.startByChunk(
+                    targets = targets,
+                    maxConcurrency = TranslationEngine.DEFAULT_MAX_CONCURRENCY,
+                ) { chunkId, blocks ->
+                    translateAndSaveChunkBlocksCore(
+                        chunkId = chunkId,
+                        blockIndices = blocks.map { it.blockInChunkIndex },
+                        ctx = ctx,
+                        loadChunk = { chunksById[it] },
+                        saveChunk = { _, id, translatedText, updatedAt, markCompleted ->
+                            chunkedWrites.incrementAndGet()
+                            val current = chunksById.getValue(id)
+                            chunksById[id] = current.copy(
+                                translatedText = translatedText,
+                                status = if (markCompleted) ChunkStatus.COMPLETED else current.status,
+                                updatedAt = updatedAt,
+                            )
+                        },
+                    )
+                }
+                val finished = withTimeout(5_000L) {
+                    state.first { !it.batchRetranslate.isRunning && it.batchRetranslate.isFinished }
+                }
+                assertEquals(40, finished.batchRetranslate.succeededCount)
+                assertTrue(finished.batchRetranslate.failedBlockKeys.isEmpty())
+            }
+        } finally {
+            chunkedScope.cancel()
+        }
+
+        assertEquals(40, serialRequests.get())
+        assertEquals(40, serialWrites.get())
+        assertEquals(8, chunkedRequests.get())
+        assertEquals(8, chunkedWrites.get())
+        for (c in 1L..chunkCount.toLong()) {
+            val saved = EpubExporter.decodeChunkBlocks(chunksById.getValue(c).translatedText, blocksPerChunk)
+            assertEquals(blocksPerChunk, saved?.size)
+            assertEquals(ChunkStatus.COMPLETED, chunksById.getValue(c).status)
+        }
+
+        val speedup = serialNanos.toDouble() / chunkedNanos.toDouble()
+        assertTrue(
+            "Expected >15x speedup from chunked concurrent retranslation, got ${"%.2f".format(speedup)}x (serial=${serialNanos / 1_000_000}ms, chunked=${chunkedNanos / 1_000_000}ms)",
+            speedup > 15.0,
+        )
+    }
+
+    private fun testTranslationJob(
+        id: Long = 1L,
+        effort: String? = "medium",
+    ): TranslationJob = TranslationJob(
+        id = id,
+        bookId = 1L,
+        status = "COMPLETED",
+        provider = Provider.OPENAI.name,
+        modelId = "gpt-test",
+        effort = effort,
+        blockTotal = 10,
+        blockDone = 0,
+        createdAt = 0L,
+        updatedAt = 0L,
+    )
 }
