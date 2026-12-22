@@ -12,6 +12,7 @@ import io.github.playertwo1.bookconverter.data.AppDatabase
 import io.github.playertwo1.bookconverter.data.ExportCacheDirs
 import io.github.playertwo1.bookconverter.data.PdfTextSourceFactory
 import io.github.playertwo1.bookconverter.data.importEpub
+import io.github.playertwo1.bookconverter.ui.runSuspendCatching
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
@@ -387,21 +388,18 @@ internal suspend fun <T> stagePdfWithCleanup(
     }
 }
 
-internal suspend fun <T> runAddToLibrary(
+internal suspend fun runAddToLibrary(
     state: MutableStateFlow<PdfConversionUiState>,
-    ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
-    importAction: suspend () -> T,
-    onAdded: (T) -> Unit,
+    importBookId: suspend () -> Long,
+    onAdded: (Long) -> Unit,
 ) {
     state.update { it.copy(busy = true, phase = "Adicionando à biblioteca", feedback = null) }
-    try {
-        val imported = withContext(ioDispatcher) { importAction() }
+    runSuspendCatching {
+        val bookId = importBookId()
         coroutineContext.ensureActive()
         state.update(PdfConversionStateTransitions::addToLibrarySucceeded)
-        onAdded(imported)
-    } catch (cancel: CancellationException) {
-        throw cancel
-    } catch (error: Exception) {
+        onAdded(bookId)
+    }.onFailure { error ->
         state.update { PdfConversionStateTransitions.addToLibraryError(it, error.message) }
     }
 }
@@ -411,19 +409,16 @@ internal suspend fun runSaveTo(
     ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
     saveAction: suspend () -> Unit,
 ): Boolean = withContext(ioDispatcher) {
-    try {
+    runSuspendCatching {
         saveAction()
         coroutineContext.ensureActive()
         state.update(PdfConversionStateTransitions::saveSucceeded)
         true
-    } catch (cancel: CancellationException) {
-        throw cancel
-    } catch (error: Exception) {
+    }.getOrElse { error ->
         state.update { PdfConversionStateTransitions.saveError(it, error.message) }
         false
     }
 }
-
 class PdfConversionViewModel(app: Application) : AndroidViewModel(app) {
     private val resolver = app.contentResolver
     private val database = AppDatabase.get(app)
@@ -768,18 +763,20 @@ class PdfConversionViewModel(app: Application) : AndroidViewModel(app) {
             coroutineContext.ensureActive()
             runAddToLibrary(
                 state = _state,
-                importAction = {
-                    file.inputStream().buffered().use { input ->
-                        importEpub(
-                            input,
-                            file.name,
-                            File(getApplication<Application>().filesDir, "books"),
-                            database.books(),
-                            seriesDao = database.series(),
-                        )
+                importBookId = {
+                    withContext(Dispatchers.IO) {
+                        file.inputStream().buffered().use { input ->
+                            importEpub(
+                                input,
+                                file.name,
+                                File(getApplication<Application>().filesDir, "books"),
+                                database.books(),
+                                seriesDao = database.series(),
+                            ).book.id
+                        }
                     }
                 },
-                onAdded = { imported -> onAdded(imported.book.id) },
+                onAdded = onAdded,
             )
         }
     }

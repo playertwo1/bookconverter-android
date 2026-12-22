@@ -26,6 +26,7 @@ import io.github.playertwo1.bookconverter.data.ScannedPageStatus
 import io.github.playertwo1.bookconverter.data.ScannedPdfRepository
 import io.github.playertwo1.bookconverter.data.ScannedPdfSession
 import io.github.playertwo1.bookconverter.data.ScannedPdfSessionStore
+import io.github.playertwo1.bookconverter.ui.runSuspendCatching
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
@@ -107,7 +108,7 @@ class ScannedPdfViewModel(app: Application) : AndroidViewModel(app) {
     fun importPdf(uri: Uri) {
         _uiState.update { it.copy(isBusy = true, errorMessage = null, statusText = "Validando PDF…") }
         viewModelScope.launch {
-            try {
+            runSuspendCatching {
                 persistence.flushPendingSave()
                 val staged = withContext(Dispatchers.IO) { repository.stageAndInspect(uri) }
                 stagedFile = staged.stagedFile
@@ -165,7 +166,7 @@ class ScannedPdfViewModel(app: Application) : AndroidViewModel(app) {
                 if (nextStep == ScannedPdfStep.REVIEW) {
                     loadPreviewBitmap(firstReview)
                 }
-            } catch (e: Exception) {
+            }.onFailure { e ->
                 _uiState.update {
                     it.copy(
                         isBusy = false,
@@ -469,39 +470,41 @@ class ScannedPdfViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             var tempPdf: File? = null
             try {
-                persistence.flushPendingSave()
-                val report = withContext(Dispatchers.IO) {
-                    if (!exportsDir.exists()) exportsDir.mkdirs()
-                    tempPdf = File(exportsDir, "editable-${System.currentTimeMillis()}.pdf")
-                    val res = PdfEditableExporter.write(
-                        sourcePageCount = state.pageCount,
-                        pages = reviewed,
-                        title = state.title.ifBlank { "PDF editável" },
-                        output = tempPdf!!,
-                    )
-                    val out = getApplication<Application>().contentResolver.openOutputStream(destinationUri)
-                        ?: throw IOException("Não foi possível salvar no local escolhido")
-                    out.use { stream ->
-                        tempPdf!!.inputStream().use { input -> input.copyTo(stream) }
+                runSuspendCatching {
+                    persistence.flushPendingSave()
+                    val report = withContext(Dispatchers.IO) {
+                        if (!exportsDir.exists()) exportsDir.mkdirs()
+                        tempPdf = File(exportsDir, "editable-${System.currentTimeMillis()}.pdf")
+                        val res = PdfEditableExporter.write(
+                            sourcePageCount = state.pageCount,
+                            pages = reviewed,
+                            title = state.title.ifBlank { "PDF editável" },
+                            output = tempPdf!!,
+                        )
+                        val out = getApplication<Application>().contentResolver.openOutputStream(destinationUri)
+                            ?: throw IOException("Não foi possível salvar no local escolhido")
+                        out.use { stream ->
+                            tempPdf!!.inputStream().use { input -> input.copyTo(stream) }
+                        }
+                        res
                     }
-                    res
-                }
-                _uiState.update {
-                    it.copy(
-                        step = ScannedPdfStep.EXPORTED,
-                        isBusy = false,
-                        statusText = null,
-                        canShareOrSave = true,
-                        exportedReportSummary = "PDF editável salvo (${report.pages} página(s), camada de texto verificada).",
-                    )
-                }
-            } catch (e: Exception) {
-                _uiState.update {
-                    it.copy(
-                        isBusy = false,
-                        statusText = null,
-                        errorMessage = e.message ?: "Falha ao salvar PDF editável",
-                    )
+                    _uiState.update {
+                        it.copy(
+                            step = ScannedPdfStep.EXPORTED,
+                            isBusy = false,
+                            statusText = null,
+                            canShareOrSave = true,
+                            exportedReportSummary = "PDF editável salvo (${report.pages} página(s), camada de texto verificada).",
+                        )
+                    }
+                }.onFailure { e ->
+                    _uiState.update {
+                        it.copy(
+                            isBusy = false,
+                            statusText = null,
+                            errorMessage = e.message ?: "Falha ao salvar PDF editável",
+                        )
+                    }
                 }
             } finally {
                 tempPdf?.delete()
@@ -515,7 +518,7 @@ class ScannedPdfViewModel(app: Application) : AndroidViewModel(app) {
         val reviewed = buildReviewedPagesOrReportError(state) ?: return
         _uiState.update { it.copy(isBusy = true, errorMessage = null, statusText = "Preparando PDF para compartilhamento…") }
         viewModelScope.launch {
-            try {
+            runSuspendCatching {
                 persistence.flushPendingSave()
                 val sharedFile = withContext(Dispatchers.IO) {
                     cleanupExportsDir()
@@ -547,7 +550,7 @@ class ScannedPdfViewModel(app: Application) : AndroidViewModel(app) {
                     )
                 }
                 onReady(Intent.createChooser(intent, "Compartilhar PDF editável"))
-            } catch (e: Exception) {
+            }.onFailure { e ->
                 _uiState.update {
                     it.copy(
                         isBusy = false,

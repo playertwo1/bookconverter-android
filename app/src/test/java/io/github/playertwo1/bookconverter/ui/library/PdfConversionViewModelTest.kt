@@ -335,8 +335,7 @@ class PdfConversionViewModelTest {
         try {
             runAddToLibrary(
                 state = state,
-                ioDispatcher = Dispatchers.IO,
-                importAction = { throw CancellationException("cancelled import") },
+                importBookId = { throw CancellationException("cancelled import") },
                 onAdded = { onAddedCalled = true },
             )
             fail("Expected CancellationException to propagate")
@@ -354,8 +353,7 @@ class PdfConversionViewModelTest {
 
         runAddToLibrary(
             state = state,
-            ioDispatcher = Dispatchers.IO,
-            importAction = { throw IOException("Falha ao importar") },
+            importBookId = { throw IOException("Falha ao importar") },
             onAdded = { fail("onAdded must not be invoked on error") },
         )
 

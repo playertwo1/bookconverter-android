@@ -30,6 +30,7 @@ import io.github.playertwo1.bookconverter.data.ProviderSettings
 import io.github.playertwo1.bookconverter.data.TranslationChunk
 import io.github.playertwo1.bookconverter.data.TranslationJob
 import io.github.playertwo1.bookconverter.data.label
+import io.github.playertwo1.bookconverter.ui.runSuspendCatching
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
@@ -649,7 +650,7 @@ class ReviewExportViewModel(private val app: Application) : AndroidViewModel(app
 
     fun saveEditedBlock(chunkId: Long, blockInChunkIndex: Int, newText: String) {
         viewModelScope.launch(Dispatchers.IO) {
-            try {
+            runSuspendCatching {
                 val chunk = dao.chunkById(chunkId) ?: return@launch
                 val merged = mergeEditedBlock(
                     existingTranslatedText = chunk.translatedText,
@@ -669,7 +670,7 @@ class ReviewExportViewModel(private val app: Application) : AndroidViewModel(app
                 )
 
                 actionState.update { it.copy(statusMessage = "Bloco atualizado com sucesso!") }
-            } catch (e: Exception) {
+            }.onFailure { e ->
                 actionState.update { it.copy(errorMessage = "Erro ao salvar alteração: ${e.message}") }
             }
         }
@@ -679,7 +680,7 @@ class ReviewExportViewModel(private val app: Application) : AndroidViewModel(app
         val blockKey = "$chunkId:$blockInChunkIndex"
         viewModelScope.launch {
             actionState.update { it.copy(retranslatingBlockKey = blockKey, errorMessage = null) }
-            try {
+            runSuspendCatching {
                 val updated = withContext(Dispatchers.IO) {
                     val chunk = dao.chunkById(chunkId) ?: error("Bloco não encontrado (chunk $chunkId)")
                     val count = maxOf(1, chunk.blockCount)
@@ -740,9 +741,9 @@ class ReviewExportViewModel(private val app: Application) : AndroidViewModel(app
                         }
                     }
 
-                    val decodedBlock = try {
+                    val decodedBlock = runSuspendCatching {
                         Prompt.decode(reply.text, 1).first()
-                    } catch (_: Exception) {
+                    }.getOrElse {
                         reply.text.replace(Regex("^⟦1⟧\\s*"), "").trim()
                     }
 
@@ -771,18 +772,15 @@ class ReviewExportViewModel(private val app: Application) : AndroidViewModel(app
                         statusMessage = if (updated) "Bloco retraduzido com sucesso!" else it.statusMessage,
                     )
                 }
-            } catch (e: ProviderError) {
-                actionState.update {
-                    it.copy(
-                        retranslatingBlockKey = null,
-                        errorMessage = e.userMessage,
-                    )
+            }.onFailure { e ->
+                val errorMessage = when (e) {
+                    is ProviderError -> e.userMessage
+                    else -> "Falha ao retraduzir: ${e.message ?: e.javaClass.simpleName}"
                 }
-            } catch (e: Exception) {
                 actionState.update {
                     it.copy(
                         retranslatingBlockKey = null,
-                        errorMessage = "Falha ao retraduzir: ${e.message ?: e.javaClass.simpleName}",
+                        errorMessage = errorMessage,
                     )
                 }
             }
