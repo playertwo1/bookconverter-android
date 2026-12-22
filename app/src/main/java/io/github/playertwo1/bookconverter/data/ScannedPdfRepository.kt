@@ -102,6 +102,7 @@ class ScannedPdfRepository(context: Context) {
         const val DISK_SPACE_CHECK_INTERVAL_BYTES = 4L * 1024 * 1024
         const val MAX_RENDER_DIMENSION_PX = 1600
         const val PREVIEW_DIMENSION_PX = 900
+        const val STALE_CACHE_TTL_MILLIS = 24L * 60 * 60 * 1000
     }
 
     fun stageAndInspect(uri: Uri): StagedScannedPdf {
@@ -131,12 +132,7 @@ class ScannedPdfRepository(context: Context) {
 
             val pageCount = inspectPageCount(tempStage)
             val finalStage = File(workDir, "${copied.docHash}.pdf")
-            if (finalStage.exists()) {
-                tempStage.delete()
-            } else if (!tempStage.renameTo(finalStage)) {
-                tempStage.copyTo(finalStage, overwrite = true)
-                tempStage.delete()
-            }
+            commitTempStageToFinal(tempStage = tempStage, finalStage = finalStage)
             return StagedScannedPdf(
                 docHash = copied.docHash,
                 displayName = displayName,
@@ -207,6 +203,17 @@ class ScannedPdfRepository(context: Context) {
     fun cleanupStaged(docHash: String?) {
         if (docHash.isNullOrBlank()) return
         File(workDir, "$docHash.pdf").delete()
+    }
+
+    fun sweepStaleWorkFiles(
+        activeDocHash: String? = null,
+        cutoffMillis: Long = System.currentTimeMillis() - STALE_CACHE_TTL_MILLIS,
+    ) {
+        sweepStaleScannedPdfWorkDir(
+            workDir = workDir,
+            cutoffMillis = cutoffMillis,
+            activeDocHash = activeDocHash,
+        )
     }
 
     private fun resolveSourceMetadata(uri: Uri): SourcePdfMetadata = runCatching {
@@ -368,5 +375,35 @@ internal fun stageStreamWithLimits(
     } catch (error: Throwable) {
         tempStage.delete()
         throw error
+    }
+}
+
+internal fun commitTempStageToFinal(
+    tempStage: File,
+    finalStage: File,
+    nowMillis: Long = System.currentTimeMillis(),
+) {
+    if (finalStage.exists()) {
+        finalStage.setLastModified(nowMillis)
+        tempStage.delete()
+    } else if (!tempStage.renameTo(finalStage)) {
+        tempStage.copyTo(finalStage, overwrite = true)
+        tempStage.delete()
+    }
+}
+
+internal fun sweepStaleScannedPdfWorkDir(
+    workDir: File,
+    cutoffMillis: Long,
+    activeDocHash: String? = null,
+) {
+    if (!workDir.isDirectory) return
+    val activeFileName = activeDocHash?.takeIf { it.isNotBlank() }?.let { "$it.pdf" }
+    workDir.listFiles()?.forEach { entry ->
+        if (!entry.isFile || !entry.name.endsWith(".pdf")) return@forEach
+        if (activeFileName != null && entry.name == activeFileName) return@forEach
+        if (entry.lastModified() < cutoffMillis) {
+            runCatching { entry.delete() }
+        }
     }
 }
