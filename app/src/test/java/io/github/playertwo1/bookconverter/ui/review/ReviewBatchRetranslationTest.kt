@@ -5,11 +5,14 @@ import io.github.playertwo1.bookconverter.core.provider.ProviderError
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -372,5 +375,141 @@ class ReviewBatchRetranslationTest {
         assertFalse(isFatalCredentialError(ProviderError(500, "server", ErrorKind.SERVER)))
         assertFalse(isFatalCredentialError(ProviderError(null, "network", ErrorKind.NETWORK)))
         assertFalse(isFatalCredentialError(IllegalStateException("generic")))
+    }
+
+    @Test
+    fun resetDuringNonCancellableSavePreventsStaleFailedBlockKeysAndErrorLeak() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        try {
+            val state = MutableStateFlow(ReviewActionState())
+            val runner = ReviewBatchRetranslationRunner(scope, state, Dispatchers.Default)
+
+            val failedKey = ReviewBlockKey(100L, 0)
+            val savingKey = ReviewBlockKey(100L, 1)
+            val enteredNonCancellable = CompletableDeferred<Unit>()
+            val releaseNonCancellable = CompletableDeferred<Unit>()
+            var persistedInNonCancellable = false
+
+            assertTrue(
+                runner.start(targets = listOf(failedKey, savingKey)) { target ->
+                    when (target) {
+                        failedKey -> throw ProviderError(429, "rate limit", ErrorKind.RATE_LIMIT)
+                        savingKey -> withContext(NonCancellable) {
+                            enteredNonCancellable.complete(Unit)
+                            releaseNonCancellable.await()
+                            persistedInNonCancellable = true
+                            true
+                        }
+                        else -> true
+                    }
+                },
+            )
+
+            withTimeout(2_000L) { enteredNonCancellable.await() }
+            assertEquals(listOf(failedKey), state.value.batchRetranslate.failedBlockKeys)
+
+            val run1Job = scope.coroutineContext[Job]!!.children.single()
+            runner.reset()
+
+            assertEquals(BatchRetranslateState(), state.value.batchRetranslate)
+            assertNull(state.value.errorMessage)
+
+            releaseNonCancellable.complete(Unit)
+            withTimeout(2_000L) { run1Job.join() }
+
+            assertTrue(persistedInNonCancellable)
+            assertEquals(BatchRetranslateState(), state.value.batchRetranslate)
+            assertFalse(state.value.batchRetranslate.isRunning)
+            assertFalse(state.value.batchRetranslate.isFinished)
+            assertTrue(state.value.batchRetranslate.failedBlockKeys.isEmpty())
+            assertNull(state.value.errorMessage)
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun resetFollowedImmediatelyByNewBatchIsolatesOldRunFromNewBatchStateAndCancelFlag() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        try {
+            val state = MutableStateFlow(ReviewActionState())
+            val runner = ReviewBatchRetranslationRunner(scope, state, Dispatchers.Default)
+
+            val oldBlock1 = ReviewBlockKey(200L, 0)
+            val oldBlock2 = ReviewBlockKey(200L, 1)
+            val newBlock = ReviewBlockKey(300L, 0)
+
+            val oldEnteredNonCancellable = CompletableDeferred<Unit>()
+            val releaseOldNonCancellable = CompletableDeferred<Unit>()
+            val oldProcessed = CopyOnWriteArrayList<ReviewBlockKey>()
+
+            assertTrue(
+                runner.start(targets = listOf(oldBlock1, oldBlock2)) { target ->
+                    oldProcessed.add(target)
+                    if (target == oldBlock1) {
+                        withContext(NonCancellable) {
+                            oldEnteredNonCancellable.complete(Unit)
+                            releaseOldNonCancellable.await()
+                            false
+                        }
+                    } else {
+                        true
+                    }
+                },
+            )
+
+            withTimeout(2_000L) { oldEnteredNonCancellable.await() }
+            val oldRunJob = scope.coroutineContext[Job]!!.children.single()
+
+            runner.reset()
+
+            val newBatchStarted = CompletableDeferred<Unit>()
+            val releaseNewBatch = CompletableDeferred<Unit>()
+            val newProcessed = CopyOnWriteArrayList<ReviewBlockKey>()
+
+            assertTrue(
+                runner.start(targets = listOf(newBlock)) { target ->
+                    newProcessed.add(target)
+                    newBatchStarted.complete(Unit)
+                    releaseNewBatch.await()
+                    true
+                },
+            )
+
+            withTimeout(2_000L) { newBatchStarted.await() }
+            assertTrue(state.value.batchRetranslate.isRunning)
+            assertEquals(1, state.value.batchRetranslate.totalCount)
+            assertEquals(newBlock.key, state.value.batchRetranslate.activeBlockKey)
+
+            // Let the old run finish its NonCancellable block and unwind while the new batch is active.
+            releaseOldNonCancellable.complete(Unit)
+            withTimeout(2_000L) { oldRunJob.join() }
+
+            // Old run must not advance to oldBlock2, clear isRunning, or leak failedBlockKeys.
+            assertEquals(listOf(oldBlock1), oldProcessed.toList())
+            assertTrue(state.value.batchRetranslate.isRunning)
+            assertEquals(1, state.value.batchRetranslate.totalCount)
+            assertEquals(0, state.value.batchRetranslate.completedCount)
+            assertEquals(newBlock.key, state.value.batchRetranslate.activeBlockKey)
+            assertTrue(state.value.batchRetranslate.failedBlockKeys.isEmpty())
+            assertFalse(state.value.batchRetranslate.cancelled)
+            assertNull(state.value.errorMessage)
+
+            // Complete the new batch and verify clean final state.
+            releaseNewBatch.complete(Unit)
+            val finishedNew = withTimeout(2_000L) {
+                state.first { !it.batchRetranslate.isRunning && it.batchRetranslate.isFinished }
+            }
+
+            assertEquals(listOf(newBlock), newProcessed.toList())
+            assertEquals(1, finishedNew.batchRetranslate.totalCount)
+            assertEquals(1, finishedNew.batchRetranslate.completedCount)
+            assertEquals(1, finishedNew.batchRetranslate.succeededCount)
+            assertTrue(finishedNew.batchRetranslate.failedBlockKeys.isEmpty())
+            assertFalse(finishedNew.batchRetranslate.cancelled)
+            assertNull(finishedNew.errorMessage)
+        } finally {
+            scope.cancel()
+        }
     }
 }
