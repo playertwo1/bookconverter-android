@@ -43,3 +43,29 @@ Always run the full CI check before pushing changes. These commands match `.gith
 - **Android Lint**: `:app:lintDebug` must pass with a zero exit code. Do not disable lint rules or suppress lint errors to work around failures.
 - **Reports**: Test reports are written to `core/build/reports/tests/` and `app/build/reports/tests/`. Debug lint reports are written to `app/build/reports/lint-results-debug.*`.
 - **Instrumented tests**: `:app:connectedDebugAndroidTest` requires a connected device or emulator and is intentionally out of scope for CI.
+
+## Release Builds & Signing
+
+Release APK builds (`:app:assembleRelease`) require signing credentials and fail fast if any signing variable is missing or `KEYSTORE_PATH` does not exist:
+
+- `KEYSTORE_PATH` — path to the `.keystore` / `.jks` file
+- `KEYSTORE_PASSWORD` — keystore password
+- `KEY_ALIAS` — signing key alias
+- `KEY_PASSWORD` — signing key password
+
+### Local Release Verification
+
+- **Signed release build**:
+  ```bash
+  KEYSTORE_PATH=/path/to/release.keystore \
+  KEYSTORE_PASSWORD=... \
+  KEY_ALIAS=... \
+  KEY_PASSWORD=... \
+  ./gradlew :app:assembleRelease --stacktrace
+  ```
+- **Unsigned local verification (debug/R8 check without keystore)**:
+  ```bash
+  ./gradlew :app:assembleRelease -PallowUnsignedRelease=true --stacktrace
+  ```
+- **Automated releases**: Pushing a SemVer tag `vX.Y.Z` matching `versionName` in `app/build.gradle.kts` triggers `.github/workflows/release.yml`, which runs `./scripts/ci.sh`, builds and verifies the signed APK (`bookconverter-<tag>.apk`), generates `SHA256SUMS.txt`, attests build provenance, and publishes the GitHub Release via the `release` environment.
+

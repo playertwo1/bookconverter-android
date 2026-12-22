@@ -30,9 +30,11 @@ import io.github.playertwo1.bookconverter.data.AppDatabase
 import io.github.playertwo1.bookconverter.data.Book
 import io.github.playertwo1.bookconverter.data.BookContextBuilder
 import io.github.playertwo1.bookconverter.data.BookMetadataReviewSelection
+import io.github.playertwo1.bookconverter.data.ChunkStatus
 import io.github.playertwo1.bookconverter.data.JobStatus
 import io.github.playertwo1.bookconverter.data.MemoryCategory
 import io.github.playertwo1.bookconverter.data.ProviderSettings
+import io.github.playertwo1.bookconverter.data.TranslationCacheContext
 import io.github.playertwo1.bookconverter.ui.runSuspendCatching
 import io.github.playertwo1.bookconverter.data.SeriesSummary
 import io.github.playertwo1.bookconverter.data.TranslationJob
@@ -51,6 +53,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
@@ -123,6 +126,9 @@ data class NewTranslationState(
     val seriesSelectionInitialized: Boolean = false,
     val customInstructions: String = "",
     val useBatchMode: Boolean = false,
+    val useTranslationCache: Boolean = true,
+    /** Encoded source texts of chunks that already match a cached translation for the current settings. */
+    val cachedChunkSources: Set<String> = emptySet(),
     /** Ceiling the user expressly chose to send in Batch without; null = not confirmed. */
     val batchWithoutCeilingFor: String? = null,
     val metadataFetch: BookMetadataFetchState = BookMetadataFetchState.Idle,
@@ -151,6 +157,19 @@ data class NewTranslationState(
             val spineSelected = selectedChunks
             if (spineSelected.isEmpty()) return emptyList()
             return metadataAndTocChunks + spineSelected
+        }
+    /** Chunks that actually need an LLM API call (excluding cache hits when caching is enabled). */
+    val uncachedQueuedChunks: List<Chunk>
+        get() {
+            val queued = queuedChunks
+            if (!useTranslationCache || cachedChunkSources.isEmpty()) return queued
+            return queued.filter { Prompt.encode(it) !in cachedChunkSources }
+        }
+    val cachedChunkCount: Int
+        get() {
+            if (!useTranslationCache || cachedChunkSources.isEmpty()) return 0
+            val queued = queuedChunks
+            return (queued.size - uncachedQueuedChunks.size).coerceAtLeast(0)
         }
     val selectedChapterCount: Int
         get() = chapters.count { it.spineIndex in effectiveSelectedSpineIndices }
@@ -184,8 +203,8 @@ data class NewTranslationState(
 
     fun withRecalculatedPreview(): NewTranslationState {
         val done = preview as? PreviewState.Done ?: return this
-        val queued = queuedChunks
-        val nextEstimate = if (queued.isEmpty()) null else estimate(done.result, queued, normalizedCustomInstructions)
+        val uncached = uncachedQueuedChunks
+        val nextEstimate = if (uncached.isEmpty()) null else estimate(done.result, uncached, normalizedCustomInstructions)
         return copy(preview = done.copy(estimate = nextEstimate))
     }
 }
@@ -364,12 +383,149 @@ class NewTranslationViewModel internal constructor(
         },
     )
 
+    private data class CacheLookupSignature(
+        val book: Book?,
+        val queuedSources: List<String>,
+        val provider: Provider?,
+        val model: String?,
+        val seriesId: Long?,
+        val glossaryVersion: Int?,
+        val styleNotes: String?,
+        val customInstructions: String?,
+        val useCache: Boolean,
+    )
+
     init {
         loadBook()
 
         val available = Provider.entries.filter(settings::hasKey)
-        _state.update { it.copy(available = available) }
+        val defaultUseCache = settings.useTranslationCacheByDefault
+        _state.update { it.copy(available = available, useTranslationCache = defaultUseCache) }
         (settings.lastProvider?.takeIf { it in available } ?: available.firstOrNull())?.let(::selectProvider)
+
+        viewModelScope.launch {
+            state
+                .map { st ->
+                    val selectedSeries = st.selectedSeries?.series
+                    CacheLookupSignature(
+                        book = st.book,
+                        queuedSources = if (st.useTranslationCache) st.queuedChunks.map(Prompt::encode) else emptyList(),
+                        provider = st.provider,
+                        model = st.model,
+                        seriesId = st.selectedSeriesId,
+                        glossaryVersion = selectedSeries?.glossaryVersion,
+                        styleNotes = selectedSeries?.styleNotes,
+                        customInstructions = st.normalizedCustomInstructions,
+                        useCache = st.useTranslationCache,
+                    )
+                }
+                .distinctUntilChanged()
+                .collectLatest { sig ->
+                    val matchedSources = if (
+                        !sig.useCache ||
+                        sig.book == null ||
+                        sig.provider == null ||
+                        sig.model == null ||
+                        sig.queuedSources.isEmpty()
+                    ) {
+                        emptySet()
+                    } else {
+                        withContext(Dispatchers.IO) {
+                            lookupCachedSourceTexts(
+                                book = sig.book,
+                                seriesId = sig.seriesId,
+                                provider = sig.provider,
+                                model = sig.model,
+                                customInstructions = sig.customInstructions,
+                                encodedSources = sig.queuedSources,
+                            ).keys
+                        }
+                    }
+                    _state.update { st ->
+                        if (st.cachedChunkSources == matchedSources) st
+                        else st.copy(cachedChunkSources = matchedSources).withRecalculatedPreview()
+                    }
+                }
+        }
+    }
+
+    fun setUseTranslationCache(enabled: Boolean) {
+        _state.update { st ->
+            if (st.useTranslationCache == enabled) st
+            else st.copy(
+                useTranslationCache = enabled,
+                cachedChunkSources = if (enabled) st.cachedChunkSources else emptySet(),
+            ).withRecalculatedPreview()
+        }
+    }
+
+    private suspend fun lookupCachedSourceTexts(
+        book: Book,
+        seriesId: Long?,
+        provider: Provider,
+        model: String,
+        customInstructions: String?,
+        encodedSources: List<String>,
+    ): Map<String, String> {
+        if (encodedSources.isEmpty()) return emptyMap()
+        val series = seriesId?.let { db.series().byId(it) }
+        val (glossarySnapshot, styleNotesSnapshot) = if (series != null) {
+            val entries = db.series().glossaryForSeries(series.id)
+            val terms = entries.map { entry ->
+                GlossaryTerm(
+                    source = entry.sourceTerm,
+                    target = entry.targetTerm,
+                    notes = entry.notes,
+                )
+            }
+            Glossary.serializeSnapshot(terms) to series.styleNotes.takeIf { it.isNotBlank() }
+        } else {
+            null to null
+        }
+        val cacheContext = TranslationCacheContext(
+            bookId = book.id,
+            provider = provider.name,
+            modelId = model,
+            glossarySnapshot = glossarySnapshot,
+            styleNotesSnapshot = styleNotesSnapshot,
+            customInstructionsSnapshot = customInstructions,
+            bookContext = BookContextBuilder.build(book, series),
+        )
+        return findCachedTranslationsBySource(cacheContext, encodedSources)
+    }
+
+    private suspend fun findCachedTranslationsBySource(
+        cacheContext: TranslationCacheContext,
+        encodedSources: List<String>,
+    ): Map<String, String> {
+        if (encodedSources.isEmpty()) return emptyMap()
+        val keyBySource = LinkedHashMap<String, String>(encodedSources.size)
+        val uniqueKeys = ArrayList<String>(encodedSources.size)
+        for (source in encodedSources) {
+            if (source !in keyBySource) {
+                val key = cacheContext.buildKeyParts(source).cacheKey
+                keyBySource[source] = key
+                uniqueKeys += key
+            }
+        }
+        val translationByKey = HashMap<String, String>(uniqueKeys.size)
+        val dao = db.translations()
+        for (slice in uniqueKeys.chunked(500)) {
+            for (entry in dao.findCacheEntriesByKeys(slice)) {
+                if (entry.translatedText.isNotBlank()) {
+                    translationByKey[entry.cacheKey] = entry.translatedText
+                }
+            }
+        }
+        if (translationByKey.isEmpty()) return emptyMap()
+        val result = LinkedHashMap<String, String>(translationByKey.size)
+        for ((source, key) in keyBySource) {
+            val translated = translationByKey[key]
+            if (translated != null) {
+                result[source] = translated
+            }
+        }
+        return result
     }
 
     private fun loadBook() {
@@ -830,7 +986,8 @@ class NewTranslationViewModel internal constructor(
                         customInstructions = customInstructions,
                     )
                     if (r.effortRejected && s.effort != null) settings.rejectEffort(p, model, s.effort)
-                    PreviewState.Done(r, estimate(r, queuedChunks, customInstructions))
+                    val uncached = s.uncachedQueuedChunks
+                    PreviewState.Done(r, if (uncached.isEmpty()) null else estimate(r, uncached, customInstructions))
                 }.getOrElse { e ->
                     when (e) {
                         is ProviderError -> PreviewState.Failed(e.userMessage)
@@ -843,9 +1000,9 @@ class NewTranslationViewModel internal constructor(
                 if (st.provider != p || st.model != model || st.normalizedCustomInstructions != customInstructions) return@update st
                 val done = next as? PreviewState.Done
                 val recalculated = if (done != null) {
-                    val currentQueued = st.queuedChunks
+                    val currentUncached = st.uncachedQueuedChunks
                     done.copy(
-                        estimate = if (currentQueued.isEmpty()) null else estimate(done.result, currentQueued, st.normalizedCustomInstructions)
+                        estimate = if (currentUncached.isEmpty()) null else estimate(done.result, currentUncached, st.normalizedCustomInstructions)
                     )
                 } else {
                     next
@@ -902,15 +1059,41 @@ class NewTranslationViewModel internal constructor(
                         db.books().setSeries(book.id, selectedSeriesId)
                     }
 
+                    val cachedBySource = if (s.useTranslationCache) {
+                        val cacheContext = TranslationCacheContext(
+                            bookId = book.id,
+                            provider = provider.name,
+                            modelId = model,
+                            glossarySnapshot = glossarySnapshot,
+                            styleNotesSnapshot = styleNotesSnapshot,
+                            customInstructionsSnapshot = s.normalizedCustomInstructions,
+                            bookContext = BookContextBuilder.build(book, series),
+                        )
+                        findCachedTranslationsBySource(
+                            cacheContext = cacheContext,
+                            encodedSources = queuedChunks.map(Prompt::encode),
+                        )
+                    } else {
+                        emptyMap()
+                    }
+
+                    val chunkEntities = buildTranslationChunkEntities(
+                        chunks = queuedChunks,
+                        now = now,
+                        cachedTranslationsBySource = cachedBySource,
+                    )
+                    val cachedDoneCount = chunkEntities.count { it.status == ChunkStatus.COMPLETED }
+                    val allCached = cachedDoneCount == chunkEntities.size && chunkEntities.isNotEmpty()
+
                     val job = TranslationJob(
                         bookId = book.id,
-                        status = JobStatus.QUEUED,
+                        status = if (allCached) JobStatus.COMPLETED else JobStatus.QUEUED,
                         provider = provider.name,
                         modelId = model,
                         effort = s.effort,
                         tokenBudget = tokenBudget,
                         blockTotal = queuedChunks.size,
-                        blockDone = 0,
+                        blockDone = cachedDoneCount,
                         inputTokens = 0,
                         outputTokens = 0,
                         failureReason = null,
@@ -924,11 +1107,11 @@ class NewTranslationViewModel internal constructor(
                         executionMode = if (s.batchMode) "BATCH" else "SYNC",
                     )
 
-                    val chunkEntities = buildTranslationChunkEntities(queuedChunks, now)
-
                     val dao = db.translations()
                     dao.createJobWithChunks(job, chunkEntities)
-                    QueueManager.enqueue(getApplication())
+                    if (!allCached) {
+                        QueueManager.enqueue(getApplication())
+                    }
                 }
                 _state.update { it.copy(starting = false) }
                 withContext(Dispatchers.Main) {

@@ -1,5 +1,8 @@
 package io.github.playertwo1.bookconverter.ui.quicktranslate
 
+import io.github.playertwo1.bookconverter.data.DriveUploadGateway
+import io.github.playertwo1.bookconverter.data.PdfExporter
+
 import io.github.playertwo1.bookconverter.core.provider.DriveUploadedFile
 import io.github.playertwo1.bookconverter.core.provider.ErrorKind
 import io.github.playertwo1.bookconverter.core.provider.Provider
@@ -97,7 +100,7 @@ class QuickTranslateViewModelTest {
         private val onUpload: (String, String) -> DriveUploadedFile = { fileName, _ ->
             DriveUploadedFile(id = "file-1", name = fileName, webViewLink = null)
         },
-    ) : QuickTranslateDriveGateway {
+    ) : DriveUploadGateway {
         override val isConnected: Boolean
             get() {
                 onCall("isConnected")
@@ -127,7 +130,7 @@ class QuickTranslateViewModelTest {
         state: MutableStateFlow<QuickTranslateUiState>,
         settings: QuickTranslateSettingsGateway,
         ioDispatcher: CoroutineDispatcher,
-        createDriveGateway: () -> QuickTranslateDriveGateway = { FakeDriveGateway(connected = false) },
+        createDriveGateway: () -> DriveUploadGateway = { FakeDriveGateway(connected = false) },
     ): QuickTranslateController = QuickTranslateController(
         scope = scope,
         settings = settings,
@@ -136,7 +139,16 @@ class QuickTranslateViewModelTest {
         exportCoordinator = QuickTranslateExportCoordinator(state),
         createDriveGateway = createDriveGateway,
         loadSeriesContext = { emptyList<io.github.playertwo1.bookconverter.core.translate.GlossaryTerm>() to null },
-        writePdfToTempFile = { _, _ -> File.createTempFile("quick_test_", ".pdf") },
+        withTempPdf = { text, title, block ->
+            PdfExporter.withTempPdf(
+                exportsDir = File(System.getProperty("java.io.tmpdir")),
+                text = text,
+                title = title,
+                writer = { content, out, _ -> out.write(content.toByteArray()) },
+            ) { tempOut ->
+                block(tempOut)
+            }
+        },
     )
 
     private suspend fun awaitCondition(timeoutMs: Long = 3_000L, predicate: () -> Boolean) {

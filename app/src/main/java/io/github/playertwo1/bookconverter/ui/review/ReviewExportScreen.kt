@@ -215,6 +215,16 @@ fun ReviewExportScreen(
         onDismissBatchSummary = vm::dismissBatchSummary,
         onConsumeBlockFeedback = vm::consumeBlockFeedback,
         onRetryBlockFeedback = vm::retryBlockFeedback,
+        onOpenFindAndReplace = vm::openFindAndReplace,
+        onDismissFindAndReplace = vm::dismissFindAndReplace,
+        onFindQueryChange = vm::updateFindQuery,
+        onReplaceTextChange = vm::updateReplaceText,
+        onFindUseRegexChange = vm::setFindUseRegex,
+        onFindMatchCaseChange = vm::setFindMatchCase,
+        onFindWholeWordChange = vm::setFindWholeWord,
+        onFindScopeChange = vm::setFindScope,
+        onApplyFindAndReplace = vm::applyFindAndReplace,
+        onUndoFindAndReplace = vm::undoLastFindAndReplace,
         modifier = modifier,
     )
 }
@@ -244,18 +254,38 @@ internal fun ReviewExportContent(
     onDismissBatchSummary: () -> Unit = {},
     onConsumeBlockFeedback: (Long) -> Unit = {},
     onRetryBlockFeedback: (ReviewBlockRetryAction) -> Unit = {},
+    onOpenFindAndReplace: () -> Unit = {},
+    onDismissFindAndReplace: () -> Unit = {},
+    onFindQueryChange: (String) -> Unit = {},
+    onReplaceTextChange: (String) -> Unit = {},
+    onFindUseRegexChange: (Boolean) -> Unit = {},
+    onFindMatchCaseChange: (Boolean) -> Unit = {},
+    onFindWholeWordChange: (Boolean) -> Unit = {},
+    onFindScopeChange: (FindReplaceScope) -> Unit = {},
+    onApplyFindAndReplace: () -> Unit = {},
+    onUndoFindAndReplace: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val snackbarHostState = remember { SnackbarHostState() }
 
     LaunchedEffect(uiState.blockFeedback?.id) {
         val feedback = uiState.blockFeedback ?: return@LaunchedEffect
+        val actionLabel = when (feedback.retryAction) {
+            null -> null
+            ReviewBlockRetryAction.UndoFindAndReplace -> "Desfazer"
+            else -> "Tentar novamente"
+        }
+        val duration = when {
+            feedback.isError -> SnackbarDuration.Long
+            feedback.retryAction is ReviewBlockRetryAction.UndoFindAndReplace -> SnackbarDuration.Long
+            else -> SnackbarDuration.Short
+        }
         val result = snackbarHostState.showSnackbar(
             ReviewSnackbarVisuals(
                 message = feedback.message,
-                actionLabel = if (feedback.retryAction != null) "Tentar novamente" else null,
+                actionLabel = actionLabel,
                 withDismissAction = true,
-                duration = if (feedback.isError) SnackbarDuration.Long else SnackbarDuration.Short,
+                duration = duration,
                 isError = feedback.isError,
             ),
         )
@@ -785,47 +815,103 @@ internal fun ReviewExportContent(
                 }
             }
 
-            // Inline keyword search
+            // Inline keyword search + Find & Replace action
             item(key = "search_bar") {
-                OutlinedTextField(
-                    value = uiState.searchQuery,
-                    onValueChange = onSearchQueryChange,
-                    singleLine = true,
-                    placeholder = {
-                        Text(
-                            text = "Buscar no original ou na tradução…",
-                            fontSize = 13.sp,
-                            color = BookconverterTheme.colors.textTertiary,
-                        )
-                    },
-                    trailingIcon = if (uiState.searchQuery.isNotEmpty()) {
-                        {
-                            Box(
-                                modifier = Modifier
-                                    .size(AdaptiveControlsDefaults.MinTouchTargetHeight)
-                                    .clickable(role = Role.Button, onClickLabel = "Limpar busca") {
-                                        onSearchQueryChange("")
-                                    }
-                                    .semantics { contentDescription = "Limpar busca" },
-                                contentAlignment = Alignment.Center,
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = uiState.searchQuery,
+                        onValueChange = onSearchQueryChange,
+                        singleLine = true,
+                        placeholder = {
+                            Text(
+                                text = "Buscar no original ou na tradução…",
+                                fontSize = 13.sp,
+                                color = BookconverterTheme.colors.textTertiary,
+                            )
+                        },
+                        trailingIcon = if (uiState.searchQuery.isNotEmpty()) {
+                            {
+                                Box(
+                                    modifier = Modifier
+                                        .size(AdaptiveControlsDefaults.MinTouchTargetHeight)
+                                        .clickable(role = Role.Button, onClickLabel = "Limpar busca") {
+                                            onSearchQueryChange("")
+                                        }
+                                        .semantics { contentDescription = "Limpar busca" },
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Text(
+                                        text = "✕",
+                                        color = BookconverterTheme.colors.textSecondary,
+                                        fontSize = 14.sp,
+                                    )
+                                }
+                            }
+                        } else {
+                            null
+                        },
+                        colors = bookconverterTextFieldColors(containerColor = BookconverterTheme.colors.field),
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .defaultMinSize(minHeight = AdaptiveControlsDefaults.MinTouchTargetHeight)
+                            .semantics { contentDescription = "Buscar blocos por palavra-chave" },
+                    )
+
+                    val canModifyBlocks = !uiState.isExporting &&
+                        !uiState.batchRetranslate.isRunning &&
+                        uiState.retranslatingBlockKey == null &&
+                        !uiState.findReplace.isApplying
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        AdaptiveOutlinedButton(
+                            onClick = onOpenFindAndReplace,
+                            enabled = canModifyBlocks && uiState.translatedBlocksCount > 0,
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("review_find_replace_button"),
+                            minHeight = AdaptiveControlsDefaults.MinTouchTargetHeight,
+                            shape = RoundedCornerShape(12.dp),
+                            border = BorderStroke(1.dp, BookconverterTheme.colors.stroke),
+                            colors = ButtonDefaults.outlinedButtonColors(
+                                containerColor = BookconverterTheme.colors.field,
+                                contentColor = BookconverterTheme.colors.textPrimary,
+                            ),
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
+                        ) {
+                            Text(
+                                text = "Localizar e substituir",
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                        }
+
+                        if (uiState.findReplace.canUndoLastApply) {
+                            AdaptiveOutlinedButton(
+                                onClick = onUndoFindAndReplace,
+                                enabled = canModifyBlocks,
+                                modifier = Modifier.testTag("review_undo_find_replace_button"),
+                                minHeight = AdaptiveControlsDefaults.MinTouchTargetHeight,
+                                shape = RoundedCornerShape(12.dp),
+                                border = BorderStroke(1.dp, BookconverterTheme.colors.accent),
+                                colors = ButtonDefaults.outlinedButtonColors(
+                                    containerColor = BookconverterTheme.colors.accentSoft,
+                                    contentColor = BookconverterTheme.colors.accentText,
+                                ),
+                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
                             ) {
                                 Text(
-                                    text = "✕",
-                                    color = BookconverterTheme.colors.textSecondary,
-                                    fontSize = 14.sp,
+                                    text = "Desfazer",
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.SemiBold,
                                 )
                             }
                         }
-                    } else {
-                        null
-                    },
-                    colors = bookconverterTextFieldColors(containerColor = BookconverterTheme.colors.field),
-                    shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .defaultMinSize(minHeight = AdaptiveControlsDefaults.MinTouchTargetHeight)
-                        .semantics { contentDescription = "Buscar blocos por palavra-chave" },
-                )
+                    }
+                }
             }
 
             // Status filter pills
@@ -1126,6 +1212,29 @@ internal fun ReviewExportContent(
                     BookconverterTheme.colors.accentText
                 },
                 dismissActionContentColor = BookconverterTheme.colors.textSecondary,
+            )
+        }
+
+        // Find and Replace Dialog
+        if (uiState.findReplace.isOpen) {
+            FindAndReplaceDialog(
+                state = uiState.findReplace,
+                selectedChapterTitle = selectedChapterTitle,
+                canApply = !uiState.isExporting &&
+                    !uiState.batchRetranslate.isRunning &&
+                    uiState.retranslatingBlockKey == null &&
+                    !uiState.findReplace.isApplying &&
+                    uiState.findReplace.patternError == null &&
+                    uiState.findReplace.previewItems.isNotEmpty(),
+                chapterTitlesBySpine = uiState.chapterTitlesBySpine,
+                onFindQueryChange = onFindQueryChange,
+                onReplaceTextChange = onReplaceTextChange,
+                onUseRegexChange = onFindUseRegexChange,
+                onMatchCaseChange = onFindMatchCaseChange,
+                onWholeWordChange = onFindWholeWordChange,
+                onScopeChange = onFindScopeChange,
+                onApply = onApplyFindAndReplace,
+                onDismiss = onDismissFindAndReplace,
             )
         }
 
@@ -1788,3 +1897,257 @@ private fun ReviewBlockCard(
         }
     }
 }
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun FindAndReplaceDialog(
+    state: FindReplaceState,
+    selectedChapterTitle: String?,
+    canApply: Boolean,
+    chapterTitlesBySpine: Map<Int, String>,
+    onFindQueryChange: (String) -> Unit,
+    onReplaceTextChange: (String) -> Unit,
+    onUseRegexChange: (Boolean) -> Unit,
+    onMatchCaseChange: (Boolean) -> Unit,
+    onWholeWordChange: (Boolean) -> Unit,
+    onScopeChange: (FindReplaceScope) -> Unit,
+    onApply: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    AdaptiveFormDialog(
+        title = "Localizar e substituir",
+        onDismissRequest = onDismiss,
+        confirmButton = {
+            PrimaryButton(
+                onClick = onApply,
+                enabled = canApply,
+                modifier = Modifier.testTag("find_replace_apply_button"),
+            ) {
+                if (state.isApplying) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(16.dp),
+                            strokeWidth = 2.dp,
+                            color = BookconverterTheme.colors.textTertiary,
+                        )
+                        Text("Aplicando…", fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                    }
+                } else {
+                    Text(
+                        text = if (state.totalMatches > 0) {
+                            "Aplicar (${state.totalMatches})"
+                        } else {
+                            "Aplicar"
+                        },
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                }
+            }
+        },
+        dismissButton = {
+            TextButton(
+                onClick = onDismiss,
+                enabled = !state.isApplying,
+                modifier = Modifier.defaultMinSize(minHeight = AdaptiveControlsDefaults.MinTouchTargetHeight),
+            ) {
+                Text("Cancelar", color = BookconverterTheme.colors.textSecondary)
+            }
+        },
+    ) {
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Text(
+                text = "Altera apenas o texto traduzido, preservando tags HTML e formatação inline.",
+                color = BookconverterTheme.colors.textSecondary,
+                fontSize = 12.sp,
+            )
+
+            OutlinedTextField(
+                value = state.findQuery,
+                onValueChange = onFindQueryChange,
+                label = { Text("Localizar") },
+                placeholder = { Text("Termo ou padrão…") },
+                singleLine = true,
+                isError = state.patternError != null,
+                colors = bookconverterTextFieldColors(containerColor = BookconverterTheme.colors.field),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .defaultMinSize(minHeight = AdaptiveControlsDefaults.MinTouchTargetHeight),
+            )
+
+            OutlinedTextField(
+                value = state.replaceText,
+                onValueChange = onReplaceTextChange,
+                label = { Text("Substituir por") },
+                placeholder = { Text("Novo texto (pode ficar vazio)") },
+                singleLine = true,
+                colors = bookconverterTextFieldColors(containerColor = BookconverterTheme.colors.field),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .defaultMinSize(minHeight = AdaptiveControlsDefaults.MinTouchTargetHeight),
+            )
+
+            // Match options
+            FlowRow(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                AdaptiveFilterPill(
+                    label = "Diferenciar maiúsculas",
+                    selected = state.matchCase,
+                    onClick = { onMatchCaseChange(!state.matchCase) },
+                    shape = RoundedCornerShape(10.dp),
+                    unselectedContainerColor = BookconverterTheme.colors.field,
+                    selectedContentColor = BookconverterTheme.colors.textPrimary,
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                )
+                AdaptiveFilterPill(
+                    label = "Palavra inteira",
+                    selected = state.wholeWord,
+                    onClick = { onWholeWordChange(!state.wholeWord) },
+                    shape = RoundedCornerShape(10.dp),
+                    unselectedContainerColor = BookconverterTheme.colors.field,
+                    selectedContentColor = BookconverterTheme.colors.textPrimary,
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                )
+                AdaptiveFilterPill(
+                    label = "Regex",
+                    selected = state.useRegex,
+                    onClick = { onUseRegexChange(!state.useRegex) },
+                    shape = RoundedCornerShape(10.dp),
+                    unselectedContainerColor = BookconverterTheme.colors.field,
+                    selectedContentColor = BookconverterTheme.colors.textPrimary,
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                )
+            }
+
+            // Scope selector
+            if (selectedChapterTitle != null) {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        text = "Escopo",
+                        color = BookconverterTheme.colors.textSecondary,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium,
+                    )
+                    FlowRow(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .selectableGroup(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        AdaptiveFilterPill(
+                            label = "Capítulo atual",
+                            selected = state.scope == FindReplaceScope.CURRENT_CHAPTER,
+                            onClick = { onScopeChange(FindReplaceScope.CURRENT_CHAPTER) },
+                            shape = RoundedCornerShape(10.dp),
+                            unselectedContainerColor = BookconverterTheme.colors.field,
+                            selectedContentColor = BookconverterTheme.colors.textPrimary,
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                        )
+                        AdaptiveFilterPill(
+                            label = "Livro inteiro",
+                            selected = state.scope == FindReplaceScope.ALL_BOOK,
+                            onClick = { onScopeChange(FindReplaceScope.ALL_BOOK) },
+                            shape = RoundedCornerShape(10.dp),
+                            unselectedContainerColor = BookconverterTheme.colors.field,
+                            selectedContentColor = BookconverterTheme.colors.textPrimary,
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                        )
+                    }
+                }
+            }
+
+            // Validation error or match count summary
+            val patternError = state.patternError
+            if (patternError != null) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(BookconverterTheme.colors.dangerSoft)
+                        .border(1.dp, BookconverterTheme.colors.danger, RoundedCornerShape(8.dp))
+                        .padding(10.dp),
+                ) {
+                    Text(
+                        text = patternError,
+                        color = BookconverterTheme.colors.danger,
+                        fontSize = 12.sp,
+                    )
+                }
+            } else if (state.findQuery.isNotEmpty()) {
+                Text(
+                    text = if (state.totalMatches == 0) {
+                        "Nenhuma ocorrência encontrada nos blocos traduzidos."
+                    } else {
+                        "${state.totalMatches} ocorrência(s) em ${state.affectedBlockCount} bloco(s)"
+                    },
+                    color = if (state.totalMatches > 0) BookconverterTheme.colors.accentText else BookconverterTheme.colors.textSecondary,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.SemiBold,
+                )
+            }
+
+            // Live preview list (capped display for smoothness while applying to all)
+            if (state.previewItems.isNotEmpty()) {
+                val visiblePreview = state.previewItems.take(30)
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 240.dp)
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    visiblePreview.forEach { item ->
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(BookconverterTheme.colors.field)
+                                .border(1.dp, BookconverterTheme.colors.stroke, RoundedCornerShape(10.dp))
+                                .padding(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Text(
+                                text = "#${item.globalIndex} · ${chapterLabelFor(item.spineIndex, chapterTitlesBySpine)} (${item.matchCount}×)",
+                                color = BookconverterTheme.colors.textTertiary,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Medium,
+                            )
+                            Text(
+                                text = "Antes: ${item.beforeSnippet}",
+                                color = BookconverterTheme.colors.textSecondary,
+                                fontSize = 12.sp,
+                                maxLines = 3,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                text = "Depois: ${item.afterSnippet}",
+                                color = BookconverterTheme.colors.positive,
+                                fontSize = 12.sp,
+                                maxLines = 3,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                    if (state.previewItems.size > visiblePreview.size) {
+                        Text(
+                            text = "+ ${state.previewItems.size - visiblePreview.size} bloco(s) adicional(is) serão atualizados ao aplicar.",
+                            color = BookconverterTheme.colors.textTertiary,
+                            fontSize = 11.sp,
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+

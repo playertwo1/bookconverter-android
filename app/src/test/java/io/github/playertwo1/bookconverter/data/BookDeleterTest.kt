@@ -107,11 +107,17 @@ class BookDeleterTest {
     }
 
     @Test
-    fun bookDaoDeleteByIdAndCascadeForeignKeysRemainAtVersion8() {
+    fun bookDaoDeleteByIdAndCascadeForeignKeysRemainAtVersion9() {
         val appDbSrc = resolveSource("io/github/playertwo1/bookconverter/data/AppDatabase.kt")
         assertTrue(
-            "AppDatabase must remain at version = 8 without schema migration",
-            Regex("""version\s*=\s*8\b""").containsMatchIn(appDbSrc),
+            "AppDatabase must be at version = 9",
+            Regex("""version\s*=\s*9\b""").containsMatchIn(appDbSrc),
+        )
+
+        val cacheSrc = resolveSource("io/github/playertwo1/bookconverter/data/TranslationCache.kt")
+        assertTrue(
+            "TranslationCacheEntry must declare ON DELETE CASCADE foreign key to Book",
+            cacheSrc.contains("entity = Book::class") && cacheSrc.contains("onDelete = ForeignKey.CASCADE"),
         )
 
         val deletePattern = Regex(

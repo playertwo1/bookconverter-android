@@ -106,6 +106,10 @@ class ProviderSettings(context: Context) {
     fun lastModel(p: Provider): String? = prefs.getString("last.model.$p", null)?.takeIf { it.isNotBlank() }
     fun setLastModel(p: Provider, model: String) = prefs.edit().putString("last.model.$p", model).apply()
 
+    var useTranslationCacheByDefault: Boolean
+        get() = prefs.getBoolean("translation.cache.default_enabled", true)
+        set(value) = prefs.edit().putBoolean("translation.cache.default_enabled", value).apply()
+
     fun resolveModel(provider: Provider, client: ProviderClient): String = resolveProviderModel(
         provider = provider,
         savedModel = lastModel(provider),

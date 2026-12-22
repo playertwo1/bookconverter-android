@@ -8,6 +8,7 @@ import android.text.Layout
 import android.text.StaticLayout
 import android.text.TextPaint
 import java.io.ByteArrayOutputStream
+import java.io.File
 import java.io.OutputStream
 
 /**
@@ -35,6 +36,29 @@ object PdfExporter {
         val outputStream = ByteArrayOutputStream()
         writeTo(text, outputStream, title)
         return outputStream.toByteArray()
+    }
+
+    /**
+     * Writes [text] (with optional [title]) into a temporary PDF file under [exportsDir],
+     * invokes [block] with that file, and guarantees deletion of the temporary file in `finally`.
+     */
+    inline fun <T> withTempPdf(
+        exportsDir: File,
+        text: String,
+        title: String? = null,
+        noinline writer: (String, OutputStream, String?) -> Unit = PdfExporter::writeTo,
+        block: (File) -> T,
+    ): T {
+        exportsDir.mkdirs()
+        val tempOut = File.createTempFile("tmp_drive_", ".pdf", exportsDir)
+        return try {
+            tempOut.outputStream().use { outStream ->
+                writer(text, outStream, title)
+            }
+            block(tempOut)
+        } finally {
+            tempOut.delete()
+        }
     }
 
     /**

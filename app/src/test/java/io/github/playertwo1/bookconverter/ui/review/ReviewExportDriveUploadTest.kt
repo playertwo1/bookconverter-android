@@ -1,6 +1,7 @@
 package io.github.playertwo1.bookconverter.ui.review
 
 import io.github.playertwo1.bookconverter.core.provider.DriveUploadedFile
+import io.github.playertwo1.bookconverter.data.DriveUploadGateway
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -27,7 +28,7 @@ class ReviewExportDriveUploadTest {
         private val folderName: String = "Livros Traduzidos",
         private val onCall: (String) -> Unit = {},
         private val onIsConnected: () -> Unit = {},
-    ) : ReviewDriveGateway {
+    ) : DriveUploadGateway {
         override val isConnected: Boolean
             get() {
                 onCall("isConnected")

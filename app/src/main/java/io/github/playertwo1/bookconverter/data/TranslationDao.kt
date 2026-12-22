@@ -45,9 +45,16 @@ data class ChunkProgressSnapshot(
     val jobId: Long,
     val status: String,
     val blockCount: Int,
+    val sourceText: String,
     val translatedText: String?,
     val inputTokens: Long,
     val outputTokens: Long,
+)
+
+data class BulkChunkUpdate(
+    val chunkId: Long,
+    val translatedText: String?,
+    val status: String,
 )
 
 private const val SNAPSHOT_BATCH_QUERY_SIZE = 500
@@ -296,10 +303,10 @@ interface TranslationDao {
         updatedAt: Long,
     )
 
-    @Query("SELECT id, jobId, status, blockCount, translatedText, inputTokens, outputTokens FROM TranslationChunk WHERE id = :chunkId")
+    @Query("SELECT id, jobId, status, blockCount, sourceText, translatedText, inputTokens, outputTokens FROM TranslationChunk WHERE id = :chunkId")
     suspend fun chunkProgressSnapshot(chunkId: Long): ChunkProgressSnapshot?
 
-    @Query("SELECT id, jobId, status, blockCount, translatedText, inputTokens, outputTokens FROM TranslationChunk WHERE id IN (:chunkIds)")
+    @Query("SELECT id, jobId, status, blockCount, sourceText, translatedText, inputTokens, outputTokens FROM TranslationChunk WHERE id IN (:chunkIds)")
     suspend fun chunkProgressSnapshots(chunkIds: List<Long>): List<ChunkProgressSnapshot>
 
     @Query(
@@ -348,6 +355,7 @@ interface TranslationDao {
         inputTokens: Long,
         outputTokens: Long,
         updatedAt: Long,
+        cacheContext: TranslationCacheContext? = null,
     ) {
         val previous = chunkProgressSnapshot(chunkId) ?: return
         val finalTranslatedText = if (previous.status != ChunkStatus.COMPLETED) {
@@ -370,6 +378,17 @@ interface TranslationDao {
             deltaOutputTokens = deltaOutputTokens,
             updatedAt = updatedAt,
         )
+        if (cacheContext != null && finalTranslatedText.isNotBlank()) {
+            val parts = cacheContext.buildKeyParts(previous.sourceText)
+            upsertCacheEntry(
+                cacheKey = parts.cacheKey,
+                bookId = cacheContext.bookId,
+                sourceTextHash = parts.sourceTextHash,
+                contextFingerprint = parts.contextFingerprint,
+                translatedText = finalTranslatedText,
+                updatedAt = updatedAt,
+            )
+        }
     }
 
     @Transaction
@@ -380,6 +399,7 @@ interface TranslationDao {
         inputTokens: Long,
         outputTokens: Long,
         updatedAt: Long,
+        cacheContext: TranslationCacheContext? = null,
     ): TranslationJob? {
         markChunkCompletedAndSyncJob(
             jobId = jobId,
@@ -388,6 +408,7 @@ interface TranslationDao {
             inputTokens = inputTokens,
             outputTokens = outputTokens,
             updatedAt = updatedAt,
+            cacheContext = cacheContext,
         )
         return jobById(jobId)
     }
@@ -398,6 +419,7 @@ interface TranslationDao {
         completed: List<BatchChunkCompletion>,
         failed: List<BatchChunkFailure>,
         updatedAt: Long,
+        cacheContext: TranslationCacheContext? = null,
     ) {
         if (failed.isEmpty() && completed.isEmpty()) return
 
@@ -457,6 +479,17 @@ interface TranslationDao {
                     deltaInputTokens += item.inputTokens - previous.inputTokens
                     deltaOutputTokens += item.outputTokens - previous.outputTokens
                 }
+                if (cacheContext != null && finalTranslatedText.isNotBlank()) {
+                    val parts = cacheContext.buildKeyParts(previous.sourceText)
+                    upsertCacheEntry(
+                        cacheKey = parts.cacheKey,
+                        bookId = cacheContext.bookId,
+                        sourceTextHash = parts.sourceTextHash,
+                        contextFingerprint = parts.contextFingerprint,
+                        translatedText = finalTranslatedText,
+                        updatedAt = item.updatedAt,
+                    )
+                }
                 snapshotsById[item.chunkId] = previous.copy(
                     status = ChunkStatus.COMPLETED,
                     translatedText = finalTranslatedText,
@@ -481,12 +514,14 @@ interface TranslationDao {
         completed: List<BatchChunkCompletion>,
         failed: List<BatchChunkFailure>,
         updatedAt: Long,
+        cacheContext: TranslationCacheContext? = null,
     ): BatchApplySummary {
         applyBatchResultsWindowAndSyncJob(
             jobId = jobId,
             completed = completed,
             failed = failed,
             updatedAt = updatedAt,
+            cacheContext = cacheContext,
         )
         return batchApplySummary(jobId)
     }
@@ -526,6 +561,7 @@ interface TranslationDao {
         translatedText: String?,
         updatedAt: Long,
         markCompleted: Boolean = true,
+        cacheContext: TranslationCacheContext? = null,
     ) {
         val previous = chunkProgressSnapshot(chunkId) ?: return
         val deltaDone = if (markCompleted) {
@@ -547,7 +583,118 @@ interface TranslationDao {
             deltaOutputTokens = 0L,
             updatedAt = updatedAt,
         )
+        if (markCompleted && cacheContext != null && !translatedText.isNullOrBlank()) {
+            val parts = cacheContext.buildKeyParts(previous.sourceText)
+            upsertCacheEntry(
+                cacheKey = parts.cacheKey,
+                bookId = cacheContext.bookId,
+                sourceTextHash = parts.sourceTextHash,
+                contextFingerprint = parts.contextFingerprint,
+                translatedText = translatedText,
+                updatedAt = updatedAt,
+            )
+        }
     }
+
+    @Transaction
+    suspend fun applyBulkChunkUpdatesAndSyncJob(
+        jobId: Long,
+        updates: List<BulkChunkUpdate>,
+        updatedAt: Long,
+        cacheContext: TranslationCacheContext? = null,
+    ) {
+        if (updates.isEmpty()) return
+        val ids = updates.map { it.chunkId }.distinct()
+        val snapshotsById = HashMap<Long, ChunkProgressSnapshot>(ids.size)
+        for (slice in ids.chunked(SNAPSHOT_BATCH_QUERY_SIZE)) {
+            for (snapshot in chunkProgressSnapshots(slice)) {
+                snapshotsById[snapshot.id] = snapshot
+            }
+        }
+        var deltaDone = 0
+        for (update in updates) {
+            val previous = snapshotsById[update.chunkId] ?: continue
+            if (update.status == ChunkStatus.COMPLETED) {
+                updateChunkEdited(update.chunkId, update.translatedText, updatedAt)
+            } else {
+                updateChunkPartialEdit(update.chunkId, update.status, update.translatedText, updatedAt)
+            }
+            if (previous.jobId == jobId) {
+                val wasCompleted = previous.status == ChunkStatus.COMPLETED
+                val isCompleted = update.status == ChunkStatus.COMPLETED
+                if (!wasCompleted && isCompleted) deltaDone += 1
+                else if (wasCompleted && !isCompleted) deltaDone -= 1
+            }
+            if (update.status == ChunkStatus.COMPLETED && cacheContext != null && !update.translatedText.isNullOrBlank()) {
+                val parts = cacheContext.buildKeyParts(previous.sourceText)
+                upsertCacheEntry(
+                    cacheKey = parts.cacheKey,
+                    bookId = cacheContext.bookId,
+                    sourceTextHash = parts.sourceTextHash,
+                    contextFingerprint = parts.contextFingerprint,
+                    translatedText = update.translatedText,
+                    updatedAt = updatedAt,
+                )
+            }
+        }
+        applyJobProgressDelta(
+            jobId = jobId,
+            deltaDone = deltaDone,
+            deltaInputTokens = 0L,
+            deltaOutputTokens = 0L,
+            updatedAt = updatedAt,
+        )
+    }
+
+    @Query(
+        """
+        INSERT INTO TranslationCacheEntry (
+            cacheKey, bookId, sourceTextHash, contextFingerprint, translatedText, updatedAt
+        ) VALUES (
+            :cacheKey, :bookId, :sourceTextHash, :contextFingerprint, :translatedText, :updatedAt
+        )
+        ON CONFLICT(cacheKey) DO UPDATE SET
+            bookId = excluded.bookId,
+            sourceTextHash = excluded.sourceTextHash,
+            contextFingerprint = excluded.contextFingerprint,
+            translatedText = excluded.translatedText,
+            updatedAt = excluded.updatedAt
+        """
+    )
+    suspend fun upsertCacheEntry(
+        cacheKey: String,
+        bookId: Long,
+        sourceTextHash: String,
+        contextFingerprint: String,
+        translatedText: String,
+        updatedAt: Long,
+    )
+
+    @Query("SELECT * FROM TranslationCacheEntry WHERE cacheKey IN (:cacheKeys)")
+    suspend fun findCacheEntriesByKeys(cacheKeys: List<String>): List<TranslationCacheEntry>
+
+    @Query("SELECT COUNT(*) FROM TranslationCacheEntry")
+    fun observeCacheEntryCount(): Flow<Int>
+
+    @Query("SELECT COUNT(*) FROM TranslationCacheEntry")
+    suspend fun countCacheEntries(): Int
+
+    @Query(
+        """
+        SELECT c.bookId AS bookId, b.title AS bookTitle, COUNT(*) AS entryCount
+        FROM TranslationCacheEntry c
+        INNER JOIN Book b ON b.id = c.bookId
+        GROUP BY c.bookId, b.title
+        ORDER BY entryCount DESC, b.title ASC
+        """
+    )
+    fun observeCachedBooks(): Flow<List<CachedBookSummary>>
+
+    @Query("DELETE FROM TranslationCacheEntry")
+    suspend fun clearAllCache(): Int
+
+    @Query("DELETE FROM TranslationCacheEntry WHERE bookId = :bookId")
+    suspend fun clearCacheForBook(bookId: Long): Int
 
     @Query("SELECT COUNT(*) FROM TranslationChunk WHERE jobId = :jobId")
     suspend fun countChunksForJob(jobId: Long): Int

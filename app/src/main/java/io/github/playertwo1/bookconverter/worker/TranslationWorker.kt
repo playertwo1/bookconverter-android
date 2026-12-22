@@ -42,6 +42,7 @@ import io.github.playertwo1.bookconverter.data.BatchChunkFailure
 import io.github.playertwo1.bookconverter.data.BatchChunkMeta
 import io.github.playertwo1.bookconverter.data.BookContextBuilder
 import io.github.playertwo1.bookconverter.data.ChunkStatus
+import io.github.playertwo1.bookconverter.data.TranslationCacheContext
 import io.github.playertwo1.bookconverter.data.EpubExportPipeline
 import io.github.playertwo1.bookconverter.data.ExportCacheDirs
 import io.github.playertwo1.bookconverter.data.GoogleDriveSettings
@@ -187,6 +188,9 @@ class TranslationRunner(private val applicationContext: Context) {
                     val runTime = System.currentTimeMillis()
                     dao.updateJobStatus(job.id, JobStatus.RUNNING, null, runTime)
 
+                    val series = job.seriesId?.let { db.series().byId(it) }
+                    val cacheContext = TranslationCacheContext.fromJob(job, book, series)
+
                     val store = object : TranslationStore {
                         override suspend fun reconcileInProgress(jobId: Long) {
                             dao.reconcileInProgressAndSyncJob(jobId, System.currentTimeMillis())
@@ -224,7 +228,8 @@ class TranslationRunner(private val applicationContext: Context) {
                                 translatedText = translatedText,
                                 inputTokens = inputTokens,
                                 outputTokens = outputTokens,
-                                updatedAt = System.currentTimeMillis()
+                                updatedAt = System.currentTimeMillis(),
+                                cacheContext = cacheContext,
                             )
                         }
 
@@ -241,7 +246,8 @@ class TranslationRunner(private val applicationContext: Context) {
                                 translatedText = translatedText,
                                 inputTokens = inputTokens,
                                 outputTokens = outputTokens,
-                                updatedAt = System.currentTimeMillis()
+                                updatedAt = System.currentTimeMillis(),
+                                cacheContext = cacheContext,
                             )
                             return if (currentJob != null) {
                                 JobProgress(
@@ -302,7 +308,6 @@ class TranslationRunner(private val applicationContext: Context) {
                     }
 
                     val glossary = Glossary.parseSnapshot(job.glossarySnapshot)
-                    val series = job.seriesId?.let { db.series().byId(it) }
                     val bookContext = BookContextBuilder.build(book, series)
                     val approvedMemory = if (job.seriesId != null) {
                         db.series().approvedMemoryForSeries(job.seriesId)
@@ -478,6 +483,7 @@ class TranslationRunner(private val applicationContext: Context) {
         val book = db.books().byId(job.bookId)
         val series = job.seriesId?.let { db.series().byId(it) }
         val bookContext = BookContextBuilder.build(book, series)
+        val cacheContext = TranslationCacheContext.fromJob(job, book, series)
         val approvedMemory = if (job.seriesId != null) {
             db.series().approvedMemoryForSeries(job.seriesId)
         } else {
@@ -515,6 +521,7 @@ class TranslationRunner(private val applicationContext: Context) {
                     completed = completed,
                     failed = failed,
                     updatedAt = commitTime,
+                    cacheContext = cacheContext,
                 )
             },
             loadBatchSummary = { dao.batchApplySummary(job.id) },

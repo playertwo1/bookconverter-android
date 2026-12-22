@@ -1607,4 +1607,220 @@ class EpubExporterTest {
             assertEquals("Parte II: Mar Aberto", exported.toc[1].title)
         }
     }
+
+    private fun createEpub3WithSpineNavAndNcx(file: File, linearNo: Boolean = false) {
+        val navItemRef = if (linearNo) """<itemref idref="nav" linear="no"/>""" else """<itemref idref="nav"/>"""
+        val opf = """
+            <?xml version="1.0" encoding="UTF-8"?>
+            <package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="uid">
+                <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+                    <dc:identifier id="uid">urn:uuid:22222222-3333-4444-8555-666666666666</dc:identifier>
+                    <dc:title>Spine Nav Book</dc:title>
+                    <dc:creator>Author Name</dc:creator>
+                    <dc:language>en</dc:language>
+                    <meta property="dcterms:modified">2026-01-01T00:00:00Z</meta>
+                </metadata>
+                <manifest>
+                    <item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>
+                    <item id="ncx" href="toc.ncx" media-type="application/x-dtbncx+xml"/>
+                    <item id="c1" href="text/c1.xhtml" media-type="application/xhtml+xml"/>
+                    <item id="c2" href="text/c2.xhtml" media-type="application/xhtml+xml"/>
+                </manifest>
+                <spine toc="ncx">
+                    $navItemRef
+                    <itemref idref="c1"/>
+                    <itemref idref="c2"/>
+                </spine>
+            </package>
+        """.trimIndent()
+
+        val nav = """
+            <?xml version="1.0" encoding="UTF-8"?>
+            <html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops">
+                <head><title>Table of Contents</title></head>
+                <body>
+                    <nav epub:type="toc" id="toc">
+                        <h1>Table of Contents</h1>
+                        <p>Publisher navigation note.</p>
+                        <ol>
+                            <li>
+                                <a href="text/c1.xhtml#p1">Part I: Departure</a>
+                                <ol>
+                                    <li><a href="text/c1.xhtml#s1">Chapter 1: Harbor</a></li>
+                                </ol>
+                            </li>
+                            <li><a href="text/c2.xhtml#p2">Part II: Open Water</a></li>
+                        </ol>
+                    </nav>
+                </body>
+            </html>
+        """.trimIndent()
+
+        val ncx = """
+            <?xml version="1.0" encoding="UTF-8"?>
+            <ncx xmlns="http://www.daisy.org/z3986/2005/ncx/" version="2005-1">
+                <head><meta name="dtb:uid" content="urn:uuid:22222222-3333-4444-8555-666666666666"/></head>
+                <docTitle><text>Spine Nav Book</text></docTitle>
+                <navMap>
+                    <navPoint id="np-1" playOrder="1">
+                        <navLabel><text>Part I: Departure</text></navLabel>
+                        <content src="text/c1.xhtml#p1"/>
+                        <navPoint id="np-2" playOrder="2">
+                            <navLabel><text>Chapter 1: Harbor</text></navLabel>
+                            <content src="text/c1.xhtml#s1"/>
+                        </navPoint>
+                    </navPoint>
+                    <navPoint id="np-3" playOrder="3">
+                        <navLabel><text>Part II: Open Water</text></navLabel>
+                        <content src="text/c2.xhtml#p2"/>
+                    </navPoint>
+                </navMap>
+            </ncx>
+        """.trimIndent()
+
+        val c1 = """<html xmlns="http://www.w3.org/1999/xhtml"><head><title>C1</title></head><body><h1 id="p1">Part I: Departure</h1><h2 id="s1">Chapter 1: Harbor</h2><p>First paragraph.</p></body></html>"""
+        val c2 = """<html xmlns="http://www.w3.org/1999/xhtml"><head><title>C2</title></head><body><h1 id="p2">Part II: Open Water</h1><p>Second paragraph.</p></body></html>"""
+
+        ZipOutputStream(file.outputStream()).use { z ->
+            fun put(name: String, bytes: ByteArray, stored: Boolean = false) {
+                val entry = ZipEntry(name)
+                if (stored) {
+                    entry.method = ZipEntry.STORED
+                    entry.size = bytes.size.toLong()
+                    entry.compressedSize = bytes.size.toLong()
+                    entry.crc = CRC32().apply { update(bytes) }.value
+                }
+                z.putNextEntry(entry); z.write(bytes); z.closeEntry()
+            }
+            put("mimetype", "application/epub+zip".toByteArray(), stored = true)
+            put("META-INF/container.xml", """<container xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="OEBPS/content.opf"/></rootfiles></container>""".toByteArray())
+            put("OEBPS/content.opf", opf.toByteArray())
+            put("OEBPS/nav.xhtml", nav.toByteArray())
+            put("OEBPS/toc.ncx", ncx.toByteArray())
+            put("OEBPS/text/c1.xhtml", c1.toByteArray())
+            put("OEBPS/text/c2.xhtml", c2.toByteArray())
+        }
+    }
+
+    @Test
+    fun spineIncludedNavXhtmlExportsCleanlyInBilingualAndMonolingualModes() {
+        for (linearNo in listOf(false, true)) {
+            val tag = if (linearNo) "linear_no" else "linear"
+            val originalFile = tmp.newFile("spine_nav_${tag}_orig.epub")
+            val monoOut = tmp.newFile("spine_nav_${tag}_mono.epub")
+            val biOut = tmp.newFile("spine_nav_${tag}_bi.epub")
+            createEpub3WithSpineNavAndNcx(originalFile, linearNo = linearNo)
+
+            val navSpineBlocks = Epub.open(originalFile).use { orig ->
+                orig.blocks().filter { it.spineIndex == 0 }
+            }
+            // Spine 0 (nav.xhtml) has: h1, p, leaf li (Chapter 1), leaf li (Part II)
+            assertEquals(4, navSpineBlocks.size)
+
+            val chunks = listOf(
+                ChunkTranslationInput(
+                    spineIndex = 0,
+                    startBlockIndex = 0,
+                    endBlockIndex = 3,
+                    blockCount = 4,
+                    translatedText = EpubExporter.encodeEditedBlocks(
+                        listOf(
+                            "Sumário",
+                            "Nota de navegação da editora.",
+                            """<a href="text/c1.xhtml#s1">Capítulo 1: Porto</a>""",
+                            """<a href="text/c2.xhtml#p2">Parte II: Mar Aberto</a>""",
+                        ),
+                    ),
+                ),
+                ChunkTranslationInput(
+                    spineIndex = Epub.TOC_SPINE_INDEX,
+                    startBlockIndex = 0,
+                    endBlockIndex = 2,
+                    blockCount = 3,
+                    translatedText = EpubExporter.encodeEditedBlocks(
+                        listOf("Parte I: Partida", "Capítulo 1: Porto", "Parte II: Mar Aberto"),
+                    ),
+                ),
+            )
+
+            // 1. Bilingual mode
+            val biReport = EpubExporter.exportPtBrFromChunks(originalFile, biOut, chunks, EpubExportMode.BILINGUAL)
+            assertTrue("Bilingual spine nav ($tag) must validate cleanly: ${biReport.issues}", biReport.valid)
+            assertTrue("Bilingual output file must be written", biOut.exists() && biOut.length() > 0)
+
+            Epub.open(biOut).use { exported ->
+                val navHtml = exported.readEntry("OEBPS/nav.xhtml")!!.decodeToString()
+                assertTrue("Bilingual CSS must be preserved in nav.xhtml", navHtml.contains(".bc-bilingual-trans"))
+                assertTrue("Bilingual heading translation must be preserved", navHtml.contains("Sumário"))
+                assertTrue("Bilingual note translation must be preserved", navHtml.contains("Nota de navegação da editora."))
+
+                // TOC labels are bilingual without duplicate spine-injected <span class="bc-bilingual-trans"> inside <li>
+                assertEquals(listOf("Part I: Departure — Parte I: Partida", "Part II: Open Water — Parte II: Mar Aberto"), exported.toc.map { it.title })
+                assertEquals(listOf("Chapter 1: Harbor — Capítulo 1: Porto"), exported.toc[0].children.map { it.title })
+                val parsedNav = org.jsoup.Jsoup.parse(navHtml, "", org.jsoup.parser.Parser.xmlParser())
+                val tocLiSpans = parsedNav.select("nav li > span.bc-bilingual-trans")
+                assertTrue("TOC <li> elements must not contain duplicate inline bilingual spans", tocLiSpans.isEmpty())
+
+                // Paired toc.ncx stays synchronized
+                val ncxXml = exported.readEntry("OEBPS/toc.ncx")!!.decodeToString()
+                assertTrue(ncxXml.contains("Part I: Departure — Parte I: Partida"))
+                assertTrue(ncxXml.contains("Chapter 1: Harbor — Capítulo 1: Porto"))
+                assertTrue(ncxXml.contains("Part II: Open Water — Parte II: Mar Aberto"))
+            }
+
+            // 2. Monolingual mode
+            val monoReport = EpubExporter.exportPtBrFromChunks(originalFile, monoOut, chunks, EpubExportMode.MONOLINGUAL)
+            assertTrue("Monolingual spine nav ($tag) must validate cleanly: ${monoReport.issues}", monoReport.valid)
+
+            Epub.open(monoOut).use { exported ->
+                val navHtml = exported.readEntry("OEBPS/nav.xhtml")!!.decodeToString()
+                assertTrue("Monolingual heading translation must be preserved", navHtml.contains("Sumário"))
+                assertTrue("Monolingual note translation must be preserved", navHtml.contains("Nota de navegação da editora."))
+                assertEquals(listOf("Parte I: Partida", "Parte II: Mar Aberto"), exported.toc.map { it.title })
+                assertEquals(listOf("Capítulo 1: Porto"), exported.toc[0].children.map { it.title })
+
+                val ncxXml = exported.readEntry("OEBPS/toc.ncx")!!.decodeToString()
+                assertTrue(ncxXml.contains("Parte I: Partida"))
+                assertTrue(ncxXml.contains("Capítulo 1: Porto"))
+                assertTrue(ncxXml.contains("Parte II: Mar Aberto"))
+            }
+        }
+    }
+
+    @Test
+    fun legacyJobWithoutTocChunksPreservesSpineEditsOnNavXhtml() {
+        val originalFile = tmp.newFile("legacy_spine_nav_orig.epub")
+        val monoOut = tmp.newFile("legacy_spine_nav_mono.epub")
+        val biOut = tmp.newFile("legacy_spine_nav_bi.epub")
+        createEpub3WithSpineNavAndNcx(originalFile, linearNo = false)
+
+        val legacyChunks = listOf(
+            ChunkTranslationInput(
+                spineIndex = 0,
+                startBlockIndex = 0,
+                endBlockIndex = 1,
+                blockCount = 2,
+                translatedText = EpubExporter.encodeEditedBlocks(
+                    listOf("Sumário", "Nota da editora."),
+                ),
+            ),
+        )
+
+        val monoReport = EpubExporter.exportPtBrFromChunks(originalFile, monoOut, legacyChunks, EpubExportMode.MONOLINGUAL)
+        assertTrue("Legacy monolingual export must validate: ${monoReport.issues}", monoReport.valid)
+        Epub.open(monoOut).use { exported ->
+            val navHtml = exported.readEntry("OEBPS/nav.xhtml")!!.decodeToString()
+            assertTrue(navHtml.contains("Sumário"))
+            assertTrue(navHtml.contains("Nota da editora."))
+        }
+
+        val biReport = EpubExporter.exportPtBrFromChunks(originalFile, biOut, legacyChunks, EpubExportMode.BILINGUAL)
+        assertTrue("Legacy bilingual export must validate: ${biReport.issues}", biReport.valid)
+        Epub.open(biOut).use { exported ->
+            val navHtml = exported.readEntry("OEBPS/nav.xhtml")!!.decodeToString()
+            assertTrue(navHtml.contains("Sumário"))
+            assertTrue(navHtml.contains("Nota da editora."))
+            assertTrue(navHtml.contains(".bc-bilingual-trans"))
+        }
+    }
 }

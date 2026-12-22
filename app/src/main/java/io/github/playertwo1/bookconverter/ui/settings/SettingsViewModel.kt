@@ -17,8 +17,10 @@ import io.github.playertwo1.bookconverter.core.provider.PendingGoogleSignIn
 import io.github.playertwo1.bookconverter.core.provider.ProviderError
 import io.github.playertwo1.bookconverter.core.update.GitHubUpdateChecker
 import io.github.playertwo1.bookconverter.core.update.UpdateCheckResult
+import io.github.playertwo1.bookconverter.data.AppDatabase
 import io.github.playertwo1.bookconverter.data.BackupManager
 import io.github.playertwo1.bookconverter.data.BackupSummary
+import io.github.playertwo1.bookconverter.data.CachedBookSummary
 import io.github.playertwo1.bookconverter.data.GoogleDriveSettings
 import io.github.playertwo1.bookconverter.data.ProviderSettings
 import io.github.playertwo1.bookconverter.data.RestoreResult
@@ -34,6 +36,8 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -56,7 +60,6 @@ data class SettingsUiState(
     val isDriveConnected: Boolean = false,
     val driveEmail: String = "",
     val driveFolderName: String = DRIVE_ROOT_FOLDER_NAME,
-    val driveFolderId: String = DRIVE_ROOT_FOLDER_ID,
     val driveAutoUpload: Boolean = false,
     val driveClientId: String = "",
     val hasDriveClientSecret: Boolean = false,
@@ -77,13 +80,17 @@ data class SettingsUiState(
     val backupErrorMessage: String? = null,
     val isCheckingUpdate: Boolean = false,
     val updateResult: UpdateCheckResult? = null,
+    val useTranslationCacheByDefault: Boolean = true,
+    val cachedEntriesCount: Int = 0,
+    val cachedBooks: List<CachedBookSummary> = emptyList(),
+    val isClearingCache: Boolean = false,
+    val cacheStatusMessage: String? = null,
 )
 
 internal interface DriveSettingsGateway {
     val isConnected: Boolean
     val accountEmail: String?
     val selectedFolderName: String
-    val selectedFolderId: String
     var autoUploadOnComplete: Boolean
     var clientId: String
     val hasClientSecret: Boolean
@@ -119,6 +126,22 @@ internal interface UpdateGateway {
     fun checkForUpdate(currentVersion: String): UpdateCheckResult
 }
 
+internal interface TranslationCacheGateway {
+    var useCacheByDefault: Boolean
+    fun observeEntryCount(): Flow<Int>
+    fun observeCachedBooks(): Flow<List<CachedBookSummary>>
+    suspend fun clearAll()
+    suspend fun clearForBook(bookId: Long)
+}
+
+internal object NoOpTranslationCacheGateway : TranslationCacheGateway {
+    override var useCacheByDefault: Boolean = true
+    override fun observeEntryCount(): Flow<Int> = flowOf(0)
+    override fun observeCachedBooks(): Flow<List<CachedBookSummary>> = flowOf(emptyList())
+    override suspend fun clearAll() = Unit
+    override suspend fun clearForBook(bookId: Long) = Unit
+}
+
 internal class SettingsController(
     private val scope: CoroutineScope,
     private val appVersion: String,
@@ -128,6 +151,7 @@ internal class SettingsController(
     private val backupGateway: BackupGateway,
     private val updateGateway: UpdateGateway,
     private val openExternalBrowser: (String) -> Unit,
+    private val translationCache: TranslationCacheGateway = NoOpTranslationCacheGateway,
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
     private val mainDispatcher: CoroutineDispatcher = Dispatchers.Main,
 ) {
@@ -136,10 +160,10 @@ internal class SettingsController(
         val isDriveConnected: Boolean,
         val driveEmail: String,
         val driveFolderName: String,
-        val driveFolderId: String,
         val driveAutoUpload: Boolean,
         val driveClientId: String,
         val hasDriveClientSecret: Boolean,
+        val useTranslationCacheByDefault: Boolean,
     )
 
     private val _uiState = MutableStateFlow(SettingsUiState(appVersion = appVersion))
@@ -160,6 +184,7 @@ internal class SettingsController(
     private var driveClientIdDirty = false
     private var driveAutoUploadDirty = false
     private var driveFolderDirty = false
+    private var cacheDefaultDirty = false
 
     init {
         scope.launch {
@@ -170,10 +195,10 @@ internal class SettingsController(
                     isDriveConnected = connected,
                     driveEmail = if (connected) driveStore.accountEmail ?: "Conectado" else "",
                     driveFolderName = driveStore.selectedFolderName,
-                    driveFolderId = driveStore.selectedFolderId,
                     driveAutoUpload = driveStore.autoUploadOnComplete,
                     driveClientId = driveStore.clientId,
                     hasDriveClientSecret = driveStore.hasClientSecret,
+                    useTranslationCacheByDefault = translationCache.useCacheByDefault,
                 )
             }
             _uiState.update { state ->
@@ -182,12 +207,26 @@ internal class SettingsController(
                     isDriveConnected = if (driveAuthDirty) state.isDriveConnected else loaded.isDriveConnected,
                     driveEmail = if (driveAuthDirty) state.driveEmail else loaded.driveEmail,
                     driveFolderName = if (driveFolderDirty) state.driveFolderName else loaded.driveFolderName,
-                    driveFolderId = if (driveFolderDirty) state.driveFolderId else loaded.driveFolderId,
                     driveAutoUpload = if (driveAutoUploadDirty) state.driveAutoUpload else loaded.driveAutoUpload,
                     driveClientId = if (driveClientIdDirty) state.driveClientId else loaded.driveClientId,
                     hasDriveClientSecret = if (driveAuthDirty) state.hasDriveClientSecret else loaded.hasDriveClientSecret,
+                    useTranslationCacheByDefault = if (cacheDefaultDirty) state.useTranslationCacheByDefault else loaded.useTranslationCacheByDefault,
                 )
             }
+        }
+        scope.launch {
+            combine(
+                translationCache.observeEntryCount(),
+                translationCache.observeCachedBooks(),
+            ) { count, books -> count to books }
+                .collect { (count, books) ->
+                    _uiState.update {
+                        it.copy(
+                            cachedEntriesCount = count,
+                            cachedBooks = books,
+                        )
+                    }
+                }
         }
     }
 
@@ -292,11 +331,10 @@ internal class SettingsController(
                     driveOAuth.finish(pending, callback)
                 }
 
-                val (folderName, folderId, hasSecret) = withContext(ioDispatcher) {
+                val (folderName, hasSecret) = withContext(ioDispatcher) {
                     driveStore.saveTokens(tokens)
-                    Triple(
+                    Pair(
                         driveStore.selectedFolderName,
-                        driveStore.selectedFolderId,
                         driveStore.hasClientSecret,
                     )
                 }
@@ -305,7 +343,6 @@ internal class SettingsController(
                         isDriveConnected = true,
                         driveEmail = tokens.email ?: "Conectado",
                         driveFolderName = folderName,
-                        driveFolderId = folderId,
                         hasDriveClientSecret = hasSecret,
                         driveStatusMessage = "Google Drive conectado com sucesso!",
                         driveErrorMessage = null,
@@ -492,7 +529,6 @@ internal class SettingsController(
                 _uiState.update {
                     it.copy(
                         driveFolderName = created.name,
-                        driveFolderId = created.id,
                         showFolderDialog = false,
                     )
                 }
@@ -518,7 +554,6 @@ internal class SettingsController(
         _uiState.update {
             it.copy(
                 driveFolderName = current.currentBrowseName,
-                driveFolderId = current.currentBrowseId,
                 showFolderDialog = false,
                 isFoldersLoading = false,
             )
@@ -630,6 +665,63 @@ internal class SettingsController(
         }
     }
 
+    fun setUseTranslationCacheByDefault(enabled: Boolean) {
+        cacheDefaultDirty = true
+        translationCache.useCacheByDefault = enabled
+        _uiState.update {
+            it.copy(
+                useTranslationCacheByDefault = enabled,
+                cacheStatusMessage = null,
+            )
+        }
+    }
+
+    fun clearAllTranslationCache() {
+        if (_uiState.value.isClearingCache) return
+        scope.launch {
+            _uiState.update { it.copy(isClearingCache = true, cacheStatusMessage = null) }
+            try {
+                withContext(ioDispatcher) {
+                    translationCache.clearAll()
+                }
+                _uiState.update {
+                    it.copy(cacheStatusMessage = "Todo o cache de traduções foi limpo.")
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _uiState.update {
+                    it.copy(cacheStatusMessage = "Falha ao limpar cache: ${e.message ?: e.javaClass.simpleName}")
+                }
+            } finally {
+                _uiState.update { it.copy(isClearingCache = false) }
+            }
+        }
+    }
+
+    fun clearTranslationCacheForBook(bookId: Long, bookTitle: String) {
+        if (_uiState.value.isClearingCache) return
+        scope.launch {
+            _uiState.update { it.copy(isClearingCache = true, cacheStatusMessage = null) }
+            try {
+                withContext(ioDispatcher) {
+                    translationCache.clearForBook(bookId)
+                }
+                _uiState.update {
+                    it.copy(cacheStatusMessage = "Cache limpo para \"$bookTitle\".")
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _uiState.update {
+                    it.copy(cacheStatusMessage = "Falha ao limpar cache: ${e.message ?: e.javaClass.simpleName}")
+                }
+            } finally {
+                _uiState.update { it.copy(isClearingCache = false) }
+            }
+        }
+    }
+
     fun clear() {
         runCatching { driveServerListener?.close() }
         driveServerListener = null
@@ -645,6 +737,7 @@ internal class SettingsController(
 class SettingsViewModel(private val app: Application) : AndroidViewModel(app) {
     private val driveSettings = GoogleDriveSettings(app)
     private val providerSettings = ProviderSettings(app)
+    private val translationDao = AppDatabase.get(app).translations()
     private val updateChecker = GitHubUpdateChecker()
     private val appVersion: String = runCatching {
         app.packageManager.getPackageInfo(app.packageName, PackageManager.PackageInfoFlags.of(0L)).versionName.orEmpty()
@@ -657,7 +750,6 @@ class SettingsViewModel(private val app: Application) : AndroidViewModel(app) {
             override val isConnected: Boolean get() = driveSettings.isConnected
             override val accountEmail: String? get() = driveSettings.tokens?.email
             override val selectedFolderName: String get() = driveSettings.selectedFolderName
-            override val selectedFolderId: String get() = driveSettings.selectedFolderId
             override var autoUploadOnComplete: Boolean
                 get() = driveSettings.autoUploadOnComplete
                 set(value) {
@@ -719,6 +811,25 @@ class SettingsViewModel(private val app: Application) : AndroidViewModel(app) {
                 Intent(Intent.ACTION_VIEW, url.toUri()).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
             )
         },
+        translationCache = object : TranslationCacheGateway {
+            override var useCacheByDefault: Boolean
+                get() = providerSettings.useTranslationCacheByDefault
+                set(value) {
+                    providerSettings.useTranslationCacheByDefault = value
+                }
+
+            override fun observeEntryCount(): Flow<Int> = translationDao.observeCacheEntryCount()
+
+            override fun observeCachedBooks(): Flow<List<CachedBookSummary>> = translationDao.observeCachedBooks()
+
+            override suspend fun clearAll() {
+                translationDao.clearAllCache()
+            }
+
+            override suspend fun clearForBook(bookId: Long) {
+                translationDao.clearCacheForBook(bookId)
+            }
+        },
     )
 
     val uiState: StateFlow<SettingsUiState> = controller.uiState
@@ -754,6 +865,11 @@ class SettingsViewModel(private val app: Application) : AndroidViewModel(app) {
 
     fun checkForUpdate() = controller.checkForUpdate()
     fun openExternalUrl(url: String) = controller.openExternalUrl(url)
+
+    fun setUseTranslationCacheByDefault(enabled: Boolean) = controller.setUseTranslationCacheByDefault(enabled)
+    fun clearAllTranslationCache() = controller.clearAllTranslationCache()
+    fun clearTranslationCacheForBook(bookId: Long, bookTitle: String) =
+        controller.clearTranslationCacheForBook(bookId, bookTitle)
 
     override fun onCleared() {
         controller.clear()
