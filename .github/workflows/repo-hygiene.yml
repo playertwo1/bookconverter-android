@@ -2,7 +2,12 @@ name: Repository Hygiene
 
 on:
   push:
+    branches: [main]
   pull_request:
+
+concurrency:
+  group: repo-hygiene-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
