@@ -48,6 +48,7 @@ import io.github.playertwo1.bookconverter.ui.library.PdfConversionScreen
 import io.github.playertwo1.bookconverter.ui.library.ScannedPdfRoute
 import io.github.playertwo1.bookconverter.ui.quicktranslate.QuickTranslateScreen
 import io.github.playertwo1.bookconverter.ui.review.ReviewExportScreen
+import io.github.playertwo1.bookconverter.ui.series.SeriesDetailRoute
 import io.github.playertwo1.bookconverter.ui.series.SeriesScreen
 import io.github.playertwo1.bookconverter.ui.settings.ProvidersScreen
 import io.github.playertwo1.bookconverter.ui.settings.SettingsScreen
@@ -72,6 +73,7 @@ fun AppScaffold(
     var openBookId by rememberSaveable { mutableStateOf<Long?>(null) }
     var translateBookId by rememberSaveable { mutableStateOf<Long?>(null) }
     var reviewJobId by rememberSaveable { mutableStateOf<Long?>(null) }
+    var openSeriesId by rememberSaveable { mutableStateOf<Long?>(null) }
     var showProviders by rememberSaveable { mutableStateOf(false) }
     var showQuickTranslate by rememberSaveable { mutableStateOf(false) }
     var showPdfConversion by rememberSaveable { mutableStateOf(false) }
@@ -93,6 +95,7 @@ fun AppScaffold(
         val verifying = openBookId
         val translating = translateBookId
         val reviewing = reviewJobId
+        val openingSeries = openSeriesId
         when {
             showPdfConversion -> {
                 PdfConversionScreen(
@@ -182,6 +185,12 @@ fun AppScaffold(
                     )
                 }
             }
+            openingSeries != null -> {
+                SeriesDetailRoute(
+                    seriesId = openingSeries,
+                    onBack = { openSeriesId = null },
+                )
+            }
             else -> {
                 when (tab) {
                     Tab.Biblioteca -> LibraryScreen(
@@ -202,7 +211,9 @@ fun AppScaffold(
                         externalMessage = libraryStatusMessage,
                         onConsumeExternalMessage = { libraryStatusMessage = null },
                     )
-                    Tab.Series -> SeriesScreen()
+                    Tab.Series -> SeriesScreen(
+                        onOpenSeries = { openSeriesId = it },
+                    )
                     Tab.Atividade -> ActivityScreen(onReviewExport = { reviewJobId = it })
                     Tab.Ajustes -> SettingsScreen(
                         onOpenProviders = { showProviders = true },
@@ -210,6 +221,7 @@ fun AppScaffold(
                             openBookId = null
                             translateBookId = null
                             reviewJobId = null
+                            openSeriesId = null
                             showProviders = false
                             showQuickTranslate = false
                             showPdfConversion = false
