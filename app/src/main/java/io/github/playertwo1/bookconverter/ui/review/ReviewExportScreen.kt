@@ -31,6 +31,7 @@ import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -208,6 +209,10 @@ fun ReviewExportScreen(
         onResetFilters = vm::resetFilters,
         onSaveEditedBlock = vm::saveEditedBlock,
         onRetranslateBlock = vm::retranslateBlock,
+        onStartBatchRetranslation = vm::startBatchRetranslation,
+        onRetryFailedBatchBlocks = vm::retryFailedBatchBlocks,
+        onCancelBatchRetranslation = vm::cancelBatchRetranslation,
+        onDismissBatchSummary = vm::dismissBatchSummary,
         onConsumeBlockFeedback = vm::consumeBlockFeedback,
         onRetryBlockFeedback = vm::retryBlockFeedback,
         modifier = modifier,
@@ -233,6 +238,10 @@ internal fun ReviewExportContent(
     onResetFilters: () -> Unit = {},
     onSaveEditedBlock: (chunkId: Long, blockInChunkIndex: Int, newText: String) -> Unit = { _, _, _ -> },
     onRetranslateBlock: (chunkId: Long, blockInChunkIndex: Int) -> Unit = { _, _ -> },
+    onStartBatchRetranslation: (List<ReviewBlockKey>) -> Unit = {},
+    onRetryFailedBatchBlocks: () -> Unit = {},
+    onCancelBatchRetranslation: () -> Unit = {},
+    onDismissBatchSummary: () -> Unit = {},
     onConsumeBlockFeedback: (Long) -> Unit = {},
     onRetryBlockFeedback: (ReviewBlockRetryAction) -> Unit = {},
     modifier: Modifier = Modifier,
@@ -257,6 +266,7 @@ internal fun ReviewExportContent(
     }
 
     var showChapterDialog by rememberSaveable { mutableStateOf(false) }
+    var pendingBatchTargets by remember { mutableStateOf<List<ReviewBlockKey>?>(null) }
 
     var editingChunkId by rememberSaveable { mutableStateOf<Long?>(null) }
     var editingBlockIndex by rememberSaveable { mutableIntStateOf(0) }
@@ -270,6 +280,7 @@ internal fun ReviewExportContent(
             chapterLabelFor(spineIdx, uiState.chapterTitlesBySpine)
         }
     }
+    val exportActionsEnabled = !uiState.isExporting && !uiState.batchRetranslate.isRunning
 
     AdaptiveInsetContainer(modifier = modifier) {
         LazyColumn(
@@ -448,7 +459,7 @@ internal fun ReviewExportContent(
                                     label = "Apenas pt-BR",
                                     selected = uiState.exportMode == EpubExportMode.MONOLINGUAL,
                                     onClick = { onSetExportMode(EpubExportMode.MONOLINGUAL) },
-                                    enabled = !uiState.isExporting,
+                                    enabled = exportActionsEnabled,
                                     modifier = itemModifier,
                                     shape = RoundedCornerShape(10.dp),
                                     unselectedContainerColor = BookconverterTheme.colors.field,
@@ -461,7 +472,7 @@ internal fun ReviewExportContent(
                                     label = "Bilíngue",
                                     selected = uiState.exportMode == EpubExportMode.BILINGUAL,
                                     onClick = { onSetExportMode(EpubExportMode.BILINGUAL) },
-                                    enabled = !uiState.isExporting,
+                                    enabled = exportActionsEnabled,
                                     modifier = itemModifier,
                                     shape = RoundedCornerShape(10.dp),
                                     unselectedContainerColor = BookconverterTheme.colors.field,
@@ -489,7 +500,7 @@ internal fun ReviewExportContent(
                                     },
                                     minHeight = AdaptiveControlsDefaults.MinTouchTargetHeight,
                                     shape = RoundedCornerShape(10.dp),
-                                    enabled = !uiState.isExporting,
+                                    enabled = exportActionsEnabled,
                                 ) {
                                     Text(
                                         text = saveEpubLabel,
@@ -508,7 +519,7 @@ internal fun ReviewExportContent(
                                     border = BorderStroke(1.dp, BookconverterTheme.colors.stroke),
                                     colors = ButtonDefaults.outlinedButtonColors(contentColor = BookconverterTheme.colors.textPrimary),
                                     shape = RoundedCornerShape(10.dp),
-                                    enabled = !uiState.isExporting,
+                                    enabled = exportActionsEnabled,
                                 ) {
                                     Text(
                                         text = shareEpubLabel,
@@ -531,7 +542,7 @@ internal fun ReviewExportContent(
                             border = BorderStroke(1.dp, BookconverterTheme.colors.stroke),
                             colors = ButtonDefaults.outlinedButtonColors(contentColor = BookconverterTheme.colors.textPrimary),
                             shape = RoundedCornerShape(10.dp),
-                            enabled = !uiState.isExporting,
+                            enabled = exportActionsEnabled,
                         ) {
                             Text(
                                 text = driveEpubLabel,
@@ -597,7 +608,7 @@ internal fun ReviewExportContent(
                                     border = BorderStroke(1.dp, BookconverterTheme.colors.stroke),
                                     colors = ButtonDefaults.outlinedButtonColors(contentColor = BookconverterTheme.colors.textPrimary),
                                     shape = RoundedCornerShape(10.dp),
-                                    enabled = !uiState.isExporting,
+                                    enabled = exportActionsEnabled,
                                 ) {
                                     Text(
                                         text = "Exportar DOCX",
@@ -617,7 +628,7 @@ internal fun ReviewExportContent(
                                     border = BorderStroke(1.dp, BookconverterTheme.colors.stroke),
                                     colors = ButtonDefaults.outlinedButtonColors(contentColor = BookconverterTheme.colors.textPrimary),
                                     shape = RoundedCornerShape(10.dp),
-                                    enabled = !uiState.isExporting,
+                                    enabled = exportActionsEnabled,
                                 ) {
                                     Text(
                                         text = "Exportar PDF",
@@ -640,7 +651,7 @@ internal fun ReviewExportContent(
                             border = BorderStroke(1.dp, BookconverterTheme.colors.stroke),
                             colors = ButtonDefaults.outlinedButtonColors(contentColor = BookconverterTheme.colors.textPrimary),
                             shape = RoundedCornerShape(10.dp),
-                            enabled = !uiState.isExporting,
+                            enabled = exportActionsEnabled,
                         ) {
                             Text(
                                 text = "Enviar PDF p/ Drive",
@@ -916,38 +927,106 @@ internal fun ReviewExportContent(
                 }
             }
 
-            // Match count summary & reset action
+            // Match count summary, reset action & bulk retranslate action
             if (uiState.totalBlocksCount > 0) {
                 item(key = "filter_summary") {
-                    Row(
+                    val filteredCount = uiState.filteredBlocks.size
+                    val canStartBatch = filteredCount > 0 &&
+                        !uiState.isExporting &&
+                        !uiState.batchRetranslate.isRunning &&
+                        uiState.retranslatingBlockKey == null
+                    val hasChapterOrSearchFilter = uiState.selectedSpineIndex != null || uiState.searchQuery.isNotBlank()
+
+                    Column(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        Text(
-                            text = "Mostrando ${uiState.filteredBlocks.size} de ${uiState.totalBlocksCount} blocos",
-                            fontSize = 13.sp,
-                            color = BookconverterTheme.colors.textSecondary,
-                            modifier = Modifier
-                                .weight(1f)
-                                .padding(end = 8.dp),
-                        )
-                        if (uiState.hasActiveFilters) {
-                            TextButton(
-                                onClick = onResetFilters,
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = "Mostrando $filteredCount de ${uiState.totalBlocksCount} blocos",
+                                fontSize = 13.sp,
+                                color = BookconverterTheme.colors.textSecondary,
                                 modifier = Modifier
-                                    .defaultMinSize(minHeight = AdaptiveControlsDefaults.MinTouchTargetHeight)
-                                    .semantics { contentDescription = "Limpar todos os filtros" },
+                                    .weight(1f)
+                                    .padding(end = 8.dp),
+                            )
+                            if (uiState.hasActiveFilters) {
+                                TextButton(
+                                    onClick = onResetFilters,
+                                    modifier = Modifier
+                                        .defaultMinSize(minHeight = AdaptiveControlsDefaults.MinTouchTargetHeight)
+                                        .semantics { contentDescription = "Limpar todos os filtros" },
+                                ) {
+                                    Text(
+                                        text = "Limpar filtros",
+                                        color = BookconverterTheme.colors.accentText,
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                    )
+                                }
+                            }
+                        }
+
+                        if (canStartBatch) {
+                            val buttonLabel = batchRetranslateButtonLabel(
+                                filter = uiState.filter,
+                                count = filteredCount,
+                                hasChapterOrSearchFilter = hasChapterOrSearchFilter,
+                            )
+                            val buttonContentDescription = if (filteredCount == 1) {
+                                "Retraduzir 1 bloco filtrado"
+                            } else {
+                                "Retraduzir $filteredCount blocos filtrados em lote"
+                            }
+                            AdaptiveOutlinedButton(
+                                onClick = {
+                                    val targets = uiState.filteredBlocks.map {
+                                        ReviewBlockKey(it.chunkId, it.blockInChunkIndex)
+                                    }
+                                    if (targets.size > 1) {
+                                        pendingBatchTargets = targets
+                                    } else {
+                                        onStartBatchRetranslation(targets)
+                                    }
+                                },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .semantics { contentDescription = buttonContentDescription },
+                                minHeight = AdaptiveControlsDefaults.MinTouchTargetHeight,
+                                border = BorderStroke(1.dp, BookconverterTheme.colors.accent),
+                                colors = ButtonDefaults.outlinedButtonColors(
+                                    containerColor = BookconverterTheme.colors.accentSoft,
+                                    contentColor = BookconverterTheme.colors.accentText,
+                                ),
+                                shape = RoundedCornerShape(10.dp),
                             ) {
                                 Text(
-                                    text = "Limpar filtros",
+                                    text = buttonLabel,
                                     color = BookconverterTheme.colors.accentText,
                                     fontSize = 13.sp,
                                     fontWeight = FontWeight.SemiBold,
+                                    textAlign = TextAlign.Center,
                                 )
                             }
                         }
                     }
+                }
+            }
+
+            // Inline batch retranslation progress / summary banner
+            val batchState = uiState.batchRetranslate
+            if (batchState.isRunning || batchState.isFinished) {
+                item(key = "batch_retranslate_banner") {
+                    BatchRetranslateBanner(
+                        state = batchState,
+                        onCancel = onCancelBatchRetranslation,
+                        onRetryFailed = onRetryFailedBatchBlocks,
+                        onDismiss = onDismissBatchSummary,
+                    )
                 }
             }
 
@@ -999,10 +1078,18 @@ internal fun ReviewExportContent(
                     items = uiState.filteredBlocks,
                     key = { "${it.chunkId}_${it.blockInChunkIndex}" },
                 ) { blockItem ->
+                    val blockKey = "${blockItem.chunkId}:${blockItem.blockInChunkIndex}"
+                    val isBlockRetranslating = uiState.retranslatingBlockKey == blockKey ||
+                        uiState.batchRetranslate.activeBlockKey == blockKey
+                    val canRetranslateBlock = !isBlockRetranslating &&
+                        !uiState.batchRetranslate.isRunning &&
+                        !uiState.isExporting &&
+                        uiState.retranslatingBlockKey == null
                     ReviewBlockCard(
                         item = blockItem,
                         chapterLabel = chapterLabelFor(blockItem.spineIndex, uiState.chapterTitlesBySpine),
-                        isRetranslating = uiState.retranslatingBlockKey == "${blockItem.chunkId}:${blockItem.blockInChunkIndex}",
+                        isRetranslating = isBlockRetranslating,
+                        retranslateEnabled = canRetranslateBlock,
                         onEdit = {
                             val draft = createReviewBlockEditDraft(blockItem)
                             editingChunkId = draft.chunkId
@@ -1085,6 +1172,68 @@ internal fun ReviewExportContent(
                     }
                 }
             }
+        }
+
+        // Batch Retranslate Confirmation Dialog
+        pendingBatchTargets?.let { targets ->
+            val scopeDescription = describeActiveFilterScope(
+                filter = uiState.filter,
+                selectedChapterTitle = selectedChapterTitle,
+                searchQuery = uiState.searchQuery,
+            )
+            AlertDialog(
+                onDismissRequest = { pendingBatchTargets = null },
+                containerColor = BookconverterTheme.colors.surface,
+                titleContentColor = BookconverterTheme.colors.textPrimary,
+                textContentColor = BookconverterTheme.colors.textSecondary,
+                shape = RoundedCornerShape(16.dp),
+                title = {
+                    Text(
+                        text = "Retraduzir ${targets.size} blocos?",
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 18.sp,
+                    )
+                },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(
+                            text = "Escopo ativo: $scopeDescription",
+                            color = BookconverterTheme.colors.textPrimary,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Medium,
+                        )
+                        Text(
+                            text = "Os ${targets.size} blocos serão retraduzidos em sequência usando o provedor configurado. Cada bloco concluído é salvo automaticamente e você pode cancelar a qualquer momento.",
+                            color = BookconverterTheme.colors.textSecondary,
+                            fontSize = 13.sp,
+                        )
+                    }
+                },
+                confirmButton = {
+                    PrimaryButton(
+                        onClick = {
+                            pendingBatchTargets = null
+                            onStartBatchRetranslation(targets)
+                        },
+                        modifier = Modifier.semantics {
+                            contentDescription = "Confirmar retradução em lote de ${targets.size} blocos"
+                        },
+                        shape = RoundedCornerShape(8.dp),
+                    ) {
+                        Text("Retraduzir", fontWeight = FontWeight.SemiBold)
+                    }
+                },
+                dismissButton = {
+                    TextButton(
+                        onClick = { pendingBatchTargets = null },
+                        modifier = Modifier
+                            .defaultMinSize(minHeight = AdaptiveControlsDefaults.MinTouchTargetHeight)
+                            .semantics { contentDescription = "Cancelar confirmação de retradução em lote" },
+                    ) {
+                        Text("Cancelar", color = BookconverterTheme.colors.textSecondary)
+                    }
+                },
+            )
         }
 
         // Edit Dialog
@@ -1287,10 +1436,175 @@ internal fun missingReviewResourceCopy(
 }
 
 @Composable
+private fun BatchRetranslateBanner(
+    state: BatchRetranslateState,
+    onCancel: () -> Unit,
+    onRetryFailed: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val colors = BookconverterTheme.colors
+    if (state.isRunning) {
+        val progress = if (state.totalCount > 0) {
+            (state.completedCount.toFloat() / state.totalCount.toFloat()).coerceIn(0f, 1f)
+        } else {
+            0f
+        }
+        val countLabel = "${state.completedCount} de ${state.totalCount} blocos"
+        M3Surface(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(12.dp),
+            color = colors.surface,
+            border = BorderStroke(1.dp, colors.accent),
+        ) {
+            Column(
+                modifier = Modifier.padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = "Retraduzindo em lote…",
+                        color = colors.textPrimary,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier
+                            .weight(1f)
+                            .padding(end = 8.dp),
+                    )
+                    Text(
+                        text = countLabel,
+                        color = colors.accentText,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                }
+
+                LinearProgressIndicator(
+                    progress = { progress },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(6.dp)
+                        .clip(RoundedCornerShape(3.dp))
+                        .semantics {
+                            contentDescription = "Progresso da retradução em lote: $countLabel"
+                        },
+                    color = colors.accent,
+                    trackColor = colors.field,
+                )
+
+                if (state.hasFailures) {
+                    Text(
+                        text = "${state.failedBlockKeys.size} falha(s) registrada(s) até o momento.",
+                        color = colors.warning,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium,
+                    )
+                }
+
+                AdaptiveOutlinedButton(
+                    onClick = onCancel,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .semantics { contentDescription = "Cancelar retradução em lote" },
+                    minHeight = AdaptiveControlsDefaults.MinTouchTargetHeight,
+                    border = BorderStroke(1.dp, colors.danger),
+                    colors = ButtonDefaults.outlinedButtonColors(
+                        containerColor = colors.dangerSoft,
+                        contentColor = colors.danger,
+                    ),
+                    shape = RoundedCornerShape(10.dp),
+                ) {
+                    Text(
+                        text = "Cancelar",
+                        color = colors.danger,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                }
+            }
+        }
+    } else if (state.isFinished) {
+        val isError = state.fatalErrorMessage != null
+        val isWarning = !isError && (state.hasFailures || state.cancelled)
+        val containerColor = when {
+            isError -> colors.dangerSoft
+            isWarning -> colors.warningSoft
+            else -> colors.positiveSoft
+        }
+        val borderColor = when {
+            isError -> colors.danger
+            isWarning -> colors.warning
+            else -> colors.positive
+        }
+        val contentColor = borderColor
+        val summaryText = batchRetranslateSummaryText(state)
+
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(12.dp))
+                .background(containerColor)
+                .border(1.dp, borderColor, RoundedCornerShape(12.dp))
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = summaryText,
+                        color = contentColor,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Medium,
+                        modifier = Modifier
+                            .weight(1f)
+                            .padding(end = 8.dp),
+                    )
+                    Box(
+                        modifier = Modifier
+                            .size(48.dp)
+                            .clickable(role = Role.Button, onClickLabel = "Fechar") { onDismiss() }
+                            .semantics { contentDescription = "Fechar resumo da retradução em lote" },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text("✕", color = contentColor, fontSize = 14.sp)
+                    }
+                }
+
+                if (state.hasFailures) {
+                    PrimaryButton(
+                        onClick = onRetryFailed,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .semantics {
+                                contentDescription = "Tentar novamente os ${state.failedBlockKeys.size} blocos que falharam"
+                            },
+                        minHeight = AdaptiveControlsDefaults.MinTouchTargetHeight,
+                        shape = RoundedCornerShape(10.dp),
+                    ) {
+                        Text(
+                            text = "Tentar falhos novamente",
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
 private fun ReviewBlockCard(
     item: ReviewBlockItem,
     chapterLabel: String,
     isRetranslating: Boolean,
+    retranslateEnabled: Boolean,
     onEdit: () -> Unit,
     onRetranslate: () -> Unit,
 ) {
@@ -1452,7 +1766,7 @@ private fun ReviewBlockCard(
                         .weight(1f)
                         .semantics { contentDescription = "Retraduzir bloco #${item.globalIndex}" },
                     shape = RoundedCornerShape(8.dp),
-                    enabled = !isRetranslating,
+                    enabled = retranslateEnabled,
                 ) {
                     if (isRetranslating) {
                         Row(

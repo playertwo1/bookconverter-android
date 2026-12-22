@@ -17,6 +17,7 @@ import io.github.playertwo1.bookconverter.core.provider.ProviderClient
 import io.github.playertwo1.bookconverter.core.provider.ProviderError
 import io.github.playertwo1.bookconverter.core.provider.resolveSavedOrFallbackModel
 import io.github.playertwo1.bookconverter.core.translate.Glossary
+import io.github.playertwo1.bookconverter.core.translate.GlossaryTerm
 import io.github.playertwo1.bookconverter.core.translate.Prompt
 import io.github.playertwo1.bookconverter.core.translate.TextExporter
 import io.github.playertwo1.bookconverter.data.AppDatabase
@@ -38,8 +39,10 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -57,7 +60,33 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
+
+data class ReviewBlockKey(
+    val chunkId: Long,
+    val blockInChunkIndex: Int,
+) {
+    val key: String
+        get() = "$chunkId:$blockInChunkIndex"
+}
+
+data class BatchRetranslateState(
+    val isRunning: Boolean = false,
+    val completedCount: Int = 0,
+    val succeededCount: Int = 0,
+    val totalCount: Int = 0,
+    val activeBlockKey: String? = null,
+    val failedBlockKeys: List<ReviewBlockKey> = emptyList(),
+    val cancelled: Boolean = false,
+    val fatalErrorMessage: String? = null,
+) {
+    val hasFailures: Boolean
+        get() = failedBlockKeys.isNotEmpty()
+
+    val isFinished: Boolean
+        get() = !isRunning && (totalCount > 0 || fatalErrorMessage != null)
+}
 
 data class ReviewBlockItem(
     val chunkId: Long,
@@ -119,6 +148,7 @@ data class ReviewExportUiState(
     val isExporting: Boolean = false,
     val exportProgressLabel: String? = null,
     val retranslatingBlockKey: String? = null,
+    val batchRetranslate: BatchRetranslateState = BatchRetranslateState(),
     val exportReport: ExportValidationReport? = null,
     val exportReportMode: EpubExportMode? = null,
     val statusMessage: String? = null,
@@ -333,12 +363,243 @@ internal data class ReviewActionState(
     val isExporting: Boolean = false,
     val exportProgressLabel: String? = null,
     val retranslatingBlockKey: String? = null,
+    val batchRetranslate: BatchRetranslateState = BatchRetranslateState(),
     val exportReport: ExportValidationReport? = null,
     val exportReportMode: EpubExportMode? = null,
     val statusMessage: String? = null,
     val errorMessage: String? = null,
     val blockFeedback: ReviewBlockFeedback? = null,
 )
+
+internal class MissingCredentialException(message: String) : Exception(message)
+
+internal fun isFatalCredentialError(error: Throwable): Boolean = when (error) {
+    is MissingCredentialException -> true
+    is ProviderError -> error.kind == ErrorKind.INVALID_KEY ||
+        error.kind == ErrorKind.SIGNED_OUT ||
+        error.kind == ErrorKind.PLAN_UNAVAILABLE
+    else -> false
+}
+
+internal fun describeActiveFilterScope(
+    filter: ReviewFilter,
+    selectedChapterTitle: String?,
+    searchQuery: String,
+): String {
+    val parts = mutableListOf<String>()
+    parts += when (filter) {
+        ReviewFilter.TODOS -> "Todos os blocos"
+        ReviewFilter.PENDENTES -> "Apenas pendentes"
+        ReviewFilter.TRADUZIDOS -> "Apenas traduzidos"
+    }
+    if (!selectedChapterTitle.isNullOrBlank()) {
+        parts += "Capítulo: $selectedChapterTitle"
+    }
+    val trimmedQuery = searchQuery.trim()
+    if (trimmedQuery.isNotEmpty()) {
+        parts += "Busca: \"$trimmedQuery\""
+    }
+    return parts.joinToString(" · ")
+}
+
+internal fun batchRetranslateButtonLabel(
+    filter: ReviewFilter,
+    count: Int,
+    hasChapterOrSearchFilter: Boolean,
+): String = when {
+    count <= 1 -> "Retraduzir 1 bloco"
+    filter == ReviewFilter.PENDENTES && !hasChapterOrSearchFilter -> "Retraduzir pendentes ($count)"
+    else -> "Retraduzir filtrados ($count)"
+}
+
+internal fun batchRetranslateSummaryText(state: BatchRetranslateState): String {
+    val failedCount = state.failedBlockKeys.size
+    return when {
+        state.fatalErrorMessage != null -> {
+            if (state.succeededCount > 0) {
+                "Lote interrompido (${state.succeededCount} de ${state.totalCount} salvos): ${state.fatalErrorMessage}"
+            } else {
+                "Lote interrompido: ${state.fatalErrorMessage}"
+            }
+        }
+        state.cancelled && failedCount > 0 ->
+            "Lote cancelado: ${state.succeededCount} de ${state.totalCount} blocos salvos · $failedCount falha(s)."
+        state.cancelled ->
+            "Lote cancelado: ${state.succeededCount} de ${state.totalCount} blocos salvos."
+        failedCount > 0 ->
+            "Lote concluído: ${state.succeededCount} traduzido(s), $failedCount falha(s)."
+        else ->
+            "Lote concluído: ${state.succeededCount} de ${state.totalCount} blocos retraduzidos."
+    }
+}
+
+internal class ReviewBatchRetranslationRunner(
+    private val scope: CoroutineScope,
+    private val state: MutableStateFlow<ReviewActionState>,
+    private val dispatcher: CoroutineDispatcher = Dispatchers.Default,
+) {
+    private var batchJob: Job? = null
+    private val cancelRequested = AtomicBoolean(false)
+
+    fun start(
+        targets: List<ReviewBlockKey>,
+        precheck: suspend () -> Unit = {},
+        retranslateSingle: suspend (ReviewBlockKey) -> Boolean,
+    ): Boolean {
+        val snapshot = targets.distinct()
+        if (snapshot.isEmpty()) return false
+        val current = state.value
+        if (current.isExporting || current.batchRetranslate.isRunning || current.retranslatingBlockKey != null) {
+            return false
+        }
+
+        cancelRequested.set(false)
+        state.update {
+            it.copy(
+                errorMessage = null,
+                statusMessage = null,
+                batchRetranslate = BatchRetranslateState(
+                    isRunning = true,
+                    completedCount = 0,
+                    succeededCount = 0,
+                    totalCount = snapshot.size,
+                    activeBlockKey = null,
+                    failedBlockKeys = emptyList(),
+                    cancelled = false,
+                    fatalErrorMessage = null,
+                ),
+            )
+        }
+
+        batchJob = scope.launch(dispatcher) {
+            var completedCount = 0
+            var succeededCount = 0
+            val failed = mutableListOf<ReviewBlockKey>()
+            var fatalError: String? = null
+            var wasCancelled = false
+
+            try {
+                precheck()
+
+                for (target in snapshot) {
+                    if (cancelRequested.get() || !currentCoroutineContext().isActive) {
+                        wasCancelled = true
+                        break
+                    }
+
+                    state.update {
+                        it.copy(
+                            batchRetranslate = it.batchRetranslate.copy(
+                                activeBlockKey = target.key,
+                            ),
+                        )
+                    }
+
+                    try {
+                        val updated = retranslateSingle(target)
+                        completedCount += 1
+                        if (updated) {
+                            succeededCount += 1
+                        } else {
+                            failed.add(target)
+                        }
+                        state.update {
+                            it.copy(
+                                batchRetranslate = it.batchRetranslate.copy(
+                                    completedCount = completedCount,
+                                    succeededCount = succeededCount,
+                                    failedBlockKeys = failed.toList(),
+                                ),
+                            )
+                        }
+                    } catch (ce: CancellationException) {
+                        wasCancelled = true
+                        throw ce
+                    } catch (e: Exception) {
+                        completedCount += 1
+                        failed.add(target)
+                        if (isFatalCredentialError(e)) {
+                            fatalError = (e as? ProviderError)?.userMessage ?: e.message ?: "Credencial inválida."
+                            state.update {
+                                it.copy(
+                                    errorMessage = fatalError,
+                                    batchRetranslate = it.batchRetranslate.copy(
+                                        completedCount = completedCount,
+                                        succeededCount = succeededCount,
+                                        failedBlockKeys = failed.toList(),
+                                        fatalErrorMessage = fatalError,
+                                    ),
+                                )
+                            }
+                            break
+                        } else {
+                            state.update {
+                                it.copy(
+                                    batchRetranslate = it.batchRetranslate.copy(
+                                        completedCount = completedCount,
+                                        succeededCount = succeededCount,
+                                        failedBlockKeys = failed.toList(),
+                                    ),
+                                )
+                            }
+                        }
+                    }
+
+                    if (cancelRequested.get()) {
+                        wasCancelled = true
+                        break
+                    }
+                }
+            } catch (ce: CancellationException) {
+                wasCancelled = true
+            } catch (e: Exception) {
+                fatalError = (e as? ProviderError)?.userMessage ?: e.message ?: e.javaClass.simpleName
+                state.update {
+                    it.copy(errorMessage = fatalError)
+                }
+            } finally {
+                val cancelledFinal = wasCancelled || (cancelRequested.get() && completedCount < snapshot.size)
+                state.update {
+                    it.copy(
+                        batchRetranslate = BatchRetranslateState(
+                            isRunning = false,
+                            completedCount = completedCount,
+                            succeededCount = succeededCount,
+                            totalCount = snapshot.size,
+                            activeBlockKey = null,
+                            failedBlockKeys = failed.toList(),
+                            cancelled = cancelledFinal,
+                            fatalErrorMessage = fatalError,
+                        ),
+                    )
+                }
+            }
+        }
+        return true
+    }
+
+    fun cancel() {
+        if (!state.value.batchRetranslate.isRunning) return
+        cancelRequested.set(true)
+        batchJob?.cancel()
+    }
+
+    fun dismissSummary() {
+        if (state.value.batchRetranslate.isRunning) return
+        state.update {
+            it.copy(batchRetranslate = BatchRetranslateState())
+        }
+    }
+
+    fun reset() {
+        cancelRequested.set(true)
+        batchJob?.cancel()
+        batchJob = null
+        state.update {
+            it.copy(batchRetranslate = BatchRetranslateState())
+        }
+    }
+}
 
 internal object ReviewEpubExportNaming {
     fun fileName(safeTitle: String, mode: EpubExportMode): String =
@@ -450,7 +711,7 @@ internal class ReviewExportActionRunner(
         onError: (Exception) -> String,
         block: suspend () -> T,
     ): T? {
-        if (state.value.isExporting) return null
+        if (state.value.isExporting || state.value.batchRetranslate.isRunning) return null
         state.update {
             it.copy(
                 isExporting = true,
@@ -558,7 +819,7 @@ internal class ReviewDriveUploadController(
         format: String,
         performUpload: suspend (ReviewDriveGateway) -> DriveUploadedFile,
     ): Job? {
-        if (actionRunner.state.value.isExporting) return null
+        if (actionRunner.state.value.isExporting || actionRunner.state.value.batchRetranslate.isRunning) return null
         return scope.launch {
             val outcome = actionRunner.runExport(
                 progressLabel = ReviewExportProgressLabels.uploadToDrive(format),
@@ -604,6 +865,11 @@ class ReviewExportViewModel(private val app: Application) : AndroidViewModel(app
     private val filterController = ReviewFilterController()
     private val actionRunner = ReviewExportActionRunner()
     private val actionState = actionRunner.state
+    private val batchRunner = ReviewBatchRetranslationRunner(
+        scope = viewModelScope,
+        state = actionState,
+        dispatcher = Dispatchers.IO,
+    )
     private val driveUploadController = ReviewDriveUploadController(
         scope = viewModelScope,
         actionRunner = actionRunner,
@@ -692,6 +958,7 @@ class ReviewExportViewModel(private val app: Application) : AndroidViewModel(app
             isExporting = action.isExporting,
             exportProgressLabel = action.exportProgressLabel,
             retranslatingBlockKey = action.retranslatingBlockKey,
+            batchRetranslate = action.batchRetranslate,
             exportReport = action.exportReport,
             exportReportMode = action.exportReportMode,
             statusMessage = action.statusMessage,
@@ -726,6 +993,7 @@ class ReviewExportViewModel(private val app: Application) : AndroidViewModel(app
 
     fun load(jobId: Long) {
         if (jobIdFlow.value == jobId) return
+        batchRunner.reset()
         filterController.resetFilters()
         actionState.update { it.copy(errorMessage = null, blockFeedback = null) }
         jobIdFlow.value = jobId
@@ -770,94 +1038,130 @@ class ReviewExportViewModel(private val app: Application) : AndroidViewModel(app
         }
     }
 
+    private data class ResolvedRetranslationContext(
+        val job: TranslationJob,
+        val provider: Provider,
+        val client: ProviderClient,
+        val model: String,
+        val jobGlossary: List<GlossaryTerm>,
+    )
+
+    private suspend fun resolveRetranslationContext(jobIdHint: Long? = null): ResolvedRetranslationContext {
+        val currentJob = uiState.value.job
+            ?: jobIdHint?.let { dao.jobById(it) }
+            ?: jobIdFlow.value?.let { dao.jobById(it) }
+            ?: error("Tradução não encontrada")
+
+        val target = resolveRetranslationTarget(
+            jobProviderName = currentJob.provider,
+            jobModelId = currentJob.modelId,
+            hasKey = settings::hasKey,
+            lastProvider = settings.lastProvider,
+            lastModel = settings::lastModel,
+        ) ?: throw MissingCredentialException("Nenhum provedor configurado. Configure uma chave em Ajustes.")
+        val provider = target.provider
+        val model = target.model
+
+        val client: ProviderClient = settings.client(provider)
+            ?: throw MissingCredentialException("Credencial ausente ou sessão expirada para ${provider.label}")
+        val jobGlossary = Glossary.parseSnapshot(currentJob.glossarySnapshot)
+        return ResolvedRetranslationContext(
+            job = currentJob,
+            provider = provider,
+            client = client,
+            model = model,
+            jobGlossary = jobGlossary,
+        )
+    }
+
+    private suspend fun translateAndSaveSingleBlock(
+        chunkId: Long,
+        blockInChunkIndex: Int,
+        preResolvedContext: ResolvedRetranslationContext? = null,
+    ): Boolean = withContext(Dispatchers.IO) {
+        val chunk = dao.chunkById(chunkId) ?: error("Bloco não encontrado (chunk $chunkId)")
+        val count = maxOf(1, chunk.blockCount)
+        if (blockInChunkIndex !in 0 until count) return@withContext false
+
+        val ctx = preResolvedContext ?: resolveRetranslationContext(chunk.jobId)
+        val sourceBlocks = EpubExporter.decodeChunkBlocks(chunk.sourceText, chunk.blockCount)
+        val originalBlock = sourceBlocks?.getOrNull(blockInChunkIndex) ?: chunk.sourceText
+
+        val matched = Glossary.matchTerms(originalBlock, ctx.jobGlossary)
+        val systemPrompt = Prompt.systemPrompt(
+            glossary = matched,
+            styleNotes = ctx.job.styleNotesSnapshot,
+            customInstructions = ctx.job.customInstructionsSnapshot,
+        )
+
+        val rejectedEfforts = settings.rejectedEfforts(ctx.provider, ctx.model)
+        var effort = (ctx.job.effort ?: "medium").takeUnless {
+            rejectedEfforts.contains(it) || rejectedEfforts.contains("effort")
+        }
+        val textToSend = "⟦1⟧\n$originalBlock"
+
+        val reply = try {
+            ctx.client.translate(
+                model = ctx.model,
+                system = systemPrompt,
+                text = textToSend,
+                effort = effort,
+            )
+        } catch (e: ProviderError) {
+            if (e.kind == ErrorKind.EFFORT_REJECTED && effort != null) {
+                val rejectedEffort = effort
+                effort = null
+                settings.rejectEffort(ctx.provider, ctx.model, rejectedEffort)
+                settings.rejectEffort(ctx.provider, ctx.model, "effort")
+                ctx.client.translate(
+                    model = ctx.model,
+                    system = systemPrompt,
+                    text = textToSend,
+                    effort = null,
+                )
+            } else {
+                throw e
+            }
+        }
+
+        val decodedBlock = runSuspendCatching {
+            Prompt.decode(reply.text, 1).first()
+        }.getOrElse {
+            reply.text.replace(Regex("^⟦1⟧\\s*"), "").trim()
+        }
+
+        // Persist completed translation even if cancellation arrived while the provider call was finishing.
+        withContext(NonCancellable) {
+            val latestChunk = dao.chunkById(chunkId) ?: chunk
+            val merged = mergeEditedBlock(
+                existingTranslatedText = latestChunk.translatedText,
+                blockCount = latestChunk.blockCount,
+                blockInChunkIndex = blockInChunkIndex,
+                newBlockText = decodedBlock,
+            ) ?: return@withContext false
+
+            val now = System.currentTimeMillis()
+            dao.saveEditedChunkAndSyncJob(
+                jobId = ctx.job.id,
+                chunkId = chunkId,
+                translatedText = merged.encodedText,
+                updatedAt = now,
+                markCompleted = merged.allBlocksTranslated,
+            )
+            true
+        }
+    }
+
     fun retranslateBlock(chunkId: Long, blockInChunkIndex: Int) {
+        if (actionState.value.batchRetranslate.isRunning || actionState.value.isExporting) return
         val blockKey = "$chunkId:$blockInChunkIndex"
         viewModelScope.launch {
             actionState.update { it.copy(retranslatingBlockKey = blockKey) }
             runSuspendCatching {
-                val updated = withContext(Dispatchers.IO) {
-                    val chunk = dao.chunkById(chunkId) ?: error("Bloco não encontrado (chunk $chunkId)")
-                    val count = maxOf(1, chunk.blockCount)
-                    if (blockInChunkIndex !in 0 until count) return@withContext false
-                    val currentJob = uiState.value.job ?: dao.jobById(chunk.jobId) ?: error("Tradução não encontrada")
-
-                    val sourceBlocks = EpubExporter.decodeChunkBlocks(chunk.sourceText, chunk.blockCount)
-                    val originalBlock = sourceBlocks?.getOrNull(blockInChunkIndex) ?: chunk.sourceText
-
-                    val target = resolveRetranslationTarget(
-                        jobProviderName = currentJob.provider,
-                        jobModelId = currentJob.modelId,
-                        hasKey = settings::hasKey,
-                        lastProvider = settings.lastProvider,
-                        lastModel = settings::lastModel,
-                    ) ?: error("Nenhum provedor configurado. Configure uma chave em Ajustes.")
-                    val provider = target.provider
-                    val model = target.model
-
-                    val client: ProviderClient = settings.client(provider) ?: error("Credencial ausente ou sessão expirada para ${provider.label}")
-
-                    val jobGlossary = Glossary.parseSnapshot(currentJob.glossarySnapshot)
-                    val matched = Glossary.matchTerms(originalBlock, jobGlossary)
-                    val systemPrompt = Prompt.systemPrompt(
-                        glossary = matched,
-                        styleNotes = currentJob.styleNotesSnapshot,
-                        customInstructions = currentJob.customInstructionsSnapshot,
-                    )
-
-                    val rejectedEfforts = settings.rejectedEfforts(provider, model)
-                    var effort = (currentJob.effort ?: "medium").takeUnless {
-                        rejectedEfforts.contains(it) || rejectedEfforts.contains("effort")
-                    }
-                    val textToSend = "⟦1⟧\n$originalBlock"
-
-                    val reply = try {
-                        client.translate(
-                            model = model,
-                            system = systemPrompt,
-                            text = textToSend,
-                            effort = effort,
-                        )
-                    } catch (e: ProviderError) {
-                        if (e.kind == ErrorKind.EFFORT_REJECTED && effort != null) {
-                            val rejectedEffort = effort
-                            effort = null
-                            settings.rejectEffort(provider, model, rejectedEffort)
-                            settings.rejectEffort(provider, model, "effort")
-                            client.translate(
-                                model = model,
-                                system = systemPrompt,
-                                text = textToSend,
-                                effort = null,
-                            )
-                        } else {
-                            throw e
-                        }
-                    }
-
-                    val decodedBlock = runSuspendCatching {
-                        Prompt.decode(reply.text, 1).first()
-                    }.getOrElse {
-                        reply.text.replace(Regex("^⟦1⟧\\s*"), "").trim()
-                    }
-
-                    val latestChunk = dao.chunkById(chunkId) ?: chunk
-                    val merged = mergeEditedBlock(
-                        existingTranslatedText = latestChunk.translatedText,
-                        blockCount = latestChunk.blockCount,
-                        blockInChunkIndex = blockInChunkIndex,
-                        newBlockText = decodedBlock,
-                    ) ?: return@withContext false
-
-                    val now = System.currentTimeMillis()
-                    dao.saveEditedChunkAndSyncJob(
-                        jobId = currentJob.id,
-                        chunkId = chunkId,
-                        translatedText = merged.encodedText,
-                        updatedAt = now,
-                        markCompleted = merged.allBlocksTranslated,
-                    )
-                    true
-                }
+                val updated = translateAndSaveSingleBlock(
+                    chunkId = chunkId,
+                    blockInChunkIndex = blockInChunkIndex,
+                )
 
                 if (updated) {
                     actionRunner.emitBlockFeedback(
@@ -886,6 +1190,39 @@ class ReviewExportViewModel(private val app: Application) : AndroidViewModel(app
         }
     }
 
+    fun startBatchRetranslation(
+        targets: List<ReviewBlockKey> = uiState.value.filteredBlocks.map { ReviewBlockKey(it.chunkId, it.blockInChunkIndex) },
+    ) {
+        var resolvedContext: ResolvedRetranslationContext? = null
+        batchRunner.start(
+            targets = targets,
+            precheck = {
+                resolvedContext = resolveRetranslationContext()
+            },
+            retranslateSingle = { target ->
+                translateAndSaveSingleBlock(
+                    chunkId = target.chunkId,
+                    blockInChunkIndex = target.blockInChunkIndex,
+                    preResolvedContext = resolvedContext,
+                )
+            },
+        )
+    }
+
+    fun retryFailedBatchBlocks() {
+        val failedTargets = actionState.value.batchRetranslate.failedBlockKeys
+        if (failedTargets.isEmpty()) return
+        startBatchRetranslation(failedTargets)
+    }
+
+    fun cancelBatchRetranslation() {
+        batchRunner.cancel()
+    }
+
+    fun dismissBatchSummary() {
+        batchRunner.dismissSummary()
+    }
+
     fun consumeBlockFeedback(feedbackId: Long) {
         actionRunner.consumeBlockFeedback(feedbackId)
     }
@@ -905,7 +1242,7 @@ class ReviewExportViewModel(private val app: Application) : AndroidViewModel(app
     }
 
     fun exportToUri(uri: Uri) {
-        if (actionState.value.isExporting) return
+        if (actionState.value.isExporting || actionState.value.batchRetranslate.isRunning) return
         val mode = actionState.value.exportMode
         viewModelScope.launch {
             val report = actionRunner.runExport(
@@ -1007,7 +1344,7 @@ class ReviewExportViewModel(private val app: Application) : AndroidViewModel(app
     }
 
     fun exportBookAsDocx(uri: Uri) {
-        if (actionState.value.isExporting) return
+        if (actionState.value.isExporting || actionState.value.batchRetranslate.isRunning) return
         viewModelScope.launch {
             val completed = actionRunner.runExport(
                 progressLabel = ReviewExportProgressLabels.EXPORT_DOCX,
@@ -1034,7 +1371,7 @@ class ReviewExportViewModel(private val app: Application) : AndroidViewModel(app
     }
 
     fun exportBookAsPdf(uri: Uri) {
-        if (actionState.value.isExporting) return
+        if (actionState.value.isExporting || actionState.value.batchRetranslate.isRunning) return
         viewModelScope.launch {
             val completed = actionRunner.runExport(
                 progressLabel = ReviewExportProgressLabels.EXPORT_PDF,
@@ -1060,7 +1397,7 @@ class ReviewExportViewModel(private val app: Application) : AndroidViewModel(app
     }
 
     fun uploadToDrive(format: String = "EPUB") {
-        if (actionState.value.isExporting) return
+        if (actionState.value.isExporting || actionState.value.batchRetranslate.isRunning) return
         val mode = actionState.value.exportMode
 
         driveUploadController.uploadToDrive(format) { driveSettings ->
