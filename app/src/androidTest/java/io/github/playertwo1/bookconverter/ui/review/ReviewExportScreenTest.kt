@@ -1,0 +1,270 @@
+package io.github.playertwo1.bookconverter.ui.review
+
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertTextContains
+import androidx.compose.ui.test.assertTextEquals
+import androidx.compose.ui.test.hasContentDescription
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollToNode
+import androidx.compose.ui.test.performTextReplacement
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import io.github.playertwo1.bookconverter.data.Book
+import io.github.playertwo1.bookconverter.data.TranslationJob
+import io.github.playertwo1.bookconverter.ui.theme.AppThemeMode
+import io.github.playertwo1.bookconverter.ui.theme.BookconverterTheme
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+
+@RunWith(AndroidJUnit4::class)
+class ReviewExportScreenTest {
+
+    @get:Rule
+    val composeRule = createComposeRule()
+
+    private fun sampleBook() = Book(
+        id = 1L,
+        title = "Moby-Dick",
+        author = "Herman Melville",
+        language = "en",
+        format = "EPUB",
+        sha256 = "sha-moby",
+        privatePath = "/tmp/moby.epub",
+        sourceName = "moby.epub",
+        sizeBytes = 2048L,
+        importedAt = 1L,
+    )
+
+    private fun sampleJob(blockTotal: Int) = TranslationJob(
+        id = 10L,
+        bookId = 1L,
+        status = "COMPLETED",
+        provider = "OPENAI",
+        modelId = "gpt-4o-mini",
+        blockTotal = blockTotal,
+        createdAt = 1L,
+        updatedAt = 2L,
+    )
+
+    private fun baseUiState(blocks: List<ReviewBlockItem>): ReviewExportUiState {
+        val translatedCount = blocks.count { !it.translatedText.isNullOrBlank() }
+        return ReviewExportUiState(
+            isLoading = false,
+            book = sampleBook(),
+            job = sampleJob(blocks.size),
+            blocks = blocks,
+            filteredBlocks = blocks,
+            totalBlocksCount = blocks.size,
+            translatedBlocksCount = translatedCount,
+        )
+    }
+
+    @Test
+    fun editDialog_forTranslatedBlock_displaysOriginalTextAndEditableTranslation() {
+        val block = ReviewBlockItem(
+            chunkId = 1L,
+            chunkIndex = 0,
+            spineIndex = 0,
+            blockInChunkIndex = 0,
+            globalIndex = 1,
+            originalText = "Call me Ishmael.",
+            translatedText = "Chame-me de Ismael.",
+            status = "COMPLETED",
+        )
+        var savedTriple: Triple<Long, Int, String>? = null
+
+        composeRule.setContent {
+            BookconverterTheme(themeMode = AppThemeMode.AMOLED) {
+                ReviewExportContent(
+                    uiState = baseUiState(listOf(block)),
+                    onBack = {},
+                    onSaveEditedBlock = { chunkId, blockIdx, text ->
+                        savedTriple = Triple(chunkId, blockIdx, text)
+                    },
+                )
+            }
+        }
+
+        composeRule.onNodeWithTag("review_blocks_list")
+            .performScrollToNode(hasContentDescription("Editar bloco #1"))
+        composeRule.onNodeWithContentDescription("Editar bloco #1").performClick()
+
+        composeRule.onNodeWithText("Editar Bloco #1").assertIsDisplayed()
+        composeRule.onNodeWithTag("edit_dialog_original_text")
+            .assertIsDisplayed()
+            .assertTextContains("Call me Ishmael.")
+        composeRule.onNodeWithTag("edit_dialog_translation_field")
+            .assertIsDisplayed()
+            .assertTextContains("Chame-me de Ismael.")
+
+        composeRule.onNodeWithTag("edit_dialog_translation_field")
+            .performTextReplacement("Pode me chamar de Ismael.")
+        composeRule.onNodeWithContentDescription("Salvar edição do bloco").performClick()
+
+        assertEquals(Triple(1L, 0, "Pode me chamar de Ismael."), savedTriple)
+    }
+
+    @Test
+    fun editDialog_forUntranslatedBlock_showsWarningLeavesFieldEmptyAndSupportsExplicitCopy() {
+        val pendingBlock = ReviewBlockItem(
+            chunkId = 2L,
+            chunkIndex = 0,
+            spineIndex = 0,
+            blockInChunkIndex = 0,
+            globalIndex = 1,
+            originalText = "Some years ago—never mind how long precisely.",
+            translatedText = null,
+            status = "PENDING",
+        )
+
+        composeRule.setContent {
+            BookconverterTheme(themeMode = AppThemeMode.AMOLED) {
+                ReviewExportContent(
+                    uiState = baseUiState(listOf(pendingBlock)),
+                    onBack = {},
+                )
+            }
+        }
+
+        composeRule.onNodeWithTag("review_blocks_list")
+            .performScrollToNode(hasContentDescription("Editar bloco #1"))
+        composeRule.onNodeWithContentDescription("Editar bloco #1").performClick()
+
+        composeRule.onNodeWithText("Bloco pendente · ainda não traduzido").assertIsDisplayed()
+        composeRule.onNodeWithTag("edit_dialog_original_text")
+            .assertIsDisplayed()
+            .assertTextContains("Some years ago—never mind how long precisely.")
+        composeRule.onNodeWithTag("edit_dialog_translation_field")
+            .assertIsDisplayed()
+            .assertTextEquals("Digite a tradução em pt-BR…", "")
+
+        composeRule.onNodeWithContentDescription("Copiar texto original para o campo de tradução")
+            .assertIsDisplayed()
+            .performClick()
+
+        composeRule.onNodeWithTag("edit_dialog_translation_field")
+            .assertTextContains("Some years ago—never mind how long precisely.")
+    }
+
+    @Test
+    fun scrolledToBottom_retranslateError_showsViewportSnackbarAndRetries() {
+        val blocks = (1..20).map { idx ->
+            ReviewBlockItem(
+                chunkId = idx.toLong(),
+                chunkIndex = idx - 1,
+                spineIndex = 0,
+                blockInChunkIndex = 0,
+                globalIndex = idx,
+                originalText = "Original paragraph #$idx for scrolling test.",
+                translatedText = "Parágrafo traduzido #$idx para teste de rolagem.",
+                status = "COMPLETED",
+            )
+        }
+        var state by mutableStateOf(baseUiState(blocks))
+        val retriedActions = mutableListOf<ReviewBlockRetryAction>()
+
+        composeRule.setContent {
+            BookconverterTheme(themeMode = AppThemeMode.AMOLED) {
+                ReviewExportContent(
+                    uiState = state,
+                    onBack = {},
+                    onRetranslateBlock = { chunkId, blockIdx ->
+                        state = state.copy(
+                            blockFeedback = ReviewBlockFeedback(
+                                id = 1L,
+                                message = "Limite de requisições excedido",
+                                isError = true,
+                                retryAction = ReviewBlockRetryAction.RetranslateBlock(chunkId, blockIdx),
+                            ),
+                        )
+                    },
+                    onConsumeBlockFeedback = { id ->
+                        if (state.blockFeedback?.id == id) {
+                            state = state.copy(blockFeedback = null)
+                        }
+                    },
+                    onRetryBlockFeedback = { action ->
+                        retriedActions.add(action)
+                    },
+                )
+            }
+        }
+
+        composeRule.onNodeWithTag("review_blocks_list")
+            .performScrollToNode(hasContentDescription("Retraduzir bloco #20"))
+        composeRule.onNodeWithContentDescription("Retraduzir bloco #20").performClick()
+
+        composeRule.onNodeWithText("Limite de requisições excedido").assertIsDisplayed()
+        composeRule.onNodeWithText("Tentar novamente").assertIsDisplayed().performClick()
+        composeRule.waitForIdle()
+
+        assertEquals(
+            listOf(ReviewBlockRetryAction.RetranslateBlock(chunkId = 20L, blockInChunkIndex = 0)),
+            retriedActions,
+        )
+        assertNull(state.blockFeedback)
+    }
+
+    @Test
+    fun scrolledToBottom_saveSuccess_showsConfirmationSnackbarAndClearsWhenDismissed() {
+        val blocks = (1..20).map { idx ->
+            ReviewBlockItem(
+                chunkId = idx.toLong(),
+                chunkIndex = idx - 1,
+                spineIndex = 0,
+                blockInChunkIndex = 0,
+                globalIndex = idx,
+                originalText = "Original paragraph #$idx.",
+                translatedText = "Parágrafo traduzido #$idx.",
+                status = "COMPLETED",
+            )
+        }
+        var state by mutableStateOf(baseUiState(blocks))
+
+        composeRule.setContent {
+            BookconverterTheme(themeMode = AppThemeMode.AMOLED) {
+                ReviewExportContent(
+                    uiState = state,
+                    onBack = {},
+                    onSaveEditedBlock = { _, _, _ ->
+                        state = state.copy(
+                            blockFeedback = ReviewBlockFeedback(
+                                id = 1L,
+                                message = "Bloco atualizado com sucesso!",
+                                isError = false,
+                            ),
+                        )
+                    },
+                    onConsumeBlockFeedback = { id ->
+                        if (state.blockFeedback?.id == id) {
+                            state = state.copy(blockFeedback = null)
+                        }
+                    },
+                )
+            }
+        }
+
+        composeRule.onNodeWithTag("review_blocks_list")
+            .performScrollToNode(hasText("Bloco #20"))
+        composeRule.onNodeWithContentDescription("Editar bloco #20").performClick()
+        composeRule.onNodeWithContentDescription("Salvar edição do bloco").performClick()
+
+        composeRule.onNodeWithText("Bloco atualizado com sucesso!").assertIsDisplayed()
+
+        // Advance past SnackbarDuration.Short (4000ms) so it auto-dismisses and clears feedback.
+        composeRule.mainClock.advanceTimeBy(5_000L)
+        composeRule.waitForIdle()
+
+        assertNull(state.blockFeedback)
+    }
+}

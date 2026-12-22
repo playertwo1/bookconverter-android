@@ -57,6 +57,7 @@ class SeriesViewModelUnlinkTest {
 
         override fun observeBySeries(seriesId: Long): Flow<List<Book>> = flowOf(rows.filter { it.seriesId == seriesId })
         override suspend fun booksInSeries(seriesId: Long): List<Book> = rows.filter { it.seriesId == seriesId }
+        override suspend fun deleteById(bookId: Long): Int = if (rows.removeAll { it.id == bookId }) 1 else 0
     }
 
     private class InMemorySeriesDao : SeriesDao {

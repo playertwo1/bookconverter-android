@@ -273,14 +273,32 @@ class ResponsiveLayoutContractTest {
 
     @Test
     fun quickTranslateActiveProviderRowUsesFlexibleWeightAndEllipsis() {
+        val controlsSrc = resolveSource("io/github/playertwo1/bookconverter/ui/components/AdaptiveControls.kt")
+        val selectorRowSrc = controlsSrc
+            .substringAfter("fun AdaptiveDropdownSelectorRow(")
+            .substringBefore("fun AdaptiveSelectableDropdownMenuItem(")
+
+        assertTrue(
+            "AdaptiveDropdownSelectorRow label/value column must use Modifier.weight(1f)",
+            selectorRowSrc.contains("Modifier.weight(1f)"),
+        )
+        assertTrue(
+            "AdaptiveDropdownSelectorRow must expose Expandido/Recolhido stateDescription",
+            selectorRowSrc.contains("stateDescription = if (expanded) \"Expandido\" else \"Recolhido\""),
+        )
+        assertTrue(
+            "AdaptiveDropdownSelectorRow must hide decorative action cue with clearAndSetSemantics",
+            selectorRowSrc.contains("Modifier.clearAndSetSemantics {}"),
+        )
+
         val src = resolveSource("io/github/playertwo1/bookconverter/ui/quicktranslate/QuickTranslateScreen.kt")
         val providerRow = src
             .substringAfter("var providerMenuExpanded")
             .substringBefore("DropdownMenu(")
 
         assertTrue(
-            "Active provider selector column must use Modifier.weight(1f)",
-            providerRow.contains("Modifier.weight(1f)"),
+            "Active provider selector must use shared AdaptiveDropdownSelectorRow",
+            providerRow.contains("AdaptiveDropdownSelectorRow("),
         )
         assertTrue(
             "Active provider value must cap at maxLines = 1",
@@ -289,6 +307,14 @@ class ResponsiveLayoutContractTest {
         assertTrue(
             "Active provider value must truncate with TextOverflow.Ellipsis",
             providerRow.contains("TextOverflow.Ellipsis"),
+        )
+        assertTrue(
+            "QuickTranslateScreen export pairs must use shared AdaptiveTwoColumnRow",
+            src.contains("AdaptiveTwoColumnRow("),
+        )
+        assertTrue(
+            "QuickTranslateScreen ExportButton must use AdaptiveOutlinedButton",
+            src.substringAfter("private fun ExportButton(").contains("AdaptiveOutlinedButton("),
         )
     }
 }

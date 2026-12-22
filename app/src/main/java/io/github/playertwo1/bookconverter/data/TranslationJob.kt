@@ -56,13 +56,6 @@ object JobStatus {
     }
 }
 
-object TranslationProvider {
-    const val OPENAI = "OPENAI"
-    const val CHATGPT = "CHATGPT"
-    const val ANTHROPIC = "ANTHROPIC"
-    const val GEMINI = "GEMINI"
-}
-
 @Entity(
     tableName = "TranslationJob",
     foreignKeys = [

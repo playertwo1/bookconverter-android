@@ -57,6 +57,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.util.concurrent.atomic.AtomicLong
 
 data class ReviewBlockItem(
     val chunkId: Long,
@@ -81,6 +82,26 @@ data class ReviewChapterOption(
     val blockCount: Int,
 )
 
+sealed interface ReviewBlockRetryAction {
+    data class SaveEditedBlock(
+        val chunkId: Long,
+        val blockInChunkIndex: Int,
+        val newText: String,
+    ) : ReviewBlockRetryAction
+
+    data class RetranslateBlock(
+        val chunkId: Long,
+        val blockInChunkIndex: Int,
+    ) : ReviewBlockRetryAction
+}
+
+data class ReviewBlockFeedback(
+    val id: Long,
+    val message: String,
+    val isError: Boolean,
+    val retryAction: ReviewBlockRetryAction? = null,
+)
+
 data class ReviewExportUiState(
     val isLoading: Boolean = true,
     val book: Book? = null,
@@ -102,6 +123,7 @@ data class ReviewExportUiState(
     val exportReportMode: EpubExportMode? = null,
     val statusMessage: String? = null,
     val errorMessage: String? = null,
+    val blockFeedback: ReviewBlockFeedback? = null,
 ) {
     val hasActiveFilters: Boolean
         get() = filter != ReviewFilter.TODOS || selectedSpineIndex != null || searchQuery.isNotBlank()
@@ -124,6 +146,32 @@ internal data class FilteredReviewSnapshot(
 )
 
 internal const val REVIEW_SEARCH_DEBOUNCE_MS = 200L
+
+internal data class RetranslationTarget(
+    val provider: Provider,
+    val model: String,
+)
+
+internal fun resolveRetranslationTarget(
+    jobProviderName: String,
+    jobModelId: String?,
+    hasKey: (Provider) -> Boolean,
+    lastProvider: Provider?,
+    lastModel: (Provider) -> String?,
+): RetranslationTarget? {
+    val jobProvider = runCatching { Provider.valueOf(jobProviderName) }.getOrNull()
+    val provider = jobProvider?.takeIf(hasKey)
+        ?: lastProvider?.takeIf(hasKey)
+        ?: Provider.entries.firstOrNull(hasKey)
+        ?: return null
+    val preferredModel = jobModelId.takeIf { jobProvider != null && provider == jobProvider }
+    val model = resolveSavedOrFallbackModel(
+        provider = provider,
+        preferredModel = preferredModel,
+        savedModel = lastModel(provider),
+    )
+    return RetranslationTarget(provider = provider, model = model)
+}
 
 internal fun fallbackChapterLabel(spineIndex: Int): String = when (spineIndex) {
     Epub.METADATA_SPINE_INDEX -> "Metadados"
@@ -295,6 +343,7 @@ internal data class ReviewActionState(
     val exportReportMode: EpubExportMode? = null,
     val statusMessage: String? = null,
     val errorMessage: String? = null,
+    val blockFeedback: ReviewBlockFeedback? = null,
 )
 
 internal object ReviewEpubExportNaming {
@@ -369,6 +418,39 @@ internal object ReviewExportProgressLabels {
 internal class ReviewExportActionRunner(
     val state: MutableStateFlow<ReviewActionState> = MutableStateFlow(ReviewActionState()),
 ) {
+    private val nextFeedbackId = AtomicLong(0L)
+
+    fun emitBlockFeedback(
+        message: String,
+        isError: Boolean,
+        retryAction: ReviewBlockRetryAction? = null,
+        clearRetranslatingKey: Boolean = false,
+    ): ReviewBlockFeedback {
+        val feedback = ReviewBlockFeedback(
+            id = nextFeedbackId.incrementAndGet(),
+            message = message,
+            isError = isError,
+            retryAction = retryAction,
+        )
+        state.update { current ->
+            current.copy(
+                retranslatingBlockKey = if (clearRetranslatingKey) null else current.retranslatingBlockKey,
+                blockFeedback = feedback,
+            )
+        }
+        return feedback
+    }
+
+    fun consumeBlockFeedback(feedbackId: Long) {
+        state.update { current ->
+            if (current.blockFeedback?.id == feedbackId) {
+                current.copy(blockFeedback = null)
+            } else {
+                current
+            }
+        }
+    }
+
     suspend fun <T> runExport(
         progressLabel: String,
         onError: (Exception) -> String,
@@ -620,6 +702,7 @@ class ReviewExportViewModel(private val app: Application) : AndroidViewModel(app
             exportReportMode = action.exportReportMode,
             statusMessage = action.statusMessage,
             errorMessage = action.errorMessage,
+            blockFeedback = action.blockFeedback,
         )
     }.stateIn(
         scope = viewModelScope,
@@ -650,7 +733,7 @@ class ReviewExportViewModel(private val app: Application) : AndroidViewModel(app
     fun load(jobId: Long) {
         if (jobIdFlow.value == jobId) return
         filterController.resetFilters()
-        actionState.update { it.copy(errorMessage = null) }
+        actionState.update { it.copy(errorMessage = null, blockFeedback = null) }
         jobIdFlow.value = jobId
     }
 
@@ -675,9 +758,20 @@ class ReviewExportViewModel(private val app: Application) : AndroidViewModel(app
                     markCompleted = merged.allBlocksTranslated,
                 )
 
-                actionState.update { it.copy(statusMessage = "Bloco atualizado com sucesso!") }
+                actionRunner.emitBlockFeedback(
+                    message = "Bloco atualizado com sucesso!",
+                    isError = false,
+                )
             }.onFailure { e ->
-                actionState.update { it.copy(errorMessage = "Erro ao salvar alteração: ${e.message}") }
+                actionRunner.emitBlockFeedback(
+                    message = "Erro ao salvar alteração: ${e.message ?: e.javaClass.simpleName}",
+                    isError = true,
+                    retryAction = ReviewBlockRetryAction.SaveEditedBlock(
+                        chunkId = chunkId,
+                        blockInChunkIndex = blockInChunkIndex,
+                        newText = newText,
+                    ),
+                )
             }
         }
     }
@@ -685,7 +779,7 @@ class ReviewExportViewModel(private val app: Application) : AndroidViewModel(app
     fun retranslateBlock(chunkId: Long, blockInChunkIndex: Int) {
         val blockKey = "$chunkId:$blockInChunkIndex"
         viewModelScope.launch {
-            actionState.update { it.copy(retranslatingBlockKey = blockKey, errorMessage = null) }
+            actionState.update { it.copy(retranslatingBlockKey = blockKey) }
             runSuspendCatching {
                 val updated = withContext(Dispatchers.IO) {
                     val chunk = dao.chunkById(chunkId) ?: error("Bloco não encontrado (chunk $chunkId)")
@@ -696,18 +790,17 @@ class ReviewExportViewModel(private val app: Application) : AndroidViewModel(app
                     val sourceBlocks = EpubExporter.decodeChunkBlocks(chunk.sourceText, chunk.blockCount)
                     val originalBlock = sourceBlocks?.getOrNull(blockInChunkIndex) ?: chunk.sourceText
 
-                    val provider = runCatching { Provider.valueOf(currentJob.provider) }.getOrNull()?.takeIf { settings.hasKey(it) }
-                        ?: settings.lastProvider?.takeIf { settings.hasKey(it) }
-                        ?: Provider.entries.firstOrNull { settings.hasKey(it) }
-                        ?: error("Nenhum provedor configurado. Configure uma chave em Ajustes.")
+                    val target = resolveRetranslationTarget(
+                        jobProviderName = currentJob.provider,
+                        jobModelId = currentJob.modelId,
+                        hasKey = settings::hasKey,
+                        lastProvider = settings.lastProvider,
+                        lastModel = settings::lastModel,
+                    ) ?: error("Nenhum provedor configurado. Configure uma chave em Ajustes.")
+                    val provider = target.provider
+                    val model = target.model
 
                     val client: ProviderClient = settings.client(provider) ?: error("Credencial ausente ou sessão expirada para ${provider.label}")
-
-                    val model = resolveSavedOrFallbackModel(
-                        provider = provider,
-                        preferredModel = currentJob.modelId,
-                        savedModel = settings.lastModel(provider),
-                    )
 
                     val jobGlossary = Glossary.parseSnapshot(currentJob.glossarySnapshot)
                     val matched = Glossary.matchTerms(originalBlock, jobGlossary)
@@ -772,24 +865,48 @@ class ReviewExportViewModel(private val app: Application) : AndroidViewModel(app
                     true
                 }
 
-                actionState.update {
-                    it.copy(
-                        retranslatingBlockKey = null,
-                        statusMessage = if (updated) "Bloco retraduzido com sucesso!" else it.statusMessage,
+                if (updated) {
+                    actionRunner.emitBlockFeedback(
+                        message = "Bloco retraduzido com sucesso!",
+                        isError = false,
+                        clearRetranslatingKey = true,
                     )
+                } else {
+                    actionState.update { it.copy(retranslatingBlockKey = null) }
                 }
             }.onFailure { e ->
                 val errorMessage = when (e) {
                     is ProviderError -> e.userMessage
                     else -> "Falha ao retraduzir: ${e.message ?: e.javaClass.simpleName}"
                 }
-                actionState.update {
-                    it.copy(
-                        retranslatingBlockKey = null,
-                        errorMessage = errorMessage,
-                    )
-                }
+                actionRunner.emitBlockFeedback(
+                    message = errorMessage,
+                    isError = true,
+                    retryAction = ReviewBlockRetryAction.RetranslateBlock(
+                        chunkId = chunkId,
+                        blockInChunkIndex = blockInChunkIndex,
+                    ),
+                    clearRetranslatingKey = true,
+                )
             }
+        }
+    }
+
+    fun consumeBlockFeedback(feedbackId: Long) {
+        actionRunner.consumeBlockFeedback(feedbackId)
+    }
+
+    fun retryBlockFeedback(retryAction: ReviewBlockRetryAction) {
+        when (retryAction) {
+            is ReviewBlockRetryAction.SaveEditedBlock -> saveEditedBlock(
+                chunkId = retryAction.chunkId,
+                blockInChunkIndex = retryAction.blockInChunkIndex,
+                newText = retryAction.newText,
+            )
+            is ReviewBlockRetryAction.RetranslateBlock -> retranslateBlock(
+                chunkId = retryAction.chunkId,
+                blockInChunkIndex = retryAction.blockInChunkIndex,
+            )
         }
     }
 

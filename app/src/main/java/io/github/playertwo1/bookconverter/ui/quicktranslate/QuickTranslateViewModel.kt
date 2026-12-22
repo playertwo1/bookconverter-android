@@ -70,7 +70,16 @@ data class QuickTranslateUiState(
     val tokensSummary: String? = null,
     val errorMessage: String? = null,
     val statusMessage: String? = null,
-)
+) {
+    val canEditSourceInputs: Boolean
+        get() = !isTranslating
+
+    val canEditOutput: Boolean
+        get() = !isTranslating && !isExporting && !isUploadingToDrive
+
+    val canExport: Boolean
+        get() = !isTranslating && !isExporting && !isUploadingToDrive
+}
 
 internal interface QuickTranslateSettingsGateway {
     fun hasKey(provider: Provider): Boolean
@@ -119,10 +128,21 @@ private data class QuickTranslateSettingsSnapshot(
 )
 
 private sealed interface QuickTranslatePreflight {
-    data class Failed(val message: String) : QuickTranslatePreflight
-    data class NeedsConsent(val provider: Provider) : QuickTranslatePreflight
+    data class Failed(
+        val message: String,
+        val fallbackProvider: Provider? = null,
+        val fallbackSavedModel: String? = null,
+    ) : QuickTranslatePreflight
+
+    data class NeedsConsent(
+        val provider: Provider,
+        val providerChanged: Boolean,
+        val fallbackSavedModel: String?,
+    ) : QuickTranslatePreflight
+
     data class Ready(
         val provider: Provider,
+        val providerChanged: Boolean,
         val client: ProviderClient,
         val model: String,
         val fallbackAvailableModels: List<String>,
@@ -154,23 +174,33 @@ internal class QuickTranslateController(
     private var modelsJob: Job? = null
 
     fun setTitle(title: String) {
-        stateFlow.update { it.copy(title = title) }
+        stateFlow.update { current ->
+            if (!current.canEditOutput) current else current.copy(title = title)
+        }
     }
 
     fun setSourceText(text: String) {
-        stateFlow.update { it.copy(sourceText = text, errorMessage = null) }
+        stateFlow.update { current ->
+            if (!current.canEditSourceInputs) current else current.copy(sourceText = text, errorMessage = null)
+        }
     }
 
     fun setTranslatedText(text: String) {
-        stateFlow.update { it.copy(translatedText = text) }
+        stateFlow.update { current ->
+            if (!current.canEditOutput) current else current.copy(translatedText = text)
+        }
     }
 
     fun selectSeries(seriesId: Long?) {
-        stateFlow.update { it.copy(selectedSeriesId = seriesId) }
+        stateFlow.update { current ->
+            if (!current.canEditSourceInputs) current else current.copy(selectedSeriesId = seriesId)
+        }
     }
 
     fun clearSourceText() {
-        stateFlow.update { it.copy(sourceText = "", errorMessage = null) }
+        stateFlow.update { current ->
+            if (!current.canEditSourceInputs) current else current.copy(sourceText = "", errorMessage = null)
+        }
     }
 
     fun clearError() {
@@ -427,8 +457,19 @@ internal class QuickTranslateController(
                             "Nenhum provedor configurado. Configure uma chave ou login em Ajustes.",
                         )
 
+                    val providerChanged = selectedProviderSnapshot != provider
+                    val fallbackSavedModel = if (providerChanged) {
+                        settings.lastModel(provider)?.takeIf { it.isNotBlank() }
+                    } else {
+                        null
+                    }
+
                     if (!settings.consented(provider)) {
-                        return@withContext QuickTranslatePreflight.NeedsConsent(provider)
+                        return@withContext QuickTranslatePreflight.NeedsConsent(
+                            provider = provider,
+                            providerChanged = providerChanged,
+                            fallbackSavedModel = fallbackSavedModel,
+                        )
                     }
 
                     val client = try {
@@ -438,11 +479,14 @@ internal class QuickTranslateController(
                     } catch (_: Exception) {
                         null
                     } ?: return@withContext QuickTranslatePreflight.Failed(
-                        "Credencial ausente ou expirada para ${provider.label}. Configure em Ajustes.",
+                        message = "Credencial ausente ou expirada para ${provider.label}. Configure em Ajustes.",
+                        fallbackProvider = provider.takeIf { providerChanged },
+                        fallbackSavedModel = fallbackSavedModel,
                     )
 
-                    var model = selectedModelSnapshot?.takeIf { it.isNotBlank() }
-                        ?: settings.lastModel(provider)
+                    val currentSelectedModel = if (providerChanged) null else selectedModelSnapshot
+                    var model = currentSelectedModel?.takeIf { it.isNotBlank() }
+                        ?: (if (providerChanged) fallbackSavedModel else settings.lastModel(provider)?.takeIf { it.isNotBlank() })
                     var fallbackAvailableModels = emptyList<String>()
                     var resolvedFromFallback = false
                     if (model.isNullOrBlank()) {
@@ -461,6 +505,7 @@ internal class QuickTranslateController(
                     val rejected = settings.rejectedEfforts(provider, model)
                     QuickTranslatePreflight.Ready(
                         provider = provider,
+                        providerChanged = providerChanged,
                         client = client,
                         model = model,
                         fallbackAvailableModels = fallbackAvailableModels,
@@ -474,9 +519,22 @@ internal class QuickTranslateController(
 
                 val ready = when (preflight) {
                     is QuickTranslatePreflight.NeedsConsent -> {
+                        if (preflight.providerChanged) {
+                            modelsJob?.cancel()
+                            modelsJob = null
+                        }
                         stateFlow.update {
                             it.copy(
                                 selectedProvider = preflight.provider,
+                                selectedModel = if (preflight.providerChanged) preflight.fallbackSavedModel else it.selectedModel,
+                                availableModels = if (preflight.providerChanged) emptyList() else it.availableModels,
+                                isLoadingModels = if (preflight.providerChanged) false else it.isLoadingModels,
+                                modelsError = if (preflight.providerChanged) null else it.modelsError,
+                                providerLabel = if (preflight.providerChanged) {
+                                    formatProviderLabel(preflight.provider, preflight.fallbackSavedModel)
+                                } else {
+                                    it.providerLabel
+                                },
                                 askConsent = true,
                                 isTranslating = false,
                                 progressText = null,
@@ -486,8 +544,23 @@ internal class QuickTranslateController(
                         return@launch
                     }
                     is QuickTranslatePreflight.Failed -> {
+                        val fallbackProvider = preflight.fallbackProvider
+                        if (fallbackProvider != null) {
+                            modelsJob?.cancel()
+                            modelsJob = null
+                        }
                         stateFlow.update {
                             it.copy(
+                                selectedProvider = fallbackProvider ?: it.selectedProvider,
+                                selectedModel = if (fallbackProvider != null) preflight.fallbackSavedModel else it.selectedModel,
+                                availableModels = if (fallbackProvider != null) emptyList() else it.availableModels,
+                                isLoadingModels = if (fallbackProvider != null) false else it.isLoadingModels,
+                                modelsError = if (fallbackProvider != null) null else it.modelsError,
+                                providerLabel = if (fallbackProvider != null) {
+                                    formatProviderLabel(fallbackProvider, preflight.fallbackSavedModel)
+                                } else {
+                                    it.providerLabel
+                                },
                                 isTranslating = false,
                                 progressText = null,
                                 errorMessage = preflight.message,
@@ -502,7 +575,20 @@ internal class QuickTranslateController(
                 val client = ready.client
                 val model = ready.model
 
-                if (ready.resolvedFromFallback) {
+                if (ready.providerChanged) {
+                    modelsJob?.cancel()
+                    modelsJob = null
+                    stateFlow.update {
+                        it.copy(
+                            selectedProvider = provider,
+                            selectedModel = model,
+                            availableModels = ready.fallbackAvailableModels,
+                            isLoadingModels = false,
+                            modelsError = null,
+                            providerLabel = formatProviderLabel(provider, model),
+                        )
+                    }
+                } else if (ready.resolvedFromFallback) {
                     stateFlow.update {
                         it.copy(
                             availableModels = if (ready.fallbackAvailableModels.isNotEmpty()) ready.fallbackAvailableModels else it.availableModels,
@@ -638,7 +724,7 @@ internal class QuickTranslateController(
 
     fun uploadToDrive(format: ExportFormat): Job? {
         val current = stateFlow.value
-        if (current.isExporting || current.isUploadingToDrive) return null
+        if (!current.canExport) return null
         val textToExport = current.translatedText
         if (textToExport.isBlank()) {
             stateFlow.update { it.copy(errorMessage = "Nenhum texto traduzido para enviar.") }
@@ -887,7 +973,7 @@ class QuickTranslateViewModel(app: Application) : AndroidViewModel(app) {
 
     fun exportToUri(uri: Uri, format: ExportFormat) {
         val current = _uiState.value
-        if (current.isExporting || current.isUploadingToDrive) return
+        if (!current.canExport) return
         val textToExport = current.translatedText
         if (textToExport.isBlank()) {
             _uiState.update { it.copy(errorMessage = "Nenhum texto traduzido para exportar.") }

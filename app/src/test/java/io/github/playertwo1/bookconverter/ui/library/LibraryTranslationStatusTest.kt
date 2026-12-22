@@ -1,8 +1,15 @@
 package io.github.playertwo1.bookconverter.ui.library
 
 import io.github.playertwo1.bookconverter.data.Book
+import io.github.playertwo1.bookconverter.data.BookDeleteResult
 import io.github.playertwo1.bookconverter.data.BookTranslationSummary
 import io.github.playertwo1.bookconverter.data.JobStatus
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -276,5 +283,63 @@ class LibraryTranslationStatusTest {
             activeJobHasProgress = false,
         )
         assertEquals(BookRowActions(reviewJobId = null, showOpenActivity = false), resolveBookRowActions(notTranslatedItem))
+    }
+
+    @Test
+    fun resolutionCountsTotalAndActiveOrQueuedTranslationsAccurately() {
+        val resolution = resolveBookTranslationStatus(
+            listOf(
+                summary(jobId = 1L, status = JobStatus.RUNNING, updatedAt = 5_000L),
+                summary(jobId = 2L, status = JobStatus.QUEUED, updatedAt = 4_000L),
+                summary(jobId = 3L, status = JobStatus.WAITING_BATCH, updatedAt = 3_000L),
+                summary(jobId = 4L, status = JobStatus.PAUSED, updatedAt = 2_000L),
+                summary(jobId = 5L, status = JobStatus.COMPLETED, updatedAt = 1_000L),
+            )
+        )
+        assertEquals(5, resolution.totalTranslations)
+        assertEquals(3, resolution.activeOrQueuedTranslations)
+    }
+
+    @Test
+    fun libraryDeleteControllerTransitionsDeletingStateAndReportsMessages() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        val messages = mutableListOf<String>()
+        val gate = CompletableDeferred<BookDeleteResult>()
+        var finishedCount = 0
+
+        try {
+            val controller = LibraryDeleteController(
+                scope = scope,
+                deleteAction = { gate.await() },
+                onMessage = { messages += it },
+            )
+
+            controller.deleteBook(42L) { finishedCount++ }
+            assertEquals(42L, controller.deletingBookId.value)
+
+            // Concurrent delete request while in flight is ignored
+            controller.deleteBook(99L) { finishedCount++ }
+            assertEquals(42L, controller.deletingBookId.value)
+
+            gate.complete(BookDeleteResult.Deleted(42L, "Duna", 2L * 1024L * 1024L, true))
+            assertNull(controller.deletingBookId.value)
+            assertEquals(1, finishedCount)
+            assertEquals(1, messages.size)
+            assertTrue(messages.single().contains("Duna"))
+            assertTrue(messages.single().contains("excluído"))
+
+            // Failure path surfaces Portuguese error message and clears deleting state
+            val failController = LibraryDeleteController(
+                scope = scope,
+                deleteAction = { throw IllegalStateException("Erro de disco") },
+                onMessage = { messages += it },
+            )
+            failController.deleteBook(7L) { finishedCount++ }
+            assertNull(failController.deletingBookId.value)
+            assertEquals(2, finishedCount)
+            assertTrue(messages.last().contains("Falha ao excluir livro: Erro de disco"))
+        } finally {
+            scope.cancel()
+        }
     }
 }
