@@ -59,7 +59,9 @@ import kotlinx.coroutines.flow.mapLatest
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.concurrent.ConcurrentHashMap
@@ -457,6 +459,15 @@ internal class ReviewBatchRetranslationRunner(
     private val runGeneration = AtomicLong(0L)
     @Volatile
     private var activeCancelFlag: AtomicBoolean? = null
+    @Volatile
+    private var activeManuallyEditedKeys: MutableSet<ReviewBlockKey>? = null
+
+    fun markBlockManuallyEdited(key: ReviewBlockKey) {
+        activeManuallyEditedKeys?.add(key)
+    }
+
+    fun isBlockManuallyEdited(key: ReviewBlockKey): Boolean =
+        activeManuallyEditedKeys?.contains(key) == true
 
     private inline fun updateStateIfCurrent(
         generation: Long,
@@ -481,7 +492,9 @@ internal class ReviewBatchRetranslationRunner(
 
         val generation = runGeneration.incrementAndGet()
         val runCancelled = AtomicBoolean(false)
+        val runManuallyEdited = ConcurrentHashMap.newKeySet<ReviewBlockKey>()
         activeCancelFlag = runCancelled
+        activeManuallyEditedKeys = runManuallyEdited
         state.update {
             it.copy(
                 errorMessage = null,
@@ -589,6 +602,9 @@ internal class ReviewBatchRetranslationRunner(
                 }
             } finally {
                 val cancelledFinal = wasCancelled || (runCancelled.get() && completedCount < snapshot.size)
+                if (activeManuallyEditedKeys === runManuallyEdited) {
+                    activeManuallyEditedKeys = null
+                }
                 updateStateIfCurrent(generation) {
                     it.copy(
                         batchRetranslate = BatchRetranslateState(
@@ -630,7 +646,9 @@ internal class ReviewBatchRetranslationRunner(
 
         val generation = runGeneration.incrementAndGet()
         val runCancelled = AtomicBoolean(false)
+        val runManuallyEdited = ConcurrentHashMap.newKeySet<ReviewBlockKey>()
         activeCancelFlag = runCancelled
+        activeManuallyEditedKeys = runManuallyEdited
         state.update {
             it.copy(
                 errorMessage = null,
@@ -787,6 +805,9 @@ internal class ReviewBatchRetranslationRunner(
                         fatalErrorMessage = fatalError,
                     )
                 }
+                if (activeManuallyEditedKeys === runManuallyEdited) {
+                    activeManuallyEditedKeys = null
+                }
                 updateStateIfCurrent(generation) {
                     it.copy(batchRetranslate = finalState)
                 }
@@ -812,6 +833,7 @@ internal class ReviewBatchRetranslationRunner(
         runGeneration.incrementAndGet()
         activeCancelFlag?.set(true)
         activeCancelFlag = null
+        activeManuallyEditedKeys = null
         batchJob?.cancel()
         batchJob = null
         state.update {
@@ -1086,6 +1108,8 @@ internal suspend fun translateAndSaveChunkBlocksCore(
     loadChunk: suspend (Long) -> TranslationChunk?,
     saveChunk: suspend (jobId: Long, chunkId: Long, translatedText: String?, updatedAt: Long, markCompleted: Boolean) -> Unit,
     nowMs: () -> Long = System::currentTimeMillis,
+    withChunkWriteLock: suspend (chunkId: Long, action: suspend () -> Boolean) -> Boolean = { _, action -> action() },
+    isBlockManuallyEdited: (chunkId: Long, blockIndex: Int) -> Boolean = { _, _ -> false },
 ): BatchChunkRetranslationResult {
     val distinctIndices = blockIndices.distinct()
     if (distinctIndices.isEmpty()) return BatchChunkRetranslationResult()
@@ -1101,28 +1125,58 @@ internal suspend fun translateAndSaveChunkBlocksCore(
         return BatchChunkRetranslationResult(failed = invalidKeys)
     }
 
+    val initialTranslatedBlocks = EpubExporter.decodeChunkBlocks(chunk.translatedText, count)
+    val alreadyManuallyEditedKeys = validIndices
+        .filter { isBlockManuallyEdited(chunkId, it) }
+        .map { ReviewBlockKey(chunkId, it) }
+    val indicesToTranslate = validIndices.filterNot { isBlockManuallyEdited(chunkId, it) }
+
+    if (indicesToTranslate.isEmpty()) {
+        return BatchChunkRetranslationResult(
+            succeeded = alreadyManuallyEditedKeys,
+            failed = invalidKeys,
+        )
+    }
+
     val sourceBlocks = EpubExporter.decodeChunkBlocks(chunk.sourceText, chunk.blockCount)
-    val originalBlocks = validIndices.map { idx ->
+    val originalBlocks = indicesToTranslate.map { idx ->
         sourceBlocks?.getOrNull(idx) ?: chunk.sourceText
     }
 
     suspend fun persistUpdates(updatesByIndex: Map<Int, String>): Boolean {
         if (updatesByIndex.isEmpty()) return false
         return withContext(NonCancellable) {
-            val merged = mergeEditedBlocks(
-                existingTranslatedText = chunk.translatedText,
-                blockCount = chunk.blockCount,
-                updatesByBlockIndex = updatesByIndex,
-            ) ?: return@withContext false
+            withChunkWriteLock(chunkId) {
+                val latestChunk = loadChunk(chunkId) ?: return@withChunkWriteLock false
+                val latestCount = maxOf(1, latestChunk.blockCount)
+                val latestBlocks = EpubExporter.decodeChunkBlocks(latestChunk.translatedText, latestCount)
+                val effectiveUpdates = LinkedHashMap<Int, String>(updatesByIndex.size)
+                for ((idx, newText) in updatesByIndex) {
+                    if (idx !in 0 until latestCount) continue
+                    if (isBlockManuallyEdited(chunkId, idx)) continue
+                    val initialText = initialTranslatedBlocks?.getOrNull(idx)?.trim() ?: ""
+                    val currentText = latestBlocks?.getOrNull(idx)?.trim() ?: ""
+                    if (currentText != initialText) continue
+                    effectiveUpdates[idx] = newText
+                }
+                if (effectiveUpdates.isEmpty()) {
+                    return@withChunkWriteLock true
+                }
+                val merged = mergeEditedBlocks(
+                    existingTranslatedText = latestChunk.translatedText,
+                    blockCount = latestChunk.blockCount,
+                    updatesByBlockIndex = effectiveUpdates,
+                ) ?: return@withChunkWriteLock false
 
-            saveChunk(
-                ctx.job.id,
-                chunkId,
-                merged.encodedText,
-                nowMs(),
-                merged.allBlocksTranslated,
-            )
-            true
+                saveChunk(
+                    ctx.job.id,
+                    chunkId,
+                    merged.encodedText,
+                    nowMs(),
+                    merged.allBlocksTranslated,
+                )
+                true
+            }
         }
     }
 
@@ -1145,18 +1199,19 @@ internal suspend fun translateAndSaveChunkBlocksCore(
         }
     }
 
-    if (validIndices.size == 1) {
-        val idx = validIndices.first()
+    if (indicesToTranslate.size == 1) {
+        val idx = indicesToTranslate.first()
         val decodedBlock = translateSingleOriginal(originalBlocks.first())
         val saved = persistUpdates(mapOf(idx to decodedBlock))
         val targetKey = ReviewBlockKey(chunkId, idx)
         return if (saved) {
             BatchChunkRetranslationResult(
-                succeeded = listOf(targetKey),
+                succeeded = alreadyManuallyEditedKeys + targetKey,
                 failed = invalidKeys,
             )
         } else {
             BatchChunkRetranslationResult(
+                succeeded = alreadyManuallyEditedKeys,
                 failed = invalidKeys + targetKey,
             )
         }
@@ -1176,7 +1231,7 @@ internal suspend fun translateAndSaveChunkBlocksCore(
     )
 
     val decodedBlocks: List<String>? = try {
-        Prompt.decode(replyText, validIndices.size)
+        Prompt.decode(replyText, indicesToTranslate.size)
     } catch (e: ProviderError) {
         if (e.kind == ErrorKind.BAD_OUTPUT) {
             null
@@ -1186,20 +1241,21 @@ internal suspend fun translateAndSaveChunkBlocksCore(
     }
 
     if (decodedBlocks != null) {
-        val updatesByIndex = LinkedHashMap<Int, String>(validIndices.size)
-        validIndices.forEachIndexed { offset, blockIndex ->
+        val updatesByIndex = LinkedHashMap<Int, String>(indicesToTranslate.size)
+        indicesToTranslate.forEachIndexed { offset, blockIndex ->
             updatesByIndex[blockIndex] = decodedBlocks[offset]
         }
         val saved = persistUpdates(updatesByIndex)
-        val validKeys = validIndices.map { ReviewBlockKey(chunkId, it) }
+        val translatedKeys = indicesToTranslate.map { ReviewBlockKey(chunkId, it) }
         return if (saved) {
             BatchChunkRetranslationResult(
-                succeeded = validKeys,
+                succeeded = alreadyManuallyEditedKeys + translatedKeys,
                 failed = invalidKeys,
             )
         } else {
             BatchChunkRetranslationResult(
-                failed = invalidKeys + validKeys,
+                succeeded = alreadyManuallyEditedKeys,
+                failed = invalidKeys + translatedKeys,
             )
         }
     }
@@ -1207,13 +1263,17 @@ internal suspend fun translateAndSaveChunkBlocksCore(
     // BAD_OUTPUT fallback: retranslate each targeted block individually so marker errors
     // do not fail healthy blocks in the chunk.
     val fallbackUpdates = LinkedHashMap<Int, String>()
-    val succeededKeys = mutableListOf<ReviewBlockKey>()
+    val succeededKeys = mutableListOf<ReviewBlockKey>().apply { addAll(alreadyManuallyEditedKeys) }
     val failedKeys = mutableListOf<ReviewBlockKey>().apply { addAll(invalidKeys) }
 
-    for (offset in validIndices.indices) {
+    for (offset in indicesToTranslate.indices) {
         currentCoroutineContext().ensureActive()
-        val blockIndex = validIndices[offset]
+        val blockIndex = indicesToTranslate[offset]
         val key = ReviewBlockKey(chunkId, blockIndex)
+        if (isBlockManuallyEdited(chunkId, blockIndex)) {
+            succeededKeys.add(key)
+            continue
+        }
         try {
             val decoded = translateSingleOriginal(originalBlocks[offset])
             fallbackUpdates[blockIndex] = decoded
@@ -1237,8 +1297,9 @@ internal suspend fun translateAndSaveChunkBlocksCore(
     if (fallbackUpdates.isNotEmpty()) {
         val saved = persistUpdates(fallbackUpdates)
         if (!saved) {
-            failedKeys.addAll(succeededKeys)
-            succeededKeys.clear()
+            val newlyTranslatedKeys = fallbackUpdates.keys.map { ReviewBlockKey(chunkId, it) }
+            succeededKeys.removeAll(newlyTranslatedKeys.toSet())
+            failedKeys.addAll(newlyTranslatedKeys)
         }
     }
 
@@ -1319,11 +1380,17 @@ class ReviewExportViewModel(private val app: Application) : AndroidViewModel(app
     private val filterController = ReviewFilterController()
     private val actionRunner = ReviewExportActionRunner()
     private val actionState = actionRunner.state
+    private val chunkWriteMutexes = ConcurrentHashMap<Long, Mutex>()
     private val batchRunner = ReviewBatchRetranslationRunner(
         scope = viewModelScope,
         state = actionState,
         dispatcher = Dispatchers.IO,
     )
+
+    private suspend fun <T> withChunkWriteLock(chunkId: Long, action: suspend () -> T): T {
+        val mutex = chunkWriteMutexes.computeIfAbsent(chunkId) { Mutex() }
+        return mutex.withLock { action() }
+    }
     private val driveUploadController = ReviewDriveUploadController(
         scope = viewModelScope,
         actionRunner = actionRunner,
@@ -1456,23 +1523,28 @@ class ReviewExportViewModel(private val app: Application) : AndroidViewModel(app
     fun saveEditedBlock(chunkId: Long, blockInChunkIndex: Int, newText: String) {
         viewModelScope.launch(Dispatchers.IO) {
             runSuspendCatching {
-                val chunk = dao.chunkById(chunkId) ?: return@launch
-                val merged = mergeEditedBlock(
-                    existingTranslatedText = chunk.translatedText,
-                    blockCount = chunk.blockCount,
-                    blockInChunkIndex = blockInChunkIndex,
-                    newBlockText = newText,
-                ) ?: return@launch
+                val saved = withChunkWriteLock(chunkId) {
+                    val chunk = dao.chunkById(chunkId) ?: return@withChunkWriteLock false
+                    val merged = mergeEditedBlock(
+                        existingTranslatedText = chunk.translatedText,
+                        blockCount = chunk.blockCount,
+                        blockInChunkIndex = blockInChunkIndex,
+                        newBlockText = newText,
+                    ) ?: return@withChunkWriteLock false
 
-                val now = System.currentTimeMillis()
-                val targetJobId = uiState.value.job?.id ?: chunk.jobId
-                dao.saveEditedChunkAndSyncJob(
-                    jobId = targetJobId,
-                    chunkId = chunkId,
-                    translatedText = merged.encodedText,
-                    updatedAt = now,
-                    markCompleted = merged.allBlocksTranslated,
-                )
+                    val now = System.currentTimeMillis()
+                    val targetJobId = uiState.value.job?.id ?: chunk.jobId
+                    dao.saveEditedChunkAndSyncJob(
+                        jobId = targetJobId,
+                        chunkId = chunkId,
+                        translatedText = merged.encodedText,
+                        updatedAt = now,
+                        markCompleted = merged.allBlocksTranslated,
+                    )
+                    batchRunner.markBlockManuallyEdited(ReviewBlockKey(chunkId, blockInChunkIndex))
+                    true
+                }
+                if (!saved) return@launch
 
                 actionRunner.emitBlockFeedback(
                     message = "Bloco atualizado com sucesso!",
@@ -1534,6 +1606,10 @@ class ReviewExportViewModel(private val app: Application) : AndroidViewModel(app
         val chunk = dao.chunkById(chunkId) ?: error("Bloco não encontrado (chunk $chunkId)")
         val count = maxOf(1, chunk.blockCount)
         if (blockInChunkIndex !in 0 until count) return@withContext false
+        val initialBlockText = EpubExporter.decodeChunkBlocks(chunk.translatedText, count)
+            ?.getOrNull(blockInChunkIndex)
+            ?.trim()
+            ?: ""
 
         val ctx = preResolvedContext ?: resolveRetranslationContext(chunk.jobId)
         val sourceBlocks = EpubExporter.decodeChunkBlocks(chunk.sourceText, chunk.blockCount)
@@ -1561,23 +1637,33 @@ class ReviewExportViewModel(private val app: Application) : AndroidViewModel(app
 
         // Persist completed translation even if cancellation arrived while the provider call was finishing.
         withContext(NonCancellable) {
-            val latestChunk = dao.chunkById(chunkId) ?: chunk
-            val merged = mergeEditedBlock(
-                existingTranslatedText = latestChunk.translatedText,
-                blockCount = latestChunk.blockCount,
-                blockInChunkIndex = blockInChunkIndex,
-                newBlockText = decodedBlock,
-            ) ?: return@withContext false
+            withChunkWriteLock(chunkId) {
+                val latestChunk = dao.chunkById(chunkId) ?: return@withChunkWriteLock false
+                val latestCount = maxOf(1, latestChunk.blockCount)
+                val latestBlockText = EpubExporter.decodeChunkBlocks(latestChunk.translatedText, latestCount)
+                    ?.getOrNull(blockInChunkIndex)
+                    ?.trim()
+                    ?: ""
+                if (latestBlockText != initialBlockText) {
+                    return@withChunkWriteLock true
+                }
+                val merged = mergeEditedBlock(
+                    existingTranslatedText = latestChunk.translatedText,
+                    blockCount = latestChunk.blockCount,
+                    blockInChunkIndex = blockInChunkIndex,
+                    newBlockText = decodedBlock,
+                ) ?: return@withChunkWriteLock false
 
-            val now = System.currentTimeMillis()
-            dao.saveEditedChunkAndSyncJob(
-                jobId = ctx.job.id,
-                chunkId = chunkId,
-                translatedText = merged.encodedText,
-                updatedAt = now,
-                markCompleted = merged.allBlocksTranslated,
-            )
-            true
+                val now = System.currentTimeMillis()
+                dao.saveEditedChunkAndSyncJob(
+                    jobId = ctx.job.id,
+                    chunkId = chunkId,
+                    translatedText = merged.encodedText,
+                    updatedAt = now,
+                    markCompleted = merged.allBlocksTranslated,
+                )
+                true
+            }
         }
     }
 
@@ -1600,6 +1686,10 @@ class ReviewExportViewModel(private val app: Application) : AndroidViewModel(app
                     updatedAt = updatedAt,
                     markCompleted = markCompleted,
                 )
+            },
+            withChunkWriteLock = { id, action -> withChunkWriteLock(id, action) },
+            isBlockManuallyEdited = { id, idx ->
+                batchRunner.isBlockManuallyEdited(ReviewBlockKey(id, idx))
             },
         )
     }

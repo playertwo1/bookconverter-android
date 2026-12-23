@@ -23,7 +23,10 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
@@ -1211,6 +1214,462 @@ class ReviewBatchRetranslationTest {
         assertTrue(
             "Expected >15x speedup from chunked concurrent retranslation, got ${"%.2f".format(speedup)}x (serial=${serialNanos / 1_000_000}ms, chunked=${chunkedNanos / 1_000_000}ms)",
             speedup > 15.0,
+        )
+    }
+
+    @Test
+    fun translateAndSaveChunkBlocksPreservesSiblingUserEditMadeDuringInFlightLlmCall() = runBlocking {
+        var persistedChunk = TranslationChunk(
+            id = 500L,
+            jobId = 7L,
+            chunkIndex = 0,
+            spineIndex = 0,
+            startBlockIndex = 0,
+            endBlockIndex = 2,
+            blockCount = 3,
+            sourceText = EpubExporter.encodeEditedBlocks(listOf("Source 0", "Source 1", "Source 2")),
+            translatedText = EpubExporter.encodeEditedBlocks(listOf("Old 0", "Old 1", "Old 2")),
+            status = ChunkStatus.COMPLETED,
+            updatedAt = 10L,
+        )
+
+        val fakeClient = object : ProviderClient {
+            override fun listModels(): List<String> = listOf("gpt-test")
+            override fun translate(model: String, system: String, text: String, effort: String?): Translation {
+                // Simulate user editing sibling block 1 while LLM request for blocks [0, 2] is in flight.
+                val manualMerge = mergeEditedBlock(
+                    existingTranslatedText = persistedChunk.translatedText,
+                    blockCount = persistedChunk.blockCount,
+                    blockInChunkIndex = 1,
+                    newBlockText = "Edição manual do usuário no bloco 1",
+                )!!
+                persistedChunk = persistedChunk.copy(
+                    translatedText = manualMerge.encodedText,
+                    updatedAt = 20L,
+                )
+                return Translation("⟦1⟧\nIA bloco 0\n\n⟦2⟧\nIA bloco 2", model, 10, 10)
+            }
+        }
+
+        val ctx = ResolvedRetranslationContext(
+            job = testTranslationJob(id = 7L),
+            provider = Provider.OPENAI,
+            client = fakeClient,
+            model = "gpt-test",
+            glossaryIndex = Glossary.buildIndex(emptyList()),
+        )
+
+        val result = translateAndSaveChunkBlocksCore(
+            chunkId = 500L,
+            blockIndices = listOf(0, 2),
+            ctx = ctx,
+            loadChunk = { persistedChunk },
+            saveChunk = { _, _, translatedText, updatedAt, markCompleted ->
+                persistedChunk = persistedChunk.copy(
+                    translatedText = translatedText,
+                    status = if (markCompleted) ChunkStatus.COMPLETED else ChunkStatus.PENDING,
+                    updatedAt = updatedAt,
+                )
+            },
+            nowMs = { 30L },
+        )
+
+        assertEquals(listOf(ReviewBlockKey(500L, 0), ReviewBlockKey(500L, 2)), result.succeeded)
+        assertTrue(result.failed.isEmpty())
+        assertEquals(
+            listOf("IA bloco 0", "Edição manual do usuário no bloco 1", "IA bloco 2"),
+            EpubExporter.decodeChunkBlocks(persistedChunk.translatedText, 3),
+        )
+    }
+
+    @Test
+    fun translateAndSaveChunkBlocksPreservesTargetBlockUserEditMadeDuringInFlightLlmCall() = runBlocking {
+        var persistedChunk = TranslationChunk(
+            id = 501L,
+            jobId = 7L,
+            chunkIndex = 0,
+            spineIndex = 0,
+            startBlockIndex = 0,
+            endBlockIndex = 2,
+            blockCount = 3,
+            sourceText = EpubExporter.encodeEditedBlocks(listOf("Source 0", "Source 1", "Source 2")),
+            translatedText = EpubExporter.encodeEditedBlocks(listOf("Old 0", "Old 1", "Old 2")),
+            status = ChunkStatus.COMPLETED,
+            updatedAt = 10L,
+        )
+
+        val fakeClient = object : ProviderClient {
+            override fun listModels(): List<String> = listOf("gpt-test")
+            override fun translate(model: String, system: String, text: String, effort: String?): Translation {
+                // Simulate user editing targeted block 0 while LLM request for [0, 2] is in flight.
+                val manualMerge = mergeEditedBlock(
+                    existingTranslatedText = persistedChunk.translatedText,
+                    blockCount = persistedChunk.blockCount,
+                    blockInChunkIndex = 0,
+                    newBlockText = "Edição manual no bloco 0",
+                )!!
+                persistedChunk = persistedChunk.copy(
+                    translatedText = manualMerge.encodedText,
+                    updatedAt = 20L,
+                )
+                return Translation("⟦1⟧\nIA bloco 0 antiga\n\n⟦2⟧\nIA bloco 2", model, 10, 10)
+            }
+        }
+
+        val ctx = ResolvedRetranslationContext(
+            job = testTranslationJob(id = 7L),
+            provider = Provider.OPENAI,
+            client = fakeClient,
+            model = "gpt-test",
+            glossaryIndex = Glossary.buildIndex(emptyList()),
+        )
+
+        val result = translateAndSaveChunkBlocksCore(
+            chunkId = 501L,
+            blockIndices = listOf(0, 2),
+            ctx = ctx,
+            loadChunk = { persistedChunk },
+            saveChunk = { _, _, translatedText, updatedAt, markCompleted ->
+                persistedChunk = persistedChunk.copy(
+                    translatedText = translatedText,
+                    status = if (markCompleted) ChunkStatus.COMPLETED else ChunkStatus.PENDING,
+                    updatedAt = updatedAt,
+                )
+            },
+            nowMs = { 30L },
+        )
+
+        assertEquals(listOf(ReviewBlockKey(501L, 0), ReviewBlockKey(501L, 2)), result.succeeded)
+        assertTrue(result.failed.isEmpty())
+        assertEquals(
+            listOf("Edição manual no bloco 0", "Old 1", "IA bloco 2"),
+            EpubExporter.decodeChunkBlocks(persistedChunk.translatedText, 3),
+        )
+    }
+
+    @Test
+    fun translateAndSaveChunkBlocksSkipsDbWriteWhenAllTargetedBlocksWereEditedByUserInFlight() = runBlocking {
+        var persistedChunk = TranslationChunk(
+            id = 502L,
+            jobId = 7L,
+            chunkIndex = 0,
+            spineIndex = 0,
+            startBlockIndex = 0,
+            endBlockIndex = 1,
+            blockCount = 2,
+            sourceText = EpubExporter.encodeEditedBlocks(listOf("Source 0", "Source 1")),
+            translatedText = EpubExporter.encodeEditedBlocks(listOf("Old 0", "Old 1")),
+            status = ChunkStatus.COMPLETED,
+            updatedAt = 10L,
+        )
+        val saveCalls = AtomicInteger(0)
+
+        val fakeClient = object : ProviderClient {
+            override fun listModels(): List<String> = listOf("gpt-test")
+            override fun translate(model: String, system: String, text: String, effort: String?): Translation {
+                val manualMerge = mergeEditedBlocks(
+                    existingTranslatedText = persistedChunk.translatedText,
+                    blockCount = persistedChunk.blockCount,
+                    updatesByBlockIndex = mapOf(0 to "Manual 0", 1 to "Manual 1"),
+                )!!
+                persistedChunk = persistedChunk.copy(translatedText = manualMerge.encodedText, updatedAt = 20L)
+                return Translation("⟦1⟧\nIA 0\n\n⟦2⟧\nIA 1", model, 10, 10)
+            }
+        }
+
+        val ctx = ResolvedRetranslationContext(
+            job = testTranslationJob(id = 7L),
+            provider = Provider.OPENAI,
+            client = fakeClient,
+            model = "gpt-test",
+            glossaryIndex = Glossary.buildIndex(emptyList()),
+        )
+
+        val result = translateAndSaveChunkBlocksCore(
+            chunkId = 502L,
+            blockIndices = listOf(0, 1),
+            ctx = ctx,
+            loadChunk = { persistedChunk },
+            saveChunk = { _, _, _, _, _ -> saveCalls.incrementAndGet() },
+        )
+
+        assertEquals(0, saveCalls.get())
+        assertEquals(listOf(ReviewBlockKey(502L, 0), ReviewBlockKey(502L, 1)), result.succeeded)
+        assertTrue(result.failed.isEmpty())
+        assertEquals(
+            listOf("Manual 0", "Manual 1"),
+            EpubExporter.decodeChunkBlocks(persistedChunk.translatedText, 2),
+        )
+    }
+
+    @Test
+    fun translateAndSaveChunkBlocksPreservesUserEditDuringBadOutputFallback() = runBlocking {
+        var persistedChunk = TranslationChunk(
+            id = 503L,
+            jobId = 7L,
+            chunkIndex = 0,
+            spineIndex = 0,
+            startBlockIndex = 0,
+            endBlockIndex = 2,
+            blockCount = 3,
+            sourceText = EpubExporter.encodeEditedBlocks(listOf("Block A", "Block B", "Block C")),
+            translatedText = EpubExporter.encodeEditedBlocks(listOf("Old A", "Old B", "Old C")),
+            status = ChunkStatus.COMPLETED,
+            updatedAt = 10L,
+        )
+
+        val fakeClient = object : ProviderClient {
+            override fun listModels(): List<String> = listOf("gpt-test")
+            override fun translate(model: String, system: String, text: String, effort: String?): Translation {
+                return when {
+                    text.contains("⟦2⟧") -> Translation("⟦1⟧\nResposta malformada", model, 10, 10)
+                    text.contains("Block A") -> {
+                        // User edits Block B while fallback is running on Block A
+                        val manual = mergeEditedBlock(
+                            existingTranslatedText = persistedChunk.translatedText,
+                            blockCount = 3,
+                            blockInChunkIndex = 1,
+                            newBlockText = "Edição manual durante fallback",
+                        )!!
+                        persistedChunk = persistedChunk.copy(translatedText = manual.encodedText)
+                        Translation("⟦1⟧\nFallback A", model, 5, 5)
+                    }
+                    text.contains("Block B") -> Translation("⟦1⟧\nFallback B (deve ser ignorado)", model, 5, 5)
+                    else -> Translation("⟦1⟧\nFallback C", model, 5, 5)
+                }
+            }
+        }
+
+        val ctx = ResolvedRetranslationContext(
+            job = testTranslationJob(id = 7L),
+            provider = Provider.OPENAI,
+            client = fakeClient,
+            model = "gpt-test",
+            glossaryIndex = Glossary.buildIndex(emptyList()),
+        )
+
+        val result = translateAndSaveChunkBlocksCore(
+            chunkId = 503L,
+            blockIndices = listOf(0, 1, 2),
+            ctx = ctx,
+            loadChunk = { persistedChunk },
+            saveChunk = { _, _, translatedText, updatedAt, markCompleted ->
+                persistedChunk = persistedChunk.copy(
+                    translatedText = translatedText,
+                    status = if (markCompleted) ChunkStatus.COMPLETED else ChunkStatus.PENDING,
+                    updatedAt = updatedAt,
+                )
+            },
+        )
+
+        assertTrue(result.failed.isEmpty())
+        assertEquals(
+            listOf("Fallback A", "Edição manual durante fallback", "Fallback C"),
+            EpubExporter.decodeChunkBlocks(persistedChunk.translatedText, 3),
+        )
+    }
+
+    @Test
+    fun translateAndSaveChunkBlocksSkipsQueuedBlockAlreadyManuallyEditedDuringBatch() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        try {
+            val state = MutableStateFlow(ReviewActionState())
+            val runner = ReviewBatchRetranslationRunner(scope, state, Dispatchers.Default)
+
+            val chunks = ConcurrentHashMap<Long, TranslationChunk>().apply {
+                put(
+                    1L,
+                    TranslationChunk(
+                        id = 1L,
+                        jobId = 7L,
+                        chunkIndex = 0,
+                        spineIndex = 0,
+                        startBlockIndex = 0,
+                        endBlockIndex = 0,
+                        blockCount = 1,
+                        sourceText = EpubExporter.encodeEditedBlocks(listOf("Chunk 1 src")),
+                        translatedText = EpubExporter.encodeEditedBlocks(listOf("Old 1")),
+                        status = ChunkStatus.COMPLETED,
+                        updatedAt = 0L,
+                    ),
+                )
+                put(
+                    2L,
+                    TranslationChunk(
+                        id = 2L,
+                        jobId = 7L,
+                        chunkIndex = 1,
+                        spineIndex = 0,
+                        startBlockIndex = 1,
+                        endBlockIndex = 2,
+                        blockCount = 2,
+                        sourceText = EpubExporter.encodeEditedBlocks(listOf("Chunk 2 block 0", "Chunk 2 block 1")),
+                        translatedText = EpubExporter.encodeEditedBlocks(listOf("Old 2:0", "Old 2:1")),
+                        status = ChunkStatus.COMPLETED,
+                        updatedAt = 0L,
+                    ),
+                )
+            }
+
+            val promptsSent = CopyOnWriteArrayList<String>()
+            val fakeClient = object : ProviderClient {
+                override fun listModels(): List<String> = listOf("gpt-test")
+                override fun translate(model: String, system: String, text: String, effort: String?): Translation {
+                    promptsSent.add(text)
+                    if (text.contains("Chunk 1 src")) {
+                        // While chunk 1 is running, user manually edits queued (chunk 2, block 0).
+                        val chunk2 = chunks.getValue(2L)
+                        val manual = mergeEditedBlock(
+                            existingTranslatedText = chunk2.translatedText,
+                            blockCount = 2,
+                            blockInChunkIndex = 0,
+                            newBlockText = "Editado na fila 2:0",
+                        )!!
+                        chunks[2L] = chunk2.copy(translatedText = manual.encodedText)
+                        runner.markBlockManuallyEdited(ReviewBlockKey(2L, 0))
+                        return Translation("⟦1⟧\nIA 1:0", model, 5, 5)
+                    }
+                    return Translation("⟦1⟧\nIA 2:1", model, 5, 5)
+                }
+            }
+
+            val ctx = ResolvedRetranslationContext(
+                job = testTranslationJob(id = 7L),
+                provider = Provider.OPENAI,
+                client = fakeClient,
+                model = "gpt-test",
+                glossaryIndex = Glossary.buildIndex(emptyList()),
+            )
+
+            assertTrue(
+                runner.startByChunk(
+                    targets = listOf(
+                        ReviewBlockKey(1L, 0),
+                        ReviewBlockKey(2L, 0),
+                        ReviewBlockKey(2L, 1),
+                    ),
+                    maxConcurrency = 1,
+                ) { chunkId, blocks ->
+                    translateAndSaveChunkBlocksCore(
+                        chunkId = chunkId,
+                        blockIndices = blocks.map { it.blockInChunkIndex },
+                        ctx = ctx,
+                        loadChunk = { chunks[it] },
+                        saveChunk = { _, id, translatedText, updatedAt, markCompleted ->
+                            val cur = chunks.getValue(id)
+                            chunks[id] = cur.copy(
+                                translatedText = translatedText,
+                                status = if (markCompleted) ChunkStatus.COMPLETED else ChunkStatus.PENDING,
+                                updatedAt = updatedAt,
+                            )
+                        },
+                        isBlockManuallyEdited = { id, idx ->
+                            runner.isBlockManuallyEdited(ReviewBlockKey(id, idx))
+                        },
+                    )
+                },
+            )
+
+            val finished = withTimeout(2_000L) {
+                state.first { !it.batchRetranslate.isRunning && it.batchRetranslate.isFinished }
+            }
+
+            assertEquals(3, finished.batchRetranslate.succeededCount)
+            assertTrue(finished.batchRetranslate.failedBlockKeys.isEmpty())
+            assertFalse(
+                "Queued block manually edited by user must not be sent to LLM",
+                promptsSent.any { it.contains("Chunk 2 block 0") },
+            )
+            assertEquals(
+                listOf("Editado na fila 2:0", "IA 2:1"),
+                EpubExporter.decodeChunkBlocks(chunks.getValue(2L).translatedText, 2),
+            )
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun concurrentManualEditAndChunkRetranslationWithWriteLockNeverLoseUpdates() = runBlocking {
+        val chunkLock = Mutex()
+        var persistedChunk = TranslationChunk(
+            id = 504L,
+            jobId = 7L,
+            chunkIndex = 0,
+            spineIndex = 0,
+            startBlockIndex = 0,
+            endBlockIndex = 1,
+            blockCount = 2,
+            sourceText = EpubExporter.encodeEditedBlocks(listOf("Source 0", "Source 1")),
+            translatedText = EpubExporter.encodeEditedBlocks(listOf("Init 0", "Init 1")),
+            status = ChunkStatus.COMPLETED,
+            updatedAt = 0L,
+        )
+
+        val llmStarted = CompletableDeferred<Unit>()
+        val allowLlmFinish = CompletableDeferred<Unit>()
+
+        val fakeClient = object : ProviderClient {
+            override fun listModels(): List<String> = listOf("gpt-test")
+            override fun translate(model: String, system: String, text: String, effort: String?): Translation {
+                llmStarted.complete(Unit)
+                runBlocking { allowLlmFinish.await() }
+                return Translation("⟦1⟧\nIA 0", model, 5, 5)
+            }
+        }
+
+        val ctx = ResolvedRetranslationContext(
+            job = testTranslationJob(id = 7L),
+            provider = Provider.OPENAI,
+            client = fakeClient,
+            model = "gpt-test",
+            glossaryIndex = Glossary.buildIndex(emptyList()),
+        )
+
+        val retranslateJob = launch(Dispatchers.IO) {
+            translateAndSaveChunkBlocksCore(
+                chunkId = 504L,
+                blockIndices = listOf(0),
+                ctx = ctx,
+                loadChunk = { persistedChunk },
+                saveChunk = { _, _, translatedText, updatedAt, markCompleted ->
+                    delay(30L)
+                    persistedChunk = persistedChunk.copy(
+                        translatedText = translatedText,
+                        status = if (markCompleted) ChunkStatus.COMPLETED else ChunkStatus.PENDING,
+                        updatedAt = updatedAt,
+                    )
+                },
+                withChunkWriteLock = { _, action -> chunkLock.withLock { action() } },
+            )
+        }
+
+        withTimeout(2_000L) { llmStarted.await() }
+
+        // Fire manual edit on block 1 concurrently right as LLM finishes and tries to persist block 0.
+        val manualEditJob = launch(Dispatchers.IO) {
+            chunkLock.withLock {
+                val current = persistedChunk
+                delay(30L)
+                val merged = mergeEditedBlock(
+                    existingTranslatedText = current.translatedText,
+                    blockCount = current.blockCount,
+                    blockInChunkIndex = 1,
+                    newBlockText = "Manual 1 concorrente",
+                )!!
+                persistedChunk = current.copy(translatedText = merged.encodedText)
+            }
+        }
+        allowLlmFinish.complete(Unit)
+
+        withTimeout(2_000L) {
+            retranslateJob.join()
+            manualEditJob.join()
+        }
+
+        assertEquals(
+            listOf("IA 0", "Manual 1 concorrente"),
+            EpubExporter.decodeChunkBlocks(persistedChunk.translatedText, 2),
         )
     }
 
