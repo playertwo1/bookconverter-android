@@ -2,13 +2,32 @@ package io.github.playertwo1.bookconverter.ui.review
 
 import io.github.playertwo1.bookconverter.core.epub.EpubExporter
 import io.github.playertwo1.bookconverter.core.epub.TextReplaceOptions
+import io.github.playertwo1.bookconverter.data.BulkChunkUpdate
 import io.github.playertwo1.bookconverter.data.ChunkStatus
 import io.github.playertwo1.bookconverter.data.TranslationChunk
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 
 class ReviewFindReplaceTest {
 
@@ -137,5 +156,396 @@ class ReviewFindReplaceTest {
         assertNotNull(preview.patternError)
         assertEquals(0, preview.totalMatches)
         assertTrue(preview.previewItems.isEmpty())
+    }
+
+    private fun sampleChunk10(): TranslationChunk = TranslationChunk(
+        id = 10L,
+        jobId = 1L,
+        chunkIndex = 0,
+        spineIndex = 0,
+        startBlockIndex = 0,
+        endBlockIndex = 1,
+        blockCount = 2,
+        sourceText = "⟦1⟧\nThe Emperor spoke.\n\n⟦2⟧\nThe Emperor smiled.",
+        translatedText = EpubExporter.encodeEditedBlocks(
+            listOf("""O <em>Imperador</em> falou com <a href="Imperador.xhtml">calma</a>.""", ""),
+        ),
+        status = ChunkStatus.COMPLETED,
+        updatedAt = 100L,
+    )
+
+    @Test
+    fun previewRunsOnBackgroundDispatcherAndWritesRawInputImmediately() = runBlocking {
+        val callerThread = Thread.currentThread().name
+        val workerThreads = CopyOnWriteArrayList<String>()
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        try {
+            val state = MutableStateFlow(ReviewActionState())
+            val activeJobId = MutableStateFlow<Long?>(1L)
+            val controller = ReviewFindReplaceController(
+                scope = scope,
+                state = state,
+                currentJobId = { activeJobId.value },
+                emitFeedback = { _, _, _ -> },
+                debounceMs = 40L,
+                previewDispatcher = Dispatchers.Default,
+                ioDispatcher = Dispatchers.IO,
+                onPreviewEvaluated = { workerThreads.add(Thread.currentThread().name) },
+            )
+
+            controller.open(
+                blocks = sampleBlocks,
+                selectedSpineIndex = null,
+                fallbackSearchQuery = "",
+            )
+            controller.updateFindQuery("Imperador", sampleBlocks, selectedSpineIndex = null)
+
+            // Raw query is visible immediately without waiting for background preview
+            assertEquals("Imperador", state.value.findReplace.findQuery)
+            assertTrue(state.value.findReplace.isOpen)
+
+            val computed = withTimeout(2_000L) {
+                state.first { it.findReplace.totalMatches == 3 }
+            }
+            assertEquals(2, computed.findReplace.affectedBlockCount)
+            assertTrue(workerThreads.any { it != callerThread })
+            assertNotEquals(callerThread, workerThreads.last())
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun rapidEditsAreDebouncedAndEmptyQueryClearsPreviewImmediately() = runBlocking {
+        val evaluationCount = AtomicInteger(0)
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        try {
+            val state = MutableStateFlow(ReviewActionState())
+            val activeJobId = MutableStateFlow<Long?>(1L)
+            val controller = ReviewFindReplaceController(
+                scope = scope,
+                state = state,
+                currentJobId = { activeJobId.value },
+                emitFeedback = { _, _, _ -> },
+                debounceMs = 100L,
+                previewDispatcher = Dispatchers.Default,
+                ioDispatcher = Dispatchers.IO,
+                onPreviewEvaluated = { evaluationCount.incrementAndGet() },
+            )
+
+            controller.open(sampleBlocks, selectedSpineIndex = null, fallbackSearchQuery = "")
+            controller.updateFindQuery("I", sampleBlocks, selectedSpineIndex = null)
+            controller.updateFindQuery("Im", sampleBlocks, selectedSpineIndex = null)
+            controller.updateFindQuery("Imp", sampleBlocks, selectedSpineIndex = null)
+            controller.updateFindQuery("Imperador", sampleBlocks, selectedSpineIndex = null)
+
+            val computed = withTimeout(2_000L) {
+                state.first { it.findReplace.totalMatches == 3 }
+            }
+            assertEquals(1, evaluationCount.get())
+            assertEquals(2, computed.findReplace.affectedBlockCount)
+
+            // Clearing query clears preview immediately without waiting for debounce
+            controller.updateFindQuery("", sampleBlocks, selectedSpineIndex = null)
+            val cleared = state.value.findReplace
+            assertEquals("", cleared.findQuery)
+            assertEquals(0, cleared.totalMatches)
+            assertEquals(0, cleared.affectedBlockCount)
+            assertTrue(cleared.previewItems.isEmpty())
+            assertNull(cleared.patternError)
+
+            delay(150L)
+            assertEquals(1, evaluationCount.get())
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun supersededPreviewIsCancelledCooperativelyAndOnlyLatestResultCommits() = runBlocking {
+        val manyBlocks = (1..200).map { idx ->
+            ReviewBlockItem(
+                chunkId = idx.toLong(),
+                chunkIndex = idx,
+                spineIndex = 0,
+                blockInChunkIndex = 0,
+                globalIndex = idx,
+                originalText = "Block $idx",
+                translatedText = "Imperador e Soberano bloco $idx",
+                status = ChunkStatus.COMPLETED,
+            )
+        }
+        val firstPassStarted = CountDownLatch(1)
+        val allowFirstPassContinue = CountDownLatch(1)
+        val firstPassVisits = AtomicInteger(0)
+        val passNumber = AtomicInteger(0)
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        try {
+            val state = MutableStateFlow(ReviewActionState())
+            val activeJobId = MutableStateFlow<Long?>(1L)
+            val controller = ReviewFindReplaceController(
+                scope = scope,
+                state = state,
+                currentJobId = { activeJobId.value },
+                emitFeedback = { _, _, _ -> },
+                debounceMs = 0L,
+                previewDispatcher = Dispatchers.Default,
+                ioDispatcher = Dispatchers.IO,
+                onPreviewEvaluated = { passNumber.incrementAndGet() },
+                onPreviewBlockVisited = {
+                    if (passNumber.get() == 1) {
+                        val visit = firstPassVisits.incrementAndGet()
+                        if (visit == 1) {
+                            firstPassStarted.countDown()
+                            allowFirstPassContinue.await(2, TimeUnit.SECONDS)
+                        }
+                    }
+                },
+            )
+
+            controller.open(manyBlocks, selectedSpineIndex = null, fallbackSearchQuery = "")
+            controller.updateFindQuery("Imperador", manyBlocks, selectedSpineIndex = null)
+            assertTrue(firstPassStarted.await(2, TimeUnit.SECONDS))
+
+            // Supersede with a new query while the first pass is mid-loop
+            controller.updateFindQuery("Soberano bloco 1", manyBlocks, selectedSpineIndex = null)
+            allowFirstPassContinue.countDown()
+
+            val finalState = withTimeout(2_000L) {
+                state.first {
+                    it.findReplace.findQuery == "Soberano bloco 1" &&
+                        it.findReplace.totalMatches > 0 &&
+                        it.findReplace.totalMatches < manyBlocks.size
+                }
+            }
+            // First pass stopped cooperatively instead of scanning all 200 blocks
+            assertTrue(
+                "Expected superseded preview to cancel before scanning all blocks, visited=${firstPassVisits.get()}",
+                firstPassVisits.get() < manyBlocks.size,
+            )
+            // "Soberano bloco 1" matches 1, 10..19, 100..199 = 111 blocks
+            assertEquals(111, finalState.findReplace.totalMatches)
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun applyBeforeDebounceFinishesRecomputesOnBackgroundAndAppliesLatestQuery() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val feedbackDeferred = CompletableDeferred<String>()
+        val persistedUpdates = CopyOnWriteArrayList<BulkChunkUpdate>()
+        try {
+            val state = MutableStateFlow(ReviewActionState())
+            val activeJobId = MutableStateFlow<Long?>(1L)
+            val controller = ReviewFindReplaceController(
+                scope = scope,
+                state = state,
+                currentJobId = { activeJobId.value },
+                emitFeedback = { msg, _, _ -> feedbackDeferred.complete(msg) },
+                debounceMs = 10_000L, // Long debounce ensures preview hasn't fired yet
+                previewDispatcher = Dispatchers.Default,
+                ioDispatcher = Dispatchers.IO,
+            )
+
+            controller.open(sampleBlocks, selectedSpineIndex = 0, fallbackSearchQuery = "")
+            controller.updateFindQuery("Imperador", sampleBlocks, selectedSpineIndex = 0)
+            controller.updateReplaceText("Soberano", sampleBlocks, selectedSpineIndex = 0)
+            assertTrue(state.value.findReplace.previewItems.isEmpty())
+
+            val started = controller.apply(
+                targetJobId = 1L,
+                blocks = sampleBlocks,
+                selectedSpineIndex = 0,
+                loadChunksById = { mapOf(10L to sampleChunk10()) },
+                persistUpdates = { _, updates, _ -> persistedUpdates.addAll(updates) },
+            )
+            assertTrue(started)
+
+            val afterApply = withTimeout(2_000L) {
+                state.first { !it.findReplace.isApplying && it.findReplace.canUndoLastApply }
+            }
+            val feedback = withTimeout(2_000L) { feedbackDeferred.await() }
+            assertFalse(afterApply.findReplace.isOpen)
+            assertNotNull(controller.lastUndoCheckpoint)
+            assertEquals(1, persistedUpdates.size)
+            assertTrue(feedback.contains("1 ocorrência(s)"))
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun applyBeforeDebounceFinishesRejectsInvalidRegexWithoutTouchingDatabase() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val dbCalled = AtomicInteger(0)
+        try {
+            val state = MutableStateFlow(ReviewActionState())
+            val activeJobId = MutableStateFlow<Long?>(1L)
+            val controller = ReviewFindReplaceController(
+                scope = scope,
+                state = state,
+                currentJobId = { activeJobId.value },
+                emitFeedback = { _, _, _ -> },
+                debounceMs = 10_000L,
+                previewDispatcher = Dispatchers.Default,
+                ioDispatcher = Dispatchers.IO,
+            )
+
+            controller.open(sampleBlocks, selectedSpineIndex = null, fallbackSearchQuery = "")
+            controller.setUseRegex(true, sampleBlocks, selectedSpineIndex = null)
+            controller.updateFindQuery("(unclosed", sampleBlocks, selectedSpineIndex = null)
+            assertNull(state.value.findReplace.patternError)
+
+            assertTrue(
+                controller.apply(
+                    targetJobId = 1L,
+                    blocks = sampleBlocks,
+                    selectedSpineIndex = null,
+                    loadChunksById = {
+                        dbCalled.incrementAndGet()
+                        emptyMap()
+                    },
+                    persistUpdates = { _, _, _ -> dbCalled.incrementAndGet() },
+                ),
+            )
+
+            val afterApply = withTimeout(2_000L) {
+                state.first { !it.findReplace.isApplying && it.findReplace.patternError != null }
+            }
+            assertNotNull(afterApply.findReplace.patternError)
+            assertTrue(afterApply.findReplace.previewItems.isEmpty())
+            assertEquals(0, dbCalled.get())
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun staleApplyIsSuppressedAfterJobSwitch() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val feedbackMessages = CopyOnWriteArrayList<String>()
+        val persistStarted = CompletableDeferred<Unit>()
+        val persistGate = CompletableDeferred<Unit>()
+        val persistFinished = CompletableDeferred<Unit>()
+        try {
+            val state = MutableStateFlow(ReviewActionState())
+            val activeJobId = MutableStateFlow<Long?>(1L)
+            val controller = ReviewFindReplaceController(
+                scope = scope,
+                state = state,
+                currentJobId = { activeJobId.value },
+                emitFeedback = { msg, _, _ -> feedbackMessages.add(msg) },
+                debounceMs = 0L,
+                previewDispatcher = Dispatchers.Default,
+                ioDispatcher = Dispatchers.IO,
+            )
+
+            controller.open(sampleBlocks, selectedSpineIndex = 0, fallbackSearchQuery = "")
+            controller.updateFindQuery("Imperador", sampleBlocks, selectedSpineIndex = 0)
+            controller.updateReplaceText("Soberano", sampleBlocks, selectedSpineIndex = 0)
+            withTimeout(2_000L) { state.first { it.findReplace.totalMatches == 1 } }
+
+            val started = controller.apply(
+                targetJobId = 1L,
+                blocks = sampleBlocks,
+                selectedSpineIndex = 0,
+                loadChunksById = { mapOf(10L to sampleChunk10()) },
+                persistUpdates = { _, _, _ ->
+                    // Simulate an in-flight blocking DB transaction that completes despite cancellation
+                    withContext(NonCancellable) {
+                        persistStarted.complete(Unit)
+                        persistGate.await()
+                        persistFinished.complete(Unit)
+                    }
+                },
+            )
+            assertTrue(started)
+            withTimeout(2_000L) { persistStarted.await() }
+
+            // Switch to job 2 while job 1's apply is inside Dispatchers.IO
+            controller.reset()
+            activeJobId.value = 2L
+
+            // Allow job 1's IO work to return
+            persistGate.complete(Unit)
+            withTimeout(2_000L) { persistFinished.await() }
+            delay(100L)
+
+            assertNull(controller.lastUndoCheckpoint)
+            assertEquals(FindReplaceState(), state.value.findReplace)
+            assertTrue(feedbackMessages.isEmpty())
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun staleUndoIsSuppressedAfterJobSwitch() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val feedbackMessages = CopyOnWriteArrayList<String>()
+        val undoStarted = CompletableDeferred<Unit>()
+        val undoGate = CompletableDeferred<Unit>()
+        val undoFinished = CompletableDeferred<Unit>()
+        try {
+            val state = MutableStateFlow(ReviewActionState())
+            val activeJobId = MutableStateFlow<Long?>(1L)
+            val controller = ReviewFindReplaceController(
+                scope = scope,
+                state = state,
+                currentJobId = { activeJobId.value },
+                emitFeedback = { msg, _, _ -> feedbackMessages.add(msg) },
+                debounceMs = 0L,
+                previewDispatcher = Dispatchers.Default,
+                ioDispatcher = Dispatchers.IO,
+            )
+
+            // First apply on job 1 so lastUndoCheckpoint is populated
+            controller.open(sampleBlocks, selectedSpineIndex = 0, fallbackSearchQuery = "")
+            controller.updateFindQuery("Imperador", sampleBlocks, selectedSpineIndex = 0)
+            controller.updateReplaceText("Soberano", sampleBlocks, selectedSpineIndex = 0)
+            withTimeout(2_000L) { state.first { it.findReplace.totalMatches == 1 } }
+
+            assertTrue(
+                controller.apply(
+                    targetJobId = 1L,
+                    blocks = sampleBlocks,
+                    selectedSpineIndex = 0,
+                    loadChunksById = { mapOf(10L to sampleChunk10()) },
+                    persistUpdates = { _, _, _ -> },
+                ),
+            )
+            withTimeout(2_000L) { state.first { !it.findReplace.isApplying && it.findReplace.canUndoLastApply } }
+            feedbackMessages.clear()
+
+            // Start undo on job 1 and suspend inside IO
+            val undoLaunched = controller.undo(
+                currentUiJobId = 1L,
+                persistRestore = { _, _, _ ->
+                    withContext(NonCancellable) {
+                        undoStarted.complete(Unit)
+                        undoGate.await()
+                        undoFinished.complete(Unit)
+                    }
+                },
+            )
+            assertTrue(undoLaunched)
+            withTimeout(2_000L) { undoStarted.await() }
+
+            // Switch to job 2 while job 1's undo is inside Dispatchers.IO
+            controller.reset()
+            activeJobId.value = 2L
+
+            // Allow job 1's undo IO to return
+            undoGate.complete(Unit)
+            withTimeout(2_000L) { undoFinished.await() }
+            delay(100L)
+
+            assertNull(controller.lastUndoCheckpoint)
+            assertEquals(FindReplaceState(), state.value.findReplace)
+            assertTrue(feedbackMessages.isEmpty())
+        } finally {
+            scope.cancel()
+        }
     }
 }
