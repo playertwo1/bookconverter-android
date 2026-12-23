@@ -12,6 +12,181 @@ enum class EpubExportMode {
     BILINGUAL,
 }
 
+/** Placement of the translated text relative to the original paragraph in bilingual EPUBs. */
+enum class BilingualPlacement {
+    BELOW,
+    ABOVE,
+}
+
+/** Curated visual style presets for translated blocks in bilingual EPUBs. */
+enum class BilingualStylePreset {
+    CLASSIC_BORDER,
+    ITALIC_SUBTLE,
+    INDENTED_CARD,
+    MINIMAL,
+}
+
+/**
+ * Structured layout and visual style configuration for bilingual EPUB exports.
+ * Default values reproduce the legacy below-original layout and border-left styling.
+ */
+data class BilingualStyleConfig(
+    val placement: BilingualPlacement = BilingualPlacement.BELOW,
+    val preset: BilingualStylePreset = BilingualStylePreset.CLASSIC_BORDER,
+    val originalColorHex: String? = null,
+    val translatedColorHex: String? = null,
+    val customCss: String = "",
+)
+
+/**
+ * Builds and sanitizes CSS rules for bilingual EPUB exports.
+ * All generated rules are strictly scoped to `.bc-bilingual-trans`, `p.bc-bilingual-trans`,
+ * and `.bc-bilingual-orig` so book-wide typography and margins remain untouched.
+ */
+object BilingualStyleCss {
+    private val HEX_COLOR_REGEX = Regex("^#([0-9a-fA-F]{3}|[0-9a-fA-F]{6})$")
+    private val HTML_TAG_REGEX = Regex("<[^>]*>")
+    private val CSS_COMMENT_REGEX = Regex("/\\*[\\s\\S]*?\\*/")
+    private val CSS_PROP_NAME_REGEX = Regex("^[a-zA-Z][a-zA-Z0-9-]{0,39}$")
+    private val UNSAFE_PROPERTY_NAMES = setOf("behavior", "-moz-binding")
+    private val UNSAFE_TOKENS = listOf(
+        "url(",
+        "expression(",
+        "javascript:",
+        "vbscript:",
+        "@import",
+        "@charset",
+        "@namespace",
+        "/*",
+        "*/",
+        "]]>",
+        "<",
+        ">",
+        "&",
+        "{",
+        "}",
+        "\\",
+    )
+
+    fun sanitizeHexColor(hex: String?): String? {
+        val trimmed = hex?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+        return if (HEX_COLOR_REGEX.matches(trimmed)) trimmed.uppercase() else null
+    }
+
+    /**
+     * Parses semicolon-separated CSS declarations (`property: value;`), stripping HTML tags and
+     * rejecting selector breakouts (`{`/`}`) or unsafe constructs so the injected stylesheet
+     * remains well-formed XML and valid CSS.
+     */
+    fun sanitizeCustomCss(raw: String): String {
+        if (raw.isBlank()) return ""
+        val withoutComments = raw.replace(CSS_COMMENT_REGEX, " ")
+        val withoutTags = withoutComments.replace(HTML_TAG_REGEX, ";")
+        val kept = mutableListOf<String>()
+        for (segment in withoutTags.split(';')) {
+            val trimmed = segment.trim()
+            if (trimmed.isEmpty()) continue
+            val lower = trimmed.lowercase()
+            if (UNSAFE_TOKENS.any { token -> lower.contains(token) }) continue
+            val colonIdx = trimmed.indexOf(':')
+            if (colonIdx <= 0 || colonIdx == trimmed.lastIndex) continue
+            val prop = trimmed.substring(0, colonIdx).trim().lowercase()
+            val value = trimmed.substring(colonIdx + 1).trim()
+            if (!CSS_PROP_NAME_REGEX.matches(prop)) continue
+            if (prop in UNSAFE_PROPERTY_NAMES) continue
+            if (value.isEmpty() || value.length > 160) continue
+            if (value.any { it == '\r' || it == '\n' }) continue
+            kept.add("$prop: $value;")
+        }
+        return kept.joinToString(" ")
+    }
+
+    /**
+     * Returns a user-facing warning message if [raw] contains unsupported or unsafe CSS constructs
+     * that will be ignored during export, or null if all declarations are valid and safe.
+     */
+    fun validateCustomCss(raw: String): String? {
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty()) return null
+        val lower = trimmed.lowercase()
+        if (trimmed.contains('<') || trimmed.contains('>') || trimmed.contains("]]>")) {
+            return "Tags HTML/XML serão removidas automaticamente para manter o EPUB válido."
+        }
+        if (trimmed.contains('{') || trimmed.contains('}')) {
+            return "Informe apenas declarações CSS (ex.: font-style: italic;), sem chaves { }."
+        }
+        if (listOf("url(", "expression(", "javascript:", "@import", "behavior").any { lower.contains(it) }) {
+            return "Constructos CSS inseguros serão ignorados na exportação."
+        }
+        val sanitized = sanitizeCustomCss(trimmed)
+        if (sanitized.isEmpty()) {
+            return "Nenhuma declaração CSS válida reconhecida. Use o formato propriedade: valor;."
+        }
+        val rawDeclCount = trimmed.split(';').count { it.isNotBlank() }
+        val keptDeclCount = sanitized.split(';').count { it.isNotBlank() }
+        if (keptDeclCount < rawDeclCount) {
+            return "Algumas declarações inválidas serão ignoradas na exportação."
+        }
+        return null
+    }
+
+    fun buildCss(config: BilingualStyleConfig): String {
+        val origColor = sanitizeHexColor(config.originalColorHex)
+        val transColor = sanitizeHexColor(config.translatedColorHex)
+        val safeCustom = sanitizeCustomCss(config.customCss)
+        val (marginTop, marginBottom) = when (config.placement) {
+            BilingualPlacement.BELOW -> "0.25em" to "0.85em"
+            BilingualPlacement.ABOVE -> "0.85em" to "0.25em"
+        }
+
+        val transDecls = mutableListOf<String>()
+        transDecls += "color: ${transColor ?: "inherit"};"
+        when (config.preset) {
+            BilingualStylePreset.CLASSIC_BORDER -> {
+                transDecls += "opacity: 0.82;"
+            }
+            BilingualStylePreset.ITALIC_SUBTLE -> {
+                transDecls += "font-style: italic;"
+                transDecls += "opacity: 0.88;"
+            }
+            BilingualStylePreset.INDENTED_CARD -> {
+                transDecls += "opacity: 0.92;"
+            }
+            BilingualStylePreset.MINIMAL -> {
+                transDecls += "opacity: 0.9;"
+            }
+        }
+        if (safeCustom.isNotEmpty()) {
+            transDecls += safeCustom
+        }
+
+        val blockDecls = mutableListOf<String>()
+        blockDecls += "margin-top: $marginTop;"
+        blockDecls += "margin-bottom: $marginBottom;"
+        when (config.preset) {
+            BilingualStylePreset.CLASSIC_BORDER -> {
+                blockDecls += "padding-left: 0.65em;"
+                blockDecls += "border-left: 2px solid #888888;"
+            }
+            BilingualStylePreset.ITALIC_SUBTLE -> Unit
+            BilingualStylePreset.INDENTED_CARD -> {
+                blockDecls += "padding: 0.45em 0.7em;"
+                blockDecls += "border: 1px solid #888888;"
+                blockDecls += "border-left: 3px solid #666666;"
+            }
+            BilingualStylePreset.MINIMAL -> Unit
+        }
+
+        val rules = mutableListOf<String>()
+        if (origColor != null) {
+            rules += ".${Epub.BILINGUAL_ORIGINAL_CLASS} { color: $origColor; }"
+        }
+        rules += ".${Epub.BILINGUAL_CLASS} { ${transDecls.joinToString(" ")} }"
+        rules += "p.${Epub.BILINGUAL_CLASS} { ${blockDecls.joinToString(" ")} }"
+        return rules.joinToString(" ")
+    }
+}
+
 /** Report of structural validation performed on an exported EPUB (AC13). */
 data class ExportValidationReport(
     val valid: Boolean,
@@ -129,6 +304,7 @@ object EpubExporter {
         outputFile: File,
         chunkTranslations: List<ChunkTranslationInput>,
         mode: EpubExportMode = EpubExportMode.MONOLINGUAL,
+        bilingualStyle: BilingualStyleConfig = BilingualStyleConfig(),
     ): ExportValidationReport {
         val decodedBySpine = HashMap<Int, HashMap<Int, String>>()
         for (chunk in chunkTranslations) {
@@ -140,7 +316,7 @@ object EpubExporter {
                 }
             }
         }
-        return exportPtBrInternal(originalFile, outputFile, mode) { spineIndex, blockIndex ->
+        return exportPtBrInternal(originalFile, outputFile, mode, bilingualStyle) { spineIndex, blockIndex ->
             decodedBySpine[spineIndex]?.get(blockIndex)?.takeIf { it.isNotBlank() }
         }
     }
@@ -164,8 +340,9 @@ object EpubExporter {
         outputFile: File,
         translatedByBlockId: Map<String, String>,
         mode: EpubExportMode = EpubExportMode.MONOLINGUAL,
+        bilingualStyle: BilingualStyleConfig = BilingualStyleConfig(),
     ): ExportValidationReport {
-        return exportPtBrInternal(originalFile, outputFile, mode) { spineIndex, blockIndex ->
+        return exportPtBrInternal(originalFile, outputFile, mode, bilingualStyle) { spineIndex, blockIndex ->
             translatedByBlockId["$spineIndex:$blockIndex"]?.takeIf { it.isNotBlank() }
         }
     }
@@ -174,6 +351,7 @@ object EpubExporter {
         originalFile: File,
         outputFile: File,
         mode: EpubExportMode = EpubExportMode.MONOLINGUAL,
+        bilingualStyle: BilingualStyleConfig = BilingualStyleConfig(),
         replaceByIndex: (spineIndex: Int, blockIndex: Int) -> String?,
     ): ExportValidationReport {
         require(originalFile.canonicalPath != outputFile.canonicalPath) {
@@ -193,7 +371,7 @@ object EpubExporter {
             val untranslatedBlocks: Int
 
             Epub.open(originalFile).use { originalBook ->
-                stats = originalBook.rewriteToFileWithStats(staged, mode, replaceByIndex)
+                stats = originalBook.rewriteToFileWithStats(staged, mode, bilingualStyle, replaceByIndex)
                 snapshot = OriginalStructureSnapshot(
                     spine = originalBook.spine,
                     declaredSpine = originalBook.declaredSpine,

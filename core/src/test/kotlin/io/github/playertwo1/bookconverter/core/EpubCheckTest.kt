@@ -2,6 +2,9 @@ package io.github.playertwo1.bookconverter.core
 
 import com.adobe.epubcheck.api.EpubCheck
 import com.adobe.epubcheck.util.DefaultReportImpl
+import io.github.playertwo1.bookconverter.core.epub.BilingualPlacement
+import io.github.playertwo1.bookconverter.core.epub.BilingualStyleConfig
+import io.github.playertwo1.bookconverter.core.epub.BilingualStylePreset
 import io.github.playertwo1.bookconverter.core.epub.Epub
 import io.github.playertwo1.bookconverter.core.epub.EpubExportMode
 import io.github.playertwo1.bookconverter.core.epub.EpubExporter
@@ -363,6 +366,52 @@ class EpubCheckTest {
           ),
           exported.toc.map { it.title },
         )
+      }
+    }
+  }
+
+  @Test
+  fun bilingualStylePresetsPlacementColorsAndSanitizedCustomCssPassEpubCheckForEpub2AndEpub3() {
+    val extraInlineMarkup = "<ul><li>List item one</li></ul><table><tr><td>Cell one</td></tr></table>"
+    val styles = listOf(
+      "above-italic-colors" to BilingualStyleConfig(
+        placement = BilingualPlacement.ABOVE,
+        preset = BilingualStylePreset.ITALIC_SUBTLE,
+        originalColorHex = "#1F2937",
+        translatedColorHex = "#1D4ED8",
+        customCss = "letter-spacing: 0.02em;",
+      ),
+      "below-card-unsafe-css" to BilingualStyleConfig(
+        placement = BilingualPlacement.BELOW,
+        preset = BilingualStylePreset.INDENTED_CARD,
+        originalColorHex = "#4B5563",
+        translatedColorHex = "#047857",
+        customCss = "font-style: italic; </style><script>alert(1)</script>; } body { color: red; };",
+      ),
+      "above-minimal" to BilingualStyleConfig(
+        placement = BilingualPlacement.ABOVE,
+        preset = BilingualStylePreset.MINIMAL,
+      ),
+    )
+
+    for (version in listOf("3.0", "2.0")) {
+      val original = book("styled-$version.epub", version, extra = extraInlineMarkup)
+      assertEquals("Original $version fixture must be valid", 0, errors(original))
+      val translations = Epub.open(original).use { src ->
+        src.blocks().associate { block -> block.id to "Tradução ${block.id}: ${block.text}" }
+      }
+
+      for ((tag, style) in styles) {
+        val output = File(tmp.root, "styled-$version-$tag.epub")
+        val report = EpubExporter.exportPtBr(
+          originalFile = original,
+          outputFile = output,
+          translatedByBlockId = translations,
+          mode = EpubExportMode.BILINGUAL,
+          bilingualStyle = style,
+        )
+        assertTrue("$version/$tag validation issues: ${report.issues}", report.valid)
+        assertEquals("W3C EPUBCheck errors for $version/$tag", 0, errors(output))
       }
     }
   }
