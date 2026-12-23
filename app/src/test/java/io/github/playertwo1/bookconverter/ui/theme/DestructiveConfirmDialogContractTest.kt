@@ -114,8 +114,8 @@ class DestructiveConfirmDialogContractTest {
             screenSrc.contains("perRow = 5"),
         )
         assertTrue(
-            "ScannedPdfScreen must wrap page chips with FlowRow",
-            screenSrc.contains("FlowRow("),
+            "ScannedPdfScreen must use bounded LazyRow for page chips instead of unbounded FlowRow walls",
+            screenSrc.contains("LazyRow(") && !screenSrc.contains("FlowRow("),
         )
         assertTrue(
             "ScannedPdfScreen must guard discard in ReviewStep via rememberSaveable",

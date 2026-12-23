@@ -23,7 +23,7 @@ fun ScannedPdfRoute(
     val app = context.applicationContext as Application
     val vm: ScannedPdfViewModel = viewModel { ScannedPdfViewModel(app) }
     val uiState by vm.uiState.collectAsStateWithLifecycle()
-    val previewBitmap by vm.previewBitmap.collectAsStateWithLifecycle()
+    val previewState by vm.previewState.collectAsStateWithLifecycle()
 
     LaunchedEffect(initialUri) {
         if (initialUri != null) {
@@ -51,7 +51,7 @@ fun ScannedPdfRoute(
 
     ScannedPdfScreen(
         uiState = uiState,
-        previewBitmap = previewBitmap,
+        previewState = previewState,
         onBack = onBack,
         onPickPdf = { pdfPicker.launch(arrayOf("application/pdf")) },
         onExportToSaf = {

@@ -11,6 +11,7 @@ import io.github.playertwo1.bookconverter.core.provider.Provider
 import io.github.playertwo1.bookconverter.core.provider.ProviderError
 import io.github.playertwo1.bookconverter.core.provider.translationModels
 import io.github.playertwo1.bookconverter.data.ChatGptPdfImageTranscriber
+import io.github.playertwo1.bookconverter.data.EditablePdfReport
 import io.github.playertwo1.bookconverter.data.ExportCacheDirs
 import io.github.playertwo1.bookconverter.data.PdfAgentConsent
 import io.github.playertwo1.bookconverter.data.PdfAgentId
@@ -62,11 +63,15 @@ class ScannedPdfViewModel(app: Application) : AndroidViewModel(app) {
     private val sessionStore = ScannedPdfSessionStore(File(app.filesDir, "scanned_pdf_sessions"))
     private val exportsDir = ExportCacheDirs.scannedPdf(app.cacheDir)
 
-    private val _uiState = MutableStateFlow(ScannedPdfUiState())
+    private val _uiState = MutableStateFlow(
+        ScannedPdfUiState(
+            textLayerVerificationSupported = PdfEditableExporter.isTextLayerVerificationSupported(),
+        ),
+    )
     val uiState: StateFlow<ScannedPdfUiState> = _uiState.asStateFlow()
 
-    private val _previewBitmap = MutableStateFlow<Bitmap?>(null)
-    val previewBitmap: StateFlow<Bitmap?> = _previewBitmap.asStateFlow()
+    private val _previewState = MutableStateFlow<ScannedPreviewState>(ScannedPreviewState.Idle)
+    val previewState: StateFlow<ScannedPreviewState> = _previewState.asStateFlow()
 
     private var stagedFile: File? = null
     @Volatile
@@ -132,8 +137,8 @@ class ScannedPdfViewModel(app: Application) : AndroidViewModel(app) {
         previousImportJob?.cancel()
         previousProcessingJob?.cancel()
         previousBitmapJob?.cancel()
-        replacePreviewBitmap(_previewBitmap, null)
-        _uiState.update { it.copy(isBusy = true, errorMessage = null, statusText = "Validando PDF…") }
+        _previewState.value = ScannedPreviewState.Idle
+        _uiState.update { it.copy(isBusy = true, errorMessage = null, pageRangeError = null, statusText = "Validando PDF…") }
         importJob = viewModelScope.launch(start = CoroutineStart.UNDISPATCHED) {
             performScannedPdfImport(
                 generation = generation,
@@ -232,19 +237,34 @@ class ScannedPdfViewModel(app: Application) : AndroidViewModel(app) {
                     val updated = state.pages.map {
                         if (it.pageNumber == event.pageNumber) it.copy(selected = !it.selected) else it
                     }
-                    state.copy(pages = updated, errorMessage = null)
+                    state.copy(pages = updated, errorMessage = null, pageRangeError = null)
                 }
                 persistCurrentSession()
             }
             ScannedPdfEvent.SelectAllPages -> {
-                _uiState.update { state -> state.copy(pages = state.pages.map { it.copy(selected = true) }, errorMessage = null) }
+                _uiState.update { state ->
+                    state.copy(pages = state.pages.map { it.copy(selected = true) }, errorMessage = null, pageRangeError = null)
+                }
+                persistCurrentSession()
+            }
+            ScannedPdfEvent.DeselectAllPages -> {
+                _uiState.update { state ->
+                    state.copy(pages = state.pages.map { it.copy(selected = false) }, errorMessage = null, pageRangeError = null)
+                }
                 persistCurrentSession()
             }
             ScannedPdfEvent.SelectPreviewPages -> {
                 _uiState.update { state ->
-                    state.copy(pages = state.pages.map { it.copy(selected = it.pageNumber <= 2) }, errorMessage = null)
+                    state.copy(pages = state.pages.map { it.copy(selected = it.pageNumber <= 2) }, errorMessage = null, pageRangeError = null)
                 }
                 persistCurrentSession()
+            }
+            is ScannedPdfEvent.ApplyPageRange -> {
+                val result = applyPageRangeToState(_uiState.value, event.input)
+                _uiState.value = result.state
+                if (result.applied) {
+                    persistCurrentSession()
+                }
             }
             is ScannedPdfEvent.SetTitle -> {
                 _uiState.update { it.copy(title = event.title, errorMessage = null) }
@@ -260,8 +280,12 @@ class ScannedPdfViewModel(app: Application) : AndroidViewModel(app) {
             ScannedPdfEvent.RunRemaining -> startTranscription(previewOnly = false)
             ScannedPdfEvent.CancelProcessing -> cancelProcessing()
             is ScannedPdfEvent.SelectReviewPage -> {
-                _uiState.update { it.copy(activeReviewPage = event.pageNumber) }
-                loadPreviewBitmap(event.pageNumber)
+                val clamped = event.pageNumber.coerceIn(1, maxOf(1, _uiState.value.pageCount))
+                _uiState.update { it.copy(activeReviewPage = clamped) }
+                loadPreviewBitmap(clamped)
+            }
+            ScannedPdfEvent.RetryPreview -> {
+                loadPreviewBitmap(_uiState.value.activeReviewPage)
             }
             is ScannedPdfEvent.UpdatePageText -> {
                 _uiState.update { state ->
@@ -518,7 +542,17 @@ class ScannedPdfViewModel(app: Application) : AndroidViewModel(app) {
         persistence.flushPendingSaveAsync()
         val state = _uiState.value
         val reviewed = buildReviewedPagesOrReportError(state) ?: return
-        _uiState.update { it.copy(isBusy = true, errorMessage = null, statusText = "Gerando e verificando PDF editável…") }
+        _uiState.update {
+            it.copy(
+                isBusy = true,
+                errorMessage = null,
+                statusText = if (it.textLayerVerificationSupported) {
+                    "Gerando e verificando PDF editável…"
+                } else {
+                    "Gerando e validando PDF editável…"
+                },
+            )
+        }
         viewModelScope.launch {
             var tempPdf: File? = null
             try {
@@ -546,7 +580,7 @@ class ScannedPdfViewModel(app: Application) : AndroidViewModel(app) {
                             isBusy = false,
                             statusText = null,
                             canShareOrSave = true,
-                            exportedReportSummary = "PDF editável salvo (${report.pages} página(s), camada de texto verificada).",
+                            exportedReportSummary = formatExportedPdfSummary(report, isShare = false),
                         )
                     }
                 }.onFailure { e ->
@@ -572,18 +606,18 @@ class ScannedPdfViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             runSuspendCatching {
                 persistence.flushPendingSave()
-                val sharedFile = withContext(Dispatchers.IO) {
+                val (sharedFile, report) = withContext(Dispatchers.IO) {
                     cleanupExportsDir()
                     if (!exportsDir.exists()) exportsDir.mkdirs()
                     val safeName = state.title.trim().replace(Regex("[^a-zA-Z0-9._-]"), "_").ifBlank { "pdf_editavel" }
                     val out = File(exportsDir, "$safeName.pdf")
-                    PdfEditableExporter.write(
+                    val res = PdfEditableExporter.write(
                         sourcePageCount = state.pageCount,
                         pages = reviewed,
                         title = state.title.ifBlank { "PDF editável" },
                         output = out,
                     )
-                    out
+                    out to res
                 }
                 val app = getApplication<Application>()
                 val uri = FileProvider.getUriForFile(app, "${app.packageName}.fileprovider", sharedFile)
@@ -598,7 +632,7 @@ class ScannedPdfViewModel(app: Application) : AndroidViewModel(app) {
                         isBusy = false,
                         statusText = null,
                         canShareOrSave = true,
-                        exportedReportSummary = "PDF editável validado e pronto para abrir em um editor compatível.",
+                        exportedReportSummary = formatExportedPdfSummary(report, isShare = true),
                     )
                 }
                 onReady(Intent.createChooser(intent, "Compartilhar PDF editável"))
@@ -643,19 +677,19 @@ class ScannedPdfViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private fun loadPreviewBitmap(pageNumber: Int) {
-        val file = stagedFile ?: return
+        val file = stagedFile ?: run {
+            _previewState.value = ScannedPreviewState.Idle
+            return
+        }
         val generation = activeImportGeneration.get()
         bitmapJob?.cancel()
         bitmapJob = viewModelScope.launch {
-            val bmp = withContext(Dispatchers.IO) {
-                runCatching { repository.renderPageBitmap(file, pageNumber) }.getOrNull()
-            }
-            ensureActive()
-            replacePreviewBitmapIfActive(
-                target = _previewBitmap,
-                next = bmp,
+            loadScannedPreviewState(
+                target = _previewState,
+                pageNumber = pageNumber,
                 generation = generation,
                 activeGeneration = activeImportGeneration,
+                renderBitmap = { repository.renderPageBitmap(file, pageNumber) },
             )
         }
     }
@@ -701,7 +735,7 @@ class ScannedPdfViewModel(app: Application) : AndroidViewModel(app) {
         cancelProcessing()
         bitmapJob?.cancel()
         bitmapJob = null
-        replacePreviewBitmap(_previewBitmap, null)
+        _previewState.value = ScannedPreviewState.Idle
         val hash = currentDocHash
         stagedFile = null
         currentDocHash = null
@@ -716,6 +750,7 @@ class ScannedPdfViewModel(app: Application) : AndroidViewModel(app) {
                 codexAccount = state.codexAccount,
                 modelsState = state.modelsState,
                 selectedModel = state.selectedModel,
+                textLayerVerificationSupported = state.textLayerVerificationSupported,
             )
         }
     }
@@ -732,7 +767,7 @@ class ScannedPdfViewModel(app: Application) : AndroidViewModel(app) {
         modelsController.cancel()
         bitmapJob?.cancel()
         bitmapJob = null
-        replacePreviewBitmap(_previewBitmap, null)
+        _previewState.value = ScannedPreviewState.Idle
         val docHash = currentDocHash
         stagedFile = null
         currentDocHash = null
@@ -1027,6 +1062,127 @@ internal fun <T> replacePreviewBitmapIfActive(
 ) {
     if (activeGeneration.get() != generation) return
     replacePreviewBitmap(target, next)
+}
+
+internal suspend fun loadScannedPreviewState(
+    target: MutableStateFlow<ScannedPreviewState>,
+    pageNumber: Int,
+    generation: Long,
+    activeGeneration: AtomicLong,
+    renderBitmap: suspend () -> Bitmap,
+    ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+) {
+    if (activeGeneration.get() != generation) return
+    target.value = ScannedPreviewState.Loading(pageNumber)
+    val result = withContext(ioDispatcher) {
+        runSuspendCatching { renderBitmap() }
+    }
+    currentCoroutineContext().ensureActive()
+    if (activeGeneration.get() != generation) return
+    target.value = result.fold(
+        onSuccess = { bmp -> ScannedPreviewState.Ready(pageNumber, bmp) },
+        onFailure = { error ->
+            val detail = error.message?.takeIf { it.isNotBlank() }
+            ScannedPreviewState.Failed(
+                pageNumber = pageNumber,
+                message = if (detail != null) {
+                    "Não foi possível carregar a prévia da página $pageNumber: $detail"
+                } else {
+                    "Não foi possível carregar a prévia da página $pageNumber."
+                },
+            )
+        },
+    )
+}
+
+internal sealed interface PageRangeParseResult {
+    data class Valid(val pages: Set<Int>) : PageRangeParseResult
+    data class Invalid(val message: String) : PageRangeParseResult
+}
+
+internal fun parsePageRangeInput(input: String, pageCount: Int): PageRangeParseResult {
+    if (pageCount <= 0) {
+        return PageRangeParseResult.Invalid("Nenhuma página disponível para seleção.")
+    }
+    val trimmed = input.trim()
+    if (trimmed.isEmpty()) {
+        return PageRangeParseResult.Invalid("Informe ao menos uma página ou intervalo (ex.: 1-5, 10).")
+    }
+    val selected = LinkedHashSet<Int>()
+    val tokens = trimmed.split(',')
+    for (rawToken in tokens) {
+        val token = rawToken.trim()
+        if (token.isEmpty()) {
+            return PageRangeParseResult.Invalid("Formato inválido. Use números e intervalos como 1-5, 10.")
+        }
+        val dashIdx = token.indexOf('-')
+        if (dashIdx < 0) {
+            val page = token.toIntOrNull()
+                ?: return PageRangeParseResult.Invalid("Valor inválido \"$token\". Use números e intervalos como 1-5, 10.")
+            if (page !in 1..pageCount) {
+                return PageRangeParseResult.Invalid("Página $page fora dos limites (use páginas de 1 a $pageCount).")
+            }
+            selected += page
+        } else {
+            val parts = token.split('-')
+            if (parts.size != 2) {
+                return PageRangeParseResult.Invalid("Intervalo inválido \"$token\". Use início-fim (ex.: 1-5).")
+            }
+            val start = parts[0].trim().toIntOrNull()
+            val end = parts[1].trim().toIntOrNull()
+            if (start == null || end == null) {
+                return PageRangeParseResult.Invalid("Intervalo inválido \"$token\". Use números como 1-5.")
+            }
+            if (start > end) {
+                return PageRangeParseResult.Invalid("Intervalo invertido ($start-$end). Use início menor ou igual ao fim.")
+            }
+            if (start < 1 || end > pageCount) {
+                return PageRangeParseResult.Invalid("Intervalo $start-$end fora dos limites (use páginas de 1 a $pageCount).")
+            }
+            for (page in start..end) {
+                selected += page
+            }
+        }
+    }
+    return PageRangeParseResult.Valid(selected)
+}
+
+internal data class PageRangeApplyResult(
+    val state: ScannedPdfUiState,
+    val applied: Boolean,
+)
+
+internal fun applyPageRangeToState(state: ScannedPdfUiState, input: String): PageRangeApplyResult =
+    when (val parsed = parsePageRangeInput(input, state.pageCount)) {
+        is PageRangeParseResult.Valid -> PageRangeApplyResult(
+            state = state.copy(
+                pages = state.pages.map { page -> page.copy(selected = page.pageNumber in parsed.pages) },
+                pageRangeError = null,
+                errorMessage = null,
+            ),
+            applied = true,
+        )
+        is PageRangeParseResult.Invalid -> PageRangeApplyResult(
+            state = state.copy(pageRangeError = parsed.message),
+            applied = false,
+        )
+    }
+
+internal fun formatExportedPdfSummary(report: EditablePdfReport, isShare: Boolean): String {
+    val pageLabel = if (report.pages == 1) "1 página" else "${report.pages} páginas"
+    return if (report.extractedTextVerified) {
+        if (isShare) {
+            "PDF editável pronto para compartilhamento ($pageLabel, camada de texto verificada automaticamente)."
+        } else {
+            "PDF editável salvo ($pageLabel, camada de texto verificada automaticamente)."
+        }
+    } else {
+        if (isShare) {
+            "PDF editável pronto para compartilhamento ($pageLabel). A verificação automática da camada de texto requer Android 15; confira o texto em um editor de PDF."
+        } else {
+            "PDF editável salvo ($pageLabel). A verificação automática da camada de texto requer Android 15; confira o texto em um editor de PDF."
+        }
+    }
 }
 
 internal class SessionPersistenceController(

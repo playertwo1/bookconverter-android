@@ -28,6 +28,8 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performScrollToIndex
+import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
@@ -117,7 +119,7 @@ class ScannedPdfScreenTest {
                     ) {
                         ScannedPdfScreen(
                             uiState = state,
-                            previewBitmap = null,
+                            previewState = ScannedPreviewState.Idle,
                             onBack = {},
                             onPickPdf = {},
                             onExportToSaf = {},
@@ -134,10 +136,12 @@ class ScannedPdfScreenTest {
             composeRule.waitForIdle()
 
             val containerBounds = composeRule.onNodeWithTag("phone_360").getUnclippedBoundsInRoot()
-            val firstBounds = composeRule.onNodeWithText("1").performScrollTo().getUnclippedBoundsInRoot()
+            val chipStrip = composeRule.onNodeWithTag("configure_page_chips").performScrollTo()
 
-            listOf("1", "25", "100", "120").forEach { pageLabel ->
-                val node = composeRule.onNodeWithText(pageLabel).performScrollTo()
+            listOf(1, 25, 100, 120).forEach { pageNum ->
+                chipStrip.performScrollToIndex(pageNum - 1)
+                val pageLabel = "$pageNum"
+                val node = composeRule.onNodeWithText(pageLabel)
                 node
                     .assert(hasRole(Role.Checkbox))
                     .assertIsToggleable()
@@ -157,12 +161,6 @@ class ScannedPdfScreenTest {
                     bounds.right <= containerBounds.right,
                 )
             }
-
-            val lastBounds = composeRule.onNodeWithText("120").performScrollTo().getUnclippedBoundsInRoot()
-            assertTrue(
-                "Page chips must wrap across rows at scale $scale",
-                lastBounds.top > firstBounds.top,
-            )
         }
     }
 
@@ -190,7 +188,7 @@ class ScannedPdfScreenTest {
                     ) {
                         ScannedPdfScreen(
                             uiState = state,
-                            previewBitmap = null,
+                            previewState = ScannedPreviewState.Idle,
                             onBack = {},
                             onPickPdf = {},
                             onExportToSaf = {},
@@ -203,10 +201,10 @@ class ScannedPdfScreenTest {
         }
 
         val expectedStatuses = mapOf(
-            "1" to "Aprovada",
-            "26" to "Transcrita",
-            "99" to "Falhou",
-            "120" to "Pendente",
+            1 to "Aprovada",
+            26 to "Transcrita",
+            99 to "Falhou",
+            120 to "Pendente",
         )
 
         listOf(1.0f, 1.3f).forEach { scale ->
@@ -214,10 +212,12 @@ class ScannedPdfScreenTest {
             composeRule.waitForIdle()
 
             val containerBounds = composeRule.onNodeWithTag("phone_360").getUnclippedBoundsInRoot()
-            val firstBounds = composeRule.onNodeWithText("1").performScrollTo().getUnclippedBoundsInRoot()
+            val chipStrip = composeRule.onNodeWithTag("review_page_chips").performScrollTo()
 
-            expectedStatuses.forEach { (pageLabel, expectedStatus) ->
-                val node = composeRule.onNodeWithText(pageLabel).performScrollTo()
+            expectedStatuses.forEach { (pageNum, expectedStatus) ->
+                chipStrip.performScrollToIndex(pageNum - 1)
+                val pageLabel = "$pageNum"
+                val node = composeRule.onNodeWithText(pageLabel)
                 node
                     .assert(hasRole(Role.RadioButton))
                     .assertIsSelectable()
@@ -239,12 +239,6 @@ class ScannedPdfScreenTest {
                     bounds.right <= containerBounds.right,
                 )
             }
-
-            val lastBounds = composeRule.onNodeWithText("120").performScrollTo().getUnclippedBoundsInRoot()
-            assertTrue(
-                "Review page chips must wrap across rows at scale $scale",
-                lastBounds.top > firstBounds.top,
-            )
         }
     }
 
@@ -264,7 +258,7 @@ class ScannedPdfScreenTest {
             BookconverterTheme(themeMode = AppThemeMode.AMOLED) {
                 ScannedPdfScreen(
                     uiState = state,
-                    previewBitmap = null,
+                    previewState = ScannedPreviewState.Idle,
                     onBack = {},
                     onPickPdf = {},
                     onExportToSaf = {},
@@ -309,7 +303,7 @@ class ScannedPdfScreenTest {
             BookconverterTheme(themeMode = AppThemeMode.AMOLED) {
                 ScannedPdfScreen(
                     uiState = state,
-                    previewBitmap = null,
+                    previewState = ScannedPreviewState.Idle,
                     onBack = {},
                     onPickPdf = {},
                     onExportToSaf = {},
@@ -341,7 +335,7 @@ class ScannedPdfScreenTest {
             BookconverterTheme(themeMode = AppThemeMode.AMOLED) {
                 ScannedPdfScreen(
                     uiState = state,
-                    previewBitmap = null,
+                    previewState = ScannedPreviewState.Idle,
                     onBack = { actions += "back" },
                     onPickPdf = {},
                     onExportToSaf = {},
@@ -393,7 +387,7 @@ class ScannedPdfScreenTest {
                         pageCount = 2,
                         pages = samplePages(2),
                     ),
-                    previewBitmap = null,
+                    previewState = ScannedPreviewState.Idle,
                     onBack = { backCalls++ },
                     onPickPdf = {},
                     onExportToSaf = {},
@@ -430,5 +424,104 @@ class ScannedPdfScreenTest {
         }
 
         assertEquals(0, cancelCalls)
+    }
+
+    @Test
+    fun configureStep_rangeInputDeselectAllAndPrerequisiteHintsWorkOn500PageBook() {
+        val events = mutableListOf<ScannedPdfEvent>()
+        val state = ScannedPdfUiState(
+            step = ScannedPdfStep.CONFIGURE,
+            displayName = "livro_500.pdf",
+            title = "Livro Longo",
+            pageCount = 500,
+            codexConnected = true,
+            modelsState = ScannedPdfModelsState.Ready(listOf("gpt-5")),
+            selectedModel = "gpt-5",
+            externalConsentChecked = false,
+            quotaConsentChecked = false,
+            errorMessage = "Erro fixo no topo",
+            pages = samplePages(500),
+        )
+
+        composeRule.setContent {
+            BookconverterTheme(themeMode = AppThemeMode.LIGHT) {
+                ScannedPdfScreen(
+                    uiState = state,
+                    previewState = ScannedPreviewState.Idle,
+                    onBack = {},
+                    onPickPdf = {},
+                    onExportToSaf = {},
+                    onSharePdf = {},
+                    onEvent = { events += it },
+                )
+            }
+        }
+
+        // Pinned step indicator and error banner stay visible
+        composeRule.onNodeWithTag("scanned_pdf_step_indicator").assertIsDisplayed()
+        composeRule.onNodeWithText("Erro fixo no topo").assertIsDisplayed()
+
+        // Range input and Desmarcar todas dispatch events
+        composeRule.onNodeWithTag("page_range_input").performScrollTo().performTextInput("1-5, 10")
+        composeRule.onNodeWithTag("apply_page_range_button").performScrollTo().performClick()
+        composeRule.onNodeWithText("Desmarcar todas").performScrollTo().performClick()
+
+        // Prerequisite hint is shown while consent is unchecked
+        composeRule.onNodeWithTag("configure_send_hint").performScrollTo().assertIsDisplayed()
+        assertTrue(events.contains(ScannedPdfEvent.ApplyPageRange("1-5, 10")))
+        assertTrue(events.contains(ScannedPdfEvent.DeselectAllPages))
+    }
+
+    @Test
+    fun reviewStep_steppersPreviewStatesAndAndroid14NoticesRenderCorrectly() {
+        val events = mutableListOf<ScannedPdfEvent>()
+        var previewState by mutableStateOf<ScannedPreviewState>(ScannedPreviewState.Loading(2))
+        var step by mutableStateOf(ScannedPdfStep.SELECT_PDF)
+
+        composeRule.setContent {
+            BookconverterTheme(themeMode = AppThemeMode.AMOLED) {
+                ScannedPdfScreen(
+                    uiState = ScannedPdfUiState(
+                        step = step,
+                        displayName = "livro.pdf",
+                        title = "Livro Escaneado",
+                        pageCount = 5,
+                        activeReviewPage = 2,
+                        pages = samplePages(5),
+                        textLayerVerificationSupported = false,
+                    ),
+                    previewState = previewState,
+                    onBack = {},
+                    onPickPdf = {},
+                    onExportToSaf = {},
+                    onSharePdf = {},
+                    onEvent = { events += it },
+                )
+            }
+        }
+
+        // Android 14 notice on SelectPdfStep
+        composeRule.onNodeWithTag("android14_verification_notice").assertIsDisplayed()
+
+        // Review step loading & failed retry states + steppers
+        step = ScannedPdfStep.REVIEW
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("preview_loading").performScrollTo().assertIsDisplayed()
+
+        previewState = ScannedPreviewState.Failed(2, "Falha ao renderizar")
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("preview_error").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithText("Tentar novamente").performScrollTo().performClick()
+        assertTrue(events.contains(ScannedPdfEvent.RetryPreview))
+
+        composeRule.onNodeWithText("Anterior").performScrollTo().performClick()
+        composeRule.onNodeWithText("Próxima").performScrollTo().performClick()
+        assertTrue(events.contains(ScannedPdfEvent.SelectReviewPage(1)))
+        assertTrue(events.contains(ScannedPdfEvent.SelectReviewPage(3)))
+
+        // Android 14 notice on ExportedStep
+        step = ScannedPdfStep.EXPORTED
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("android14_exported_verification_notice").assertIsDisplayed()
     }
 }

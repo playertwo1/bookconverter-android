@@ -8,6 +8,7 @@ import androidx.annotation.RequiresApi
 import androidx.annotation.RequiresExtension
 import java.io.File
 import java.io.IOException
+import java.io.OutputStream
 import java.text.Normalizer
 
 data class ReviewedPdfPage(
@@ -23,11 +24,45 @@ data class EditablePdfReport(val output: File, val pages: Int, val textBytes: Lo
 object PdfEditableExporter {
     const val MAX_PAGES = 500
     const val MAX_REVIEWED_TEXT_BYTES = 4L * 1024 * 1024
+    private const val REQUIRED_S_EXTENSION_VERSION = 13
+    private val PDF_HEADER_BYTES = "%PDF-".toByteArray(Charsets.US_ASCII)
 
-    fun write(sourcePageCount: Int, pages: List<ReviewedPdfPage>, title: String, output: File): EditablePdfReport {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.VANILLA_ICE_CREAM || SdkExtensions.getExtensionVersion(Build.VERSION_CODES.S) < 13) {
-            throw IOException("PDF editável indisponível: esta instalação não consegue verificar texto PDF (API 35 necessária)")
-        }
+    /**
+     * Returns whether the current Android runtime supports automated PDF text-layer verification
+     * via [PdfRenderer.Page.getTextContents] (Android 15 / API 35+ with S extension >= 13).
+     */
+    fun isTextLayerVerificationSupported(
+        sdkInt: Int = Build.VERSION.SDK_INT,
+        sExtensionVersionProvider: () -> Int = { SdkExtensions.getExtensionVersion(Build.VERSION_CODES.S) },
+    ): Boolean = sdkInt >= Build.VERSION_CODES.VANILLA_ICE_CREAM &&
+        sExtensionVersionProvider() >= REQUIRED_S_EXTENSION_VERSION
+
+    fun write(sourcePageCount: Int, pages: List<ReviewedPdfPage>, title: String, output: File): EditablePdfReport =
+        writeInternal(
+            sourcePageCount = sourcePageCount,
+            pages = pages,
+            title = title,
+            output = output,
+        )
+
+    internal fun writeInternal(
+        sourcePageCount: Int,
+        pages: List<ReviewedPdfPage>,
+        title: String,
+        output: File,
+        textLayerVerificationSupported: Boolean = isTextLayerVerificationSupported(),
+        pdfWriter: (text: String, out: OutputStream, title: String?) -> Unit = PdfExporter::writeTo,
+        textLayerVerifier: (file: File, expectedTexts: List<String>) -> Unit = { file, expected ->
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.VANILLA_ICE_CREAM &&
+                SdkExtensions.getExtensionVersion(Build.VERSION_CODES.S) >= REQUIRED_S_EXTENSION_VERSION
+            ) {
+                verifyTextLayer(file, expected)
+            } else {
+                throw IOException("Verificação automática da camada de texto requer Android 15 (API 35)")
+            }
+        },
+        structuralValidator: (file: File) -> Unit = ::validatePdfStructure,
+    ): EditablePdfReport {
         require(sourcePageCount in 1..MAX_PAGES && pages.size == sourcePageCount) { "Informe as $sourcePageCount páginas revisadas (limite $MAX_PAGES)" }
         require(title.isNotBlank()) { "Informe um título" }
         require(output.name.endsWith(".pdf", ignoreCase = true)) { "O destino precisa terminar em .pdf" }
@@ -59,14 +94,45 @@ object PdfEditableExporter {
         val staged = File.createTempFile(".editable-pdf-", ".pdf", output.absoluteFile.parentFile)
         try {
             staged.outputStream().use { outStream ->
-                PdfExporter.writeTo(text, outStream, title.trim())
+                pdfWriter(text, outStream, title.trim())
             }
-            verifyTextLayer(staged, pages.flatMap { listOf(it.text, it.unreadableMarker.orEmpty()) }.filter { it.isNotBlank() })
+            val verified = if (textLayerVerificationSupported) {
+                textLayerVerifier(staged, pages.flatMap { listOf(it.text, it.unreadableMarker.orEmpty()) }.filter { it.isNotBlank() })
+                true
+            } else {
+                structuralValidator(staged)
+                false
+            }
             if (!staged.renameTo(output)) throw IOException("Não foi possível finalizar o PDF editável validado")
-            return EditablePdfReport(output, pages.size, totalBytes, extractedTextVerified = true)
+            return EditablePdfReport(output, pages.size, totalBytes, extractedTextVerified = verified)
         } catch (error: Throwable) {
             staged.delete()
             throw error
+        }
+    }
+
+    internal fun validatePdfHeaderAndNonEmpty(file: File) {
+        if (!file.exists() || file.length() <= 0L) {
+            throw IOException("O PDF gerado está vazio")
+        }
+        val header = ByteArray(PDF_HEADER_BYTES.size)
+        val read = file.inputStream().use { it.read(header) }
+        if (read < PDF_HEADER_BYTES.size || !header.contentEquals(PDF_HEADER_BYTES)) {
+            throw IOException("O arquivo gerado não possui cabeçalho PDF válido")
+        }
+    }
+
+    private fun validatePdfStructure(file: File) {
+        validatePdfHeaderAndNonEmpty(file)
+        val descriptor = ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY)
+        try {
+            PdfRenderer(descriptor).use { renderer ->
+                if (renderer.pageCount !in 1..MAX_PAGES) {
+                    throw IOException("PDF reconstruído possui contagem de páginas inválida (limite $MAX_PAGES)")
+                }
+            }
+        } finally {
+            runCatching { descriptor.close() }
         }
     }
 
