@@ -39,6 +39,8 @@ Always run the full CI check before pushing changes. These commands match `.gith
 
 ### Notes
 
+- **Gradle wrapper permissions**: `gradlew` is tracked with executable permissions (`100755`) in Git, so `./gradlew` and `./scripts/ci.sh` can be executed directly on fresh Linux and macOS checkouts without running `chmod +x gradlew`.
+- **Repository hygiene**: `.github/workflows/repo-hygiene.yml` runs on `push` to `main` and on `pull_request`. It rejects tracked `.exe`, `.zip`, `.dll`, and `.docx` files, as well as any tracked file larger than 500 KB unless explicitly listed in `.github/hygiene-allowlist.txt`.
 - **Provider API keys**: Both `scripts/ci.sh` and `scripts/ci.ps1` unset `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, and `GEMINI_API_KEY` by default so `ProviderSpikeTest` is skipped offline. Do not add provider secrets or release keystores to CI workflows.
 - **Android Lint**: `:app:lintDebug` must pass with a zero exit code. Do not disable lint rules or suppress lint errors to work around failures.
 - **Reports**: Test reports are written to `core/build/reports/tests/` and `app/build/reports/tests/`. Debug lint reports are written to `app/build/reports/lint-results-debug.*`.
