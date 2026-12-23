@@ -64,6 +64,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import io.github.playertwo1.bookconverter.core.provider.DriveFolder
 import io.github.playertwo1.bookconverter.core.update.UpdateCheckResult
+import io.github.playertwo1.bookconverter.data.CachedBookSummary
 import io.github.playertwo1.bookconverter.ui.components.AdaptiveInsetContainer
 import io.github.playertwo1.bookconverter.ui.theme.AppThemeMode
 import io.github.playertwo1.bookconverter.ui.theme.BookconverterTheme
@@ -92,6 +93,7 @@ fun SettingsScreen(
     var pendingRestoreUriString by rememberSaveable { mutableStateOf<String?>(null) }
     var showRemoveHardcoverTokenDialog by rememberSaveable { mutableStateOf(false) }
     var showDisconnectDriveDialog by rememberSaveable { mutableStateOf(false) }
+    var showClearAllCacheDialog by rememberSaveable { mutableStateOf(false) }
 
     val exportLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("application/zip"),
@@ -145,6 +147,17 @@ fun SettingsScreen(
                 onOpenFolderPicker = vm::openFolderPicker,
                 onRequestDisconnect = { showDisconnectDriveDialog = true },
                 onAutoUploadChange = vm::setDriveAutoUpload,
+            )
+
+            TranslationCacheSettingsCard(
+                useByDefault = state.useTranslationCacheByDefault,
+                totalEntries = state.cachedEntriesCount,
+                cachedBooks = state.cachedBooks,
+                isClearing = state.isClearingCache,
+                statusMessage = state.cacheStatusMessage,
+                onToggleDefault = vm::setUseTranslationCacheByDefault,
+                onClearBook = vm::clearTranslationCacheForBook,
+                onRequestClearAll = { showClearAllCacheDialog = true },
             )
 
             BackupSettingsCard(
@@ -210,6 +223,20 @@ fun SettingsScreen(
                 vm.disconnectDrive()
             },
             onDismiss = { showDisconnectDriveDialog = false },
+        )
+    }
+
+    if (showClearAllCacheDialog && state.cachedEntriesCount > 0) {
+        DestructiveConfirmDialog(
+            title = "Limpar todo o cache de traduções?",
+            message = "Isso removerá ${state.cachedEntriesCount} bloco(s) salvos no cache local.",
+            secondaryMessage = "Os livros e traduções já concluídas na biblioteca não serão removidos, mas novas traduções precisarão chamar a IA novamente.",
+            confirmLabel = "Limpar tudo",
+            onConfirm = {
+                showClearAllCacheDialog = false
+                vm.clearAllTranslationCache()
+            },
+            onDismiss = { showClearAllCacheDialog = false },
         )
     }
 
@@ -660,6 +687,168 @@ private fun GoogleDriveSettingsCard(
         state.driveErrorMessage?.let { err ->
             Spacer(Modifier.height(14.dp))
             StatusBanner(text = err, color = BookconverterTheme.colors.danger)
+        }
+    }
+}
+
+@Composable
+private fun TranslationCacheSettingsCard(
+    useByDefault: Boolean,
+    totalEntries: Int,
+    cachedBooks: List<CachedBookSummary>,
+    isClearing: Boolean,
+    statusMessage: String?,
+    onToggleDefault: (Boolean) -> Unit,
+    onClearBook: (Long, String) -> Unit,
+    onRequestClearAll: () -> Unit,
+) {
+    Column(
+        Modifier
+            .padding(top = 16.dp)
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
+            .background(BookconverterTheme.colors.surface)
+            .border(1.dp, BookconverterTheme.colors.stroke, RoundedCornerShape(16.dp))
+            .padding(16.dp),
+    ) {
+        Text(
+            "Cache de traduções",
+            color = BookconverterTheme.colors.textPrimary,
+            fontSize = 17.sp,
+            fontWeight = FontWeight.SemiBold,
+        )
+        Text(
+            "Reaproveita blocos já traduzidos com o mesmo provedor, modelo, glossário e instruções, evitando custos duplicados.",
+            color = BookconverterTheme.colors.textSecondary,
+            fontSize = 13.sp,
+            modifier = Modifier.padding(top = 4.dp, bottom = 12.dp),
+        )
+
+        AdaptiveSwitchRow(
+            checked = useByDefault,
+            onCheckedChange = onToggleDefault,
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(12.dp))
+                .background(BookconverterTheme.colors.field),
+            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+            spacing = 12.dp,
+            switchColors = bookconverterSwitchColors(),
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    "Usar cache por padrão em novas traduções",
+                    color = BookconverterTheme.colors.textPrimary,
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.Medium,
+                )
+                Text(
+                    "Você ainda pode ligar ou desligar antes de iniciar cada tradução.",
+                    color = BookconverterTheme.colors.textSecondary,
+                    fontSize = 12.sp,
+                )
+            }
+        }
+
+        Spacer(Modifier.height(12.dp))
+
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(12.dp))
+                .background(BookconverterTheme.colors.field)
+                .padding(horizontal = 16.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text("Blocos em cache", color = BookconverterTheme.colors.textTertiary, fontSize = 12.sp)
+                Text(
+                    text = if (totalEntries == 0) {
+                        "Nenhum bloco salvo"
+                    } else {
+                        "$totalEntries bloco(s) em ${cachedBooks.size} livro(s)"
+                    },
+                    color = BookconverterTheme.colors.textPrimary,
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.SemiBold,
+                )
+            }
+        }
+
+        if (cachedBooks.isNotEmpty()) {
+            Spacer(Modifier.height(10.dp))
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                cachedBooks.forEach { item ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(BookconverterTheme.colors.field)
+                            .padding(start = 14.dp, end = 6.dp, top = 8.dp, bottom = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = item.bookTitle,
+                                color = BookconverterTheme.colors.textPrimary,
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.Medium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                text = "${item.entryCount} bloco(s)",
+                                color = BookconverterTheme.colors.textSecondary,
+                                fontSize = 12.sp,
+                            )
+                        }
+                        TextButton(
+                            onClick = { onClearBook(item.bookId, item.bookTitle) },
+                            enabled = !isClearing,
+                            modifier = Modifier.defaultMinSize(minHeight = 48.dp),
+                        ) {
+                            Text(
+                                "Limpar",
+                                color = BookconverterTheme.colors.danger,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        Spacer(Modifier.height(12.dp))
+
+        Button(
+            onClick = onRequestClearAll,
+            enabled = totalEntries > 0 && !isClearing,
+            modifier = Modifier
+                .fillMaxWidth()
+                .defaultMinSize(minHeight = 48.dp),
+            shape = RoundedCornerShape(12.dp),
+            colors = ButtonDefaults.buttonColors(
+                containerColor = BookconverterTheme.colors.field,
+                contentColor = BookconverterTheme.colors.danger,
+                disabledContainerColor = BookconverterTheme.colors.field,
+                disabledContentColor = BookconverterTheme.colors.textTertiary,
+            ),
+        ) {
+            Text(
+                text = if (isClearing) "Limpando cache..." else "Limpar todo o cache",
+                fontSize = 14.sp,
+                fontWeight = FontWeight.SemiBold,
+            )
+        }
+
+        statusMessage?.let { msg ->
+            Spacer(Modifier.height(12.dp))
+            StatusBanner(text = msg, color = BookconverterTheme.colors.positive)
         }
     }
 }

@@ -17,11 +17,14 @@ import io.github.playertwo1.bookconverter.core.translate.GlossaryTerm
 import io.github.playertwo1.bookconverter.core.translate.Prompt
 import io.github.playertwo1.bookconverter.core.translate.TextExporter
 import io.github.playertwo1.bookconverter.data.AppDatabase
+import io.github.playertwo1.bookconverter.data.DriveNotConnectedException
+import io.github.playertwo1.bookconverter.data.DriveUploadGateway
 import io.github.playertwo1.bookconverter.data.ExportCacheDirs
 import io.github.playertwo1.bookconverter.data.GoogleDriveSettings
 import io.github.playertwo1.bookconverter.data.PdfExporter
 import io.github.playertwo1.bookconverter.data.ProviderSettings
 import io.github.playertwo1.bookconverter.data.Series
+import io.github.playertwo1.bookconverter.data.asUploadGateway
 import io.github.playertwo1.bookconverter.data.label
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
@@ -111,16 +114,6 @@ private class ProviderSettingsGateway(
     override fun client(provider: Provider): ProviderClient? = settings.client(provider)
 }
 
-internal interface QuickTranslateDriveGateway {
-    val isConnected: Boolean
-    val selectedFolderName: String
-    suspend fun uploadToConfiguredFolder(fileName: String, mimeType: String, file: File): DriveUploadedFile
-    suspend fun uploadToConfiguredFolder(fileName: String, mimeType: String, bytes: ByteArray): DriveUploadedFile
-}
-
-private class QuickTranslateDriveNotConnectedException :
-    Exception("Conecte o Google Drive em Ajustes primeiro.")
-
 private data class QuickTranslateSettingsSnapshot(
     val availableProviders: List<Provider>,
     val currentProvider: Provider?,
@@ -157,13 +150,17 @@ internal class QuickTranslateController(
     private val stateFlow: MutableStateFlow<QuickTranslateUiState> = MutableStateFlow(QuickTranslateUiState()),
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
     private val exportCoordinator: QuickTranslateExportCoordinator = QuickTranslateExportCoordinator(stateFlow),
-    private val createDriveGateway: () -> QuickTranslateDriveGateway = {
-        throw QuickTranslateDriveNotConnectedException()
+    private val createDriveGateway: () -> DriveUploadGateway = {
+        throw DriveNotConnectedException()
     },
     private val loadSeriesContext: suspend (Long) -> Pair<List<GlossaryTerm>, String?> = {
         emptyList<GlossaryTerm>() to null
     },
-    private val writePdfToTempFile: (text: String, title: String?) -> File = { _, _ ->
+    private val withTempPdf: suspend (
+        text: String,
+        title: String?,
+        block: suspend (File) -> DriveUploadedFile,
+    ) -> DriveUploadedFile = { _, _, _ ->
         throw IOException("Exportação de PDF não configurada.")
     },
 ) {
@@ -738,7 +735,7 @@ internal class QuickTranslateController(
             exportCoordinator.runDriveUpload(
                 progressText = "Enviando ao Drive…",
                 onError = { e ->
-                    if (e is QuickTranslateDriveNotConnectedException) {
+                    if (e is DriveNotConnectedException) {
                         e.message ?: "Conecte o Google Drive em Ajustes primeiro."
                     } else {
                         "Erro ao enviar para o Google Drive: ${e.message ?: "Falha no upload"}"
@@ -748,18 +745,15 @@ internal class QuickTranslateController(
                 val (uploadedName, folderName) = withContext(ioDispatcher) {
                     val driveSettings = createDriveGateway()
                     if (!driveSettings.isConnected) {
-                        throw QuickTranslateDriveNotConnectedException()
+                        throw DriveNotConnectedException()
                     }
                     val uploaded = if (format == ExportFormat.PDF) {
-                        val tempOut = writePdfToTempFile(textToExport, titleToExport)
-                        try {
+                        withTempPdf(textToExport, titleToExport) { tempOut ->
                             driveSettings.uploadToConfiguredFolder(
                                 fileName = fileName,
                                 mimeType = format.mimeType,
                                 file = tempOut,
                             )
-                        } finally {
-                            tempOut.delete()
                         }
                     } else {
                         val bytes = when (format) {
@@ -796,56 +790,34 @@ internal class QuickTranslateExportCoordinator(
         progressText: String = "Exportando…",
         onError: (Exception) -> String,
         block: suspend () -> String,
-    ): Boolean {
-        val current = state.value
-        if (current.isExporting || current.isUploadingToDrive) return false
-        state.update {
-            it.copy(
-                isExporting = true,
-                exportProgressText = progressText,
-                errorMessage = null,
-                statusMessage = null,
-            )
-        }
-        return try {
-            val statusMessage = block()
-            state.update {
-                it.copy(
-                    statusMessage = statusMessage,
-                    errorMessage = null,
-                )
-            }
-            true
-        } catch (ce: CancellationException) {
-            throw ce
-        } catch (e: Exception) {
-            state.update {
-                it.copy(
-                    errorMessage = onError(e),
-                    statusMessage = null,
-                )
-            }
-            false
-        } finally {
-            state.update {
-                it.copy(
-                    isExporting = false,
-                    exportProgressText = null,
-                )
-            }
-        }
-    }
+    ): Boolean = runOperation(
+        progressText = progressText,
+        setActive = { active -> copy(isExporting = active) },
+        onError = onError,
+        block = block,
+    )
 
     suspend fun runDriveUpload(
         progressText: String = "Enviando ao Drive…",
+        onError: (Exception) -> String,
+        block: suspend () -> String,
+    ): Boolean = runOperation(
+        progressText = progressText,
+        setActive = { active -> copy(isUploadingToDrive = active) },
+        onError = onError,
+        block = block,
+    )
+
+    private suspend fun runOperation(
+        progressText: String,
+        setActive: QuickTranslateUiState.(Boolean) -> QuickTranslateUiState,
         onError: (Exception) -> String,
         block: suspend () -> String,
     ): Boolean {
         val current = state.value
         if (current.isExporting || current.isUploadingToDrive) return false
         state.update {
-            it.copy(
-                isUploadingToDrive = true,
+            it.setActive(true).copy(
                 exportProgressText = progressText,
                 errorMessage = null,
                 statusMessage = null,
@@ -872,8 +844,7 @@ internal class QuickTranslateExportCoordinator(
             false
         } finally {
             state.update {
-                it.copy(
-                    isUploadingToDrive = false,
+                it.setActive(false).copy(
                     exportProgressText = null,
                 )
             }
@@ -896,17 +867,7 @@ class QuickTranslateViewModel(app: Application) : AndroidViewModel(app) {
         stateFlow = _uiState,
         ioDispatcher = Dispatchers.IO,
         exportCoordinator = exportCoordinator,
-        createDriveGateway = {
-            val driveSettings = GoogleDriveSettings(getApplication())
-            object : QuickTranslateDriveGateway {
-                override val isConnected: Boolean get() = driveSettings.isConnected
-                override val selectedFolderName: String get() = driveSettings.selectedFolderName
-                override suspend fun uploadToConfiguredFolder(fileName: String, mimeType: String, file: File): DriveUploadedFile =
-                    driveSettings.uploadToConfiguredFolder(fileName = fileName, mimeType = mimeType, file = file)
-                override suspend fun uploadToConfiguredFolder(fileName: String, mimeType: String, bytes: ByteArray): DriveUploadedFile =
-                    driveSettings.uploadToConfiguredFolder(fileName = fileName, mimeType = mimeType, bytes = bytes)
-            }
-        },
+        createDriveGateway = { GoogleDriveSettings(getApplication()).asUploadGateway() },
         loadSeriesContext = { seriesId ->
             val seriesDao = database.series()
             val s = seriesDao.byId(seriesId)
@@ -916,17 +877,13 @@ class QuickTranslateViewModel(app: Application) : AndroidViewModel(app) {
             }
             terms to s?.styleNotes?.takeIf { it.isNotBlank() }
         },
-        writePdfToTempFile = { textToExport, titleToExport ->
-            val exportsDir = ExportCacheDirs.quickTranslate(getApplication<Application>().cacheDir).apply { mkdirs() }
-            val tempOut = File.createTempFile("tmp_drive_", ".pdf", exportsDir)
-            try {
-                tempOut.outputStream().use { outStream ->
-                    PdfExporter.writeTo(textToExport, outStream, titleToExport)
-                }
-                tempOut
-            } catch (e: Exception) {
-                tempOut.delete()
-                throw e
+        withTempPdf = { textToExport, titleToExport, block ->
+            PdfExporter.withTempPdf(
+                exportsDir = ExportCacheDirs.quickTranslate(getApplication<Application>().cacheDir),
+                text = textToExport,
+                title = titleToExport,
+            ) { tempOut ->
+                block(tempOut)
             }
         },
     )

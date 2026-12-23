@@ -56,8 +56,8 @@ class AdaptiveFormDialogContractTest {
 
         val reviewSrc = resolveSource("io/github/playertwo1/bookconverter/ui/review/ReviewExportScreen.kt")
         assertEquals(
-            "ReviewExportScreen must use AdaptiveFormDialog for chapter selector and block editor dialogs",
-            2,
+            "ReviewExportScreen must use AdaptiveFormDialog for chapter selector, block editor, and find-and-replace dialogs",
+            3,
             Regex("""AdaptiveFormDialog\s*\(""").findAll(reviewSrc).count(),
         )
 

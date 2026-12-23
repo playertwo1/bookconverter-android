@@ -464,6 +464,54 @@ fun NewTranslationScreen(
                         }
                     }
                 }
+
+                M3Surface(
+                    modifier = Modifier
+                        .padding(top = 12.dp)
+                        .fillMaxWidth(),
+                    color = BookconverterTheme.colors.surface,
+                    shape = RoundedCornerShape(16.dp),
+                    border = BorderStroke(1.dp, BookconverterTheme.colors.stroke),
+                ) {
+                    AdaptiveSwitchRow(
+                        checked = state.useTranslationCache,
+                        onCheckedChange = { vm.setUseTranslationCache(it) },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .defaultMinSize(minHeight = 64.dp)
+                            .clip(RoundedCornerShape(16.dp)),
+                        contentPadding = PaddingValues(16.dp),
+                        spacing = 12.dp,
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                "Reaproveitar cache local",
+                                color = BookconverterTheme.colors.textPrimary,
+                                fontSize = 15.sp,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                            Text(
+                                if (state.useTranslationCache && state.cachedChunkCount > 0) {
+                                    val totalQueued = state.queuedChunks.size
+                                    if (state.cachedChunkCount >= totalQueued && totalQueued > 0) {
+                                        "Todos os ${count(totalQueued)} blocos já estão em cache (0 tokens necessários)."
+                                    } else {
+                                        "${count(state.cachedChunkCount)} de ${count(totalQueued)} blocos serão reaproveitados do cache sem gastar tokens."
+                                    }
+                                } else {
+                                    "Pula blocos já traduzidos com o mesmo modelo, glossário e instruções."
+                                },
+                                color = if (state.useTranslationCache && state.cachedChunkCount > 0) {
+                                    BookconverterTheme.colors.accent
+                                } else {
+                                    BookconverterTheme.colors.textSecondary
+                                },
+                                fontSize = 12.sp,
+                                modifier = Modifier.padding(top = 4.dp),
+                            )
+                        }
+                    }
+                }
             }
 
             SectionTitle("Prévia e custo estimado")

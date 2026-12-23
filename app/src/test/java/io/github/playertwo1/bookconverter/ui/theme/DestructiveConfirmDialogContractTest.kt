@@ -45,7 +45,7 @@ class DestructiveConfirmDialogContractTest {
     fun settingsScreenGuardsHardcoverAndDriveRemovals() {
         val src = resolveSource("io/github/playertwo1/bookconverter/ui/settings/SettingsScreen.kt")
         val dialogCount = Regex("""DestructiveConfirmDialog\s*\(""").findAll(src).count()
-        assertEquals("SettingsScreen.kt must use DestructiveConfirmDialog for Hardcover and Drive", 2, dialogCount)
+        assertEquals("SettingsScreen.kt must use DestructiveConfirmDialog for Hardcover, Drive, and translation cache clear", 3, dialogCount)
         assertFalse("Hardcover removal button must not call vm::removeHardcoverToken directly", src.contains("onClick = vm::removeHardcoverToken"))
         assertFalse("Drive disconnect button must not call vm::disconnectDrive directly", src.contains("onClick = vm::disconnectDrive"))
         assertTrue("Hardcover removal must invoke vm.removeHardcoverToken() on confirm", src.contains("vm.removeHardcoverToken()"))

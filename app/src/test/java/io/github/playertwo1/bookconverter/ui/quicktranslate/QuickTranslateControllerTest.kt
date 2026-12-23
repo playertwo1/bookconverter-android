@@ -1,5 +1,7 @@
 package io.github.playertwo1.bookconverter.ui.quicktranslate
 
+import io.github.playertwo1.bookconverter.data.DriveUploadGateway
+
 import io.github.playertwo1.bookconverter.core.provider.DriveUploadedFile
 import io.github.playertwo1.bookconverter.core.provider.ErrorKind
 import io.github.playertwo1.bookconverter.core.provider.Provider
@@ -675,7 +677,7 @@ class QuickTranslateControllerTest {
             ioDispatcher = ioDispatcher,
             exportCoordinator = exportCoordinator,
             createDriveGateway = {
-                object : QuickTranslateDriveGateway {
+                object : DriveUploadGateway {
                     override val isConnected: Boolean = true
                     override val selectedFolderName: String = "Traduções"
                     override suspend fun uploadToConfiguredFolder(

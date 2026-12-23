@@ -485,11 +485,11 @@ class Epub private constructor(
       }
     }
 
-    rewriteExistingTocLabels(this, archive, overrides, mode) { idx ->
+    val overlay = OverlayEpubArchive(archive, overrides)
+    rewriteExistingTocLabels(this, overlay, archive, overrides, mode) { idx ->
       replaceByIndex(TOC_SPINE_INDEX, idx)
     }
 
-    val overlay = OverlayEpubArchive(archive, overrides)
     val warnings = (tocWarnings + writeGeneratedToc(this, overlay, overrides)).distinct()
     rewriteOpfMetadata(this, overlay, overrides, mode) { idx ->
       replaceByIndex(METADATA_SPINE_INDEX, idx)
@@ -1117,6 +1117,7 @@ class Epub private constructor(
     private fun rewriteExistingTocLabels(
       book: Epub,
       entries: EpubEntrySource,
+      originalEntries: EpubEntrySource,
       overrides: LinkedHashMap<String, ByteArray>,
       mode: EpubExportMode,
       replaceTocByIndex: (Int) -> String?,
@@ -1130,20 +1131,37 @@ class Epub private constructor(
       val navLabels = navEntry?.let { collectNavLabelElementsFromDoc(it.second) }.orEmpty()
 
       if (navEntry != null && navLabels.isNotEmpty()) {
+        val navWasInOverrides = navEntry.first in overrides
+        val originalNavLabels = if (navWasInOverrides) {
+          navTocEntryPathAndDoc(originalEntries, opfDir, manifest.values)
+            ?.let { collectNavLabelElementsFromDoc(it.second) }
+            .orEmpty()
+        } else {
+          emptyList()
+        }
         var navChanged = false
         val translatedByOriginal = LinkedHashMap<String, String>()
         navLabels.forEachIndexed { idx, el ->
           val replacement = replaceTocByIndex(idx)?.takeIf { it.isNotBlank() } ?: return@forEachIndexed
-          val original = el.text().trim()
+          val currentText = el.text().trim()
+          val original = originalNavLabels.getOrNull(idx)?.text()?.trim()?.takeIf { it.isNotEmpty() } ?: currentText
           val formatted = formatLocalizedLabel(original, replacement, mode)
-          if (formatted != original) {
+          if (formatted != currentText) {
             el.text(formatted)
             navChanged = true
+          }
+          if (mode == EpubExportMode.BILINGUAL && navWasInOverrides) {
+            val liParent = el.parent()?.takeIf { it.normalName() == "li" }
+            if (liParent != null && stripInlineBilingualSiblings(liParent)) {
+              navChanged = true
+            }
           }
           translatedByOriginal.putIfAbsent(original, formatted)
         }
         if (navChanged) {
           overrides[navEntry.first] = serialize(navEntry.second)
+        }
+        if (navChanged || translatedByOriginal.isNotEmpty()) {
           // If an EPUB 3 book also ships a legacy NCX alongside nav.xhtml, keep its labels in sync.
           val ncxEntry = ncxEntryPathAndDoc(entries, opf, opfDir, manifest)
           if (ncxEntry != null) {
@@ -1187,6 +1205,22 @@ class Epub private constructor(
       if (ncxChanged) {
         overrides[ncxEntry.first] = serialize(ncxEntry.second)
       }
+    }
+
+    private fun stripInlineBilingualSiblings(li: Element): Boolean {
+      var removed = false
+      val bilingualSpans = li.children().filter { child ->
+        child.normalName() == "span" && child.hasClass(BILINGUAL_CLASS)
+      }
+      for (span in bilingualSpans) {
+        val prevEl = span.previousElementSibling()
+        if (prevEl != null && prevEl.normalName() == "br") {
+          prevEl.remove()
+        }
+        span.remove()
+        removed = true
+      }
+      return removed
     }
 
     private fun rewriteOpfMetadata(

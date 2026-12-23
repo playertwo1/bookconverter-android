@@ -167,7 +167,7 @@ try {
             exit $exitCode
         }
 
-        $apkPath = Join-Path $repoRoot 'app\build\outputs\apk\debug\app-debug.apk'
+        $apkPath = [System.IO.Path]::Combine($repoRoot, 'app', 'build', 'outputs', 'apk', 'debug', 'app-debug.apk')
         if (-not (Test-Path -LiteralPath $apkPath)) {
             Write-Host ''
             Write-Host "[ci] FALHOU: APK esperado nao foi encontrado em $apkPath" -ForegroundColor Red

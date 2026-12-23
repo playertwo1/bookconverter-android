@@ -9,6 +9,9 @@ import io.github.playertwo1.bookconverter.core.epub.Epub
 import io.github.playertwo1.bookconverter.core.epub.EpubExportMode
 import io.github.playertwo1.bookconverter.core.epub.ExportValidationReport
 import io.github.playertwo1.bookconverter.core.epub.EpubExporter
+import io.github.playertwo1.bookconverter.core.epub.HtmlTextReplacer
+import io.github.playertwo1.bookconverter.core.epub.PatternValidationResult
+import io.github.playertwo1.bookconverter.core.epub.TextReplaceOptions
 import io.github.playertwo1.bookconverter.core.epub.TocEntry
 import io.github.playertwo1.bookconverter.core.provider.DriveUploadedFile
 import io.github.playertwo1.bookconverter.core.provider.ErrorKind
@@ -22,14 +25,19 @@ import io.github.playertwo1.bookconverter.core.translate.Prompt
 import io.github.playertwo1.bookconverter.core.translate.TextExporter
 import io.github.playertwo1.bookconverter.data.AppDatabase
 import io.github.playertwo1.bookconverter.data.Book
+import io.github.playertwo1.bookconverter.data.BulkChunkUpdate
 import io.github.playertwo1.bookconverter.data.ChunkStatus
+import io.github.playertwo1.bookconverter.data.DriveNotConnectedException
+import io.github.playertwo1.bookconverter.data.DriveUploadGateway
 import io.github.playertwo1.bookconverter.data.EpubExportPipeline
 import io.github.playertwo1.bookconverter.data.ExportCacheDirs
 import io.github.playertwo1.bookconverter.data.GoogleDriveSettings
 import io.github.playertwo1.bookconverter.data.PdfExporter
 import io.github.playertwo1.bookconverter.data.ProviderSettings
+import io.github.playertwo1.bookconverter.data.TranslationCacheContext
 import io.github.playertwo1.bookconverter.data.TranslationChunk
 import io.github.playertwo1.bookconverter.data.TranslationJob
+import io.github.playertwo1.bookconverter.data.asUploadGateway
 import io.github.playertwo1.bookconverter.data.label
 import io.github.playertwo1.bookconverter.ui.runSuspendCatching
 import kotlinx.coroutines.CancellationException
@@ -122,6 +130,161 @@ sealed interface ReviewBlockRetryAction {
         val chunkId: Long,
         val blockInChunkIndex: Int,
     ) : ReviewBlockRetryAction
+
+    data object UndoFindAndReplace : ReviewBlockRetryAction
+}
+
+enum class FindReplaceScope {
+    CURRENT_CHAPTER,
+    ALL_BOOK,
+}
+
+data class FindReplacePreviewItem(
+    val chunkId: Long,
+    val blockInChunkIndex: Int,
+    val globalIndex: Int,
+    val spineIndex: Int,
+    val matchCount: Int,
+    val beforeSnippet: String,
+    val afterSnippet: String,
+    val updatedHtml: String,
+)
+
+data class FindReplaceState(
+    val isOpen: Boolean = false,
+    val findQuery: String = "",
+    val replaceText: String = "",
+    val useRegex: Boolean = false,
+    val matchCase: Boolean = false,
+    val wholeWord: Boolean = false,
+    val scope: FindReplaceScope = FindReplaceScope.ALL_BOOK,
+    val patternError: String? = null,
+    val totalMatches: Int = 0,
+    val affectedBlockCount: Int = 0,
+    val previewItems: List<FindReplacePreviewItem> = emptyList(),
+    val isApplying: Boolean = false,
+    val canUndoLastApply: Boolean = false,
+    val lastUndoSummary: String? = null,
+)
+
+internal data class ChunkUndoSnapshot(
+    val chunkId: Long,
+    val previousTranslatedText: String?,
+    val previousStatus: String,
+)
+
+internal data class FindReplaceUndoCheckpoint(
+    val jobId: Long,
+    val summary: String,
+    val snapshots: List<ChunkUndoSnapshot>,
+)
+
+internal data class FindReplacePreviewResult(
+    val patternError: String? = null,
+    val totalMatches: Int = 0,
+    val affectedBlockCount: Int = 0,
+    val previewItems: List<FindReplacePreviewItem> = emptyList(),
+)
+
+internal fun computeFindReplacePreview(
+    blocks: List<ReviewBlockItem>,
+    findQuery: String,
+    replaceText: String,
+    options: TextReplaceOptions,
+    scope: FindReplaceScope,
+    selectedSpineIndex: Int?,
+): FindReplacePreviewResult {
+    return when (val compiled = HtmlTextReplacer.compilePattern(findQuery, options)) {
+        PatternValidationResult.Empty -> FindReplacePreviewResult()
+        is PatternValidationResult.Invalid -> FindReplacePreviewResult(patternError = compiled.errorMessage)
+        is PatternValidationResult.Valid -> {
+            val previewItems = mutableListOf<FindReplacePreviewItem>()
+            var totalMatches = 0
+            for (block in blocks) {
+                if (scope == FindReplaceScope.CURRENT_CHAPTER && selectedSpineIndex != null && block.spineIndex != selectedSpineIndex) {
+                    continue
+                }
+                val translated = block.translatedText?.takeIf { it.isNotBlank() } ?: continue
+                val replaced = HtmlTextReplacer.replaceInHtml(
+                    html = translated,
+                    regex = compiled.regex,
+                    replacement = replaceText,
+                    useRegexReplacement = options.useRegex,
+                )
+                if (replaced.matchCount > 0) {
+                    totalMatches += replaced.matchCount
+                    previewItems.add(
+                        FindReplacePreviewItem(
+                            chunkId = block.chunkId,
+                            blockInChunkIndex = block.blockInChunkIndex,
+                            globalIndex = block.globalIndex,
+                            spineIndex = block.spineIndex,
+                            matchCount = replaced.matchCount,
+                            beforeSnippet = replaced.beforePlainText,
+                            afterSnippet = replaced.afterPlainText,
+                            updatedHtml = replaced.updatedHtml,
+                        ),
+                    )
+                }
+            }
+            FindReplacePreviewResult(
+                patternError = null,
+                totalMatches = totalMatches,
+                affectedBlockCount = previewItems.size,
+                previewItems = previewItems,
+            )
+        }
+    }
+}
+
+internal fun buildBulkChunkUpdatesForReplace(
+    chunksById: Map<Long, TranslationChunk>,
+    previewItems: List<FindReplacePreviewItem>,
+): Pair<List<BulkChunkUpdate>, List<ChunkUndoSnapshot>> {
+    if (previewItems.isEmpty()) return Pair(emptyList(), emptyList())
+
+    val grouped = previewItems.groupBy { it.chunkId }
+    val updates = mutableListOf<BulkChunkUpdate>()
+    val snapshots = mutableListOf<ChunkUndoSnapshot>()
+
+    for ((chunkId, items) in grouped) {
+        val chunk = chunksById[chunkId] ?: continue
+        val count = maxOf(1, chunk.blockCount)
+        val existingBlocks = EpubExporter.decodeChunkBlocks(chunk.translatedText, count)
+        val replacementsByIndex = items.associateBy { it.blockInChunkIndex }
+        val updatedBlocks = (0 until count).map { idx ->
+            val replacement = replacementsByIndex[idx]
+            if (replacement != null) {
+                replacement.updatedHtml.trim()
+            } else {
+                existingBlocks?.getOrNull(idx)?.trim() ?: ""
+            }
+        }
+        val allTranslated = updatedBlocks.all { it.isNotBlank() }
+        val encoded = if (updatedBlocks.any { it.isNotBlank() }) {
+            EpubExporter.encodeEditedBlocks(updatedBlocks)
+        } else {
+            null
+        }
+        if (encoded == chunk.translatedText) continue
+
+        snapshots.add(
+            ChunkUndoSnapshot(
+                chunkId = chunkId,
+                previousTranslatedText = chunk.translatedText,
+                previousStatus = chunk.status,
+            ),
+        )
+        updates.add(
+            BulkChunkUpdate(
+                chunkId = chunkId,
+                translatedText = encoded,
+                status = if (allTranslated) ChunkStatus.COMPLETED else chunk.status,
+            ),
+        )
+    }
+
+    return Pair(updates, snapshots)
 }
 
 data class ReviewBlockFeedback(
@@ -154,6 +317,7 @@ data class ReviewExportUiState(
     val statusMessage: String? = null,
     val errorMessage: String? = null,
     val blockFeedback: ReviewBlockFeedback? = null,
+    val findReplace: FindReplaceState = FindReplaceState(),
 ) {
     val hasActiveFilters: Boolean
         get() = filter != ReviewFilter.TODOS || selectedSpineIndex != null || searchQuery.isNotBlank()
@@ -375,6 +539,7 @@ internal data class ReviewActionState(
     val statusMessage: String? = null,
     val errorMessage: String? = null,
     val blockFeedback: ReviewBlockFeedback? = null,
+    val findReplace: FindReplaceState = FindReplaceState(),
 )
 
 internal class MissingCredentialException(message: String) : Exception(message)
@@ -820,32 +985,22 @@ internal data class ReviewDriveUploadOutcome(
     val folderName: String,
 )
 
-internal interface ReviewDriveGateway {
-    val isConnected: Boolean
-    val selectedFolderName: String
-    suspend fun uploadToConfiguredFolder(fileName: String, mimeType: String, file: File): DriveUploadedFile
-    suspend fun uploadToConfiguredFolder(fileName: String, mimeType: String, bytes: ByteArray): DriveUploadedFile
-}
-
-private class ReviewDriveNotConnectedException :
-    Exception("Conecte o Google Drive em Ajustes primeiro.")
-
 internal class ReviewDriveUploadController(
     private val scope: CoroutineScope,
     private val actionRunner: ReviewExportActionRunner,
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
-    private val createDriveGateway: () -> ReviewDriveGateway,
+    private val createDriveGateway: () -> DriveUploadGateway,
 ) {
     fun uploadToDrive(
         format: String,
-        performUpload: suspend (ReviewDriveGateway) -> DriveUploadedFile,
+        performUpload: suspend (DriveUploadGateway) -> DriveUploadedFile,
     ): Job? {
         if (actionRunner.state.value.isExporting || actionRunner.state.value.batchRetranslate.isRunning) return null
         return scope.launch {
             val outcome = actionRunner.runExport(
                 progressLabel = ReviewExportProgressLabels.uploadToDrive(format),
                 onError = { e ->
-                    if (e is ReviewDriveNotConnectedException) {
+                    if (e is DriveNotConnectedException) {
                         e.message ?: "Conecte o Google Drive em Ajustes primeiro."
                     } else {
                         "Falha ao enviar para o Google Drive: ${e.message ?: e.javaClass.simpleName}"
@@ -855,7 +1010,7 @@ internal class ReviewDriveUploadController(
                 withContext(ioDispatcher) {
                     val driveSettings = createDriveGateway()
                     if (!driveSettings.isConnected) {
-                        throw ReviewDriveNotConnectedException()
+                        throw DriveNotConnectedException()
                     }
                     val uploaded = performUpload(driveSettings)
                     ReviewDriveUploadOutcome(
@@ -880,7 +1035,10 @@ class ReviewExportViewModel(private val app: Application) : AndroidViewModel(app
     private val database = AppDatabase.get(app)
     private val dao = database.translations()
     private val bookDao = database.books()
+    private val seriesDao = database.series()
     private val settings = ProviderSettings(app)
+    @Volatile
+    private var lastUndoCheckpoint: FindReplaceUndoCheckpoint? = null
 
     private val jobIdFlow = MutableStateFlow<Long?>(null)
     private val filterController = ReviewFilterController()
@@ -895,17 +1053,7 @@ class ReviewExportViewModel(private val app: Application) : AndroidViewModel(app
         scope = viewModelScope,
         actionRunner = actionRunner,
         ioDispatcher = Dispatchers.IO,
-        createDriveGateway = {
-            val driveSettings = GoogleDriveSettings(app)
-            object : ReviewDriveGateway {
-                override val isConnected: Boolean get() = driveSettings.isConnected
-                override val selectedFolderName: String get() = driveSettings.selectedFolderName
-                override suspend fun uploadToConfiguredFolder(fileName: String, mimeType: String, file: File): DriveUploadedFile =
-                    driveSettings.uploadToConfiguredFolder(fileName, mimeType, file)
-                override suspend fun uploadToConfiguredFolder(fileName: String, mimeType: String, bytes: ByteArray): DriveUploadedFile =
-                    driveSettings.uploadToConfiguredFolder(fileName, mimeType, bytes)
-            }
-        },
+        createDriveGateway = { GoogleDriveSettings(app).asUploadGateway() },
     )
 
     private val observedDataFlow: Flow<DecodedChunksSnapshot> = jobIdFlow.flatMapLatest { jobId ->
@@ -985,6 +1133,7 @@ class ReviewExportViewModel(private val app: Application) : AndroidViewModel(app
             statusMessage = action.statusMessage,
             errorMessage = action.errorMessage,
             blockFeedback = action.blockFeedback,
+            findReplace = action.findReplace,
         )
     }.stateIn(
         scope = viewModelScope,
@@ -1016,8 +1165,243 @@ class ReviewExportViewModel(private val app: Application) : AndroidViewModel(app
         if (jobIdFlow.value == jobId) return
         batchRunner.reset()
         filterController.resetFilters()
-        actionState.update { it.copy(errorMessage = null, blockFeedback = null) }
+        lastUndoCheckpoint = null
+        actionState.update {
+            it.copy(
+                errorMessage = null,
+                blockFeedback = null,
+                findReplace = FindReplaceState(),
+            )
+        }
         jobIdFlow.value = jobId
+    }
+
+    private suspend fun buildCacheContext(job: TranslationJob?): TranslationCacheContext? {
+        if (job == null) return null
+        val book = bookDao.byId(job.bookId)
+        val series = job.seriesId?.let { seriesDao.byId(it) }
+        return TranslationCacheContext.fromJob(job, book, series)
+    }
+
+    fun openFindAndReplace() {
+        val currentUi = uiState.value
+        val defaultScope = if (currentUi.selectedSpineIndex != null) {
+            FindReplaceScope.CURRENT_CHAPTER
+        } else {
+            FindReplaceScope.ALL_BOOK
+        }
+        actionState.update { current ->
+            val seededQuery = current.findReplace.findQuery.ifEmpty { currentUi.searchQuery }
+            val updated = current.findReplace.copy(
+                isOpen = true,
+                findQuery = seededQuery,
+                scope = defaultScope,
+            )
+            current.copy(findReplace = recomputeFindReplaceState(updated, currentUi))
+        }
+    }
+
+    fun dismissFindAndReplace() {
+        if (actionState.value.findReplace.isApplying) return
+        actionState.update { it.copy(findReplace = it.findReplace.copy(isOpen = false)) }
+    }
+
+    fun updateFindQuery(query: String) {
+        updateFindReplaceOptions { it.copy(findQuery = query) }
+    }
+
+    fun updateReplaceText(text: String) {
+        updateFindReplaceOptions { it.copy(replaceText = text) }
+    }
+
+    fun setFindUseRegex(enabled: Boolean) {
+        updateFindReplaceOptions { it.copy(useRegex = enabled) }
+    }
+
+    fun setFindMatchCase(enabled: Boolean) {
+        updateFindReplaceOptions { it.copy(matchCase = enabled) }
+    }
+
+    fun setFindWholeWord(enabled: Boolean) {
+        updateFindReplaceOptions { it.copy(wholeWord = enabled) }
+    }
+
+    fun setFindScope(scope: FindReplaceScope) {
+        updateFindReplaceOptions { it.copy(scope = scope) }
+    }
+
+    private fun updateFindReplaceOptions(transform: (FindReplaceState) -> FindReplaceState) {
+        val currentUi = uiState.value
+        actionState.update { current ->
+            val next = transform(current.findReplace)
+            current.copy(findReplace = recomputeFindReplaceState(next, currentUi))
+        }
+    }
+
+    private fun recomputeFindReplaceState(
+        state: FindReplaceState,
+        currentUi: ReviewExportUiState,
+    ): FindReplaceState {
+        val effectiveScope = if (state.scope == FindReplaceScope.CURRENT_CHAPTER && currentUi.selectedSpineIndex == null) {
+            FindReplaceScope.ALL_BOOK
+        } else {
+            state.scope
+        }
+        val preview = computeFindReplacePreview(
+            blocks = currentUi.blocks,
+            findQuery = state.findQuery,
+            replaceText = state.replaceText,
+            options = TextReplaceOptions(
+                useRegex = state.useRegex,
+                matchCase = state.matchCase,
+                wholeWord = state.wholeWord,
+            ),
+            scope = effectiveScope,
+            selectedSpineIndex = currentUi.selectedSpineIndex,
+        )
+        return state.copy(
+            scope = effectiveScope,
+            patternError = preview.patternError,
+            totalMatches = preview.totalMatches,
+            affectedBlockCount = preview.affectedBlockCount,
+            previewItems = preview.previewItems,
+        )
+    }
+
+    fun applyFindAndReplace() {
+        val currentAction = actionState.value
+        if (currentAction.isExporting ||
+            currentAction.batchRetranslate.isRunning ||
+            currentAction.retranslatingBlockKey != null ||
+            currentAction.findReplace.isApplying
+        ) {
+            return
+        }
+        val currentUi = uiState.value
+        val freshState = recomputeFindReplaceState(currentAction.findReplace, currentUi)
+        if (freshState.patternError != null || freshState.previewItems.isEmpty()) {
+            actionState.update { it.copy(findReplace = freshState) }
+            return
+        }
+        val targetJob = currentUi.job ?: return
+
+        viewModelScope.launch {
+            actionState.update { it.copy(findReplace = freshState.copy(isApplying = true)) }
+            runSuspendCatching {
+                val (updates, snapshots) = withContext(Dispatchers.IO) {
+                    val chunksById = dao.chunksForJob(targetJob.id).associateBy { it.id }
+                    buildBulkChunkUpdatesForReplace(chunksById, freshState.previewItems)
+                }
+                if (updates.isEmpty()) {
+                    actionState.update {
+                        it.copy(findReplace = it.findReplace.copy(isApplying = false, isOpen = false))
+                    }
+                    return@launch
+                }
+
+                val now = System.currentTimeMillis()
+                withContext(Dispatchers.IO) {
+                    val cacheContext = buildCacheContext(targetJob)
+                    dao.applyBulkChunkUpdatesAndSyncJob(
+                        jobId = targetJob.id,
+                        updates = updates,
+                        updatedAt = now,
+                        cacheContext = cacheContext,
+                    )
+                }
+
+                val summary = "${freshState.totalMatches} ocorrência(s) substituída(s) em ${freshState.affectedBlockCount} bloco(s)."
+                lastUndoCheckpoint = FindReplaceUndoCheckpoint(
+                    jobId = targetJob.id,
+                    summary = summary,
+                    snapshots = snapshots,
+                )
+                actionState.update {
+                    it.copy(
+                        findReplace = it.findReplace.copy(
+                            isOpen = false,
+                            isApplying = false,
+                            totalMatches = 0,
+                            affectedBlockCount = 0,
+                            previewItems = emptyList(),
+                            canUndoLastApply = true,
+                            lastUndoSummary = summary,
+                        ),
+                    )
+                }
+                actionRunner.emitBlockFeedback(
+                    message = summary,
+                    isError = false,
+                    retryAction = ReviewBlockRetryAction.UndoFindAndReplace,
+                )
+            }.onFailure { e ->
+                actionState.update {
+                    it.copy(findReplace = it.findReplace.copy(isApplying = false))
+                }
+                actionRunner.emitBlockFeedback(
+                    message = "Falha ao aplicar substituição: ${e.message ?: e.javaClass.simpleName}",
+                    isError = true,
+                )
+            }
+        }
+    }
+
+    fun undoLastFindAndReplace() {
+        val currentAction = actionState.value
+        if (currentAction.isExporting ||
+            currentAction.batchRetranslate.isRunning ||
+            currentAction.retranslatingBlockKey != null ||
+            currentAction.findReplace.isApplying
+        ) {
+            return
+        }
+        val checkpoint = lastUndoCheckpoint ?: return
+        val currentJob = uiState.value.job
+        if (currentJob != null && currentJob.id != checkpoint.jobId) return
+
+        viewModelScope.launch {
+            actionState.update { it.copy(findReplace = it.findReplace.copy(isApplying = true)) }
+            runSuspendCatching {
+                val now = System.currentTimeMillis()
+                val restoreUpdates = checkpoint.snapshots.map { snap ->
+                    BulkChunkUpdate(
+                        chunkId = snap.chunkId,
+                        translatedText = snap.previousTranslatedText,
+                        status = snap.previousStatus,
+                    )
+                }
+                withContext(Dispatchers.IO) {
+                    val job = currentJob ?: dao.jobById(checkpoint.jobId)
+                    val cacheContext = buildCacheContext(job)
+                    dao.applyBulkChunkUpdatesAndSyncJob(
+                        jobId = checkpoint.jobId,
+                        updates = restoreUpdates,
+                        updatedAt = now,
+                        cacheContext = cacheContext,
+                    )
+                }
+                lastUndoCheckpoint = null
+                actionState.update {
+                    it.copy(
+                        findReplace = it.findReplace.copy(
+                            isApplying = false,
+                            canUndoLastApply = false,
+                            lastUndoSummary = null,
+                        ),
+                    )
+                }
+                actionRunner.emitBlockFeedback(
+                    message = "Substituição desfeita (${restoreUpdates.size} grupo(s) restaurado(s)).",
+                    isError = false,
+                )
+            }.onFailure { e ->
+                actionState.update { it.copy(findReplace = it.findReplace.copy(isApplying = false)) }
+                actionRunner.emitBlockFeedback(
+                    message = "Falha ao desfazer substituição: ${e.message ?: e.javaClass.simpleName}",
+                    isError = true,
+                )
+            }
+        }
     }
 
     fun saveEditedBlock(chunkId: Long, blockInChunkIndex: Int, newText: String) {
@@ -1032,13 +1416,16 @@ class ReviewExportViewModel(private val app: Application) : AndroidViewModel(app
                 ) ?: return@launch
 
                 val now = System.currentTimeMillis()
-                val targetJobId = uiState.value.job?.id ?: chunk.jobId
+                val targetJob = uiState.value.job ?: dao.jobById(chunk.jobId)
+                val targetJobId = targetJob?.id ?: chunk.jobId
+                val cacheContext = buildCacheContext(targetJob)
                 dao.saveEditedChunkAndSyncJob(
                     jobId = targetJobId,
                     chunkId = chunkId,
                     translatedText = merged.encodedText,
                     updatedAt = now,
                     markCompleted = merged.allBlocksTranslated,
+                    cacheContext = cacheContext,
                 )
 
                 actionRunner.emitBlockFeedback(
@@ -1162,12 +1549,14 @@ class ReviewExportViewModel(private val app: Application) : AndroidViewModel(app
             ) ?: return@withContext false
 
             val now = System.currentTimeMillis()
+            val cacheContext = buildCacheContext(ctx.job)
             dao.saveEditedChunkAndSyncJob(
                 jobId = ctx.job.id,
                 chunkId = chunkId,
                 translatedText = merged.encodedText,
                 updatedAt = now,
                 markCompleted = merged.allBlocksTranslated,
+                cacheContext = cacheContext,
             )
             true
         }
@@ -1259,6 +1648,7 @@ class ReviewExportViewModel(private val app: Application) : AndroidViewModel(app
                 chunkId = retryAction.chunkId,
                 blockInChunkIndex = retryAction.blockInChunkIndex,
             )
+            ReviewBlockRetryAction.UndoFindAndReplace -> undoLastFindAndReplace()
         }
     }
 
@@ -1452,16 +1842,13 @@ class ReviewExportViewModel(private val app: Application) : AndroidViewModel(app
                 }
                 "PDF" -> {
                     val (fullText, bookTitle) = getFullBookTextAndTitle()
-                    val exportsDir = ExportCacheDirs.review(app.cacheDir).apply { mkdirs() }
-                    val tempOut = File.createTempFile("tmp_drive_", ".pdf", exportsDir)
-                    try {
-                        tempOut.outputStream().use { outStream ->
-                            PdfExporter.writeTo(fullText, outStream, bookTitle)
-                        }
+                    PdfExporter.withTempPdf(
+                        exportsDir = ExportCacheDirs.review(app.cacheDir),
+                        text = fullText,
+                        title = bookTitle,
+                    ) { tempOut ->
                         val fileName = "$safeTitle-pt-BR.pdf"
                         driveSettings.uploadToConfiguredFolder(fileName, "application/pdf", tempOut)
-                    } finally {
-                        tempOut.delete()
                     }
                 }
                 else -> error("Formato não suportado para Google Drive: $format")

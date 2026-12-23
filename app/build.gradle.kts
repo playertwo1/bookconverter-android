@@ -22,22 +22,62 @@ android {
     }
   }
 
+  val releaseKsPath = System.getenv("KEYSTORE_PATH")?.trim().orEmpty()
+  val releaseKsPassword = System.getenv("KEYSTORE_PASSWORD")?.trim().orEmpty()
+  val releaseKeyAlias = System.getenv("KEY_ALIAS")?.trim().orEmpty()
+  val releaseKeyPassword = System.getenv("KEY_PASSWORD")?.trim().orEmpty()
+  val allowUnsignedRelease =
+    providers.gradleProperty("allowUnsignedRelease").map { it.equals("true", ignoreCase = true) }.getOrElse(false)
+
+  val missingSigningVars = buildList {
+    if (releaseKsPath.isEmpty()) add("KEYSTORE_PATH")
+    if (releaseKsPassword.isEmpty()) add("KEYSTORE_PASSWORD")
+    if (releaseKeyAlias.isEmpty()) add("KEY_ALIAS")
+    if (releaseKeyPassword.isEmpty()) add("KEY_PASSWORD")
+  }
+  val hasValidReleaseKeystore = missingSigningVars.isEmpty() && file(releaseKsPath).isFile
+
+  fun validateReleaseSigning() {
+    if (allowUnsignedRelease) return
+    if (missingSigningVars.isNotEmpty()) {
+      throw org.gradle.api.GradleException(
+        "Release build requires signing credentials. Missing environment variable(s): " +
+          "${missingSigningVars.joinToString(", ")}. " +
+          "Set all signing variables or pass -PallowUnsignedRelease=true for local unsigned verification."
+      )
+    }
+    val ksFile = file(releaseKsPath)
+    if (!ksFile.isFile) {
+      throw org.gradle.api.GradleException(
+        "Release build requires a valid keystore file, but KEYSTORE_PATH does not point to an existing file: $releaseKsPath. " +
+          "Provide a valid keystore or pass -PallowUnsignedRelease=true for local unsigned verification."
+      )
+    }
+  }
+
+  val isReleaseBuildRequested = gradle.startParameter.taskNames.any { rawName ->
+    val taskName = rawName.substringAfterLast(':')
+    (taskName.startsWith("assemble") || taskName.startsWith("bundle") || taskName.startsWith("package")) &&
+      taskName.contains("Release", ignoreCase = true)
+  }
+  if (isReleaseBuildRequested) {
+    validateReleaseSigning()
+  }
+
   signingConfigs {
     create("release") {
-      val ksPath = System.getenv("KEYSTORE_PATH")
-      if (!ksPath.isNullOrBlank()) {
-        storeFile = file(ksPath)
-        storePassword = System.getenv("KEYSTORE_PASSWORD")
-        keyAlias = System.getenv("KEY_ALIAS")
-        keyPassword = System.getenv("KEY_PASSWORD")
+      if (hasValidReleaseKeystore) {
+        storeFile = file(releaseKsPath)
+        storePassword = releaseKsPassword
+        keyAlias = releaseKeyAlias
+        keyPassword = releaseKeyPassword
       }
     }
   }
 
   buildTypes {
     release {
-      val ksPath = System.getenv("KEYSTORE_PATH")
-      if (!ksPath.isNullOrBlank()) {
+      if (hasValidReleaseKeystore) {
         signingConfig = signingConfigs.getByName("release")
       }
       isMinifyEnabled = true

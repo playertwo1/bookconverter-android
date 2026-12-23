@@ -72,11 +72,16 @@ fun resolveChapterRange(
 
 /**
  * Builds sequential [TranslationChunk] rows in reading order for the selected [chunks].
+ * When [cachedTranslationsBySource] contains a non-blank entry for a chunk's encoded source text,
+ * that chunk is pre-filled as [ChunkStatus.COMPLETED] with zero token usage.
  */
 fun buildTranslationChunkEntities(
     chunks: List<Chunk>,
     now: Long,
+    cachedTranslationsBySource: Map<String, String> = emptyMap(),
 ): List<TranslationChunk> = chunks.mapIndexed { index, chunk ->
+    val sourceText = Prompt.encode(chunk)
+    val cachedTranslation = cachedTranslationsBySource[sourceText]?.takeIf { it.isNotBlank() }
     TranslationChunk(
         jobId = 0,
         chunkIndex = index,
@@ -84,9 +89,9 @@ fun buildTranslationChunkEntities(
         startBlockIndex = chunk.blocks.first().index,
         endBlockIndex = chunk.blocks.last().index,
         blockCount = chunk.blocks.size,
-        sourceText = Prompt.encode(chunk),
-        translatedText = null,
-        status = ChunkStatus.PENDING,
+        sourceText = sourceText,
+        translatedText = cachedTranslation,
+        status = if (cachedTranslation != null) ChunkStatus.COMPLETED else ChunkStatus.PENDING,
         attemptCount = 0,
         inputTokens = 0,
         outputTokens = 0,

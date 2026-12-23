@@ -92,8 +92,9 @@ interface BookDao {
         Series::class,
         GlossaryEntry::class,
         SeriesMemoryEntry::class,
+        TranslationCacheEntry::class,
     ],
-    version = 8,
+    version = 9,
     exportSchema = true
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -266,6 +267,27 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_8_9 = object : Migration(8, 9) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `TranslationCacheEntry` (
+                        `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        `cacheKey` TEXT NOT NULL,
+                        `bookId` INTEGER NOT NULL,
+                        `sourceTextHash` TEXT NOT NULL,
+                        `contextFingerprint` TEXT NOT NULL,
+                        `translatedText` TEXT NOT NULL,
+                        `updatedAt` INTEGER NOT NULL,
+                        FOREIGN KEY(`bookId`) REFERENCES `Book`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL("CREATE UNIQUE INDEX IF NOT EXISTS `index_TranslationCacheEntry_cacheKey` ON `TranslationCacheEntry` (`cacheKey`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_TranslationCacheEntry_bookId` ON `TranslationCacheEntry` (`bookId`)")
+            }
+        }
+
         @Volatile
         private var instance: AppDatabase? = null
 
@@ -279,6 +301,7 @@ abstract class AppDatabase : RoomDatabase() {
                     MIGRATION_5_6,
                     MIGRATION_6_7,
                     MIGRATION_7_8,
+                    MIGRATION_8_9,
                 )
                 .build()
                 .also { instance = it }

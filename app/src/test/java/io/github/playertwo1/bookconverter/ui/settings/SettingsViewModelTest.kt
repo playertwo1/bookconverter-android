@@ -40,7 +40,7 @@ class SettingsViewModelTest {
         isConnected: Boolean = false,
         accountEmail: String? = null,
         override var selectedFolderName: String = DRIVE_ROOT_FOLDER_NAME,
-        override var selectedFolderId: String = DRIVE_ROOT_FOLDER_ID,
+        var selectedFolderId: String = DRIVE_ROOT_FOLDER_ID,
         override var autoUploadOnComplete: Boolean = false,
         override var clientId: String = "",
         var storedSecret: String = "",
@@ -522,7 +522,6 @@ class SettingsViewModelTest {
             waitUntil { !controller.uiState.value.isCreatingFolder && !controller.uiState.value.showFolderDialog }
 
             assertTrue(createdCallbackFired.get())
-            assertEquals("created-id", controller.uiState.value.driveFolderId)
             assertEquals("Traduzidos", controller.uiState.value.driveFolderName)
             assertEquals("created-id", driveStore.selectedFolderId)
         } finally {
