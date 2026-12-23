@@ -1,5 +1,6 @@
 package io.github.playertwo1.bookconverter.ui.library
 
+import android.graphics.Bitmap
 import androidx.compose.runtime.Immutable
 import io.github.playertwo1.bookconverter.data.ScannedPageStatus
 
@@ -9,6 +10,14 @@ enum class ScannedPdfStep {
     TRANSCRIBING,
     REVIEW,
     EXPORTED,
+}
+
+@Immutable
+sealed interface ScannedPreviewState {
+    data object Idle : ScannedPreviewState
+    data class Loading(val pageNumber: Int) : ScannedPreviewState
+    data class Ready(val pageNumber: Int, val bitmap: Bitmap) : ScannedPreviewState
+    data class Failed(val pageNumber: Int, val message: String) : ScannedPreviewState
 }
 
 @Immutable
@@ -39,6 +48,7 @@ data class ScannedPdfUiState(
     val displayName: String = "",
     val title: String = "",
     val pageCount: Int = 0,
+    val pageRangeError: String? = null,
     val codexConnected: Boolean = false,
     val codexAccount: String? = null,
     val modelsState: ScannedPdfModelsState = ScannedPdfModelsState.Disconnected,
@@ -53,6 +63,7 @@ data class ScannedPdfUiState(
     val partialExportConfirmed: Boolean = false,
     val exportedReportSummary: String? = null,
     val canShareOrSave: Boolean = false,
+    val textLayerVerificationSupported: Boolean = true,
 )
 
 sealed interface ScannedPdfEvent {
@@ -61,7 +72,9 @@ sealed interface ScannedPdfEvent {
     data class SelectModel(val model: String) : ScannedPdfEvent
     data class TogglePage(val pageNumber: Int) : ScannedPdfEvent
     data object SelectAllPages : ScannedPdfEvent
+    data object DeselectAllPages : ScannedPdfEvent
     data object SelectPreviewPages : ScannedPdfEvent
+    data class ApplyPageRange(val input: String) : ScannedPdfEvent
     data class SetTitle(val title: String) : ScannedPdfEvent
     data class SetExternalConsent(val checked: Boolean) : ScannedPdfEvent
     data class SetQuotaConsent(val checked: Boolean) : ScannedPdfEvent
@@ -69,6 +82,7 @@ sealed interface ScannedPdfEvent {
     data object RunRemaining : ScannedPdfEvent
     data object CancelProcessing : ScannedPdfEvent
     data class SelectReviewPage(val pageNumber: Int) : ScannedPdfEvent
+    data object RetryPreview : ScannedPdfEvent
     data class UpdatePageText(val pageNumber: Int, val text: String) : ScannedPdfEvent
     data class UpdateUnreadableMarker(val pageNumber: Int, val marker: String) : ScannedPdfEvent
     data class ApprovePage(val pageNumber: Int) : ScannedPdfEvent

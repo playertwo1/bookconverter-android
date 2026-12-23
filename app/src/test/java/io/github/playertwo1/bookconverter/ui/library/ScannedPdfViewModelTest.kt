@@ -2,6 +2,7 @@ package io.github.playertwo1.bookconverter.ui.library
 
 import io.github.playertwo1.bookconverter.core.provider.ErrorKind
 import io.github.playertwo1.bookconverter.core.provider.ProviderError
+import io.github.playertwo1.bookconverter.data.EditablePdfReport
 import io.github.playertwo1.bookconverter.data.ExportCacheDirs
 import io.github.playertwo1.bookconverter.data.PdfPageTranscript
 import io.github.playertwo1.bookconverter.data.PdfTranscriptBlock
@@ -1773,6 +1774,157 @@ class ScannedPdfViewModelTest {
             "Envio cancelado. Páginas já concluídas foram preservadas para retomada.",
             uiState.value.statusText,
         )
+    }
+
+    @Test
+    fun parsePageRangeInputHandlesValidAndInvalidExpressions() {
+        val valid = parsePageRangeInput("1-5, 10, 12-13", pageCount = 20)
+        assertTrue(valid is PageRangeParseResult.Valid)
+        assertEquals(setOf(1, 2, 3, 4, 5, 10, 12, 13), (valid as PageRangeParseResult.Valid).pages)
+
+        assertTrue(parsePageRangeInput("   ", pageCount = 20) is PageRangeParseResult.Invalid)
+        assertTrue(parsePageRangeInput("abc", pageCount = 20) is PageRangeParseResult.Invalid)
+        assertTrue(parsePageRangeInput("0-5", pageCount = 20) is PageRangeParseResult.Invalid)
+        assertTrue(parsePageRangeInput("1-25", pageCount = 20) is PageRangeParseResult.Invalid)
+        assertTrue(parsePageRangeInput("10-5", pageCount = 20) is PageRangeParseResult.Invalid)
+        assertTrue(parsePageRangeInput("1,,3", pageCount = 20) is PageRangeParseResult.Invalid)
+    }
+
+    @Test
+    fun applyPageRangeToStateSelectsParsedPagesAndLeavesSelectionUnchangedOnError() {
+        val initial = ScannedPdfUiState(
+            step = ScannedPdfStep.CONFIGURE,
+            pageCount = 10,
+            pages = (1..10).map { ScannedPageUi(pageNumber = it, stableId = "p$it", selected = it <= 2) },
+        )
+
+        val validResult = applyPageRangeToState(initial, "1-3, 8")
+        assertTrue(validResult.applied)
+        assertNull(validResult.state.pageRangeError)
+        assertEquals(listOf(1, 2, 3, 8), validResult.state.pages.filter { it.selected }.map { it.pageNumber })
+
+        val invalidResult = applyPageRangeToState(validResult.state, "0-600")
+        assertFalse(invalidResult.applied)
+        assertNotNull(invalidResult.state.pageRangeError)
+        assertEquals(
+            listOf(1, 2, 3, 8),
+            invalidResult.state.pages.filter { it.selected }.map { it.pageNumber },
+        )
+    }
+
+    @Test
+    fun loadScannedPreviewStateEmitsLoadingThenFailedAndIgnoresStaleGenerations() = runBlocking {
+        val previewFlow = MutableStateFlow<ScannedPreviewState>(ScannedPreviewState.Idle)
+        val activeGen = AtomicLong(1L)
+        val observedStates = CopyOnWriteArrayList<ScannedPreviewState>()
+
+        loadScannedPreviewState(
+            target = previewFlow,
+            pageNumber = 3,
+            generation = 1L,
+            activeGeneration = activeGen,
+            renderBitmap = {
+                observedStates += previewFlow.value
+                throw IOException("falha de renderização")
+            },
+            ioDispatcher = Dispatchers.Unconfined,
+        )
+
+        assertEquals(listOf(ScannedPreviewState.Loading(3)), observedStates.toList())
+        val finalState = previewFlow.value
+        assertTrue(finalState is ScannedPreviewState.Failed)
+        assertEquals(3, (finalState as ScannedPreviewState.Failed).pageNumber)
+        assertTrue(finalState.message.contains("falha de renderização"))
+
+        // Stale generation must not overwrite current preview state
+        activeGen.incrementAndGet()
+        loadScannedPreviewState(
+            target = previewFlow,
+            pageNumber = 4,
+            generation = 1L,
+            activeGeneration = activeGen,
+            renderBitmap = { throw IOException("obsoleto") },
+            ioDispatcher = Dispatchers.Unconfined,
+        )
+        assertEquals(finalState, previewFlow.value)
+    }
+
+    @Test
+    fun formatExportedPdfSummaryReflectsTextLayerVerificationCapability() {
+        val out = File(tempFolder.root, "saida.pdf")
+        val verifiedReport = EditablePdfReport(out, pages = 3, textBytes = 120L, extractedTextVerified = true)
+        val unverifiedReport = EditablePdfReport(out, pages = 3, textBytes = 120L, extractedTextVerified = false)
+
+        val verifiedSave = formatExportedPdfSummary(verifiedReport, isShare = false)
+        assertTrue(verifiedSave.contains("verificada"))
+
+        val unverifiedSave = formatExportedPdfSummary(unverifiedReport, isShare = false)
+        assertFalse(unverifiedSave.contains("camada de texto verificada"))
+        assertTrue(unverifiedSave.contains("Android 15"))
+
+        val unverifiedShare = formatExportedPdfSummary(unverifiedReport, isShare = true)
+        assertFalse(unverifiedShare.contains("camada de texto verificada"))
+        assertTrue(unverifiedShare.contains("Android 15"))
+    }
+
+    @Test
+    fun prerequisiteHintHelpersAndNextPendingPageWorkAsExpected() {
+        assertNotNull(
+            configureSendPrerequisiteHint(
+                codexConnected = false,
+                hasSelectedReadyModel = false,
+                externalConsentChecked = false,
+                quotaConsentChecked = false,
+                pageCount = 5,
+                selectedCount = 2,
+                requireSelectedPages = true,
+                isBusy = false,
+            ),
+        )
+        assertNull(
+            configureSendPrerequisiteHint(
+                codexConnected = true,
+                hasSelectedReadyModel = true,
+                externalConsentChecked = true,
+                quotaConsentChecked = true,
+                pageCount = 5,
+                selectedCount = 2,
+                requireSelectedPages = true,
+                isBusy = false,
+            ),
+        )
+        assertNotNull(
+            configureSendPrerequisiteHint(
+                codexConnected = true,
+                hasSelectedReadyModel = true,
+                externalConsentChecked = true,
+                quotaConsentChecked = true,
+                pageCount = 5,
+                selectedCount = 0,
+                requireSelectedPages = true,
+                isBusy = false,
+            ),
+        )
+
+        val pendingPage = ScannedPageUi(1, "p1", status = ScannedPageStatus.PENDING)
+        val readyPage = ScannedPageUi(2, "p2", status = ScannedPageStatus.TRANSCRIBED, text = "Olá")
+        assertNotNull(reviewApprovePrerequisiteHint(pendingPage, isBusy = false))
+        assertNull(reviewApprovePrerequisiteHint(readyPage, isBusy = false))
+
+        assertNotNull(reviewExportPrerequisiteHint(hasAnyContent = false, hasPending = false, partialExportConfirmed = false, isBusy = false))
+        assertNotNull(reviewExportPrerequisiteHint(hasAnyContent = true, hasPending = true, partialExportConfirmed = false, isBusy = false))
+        assertNull(reviewExportPrerequisiteHint(hasAnyContent = true, hasPending = true, partialExportConfirmed = true, isBusy = false))
+
+        val pages = listOf(
+            ScannedPageUi(1, "p1", status = ScannedPageStatus.APPROVED, text = "a"),
+            ScannedPageUi(2, "p2", status = ScannedPageStatus.FAILED),
+            ScannedPageUi(3, "p3", status = ScannedPageStatus.APPROVED, text = "b"),
+            ScannedPageUi(4, "p4", status = ScannedPageStatus.PENDING),
+        )
+        assertEquals(2, findNextPendingOrFailedPage(pages, currentPage = 1))
+        assertEquals(4, findNextPendingOrFailedPage(pages, currentPage = 2))
+        assertEquals(2, findNextPendingOrFailedPage(pages, currentPage = 4))
+        assertNull(findNextPendingOrFailedPage(listOf(ScannedPageUi(1, "p1", status = ScannedPageStatus.APPROVED, text = "a")), currentPage = 1))
     }
 
     private suspend fun awaitCondition(timeoutMs: Long = 3_000L, predicate: () -> Boolean) {

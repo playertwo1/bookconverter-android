@@ -1,6 +1,5 @@
 package io.github.playertwo1.bookconverter.ui.library
 
-import android.graphics.Bitmap
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
@@ -10,8 +9,6 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.defaultMinSize
@@ -22,9 +19,12 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -46,10 +46,12 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -66,13 +68,13 @@ import io.github.playertwo1.bookconverter.ui.theme.bookconverterTextFieldColors
 
 /**
  * Tela stateless do fluxo "PDF escaneado → PDF editável".
- * Não toca em ViewModel, Context ou persistência: todo estado entra por [uiState]/[previewBitmap]
+ * Não toca em ViewModel, Context ou persistência: todo estado entra por [uiState]/[previewState]
  * e toda intenção sai por [onEvent] ou pelos callbacks de SAF/compartilhamento.
  */
 @Composable
 fun ScannedPdfScreen(
     uiState: ScannedPdfUiState,
-    previewBitmap: Bitmap?,
+    previewState: ScannedPreviewState = ScannedPreviewState.Idle,
     onBack: () -> Unit,
     onPickPdf: () -> Unit,
     onExportToSaf: () -> Unit,
@@ -98,46 +100,59 @@ fun ScannedPdfScreen(
     BackHandler(onBack = handleBack)
 
     AdaptiveInsetContainer {
-        Column(
-            Modifier
-                .fillMaxSize()
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 24.dp),
-        ) {
-        TopBar(title = "PDF escaneado → PDF editável", onBack = handleBack)
-        Spacer(Modifier.height(8.dp))
+        Column(Modifier.fillMaxSize()) {
+            // Cabeçalho fixo: barra superior, progresso de 5 passos e banners de erro/status
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 24.dp)
+                    .testTag("scanned_pdf_pinned_header"),
+            ) {
+                TopBar(title = "PDF escaneado → PDF editável", onBack = handleBack)
+                ScannedStepIndicator(step = uiState.step)
+                Spacer(Modifier.height(8.dp))
 
-        uiState.errorMessage?.let { message ->
-            ScannedBanner(
-                text = message,
-                color = BookconverterTheme.colors.danger,
-                onDismiss = { onEvent(ScannedPdfEvent.ClearError) },
-            )
-        }
-        uiState.statusText?.let { status ->
-            ScannedBanner(text = status, color = BookconverterTheme.colors.textSecondary)
-        }
+                uiState.errorMessage?.let { message ->
+                    ScannedBanner(
+                        text = message,
+                        color = BookconverterTheme.colors.danger,
+                        onDismiss = { onEvent(ScannedPdfEvent.ClearError) },
+                    )
+                }
+                uiState.statusText?.let { status ->
+                    ScannedBanner(text = status, color = BookconverterTheme.colors.textSecondary)
+                }
+            }
 
-        when (uiState.step) {
-            ScannedPdfStep.SELECT_PDF -> SelectPdfStep(uiState = uiState, onPickPdf = onPickPdf)
-            ScannedPdfStep.CONFIGURE -> ConfigureStep(uiState = uiState, onEvent = onEvent)
-            ScannedPdfStep.TRANSCRIBING -> TranscribingStep(uiState = uiState, onEvent = onEvent)
-            ScannedPdfStep.REVIEW -> ReviewStep(
-                uiState = uiState,
-                previewBitmap = previewBitmap,
-                onExportToSaf = onExportToSaf,
-                onSharePdf = onSharePdf,
-                onEvent = onEvent,
-            )
-            ScannedPdfStep.EXPORTED -> ExportedStep(
-                uiState = uiState,
-                onBack = onBack,
-                onExportToSaf = onExportToSaf,
-                onSharePdf = onSharePdf,
-                onEvent = onEvent,
-            )
-        }
-        Spacer(Modifier.height(24.dp))
+            Column(
+                Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 24.dp)
+                    .testTag("scanned_pdf_scroll_content"),
+            ) {
+                when (uiState.step) {
+                    ScannedPdfStep.SELECT_PDF -> SelectPdfStep(uiState = uiState, onPickPdf = onPickPdf)
+                    ScannedPdfStep.CONFIGURE -> ConfigureStep(uiState = uiState, onEvent = onEvent)
+                    ScannedPdfStep.TRANSCRIBING -> TranscribingStep(uiState = uiState, onEvent = onEvent)
+                    ScannedPdfStep.REVIEW -> ReviewStep(
+                        uiState = uiState,
+                        previewState = previewState,
+                        onExportToSaf = onExportToSaf,
+                        onSharePdf = onSharePdf,
+                        onEvent = onEvent,
+                    )
+                    ScannedPdfStep.EXPORTED -> ExportedStep(
+                        uiState = uiState,
+                        onBack = onBack,
+                        onExportToSaf = onExportToSaf,
+                        onSharePdf = onSharePdf,
+                        onEvent = onEvent,
+                    )
+                }
+                Spacer(Modifier.height(24.dp))
+            }
         }
     }
 
@@ -182,6 +197,17 @@ private fun SelectPdfStep(uiState: ScannedPdfUiState, onPickPdf: () -> Unit) {
                 "são enviadas para a OpenAI.",
         )
     }
+    if (!uiState.textLayerVerificationSupported) {
+        Spacer(Modifier.height(12.dp))
+        ScannedCard(modifier = Modifier.testTag("android14_verification_notice")) {
+            SectionTitle("Verificação automática no Android 14")
+            BodyText(
+                "O PDF editável será gerado normalmente neste aparelho, mas a verificação automática " +
+                    "da camada de texto requer Android 15 ou superior. Após exportar, confira o texto " +
+                    "em um editor de PDF.",
+            )
+        }
+    }
     Spacer(Modifier.height(16.dp))
     ScannedButton(
         label = "Escolher PDF escaneado",
@@ -193,6 +219,7 @@ private fun SelectPdfStep(uiState: ScannedPdfUiState, onPickPdf: () -> Unit) {
 
 @Composable
 private fun ConfigureStep(uiState: ScannedPdfUiState, onEvent: (ScannedPdfEvent) -> Unit) {
+    val pagesByNumber = remember(uiState.pages) { uiState.pages.associateBy { it.pageNumber } }
     val selectedCount = uiState.pages.count { it.selected }
     val readyModels = (uiState.modelsState as? ScannedPdfModelsState.Ready)?.models.orEmpty()
     val hasSelectedReadyModel = uiState.selectedModel != null && uiState.selectedModel in readyModels
@@ -201,6 +228,7 @@ private fun ConfigureStep(uiState: ScannedPdfUiState, onEvent: (ScannedPdfEvent)
         uiState.externalConsentChecked &&
         uiState.quotaConsentChecked &&
         !uiState.isBusy
+    var rangeInput by rememberSaveable { mutableStateOf("") }
 
     ScannedCard {
         SectionTitle(uiState.displayName.ifBlank { "PDF selecionado" })
@@ -331,13 +359,63 @@ private fun ConfigureStep(uiState: ScannedPdfUiState, onEvent: (ScannedPdfEvent)
             )
         }
         Spacer(Modifier.height(8.dp))
-        BodyText("Selecionadas: $selectedCount de ${uiState.pageCount}")
-        ToggleChipFlow(
-            items = (1..uiState.pageCount).toList(),
-            label = { "$it" },
-            checked = { n -> uiState.pages.firstOrNull { it.pageNumber == n }?.selected == true },
-            onCheckedChange = { pageNumber, _ -> onEvent(ScannedPdfEvent.TogglePage(pageNumber)) },
+        ScannedButton(
+            label = "Desmarcar todas",
+            modifier = Modifier.fillMaxWidth(),
+            enabled = !uiState.isBusy && selectedCount > 0,
+            secondary = true,
+            onClick = { onEvent(ScannedPdfEvent.DeselectAllPages) },
         )
+        Spacer(Modifier.height(12.dp))
+        Row(
+            Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.Top,
+        ) {
+            OutlinedTextField(
+                value = rangeInput,
+                onValueChange = { rangeInput = it },
+                label = { Text("Intervalo de páginas") },
+                placeholder = { Text("ex.: 1-5, 10") },
+                singleLine = true,
+                enabled = !uiState.isBusy && uiState.pageCount > 0,
+                isError = uiState.pageRangeError != null,
+                supportingText = uiState.pageRangeError?.let { errorText ->
+                    { Text(errorText, color = BookconverterTheme.colors.danger) }
+                },
+                colors = bookconverterTextFieldColors(),
+                modifier = Modifier
+                    .weight(1f)
+                    .testTag("page_range_input"),
+            )
+            ScannedButton(
+                label = "Aplicar",
+                modifier = Modifier
+                    .padding(top = 4.dp)
+                    .testTag("apply_page_range_button"),
+                enabled = !uiState.isBusy && uiState.pageCount > 0,
+                secondary = true,
+                onClick = { onEvent(ScannedPdfEvent.ApplyPageRange(rangeInput)) },
+            )
+        }
+        Spacer(Modifier.height(8.dp))
+        BodyText("Selecionadas: $selectedCount de ${uiState.pageCount}")
+        LazyRow(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(top = 8.dp)
+                .testTag("configure_page_chips"),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            items(count = uiState.pageCount, key = { it + 1 }) { index ->
+                val pageNumber = index + 1
+                AdaptiveToggleChip(
+                    label = "$pageNumber",
+                    checked = pagesByNumber[pageNumber]?.selected == true,
+                    onCheckedChange = { onEvent(ScannedPdfEvent.TogglePage(pageNumber)) },
+                )
+            }
+        }
     }
     Spacer(Modifier.height(16.dp))
 
@@ -357,6 +435,31 @@ private fun ConfigureStep(uiState: ScannedPdfUiState, onEvent: (ScannedPdfEvent)
     }
     Spacer(Modifier.height(16.dp))
 
+    val previewHint = configureSendPrerequisiteHint(
+        codexConnected = uiState.codexConnected,
+        hasSelectedReadyModel = hasSelectedReadyModel,
+        externalConsentChecked = uiState.externalConsentChecked,
+        quotaConsentChecked = uiState.quotaConsentChecked,
+        pageCount = uiState.pageCount,
+        selectedCount = selectedCount,
+        requireSelectedPages = false,
+        isBusy = uiState.isBusy,
+    )
+    val selectedSendHint = configureSendPrerequisiteHint(
+        codexConnected = uiState.codexConnected,
+        hasSelectedReadyModel = hasSelectedReadyModel,
+        externalConsentChecked = uiState.externalConsentChecked,
+        quotaConsentChecked = uiState.quotaConsentChecked,
+        pageCount = uiState.pageCount,
+        selectedCount = selectedCount,
+        requireSelectedPages = true,
+        isBusy = uiState.isBusy,
+    )
+
+    if (previewHint != null) {
+        PrerequisiteHint(previewHint, modifier = Modifier.testTag("configure_send_hint"))
+        Spacer(Modifier.height(8.dp))
+    }
     ScannedButton(
         label = "Enviar prévia (até 2 pág.)",
         modifier = Modifier.fillMaxWidth(),
@@ -364,6 +467,10 @@ private fun ConfigureStep(uiState: ScannedPdfUiState, onEvent: (ScannedPdfEvent)
         onClick = { onEvent(ScannedPdfEvent.RunPreview) },
     )
     Spacer(Modifier.height(8.dp))
+    if (selectedSendHint != null && selectedSendHint != previewHint) {
+        PrerequisiteHint(selectedSendHint, modifier = Modifier.testTag("configure_selected_send_hint"))
+        Spacer(Modifier.height(8.dp))
+    }
     ScannedButton(
         label = "Enviar páginas selecionadas",
         modifier = Modifier.fillMaxWidth(),
@@ -413,13 +520,14 @@ private fun TranscribingStep(uiState: ScannedPdfUiState, onEvent: (ScannedPdfEve
 @Composable
 private fun ReviewStep(
     uiState: ScannedPdfUiState,
-    previewBitmap: Bitmap?,
+    previewState: ScannedPreviewState,
     onExportToSaf: () -> Unit,
     onSharePdf: () -> Unit,
     onEvent: (ScannedPdfEvent) -> Unit,
 ) {
+    val pagesByNumber = remember(uiState.pages) { uiState.pages.associateBy { it.pageNumber } }
     val active = uiState.activeReviewPage
-    val page = uiState.pages.firstOrNull { it.pageNumber == active }
+    val page = pagesByNumber[active]
     val approved = uiState.pages.count { it.status == ScannedPageStatus.APPROVED }
     val savedPagesCount = uiState.pages.count {
         it.status == ScannedPageStatus.TRANSCRIBED || it.status == ScannedPageStatus.APPROVED
@@ -430,12 +538,29 @@ private fun ReviewStep(
     val hasAnyContent = uiState.pages.any {
         it.text.isNotBlank() || it.unreadableMarker.isNotBlank()
     }
+    val nextPendingPage = remember(uiState.pages, active) {
+        findNextPendingOrFailedPage(uiState.pages, active)
+    }
+    val approveEnabled = page != null &&
+        page.status != ScannedPageStatus.PENDING &&
+        (page.text.isNotBlank() || page.unreadableMarker.isNotBlank()) &&
+        !uiState.isBusy
     val exportEnabled = hasAnyContent &&
         !uiState.isBusy &&
         (!hasPending || uiState.partialExportConfirmed)
 
     val colors = BookconverterTheme.colors
     var showDiscardConfirmDialog by rememberSaveable { mutableStateOf(false) }
+    var jumpInput by rememberSaveable { mutableStateOf("") }
+    var jumpError by rememberSaveable { mutableStateOf<String?>(null) }
+    val reviewListState = rememberLazyListState()
+
+    LaunchedEffect(active, uiState.pageCount) {
+        if (uiState.pageCount > 0) {
+            val targetIndex = (active - 1).coerceIn(0, uiState.pageCount - 1)
+            reviewListState.animateScrollToItem(targetIndex)
+        }
+    }
 
     ScannedCard {
         SectionTitle("Revisão · $approved de ${uiState.pageCount} aprovadas")
@@ -444,14 +569,98 @@ private fun ReviewStep(
         WarningText(
             "Reconstrução textual: pode haver diferenças de layout e de caracteres em relação ao original.",
         )
-        SelectableChipFlow(
-            items = (1..uiState.pageCount).toList(),
-            label = { "$it" },
-            selected = { it == active },
-            dot = { n -> statusColor(uiState.pages.firstOrNull { it.pageNumber == n }?.status, colors) },
-            statusDescription = { n -> statusLabel(uiState.pages.firstOrNull { it.pageNumber == n }?.status) },
-            onClick = { onEvent(ScannedPdfEvent.SelectReviewPage(it)) },
-        )
+        Spacer(Modifier.height(12.dp))
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            ScannedButton(
+                label = "Anterior",
+                modifier = Modifier.weight(1f),
+                enabled = active > 1 && !uiState.isBusy,
+                secondary = true,
+                onClick = { onEvent(ScannedPdfEvent.SelectReviewPage(active - 1)) },
+            )
+            ScannedButton(
+                label = "Próxima",
+                modifier = Modifier.weight(1f),
+                enabled = active < uiState.pageCount && !uiState.isBusy,
+                secondary = true,
+                onClick = { onEvent(ScannedPdfEvent.SelectReviewPage(active + 1)) },
+            )
+        }
+        if (nextPendingPage != null) {
+            Spacer(Modifier.height(8.dp))
+            ScannedButton(
+                label = "Próxima pendente (pág. $nextPendingPage)",
+                modifier = Modifier.fillMaxWidth(),
+                enabled = !uiState.isBusy,
+                secondary = true,
+                onClick = { onEvent(ScannedPdfEvent.SelectReviewPage(nextPendingPage)) },
+            )
+        }
+        Spacer(Modifier.height(12.dp))
+        Row(
+            Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.Top,
+        ) {
+            OutlinedTextField(
+                value = jumpInput,
+                onValueChange = {
+                    jumpInput = it
+                    jumpError = null
+                },
+                label = { Text("Ir para página") },
+                placeholder = { Text("1–${maxOf(1, uiState.pageCount)}") },
+                singleLine = true,
+                enabled = !uiState.isBusy && uiState.pageCount > 0,
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                isError = jumpError != null,
+                supportingText = jumpError?.let { err ->
+                    { Text(err, color = BookconverterTheme.colors.danger) }
+                },
+                colors = bookconverterTextFieldColors(),
+                modifier = Modifier
+                    .weight(1f)
+                    .testTag("jump_to_page_input"),
+            )
+            ScannedButton(
+                label = "Ir",
+                modifier = Modifier
+                    .padding(top = 4.dp)
+                    .testTag("jump_to_page_button"),
+                enabled = !uiState.isBusy && uiState.pageCount > 0,
+                secondary = true,
+                onClick = {
+                    val target = jumpInput.trim().toIntOrNull()
+                    if (target == null || target !in 1..uiState.pageCount) {
+                        jumpError = "Informe um número entre 1 e ${uiState.pageCount}."
+                    } else {
+                        jumpError = null
+                        onEvent(ScannedPdfEvent.SelectReviewPage(target))
+                    }
+                },
+            )
+        }
+        LazyRow(
+            state = reviewListState,
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(top = 8.dp)
+                .selectableGroup()
+                .testTag("review_page_chips"),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            items(count = uiState.pageCount, key = { it + 1 }) { index ->
+                val pageNumber = index + 1
+                val status = pagesByNumber[pageNumber]?.status
+                AdaptiveSelectableChip(
+                    label = "$pageNumber",
+                    selected = pageNumber == active,
+                    onClick = { onEvent(ScannedPdfEvent.SelectReviewPage(pageNumber)) },
+                    statusDotColor = statusColor(status, colors),
+                    statusDescription = statusLabel(status),
+                )
+            }
+        }
         Text(
             "Página $active · ${statusLabel(page?.status)}",
             color = statusColor(page?.status, colors),
@@ -465,8 +674,9 @@ private fun ReviewStep(
         if (maxWidth >= 600.dp) {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
                 ReviewImage(
-                    bitmap = previewBitmap,
+                    previewState = previewState,
                     pageNumber = active,
+                    onRetry = { onEvent(ScannedPdfEvent.RetryPreview) },
                     modifier = Modifier.weight(1f),
                 )
                 ReviewTextFields(
@@ -479,8 +689,9 @@ private fun ReviewStep(
         } else {
             Column(Modifier.fillMaxWidth()) {
                 ReviewImage(
-                    bitmap = previewBitmap,
+                    previewState = previewState,
                     pageNumber = active,
+                    onRetry = { onEvent(ScannedPdfEvent.RetryPreview) },
                     modifier = Modifier.fillMaxWidth(),
                 )
                 Spacer(Modifier.height(16.dp))
@@ -499,7 +710,7 @@ private fun ReviewStep(
         ScannedButton(
             label = "Aprovar página",
             modifier = Modifier.weight(1f),
-            enabled = page != null && page.status != ScannedPageStatus.PENDING && !uiState.isBusy,
+            enabled = approveEnabled,
             onClick = { onEvent(ScannedPdfEvent.ApprovePage(active)) },
         )
         ScannedButton(
@@ -509,6 +720,11 @@ private fun ReviewStep(
             secondary = true,
             onClick = { onEvent(ScannedPdfEvent.RedoPage(active)) },
         )
+    }
+    val approveHint = reviewApprovePrerequisiteHint(page = page, isBusy = uiState.isBusy)
+    if (approveHint != null) {
+        Spacer(Modifier.height(8.dp))
+        PrerequisiteHint(approveHint, modifier = Modifier.testTag("review_approve_hint"))
     }
     Spacer(Modifier.height(16.dp))
 
@@ -541,6 +757,16 @@ private fun ReviewStep(
         Spacer(Modifier.height(16.dp))
     }
 
+    val exportHint = reviewExportPrerequisiteHint(
+        hasAnyContent = hasAnyContent,
+        hasPending = hasPending,
+        partialExportConfirmed = uiState.partialExportConfirmed,
+        isBusy = uiState.isBusy,
+    )
+    if (exportHint != null) {
+        PrerequisiteHint(exportHint, modifier = Modifier.testTag("review_export_hint"))
+        Spacer(Modifier.height(8.dp))
+    }
     ScannedButton(
         label = "Salvar PDF editável",
         modifier = Modifier.fillMaxWidth(),
@@ -600,6 +826,16 @@ private fun ExportedStep(
                 ?: "Exportação concluída. O arquivo original não foi alterado.",
         )
     }
+    if (!uiState.textLayerVerificationSupported) {
+        Spacer(Modifier.height(12.dp))
+        ScannedCard(modifier = Modifier.testTag("android14_exported_verification_notice")) {
+            SectionTitle("Verificação manual recomendada")
+            BodyText(
+                "Neste aparelho (Android 14), a verificação automática da camada de texto não está " +
+                    "disponível. Abra o arquivo em um editor de PDF para conferir o texto exportado.",
+            )
+        }
+    }
     Spacer(Modifier.height(16.dp))
     ScannedButton(
         label = "Salvar cópia",
@@ -634,7 +870,12 @@ private fun ExportedStep(
 // ---------------------------------------------------------------------------
 
 @Composable
-private fun ReviewImage(bitmap: Bitmap?, pageNumber: Int, modifier: Modifier = Modifier) {
+private fun ReviewImage(
+    previewState: ScannedPreviewState,
+    pageNumber: Int,
+    onRetry: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
     Column(modifier) {
         BodyText("Imagem original · página $pageNumber")
         Spacer(Modifier.height(8.dp))
@@ -643,19 +884,62 @@ private fun ReviewImage(bitmap: Bitmap?, pageNumber: Int, modifier: Modifier = M
                 .fillMaxWidth()
                 .heightIn(min = 200.dp, max = 420.dp)
                 .clip(RoundedCornerShape(12.dp))
-                .background(BookconverterTheme.colors.field),
+                .background(BookconverterTheme.colors.field)
+                .padding(12.dp),
             contentAlignment = Alignment.Center,
         ) {
-            if (bitmap != null) {
-                val imageBitmap = remember(bitmap) { bitmap.asImageBitmap() }
-                Image(
-                    bitmap = imageBitmap,
-                    contentDescription = "Imagem original da página $pageNumber",
-                    contentScale = ContentScale.Fit,
-                    modifier = Modifier.fillMaxSize(),
-                )
-            } else {
-                BodyText("Prévia indisponível")
+            when (previewState) {
+                is ScannedPreviewState.Loading -> {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.testTag("preview_loading"),
+                    ) {
+                        CircularProgressIndicator(
+                            color = BookconverterTheme.colors.accent,
+                            strokeWidth = 2.5.dp,
+                            modifier = Modifier.size(28.dp),
+                        )
+                        BodyText("Carregando prévia…")
+                    }
+                }
+                is ScannedPreviewState.Ready -> {
+                    val imageBitmap = remember(previewState.bitmap) { previewState.bitmap.asImageBitmap() }
+                    Image(
+                        bitmap = imageBitmap,
+                        contentDescription = "Imagem original da página $pageNumber",
+                        contentScale = ContentScale.Fit,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                }
+                is ScannedPreviewState.Failed -> {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.testTag("preview_error"),
+                    ) {
+                        Text(
+                            previewState.message,
+                            color = BookconverterTheme.colors.danger,
+                            fontSize = 13.sp,
+                            textAlign = TextAlign.Center,
+                        )
+                        TextButton(
+                            onClick = onRetry,
+                            modifier = Modifier.defaultMinSize(minHeight = 48.dp),
+                        ) {
+                            Text(
+                                "Tentar novamente",
+                                color = BookconverterTheme.colors.accentText,
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                        }
+                    }
+                }
+                ScannedPreviewState.Idle -> {
+                    BodyText("Prévia indisponível")
+                }
             }
         }
     }
@@ -845,61 +1129,56 @@ private fun <T> SelectableChipRows(
     }
 }
 
-/** Chips selecionáveis com quebra automática de linha, agrupados com [Modifier.selectableGroup]. */
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun <T> SelectableChipFlow(
-    items: List<T>,
-    label: (T) -> String,
-    selected: (T) -> Boolean,
-    onClick: (T) -> Unit,
-    dot: ((T) -> Color?)? = null,
-    statusDescription: ((T) -> String?)? = null,
-) {
-    FlowRow(
-        modifier = Modifier
+private fun ScannedStepIndicator(step: ScannedPdfStep) {
+    val stepIndex = step.ordinal + 1
+    val totalSteps = ScannedPdfStep.entries.size
+    val label = when (step) {
+        ScannedPdfStep.SELECT_PDF -> "Selecionar PDF"
+        ScannedPdfStep.CONFIGURE -> "Configurar"
+        ScannedPdfStep.TRANSCRIBING -> "Transcrever"
+        ScannedPdfStep.REVIEW -> "Revisar"
+        ScannedPdfStep.EXPORTED -> "Exportado"
+    }
+    val colors = BookconverterTheme.colors
+    Column(
+        Modifier
             .fillMaxWidth()
-            .padding(top = 8.dp)
-            .selectableGroup(),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
+            .padding(top = 4.dp)
+            .testTag("scanned_pdf_step_indicator"),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-        items.forEach { item ->
-            AdaptiveSelectableChip(
-                label = label(item),
-                selected = selected(item),
-                onClick = { onClick(item) },
-                statusDotColor = dot?.invoke(item),
-                statusDescription = statusDescription?.invoke(item),
-            )
+        Text(
+            text = "Passo $stepIndex de $totalSteps · $label",
+            color = colors.textSecondary,
+            fontSize = 13.sp,
+            fontWeight = FontWeight.Medium,
+        )
+        Row(
+            Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            for (idx in 1..totalSteps) {
+                Box(
+                    Modifier
+                        .weight(1f)
+                        .height(4.dp)
+                        .clip(RoundedCornerShape(2.dp))
+                        .background(if (idx <= stepIndex) colors.accent else colors.field),
+                )
+            }
         }
     }
 }
 
-/** Chips alternáveis (multi-seleção) com quebra automática de linha. */
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun <T> ToggleChipFlow(
-    items: List<T>,
-    label: (T) -> String,
-    checked: (T) -> Boolean,
-    onCheckedChange: (T, Boolean) -> Unit,
-) {
-    FlowRow(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(top = 8.dp),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        items.forEach { item ->
-            AdaptiveToggleChip(
-                label = label(item),
-                checked = checked(item),
-                onCheckedChange = { next -> onCheckedChange(item, next) },
-            )
-        }
-    }
+private fun PrerequisiteHint(text: String, modifier: Modifier = Modifier) {
+    Text(
+        text = text,
+        color = BookconverterTheme.colors.textSecondary,
+        fontSize = 13.sp,
+        modifier = modifier.fillMaxWidth(),
+    )
 }
 
 @Composable
@@ -910,6 +1189,67 @@ private fun ConsentRow(checked: Boolean, text: String, onChange: (Boolean) -> Un
         modifier = Modifier.fillMaxWidth(),
     ) {
         Text(text, color = BookconverterTheme.colors.textPrimary, fontSize = 14.sp, modifier = Modifier.weight(1f))
+    }
+}
+
+internal fun findNextPendingOrFailedPage(pages: List<ScannedPageUi>, currentPage: Int): Int? {
+    val pending = pages.filter {
+        it.status == ScannedPageStatus.PENDING || it.status == ScannedPageStatus.FAILED
+    }
+    if (pending.isEmpty()) return null
+    return pending.firstOrNull { it.pageNumber > currentPage }?.pageNumber
+        ?: pending.firstOrNull { it.pageNumber != currentPage }?.pageNumber
+        ?: pending.first().pageNumber
+}
+
+internal fun configureSendPrerequisiteHint(
+    codexConnected: Boolean,
+    hasSelectedReadyModel: Boolean,
+    externalConsentChecked: Boolean,
+    quotaConsentChecked: Boolean,
+    pageCount: Int,
+    selectedCount: Int,
+    requireSelectedPages: Boolean,
+    isBusy: Boolean,
+): String? {
+    if (isBusy) return null
+    val missing = buildList {
+        if (!codexConnected) add("conecte o ChatGPT/Codex em Ajustes")
+        if (codexConnected && !hasSelectedReadyModel) add("selecione um modelo disponível")
+        if (!externalConsentChecked || !quotaConsentChecked) add("confirme os dois termos de consentimento")
+        if (pageCount <= 0) {
+            add("selecione um PDF válido")
+        } else if (requireSelectedPages && selectedCount <= 0) {
+            add("selecione ao menos uma página")
+        }
+    }
+    if (missing.isEmpty()) return null
+    return "Para enviar: ${missing.joinToString("; ")}."
+}
+
+internal fun reviewApprovePrerequisiteHint(page: ScannedPageUi?, isBusy: Boolean): String? {
+    if (isBusy) return null
+    return when {
+        page == null -> "Selecione uma página para aprovar."
+        page.status == ScannedPageStatus.PENDING -> "Transcreva ou edite esta página antes de aprovar."
+        page.text.isBlank() && page.unreadableMarker.isBlank() ->
+            "Preencha o texto ou um marcador de trecho ilegível antes de aprovar."
+        else -> null
+    }
+}
+
+internal fun reviewExportPrerequisiteHint(
+    hasAnyContent: Boolean,
+    hasPending: Boolean,
+    partialExportConfirmed: Boolean,
+    isBusy: Boolean,
+): String? {
+    if (isBusy) return null
+    return when {
+        !hasAnyContent -> "Para exportar: transcreva ou preencha o texto de ao menos uma página."
+        hasPending && !partialExportConfirmed ->
+            "Para exportar com páginas pendentes: marque a confirmação de exportação parcial acima."
+        else -> null
     }
 }
 

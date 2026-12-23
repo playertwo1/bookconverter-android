@@ -512,4 +512,120 @@ class ReviewBatchRetranslationTest {
             scope.cancel()
         }
     }
+
+    @Test
+    fun chunkOwnershipGuardRejectsCrossJobChunks() {
+        assertTrue(isChunkOwnedByJob(chunkJobId = 42L, expectedJobId = 42L))
+        assertFalse(isChunkOwnedByJob(chunkJobId = 42L, expectedJobId = 99L))
+    }
+
+    @Test
+    fun singleBlockRunnerRejectsOverlappingRunsAndSetsLockSynchronously() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        try {
+            val state = MutableStateFlow(ReviewActionState())
+            val feedbacks = CopyOnWriteArrayList<String>()
+            val runner = ReviewSingleBlockRetranslationRunner(
+                scope = scope,
+                state = state,
+                emitFeedback = { msg, _, _, clearKey ->
+                    feedbacks.add(msg)
+                    if (clearKey) {
+                        state.value = state.value.copy(retranslatingBlockKey = null)
+                    }
+                },
+                dispatcher = Dispatchers.Default,
+            )
+
+            val started = CompletableDeferred<Unit>()
+            val release = CompletableDeferred<Unit>()
+
+            val firstStarted = runner.start(chunkId = 10L, blockInChunkIndex = 0) {
+                started.complete(Unit)
+                release.await()
+                true
+            }
+            assertTrue(firstStarted)
+            assertEquals("10:0", state.value.retranslatingBlockKey)
+
+            val overlappingStarted = runner.start(chunkId = 10L, blockInChunkIndex = 1) { true }
+            assertFalse("Overlapping single-block retranslation must be rejected", overlappingStarted)
+
+            withTimeout(2_000L) { started.await() }
+            release.complete(Unit)
+
+            withTimeout(2_000L) {
+                state.first { it.retranslatingBlockKey == null }
+            }
+            assertEquals(listOf("Bloco retraduzido com sucesso!"), feedbacks.toList())
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun singleBlockRunnerResetIsolatesStaleCompletionAndAllowsImmediateNewRun() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        try {
+            val state = MutableStateFlow(ReviewActionState())
+            val feedbacks = CopyOnWriteArrayList<String>()
+            val runner = ReviewSingleBlockRetranslationRunner(
+                scope = scope,
+                state = state,
+                emitFeedback = { msg, _, _, clearKey ->
+                    feedbacks.add(msg)
+                    if (clearKey) {
+                        state.value = state.value.copy(retranslatingBlockKey = null)
+                    }
+                },
+                dispatcher = Dispatchers.Default,
+            )
+
+            val oldEnteredNonCancellable = CompletableDeferred<Unit>()
+            val releaseOld = CompletableDeferred<Unit>()
+
+            assertTrue(
+                runner.start(chunkId = 1L, blockInChunkIndex = 0) {
+                    withContext(NonCancellable) {
+                        oldEnteredNonCancellable.complete(Unit)
+                        releaseOld.await()
+                        true
+                    }
+                },
+            )
+            withTimeout(2_000L) { oldEnteredNonCancellable.await() }
+            val oldJob = scope.coroutineContext[Job]!!.children.single()
+
+            // Simulate switching to a different job via load(jobId)
+            runner.reset()
+            assertNull(state.value.retranslatingBlockKey)
+
+            val newStarted = CompletableDeferred<Unit>()
+            val releaseNew = CompletableDeferred<Unit>()
+            assertTrue(
+                runner.start(chunkId = 2L, blockInChunkIndex = 0) {
+                    newStarted.complete(Unit)
+                    releaseNew.await()
+                    true
+                },
+            )
+            withTimeout(2_000L) { newStarted.await() }
+            assertEquals("2:0", state.value.retranslatingBlockKey)
+
+            // Old run finishes while new run is active: must not clear key or emit stale feedback
+            releaseOld.complete(Unit)
+            withTimeout(2_000L) { oldJob.join() }
+
+            assertEquals("2:0", state.value.retranslatingBlockKey)
+            assertTrue("Stale single-block run must not emit feedback", feedbacks.isEmpty())
+
+            releaseNew.complete(Unit)
+            withTimeout(2_000L) {
+                state.first { it.retranslatingBlockKey == null }
+            }
+            assertEquals(listOf("Bloco retraduzido com sucesso!"), feedbacks.toList())
+        } finally {
+            scope.cancel()
+        }
+    }
 }

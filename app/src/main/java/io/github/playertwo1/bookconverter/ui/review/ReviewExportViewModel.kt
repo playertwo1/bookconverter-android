@@ -787,6 +787,97 @@ internal class ReviewBatchRetranslationRunner(
     }
 }
 
+internal fun isChunkOwnedByJob(chunkJobId: Long, expectedJobId: Long): Boolean =
+    chunkJobId == expectedJobId
+
+internal class ReviewSingleBlockRetranslationRunner(
+    private val scope: CoroutineScope,
+    private val state: MutableStateFlow<ReviewActionState>,
+    private val emitFeedback: (
+        message: String,
+        isError: Boolean,
+        retryAction: ReviewBlockRetryAction?,
+        clearRetranslatingKey: Boolean,
+    ) -> Unit,
+    private val dispatcher: CoroutineDispatcher = Dispatchers.Default,
+) {
+    private var activeJob: Job? = null
+    private val runGeneration = AtomicLong(0L)
+
+    private inline fun updateStateIfCurrent(
+        generation: Long,
+        transform: (ReviewActionState) -> ReviewActionState,
+    ) {
+        state.update { current ->
+            if (runGeneration.get() != generation) current else transform(current)
+        }
+    }
+
+    fun start(
+        chunkId: Long,
+        blockInChunkIndex: Int,
+        execute: suspend () -> Boolean,
+    ): Boolean {
+        val current = state.value
+        if (current.batchRetranslate.isRunning || current.isExporting || current.retranslatingBlockKey != null) {
+            return false
+        }
+        val blockKey = "$chunkId:$blockInChunkIndex"
+        val generation = runGeneration.incrementAndGet()
+        state.update { it.copy(retranslatingBlockKey = blockKey) }
+
+        activeJob = scope.launch(dispatcher) {
+            try {
+                runSuspendCatching {
+                    val updated = execute()
+                    if (runGeneration.get() != generation) return@runSuspendCatching
+                    if (updated) {
+                        emitFeedback(
+                            "Bloco retraduzido com sucesso!",
+                            false,
+                            null,
+                            true,
+                        )
+                    } else {
+                        updateStateIfCurrent(generation) { it.copy(retranslatingBlockKey = null) }
+                    }
+                }.onFailure { e ->
+                    if (runGeneration.get() != generation) return@onFailure
+                    val errorMessage = when (e) {
+                        is ProviderError -> e.userMessage
+                        else -> "Falha ao retraduzir: ${e.message ?: e.javaClass.simpleName}"
+                    }
+                    emitFeedback(
+                        errorMessage,
+                        true,
+                        ReviewBlockRetryAction.RetranslateBlock(
+                            chunkId = chunkId,
+                            blockInChunkIndex = blockInChunkIndex,
+                        ),
+                        true,
+                    )
+                }
+            } finally {
+                updateStateIfCurrent(generation) {
+                    if (it.retranslatingBlockKey == blockKey) {
+                        it.copy(retranslatingBlockKey = null)
+                    } else {
+                        it
+                    }
+                }
+            }
+        }
+        return true
+    }
+
+    fun reset() {
+        runGeneration.incrementAndGet()
+        activeJob?.cancel()
+        activeJob = null
+        state.update { it.copy(retranslatingBlockKey = null) }
+    }
+}
+
 internal object ReviewEpubExportNaming {
     fun fileName(safeTitle: String, mode: EpubExportMode): String =
         EpubExportPipeline.epubFileName(safeTitle, mode)
@@ -1049,6 +1140,19 @@ class ReviewExportViewModel(private val app: Application) : AndroidViewModel(app
         state = actionState,
         dispatcher = Dispatchers.IO,
     )
+    private val singleBlockRunner = ReviewSingleBlockRetranslationRunner(
+        scope = viewModelScope,
+        state = actionState,
+        emitFeedback = { message, isError, retryAction, clearRetranslatingKey ->
+            actionRunner.emitBlockFeedback(
+                message = message,
+                isError = isError,
+                retryAction = retryAction,
+                clearRetranslatingKey = clearRetranslatingKey,
+            )
+        },
+        dispatcher = Dispatchers.IO,
+    )
     private val driveUploadController = ReviewDriveUploadController(
         scope = viewModelScope,
         actionRunner = actionRunner,
@@ -1164,12 +1268,14 @@ class ReviewExportViewModel(private val app: Application) : AndroidViewModel(app
     fun load(jobId: Long) {
         if (jobIdFlow.value == jobId) return
         batchRunner.reset()
+        singleBlockRunner.reset()
         filterController.resetFilters()
         lastUndoCheckpoint = null
         actionState.update {
             it.copy(
                 errorMessage = null,
                 blockFeedback = null,
+                retranslatingBlockKey = null,
                 findReplace = FindReplaceState(),
             )
         }
@@ -1492,6 +1598,7 @@ class ReviewExportViewModel(private val app: Application) : AndroidViewModel(app
         if (blockInChunkIndex !in 0 until count) return@withContext false
 
         val ctx = preResolvedContext ?: resolveRetranslationContext(chunk.jobId)
+        if (!isChunkOwnedByJob(chunk.jobId, ctx.job.id)) return@withContext false
         val sourceBlocks = EpubExporter.decodeChunkBlocks(chunk.sourceText, chunk.blockCount)
         val originalBlock = sourceBlocks?.getOrNull(blockInChunkIndex) ?: chunk.sourceText
 
@@ -1541,6 +1648,7 @@ class ReviewExportViewModel(private val app: Application) : AndroidViewModel(app
         // Persist completed translation even if cancellation arrived while the provider call was finishing.
         withContext(NonCancellable) {
             val latestChunk = dao.chunkById(chunkId) ?: chunk
+            if (!isChunkOwnedByJob(latestChunk.jobId, ctx.job.id)) return@withContext false
             val merged = mergeEditedBlock(
                 existingTranslatedText = latestChunk.translatedText,
                 blockCount = latestChunk.blockCount,
@@ -1563,41 +1671,16 @@ class ReviewExportViewModel(private val app: Application) : AndroidViewModel(app
     }
 
     fun retranslateBlock(chunkId: Long, blockInChunkIndex: Int) {
-        if (actionState.value.batchRetranslate.isRunning || actionState.value.isExporting) return
-        val blockKey = "$chunkId:$blockInChunkIndex"
-        viewModelScope.launch {
-            actionState.update { it.copy(retranslatingBlockKey = blockKey) }
-            runSuspendCatching {
-                val updated = translateAndSaveSingleBlock(
+        singleBlockRunner.start(
+            chunkId = chunkId,
+            blockInChunkIndex = blockInChunkIndex,
+            execute = {
+                translateAndSaveSingleBlock(
                     chunkId = chunkId,
                     blockInChunkIndex = blockInChunkIndex,
                 )
-
-                if (updated) {
-                    actionRunner.emitBlockFeedback(
-                        message = "Bloco retraduzido com sucesso!",
-                        isError = false,
-                        clearRetranslatingKey = true,
-                    )
-                } else {
-                    actionState.update { it.copy(retranslatingBlockKey = null) }
-                }
-            }.onFailure { e ->
-                val errorMessage = when (e) {
-                    is ProviderError -> e.userMessage
-                    else -> "Falha ao retraduzir: ${e.message ?: e.javaClass.simpleName}"
-                }
-                actionRunner.emitBlockFeedback(
-                    message = errorMessage,
-                    isError = true,
-                    retryAction = ReviewBlockRetryAction.RetranslateBlock(
-                        chunkId = chunkId,
-                        blockInChunkIndex = blockInChunkIndex,
-                    ),
-                    clearRetranslatingKey = true,
-                )
-            }
-        }
+            },
+        )
     }
 
     fun startBatchRetranslation(
