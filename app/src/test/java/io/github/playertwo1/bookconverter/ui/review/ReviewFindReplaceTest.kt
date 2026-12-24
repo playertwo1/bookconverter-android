@@ -598,4 +598,46 @@ class ReviewFindReplaceTest {
             scope.cancel()
         }
     }
+
+    @Test
+    fun invalidateUndoCheckpointClearsStateAndUndoSnackbarAndMakesUndoNoOp(): Unit = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        try {
+            val actionRunner = ReviewExportActionRunner()
+            val controller = ReviewFindReplaceController(
+                scope = scope,
+                state = actionRunner.state,
+                currentJobId = { 1L },
+                emitFeedback = { msg, isError, retry -> actionRunner.emitBlockFeedback(msg, isError, retry) },
+                debounceMs = 0L,
+                previewDispatcher = Dispatchers.Default,
+                ioDispatcher = Dispatchers.IO,
+            )
+
+            controller.open(sampleBlocks, selectedSpineIndex = 0, fallbackSearchQuery = "")
+            controller.updateFindQuery("Imperador", sampleBlocks, selectedSpineIndex = 0)
+            controller.updateReplaceText("Soberano", sampleBlocks, selectedSpineIndex = 0)
+            withTimeout(2_000L) { actionRunner.state.first { it.findReplace.totalMatches == 1 } }
+            assertTrue(
+                controller.apply(1L, sampleBlocks, 0, { mapOf(10L to sampleChunk10()) }, { _, _, _ -> }),
+            )
+            withTimeout(2_000L) { actionRunner.state.first { !it.findReplace.isApplying && it.findReplace.canUndoLastApply } }
+            assertEquals(ReviewBlockRetryAction.UndoFindAndReplace, actionRunner.state.value.blockFeedback?.retryAction)
+
+            controller.invalidateUndoCheckpoint(expectedJobId = 99L)
+            assertNotNull(controller.lastUndoCheckpoint)
+
+            controller.invalidateUndoCheckpoint(expectedJobId = 1L)
+            assertNull(controller.lastUndoCheckpoint)
+            assertFalse(actionRunner.state.value.findReplace.canUndoLastApply)
+            assertNull(actionRunner.state.value.findReplace.lastUndoSummary)
+            assertNull(actionRunner.state.value.blockFeedback)
+
+            val restoreCalls = AtomicInteger(0)
+            assertFalse(controller.undo(1L) { _, _, _ -> restoreCalls.incrementAndGet() })
+            assertEquals(0, restoreCalls.get())
+        } finally {
+            scope.cancel()
+        }
+    }
 }
