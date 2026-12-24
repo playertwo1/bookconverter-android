@@ -22,10 +22,9 @@ import io.github.playertwo1.bookconverter.core.provider.Provider
 import io.github.playertwo1.bookconverter.core.provider.ProviderClient
 import io.github.playertwo1.bookconverter.core.provider.ProviderError
 import io.github.playertwo1.bookconverter.core.provider.resolveSavedOrFallbackModel
-import io.github.playertwo1.bookconverter.core.translate.Glossary
-import io.github.playertwo1.bookconverter.core.translate.GlossaryTerm
 import io.github.playertwo1.bookconverter.core.translate.Prompt
 import io.github.playertwo1.bookconverter.core.translate.TextExporter
+import io.github.playertwo1.bookconverter.core.translate.TranslationPromptAssembler
 import io.github.playertwo1.bookconverter.data.AppDatabase
 import io.github.playertwo1.bookconverter.data.Book
 import io.github.playertwo1.bookconverter.data.BulkChunkUpdate
@@ -35,11 +34,13 @@ import io.github.playertwo1.bookconverter.data.DriveUploadGateway
 import io.github.playertwo1.bookconverter.data.EpubExportPipeline
 import io.github.playertwo1.bookconverter.data.ExportCacheDirs
 import io.github.playertwo1.bookconverter.data.GoogleDriveSettings
+import io.github.playertwo1.bookconverter.data.LoadedTranslationJobContext
 import io.github.playertwo1.bookconverter.data.PdfExporter
 import io.github.playertwo1.bookconverter.data.ProviderSettings
 import io.github.playertwo1.bookconverter.data.TranslationCacheContext
 import io.github.playertwo1.bookconverter.data.TranslationChunk
 import io.github.playertwo1.bookconverter.data.TranslationJob
+import io.github.playertwo1.bookconverter.data.TranslationJobContextLoader
 import io.github.playertwo1.bookconverter.data.asUploadGateway
 import io.github.playertwo1.bookconverter.data.label
 import io.github.playertwo1.bookconverter.ui.runSuspendCatching
@@ -867,7 +868,156 @@ internal const val REVIEW_SEARCH_DEBOUNCE_MS = 200L
 internal data class RetranslationTarget(
     val provider: Provider,
     val model: String,
-)
+) {
+    fun matchesJob(job: TranslationJob): Boolean = provider.name == job.provider.trim() && model.trim() == job.modelId.trim()
+}
+
+/**
+ * Tracks per-chunk block retranslation targets so multi-block chunks only write to
+ * `TranslationCache` when every block in the chunk was produced by the same provider and model.
+ */
+internal class ChunkRetranslationProvenanceTracker {
+    private val lock = Any()
+    private val blockTargetsByChunk = HashMap<Long, MutableMap<Int, RetranslationTarget>>()
+
+    fun clear() {
+        synchronized(lock) {
+            blockTargetsByChunk.clear()
+        }
+    }
+
+    fun recordAndResolveCacheContext(
+        jobContext: LoadedTranslationJobContext,
+        chunkId: Long,
+        blockCount: Int,
+        blockInChunkIndex: Int,
+        target: RetranslationTarget,
+    ): TranslationCacheContext? {
+        val count = maxOf(1, blockCount)
+        if (blockInChunkIndex !in 0 until count) return null
+        val isUniform = synchronized(lock) {
+            val perBlock = blockTargetsByChunk.getOrPut(chunkId) { HashMap(count) }
+            perBlock[blockInChunkIndex] = target
+            if (target.matchesJob(jobContext.job)) {
+                // Blocks not recorded in this session originate from the job's provider/model.
+                perBlock.entries.all { (idx, recorded) -> idx !in 0 until count || recorded == target }
+            } else {
+                // Fallback provider/model: only cache when all blocks in the chunk use this target.
+                (0 until count).all { idx -> perBlock[idx] == target }
+            }
+        }
+        if (!isUniform) return null
+        return jobContext.toCacheContext(
+            provider = target.provider.name,
+            modelId = target.model,
+        )
+    }
+}
+
+internal data class ResolvedRetranslationContext(
+    val jobContext: LoadedTranslationJobContext,
+    val target: RetranslationTarget,
+    val client: ProviderClient,
+    val promptAssembler: TranslationPromptAssembler,
+) {
+    val job: TranslationJob get() = jobContext.job
+    val provider: Provider get() = target.provider
+    val model: String get() = target.model
+}
+
+internal suspend fun executeSingleBlockRetranslation(
+    chunkId: Long,
+    blockInChunkIndex: Int,
+    ctx: ResolvedRetranslationContext,
+    provenanceTracker: ChunkRetranslationProvenanceTracker = ChunkRetranslationProvenanceTracker(),
+    loadChunk: suspend (Long) -> TranslationChunk?,
+    rejectedEffortsFor: (Provider, String) -> Set<String>,
+    onRejectEffort: (Provider, String, String) -> Unit,
+    saveEditedChunk: suspend (
+        jobId: Long,
+        chunkId: Long,
+        translatedText: String?,
+        updatedAt: Long,
+        markCompleted: Boolean,
+        cacheContext: TranslationCacheContext?,
+    ) -> Unit,
+    nowProvider: () -> Long = System::currentTimeMillis,
+): Boolean {
+    val chunk = loadChunk(chunkId) ?: error("Bloco não encontrado (chunk $chunkId)")
+    val count = maxOf(1, chunk.blockCount)
+    if (blockInChunkIndex !in 0 until count) return false
+    if (!isChunkOwnedByJob(chunk.jobId, ctx.job.id)) return false
+
+    val sourceBlocks = EpubExporter.decodeChunkBlocks(chunk.sourceText, chunk.blockCount)
+    val originalBlock = sourceBlocks?.getOrNull(blockInChunkIndex) ?: chunk.sourceText
+    val textToSend = "⟦1⟧\n$originalBlock"
+    val systemPrompt = ctx.promptAssembler.systemPromptFor(textToSend)
+
+    val rejectedEfforts = rejectedEffortsFor(ctx.provider, ctx.model)
+    var effort = (ctx.job.effort ?: "medium").takeUnless {
+        rejectedEfforts.contains(it) || rejectedEfforts.contains("effort")
+    }
+
+    val reply = try {
+        ctx.client.translate(
+            model = ctx.model,
+            system = systemPrompt,
+            text = textToSend,
+            effort = effort,
+        )
+    } catch (e: ProviderError) {
+        if (e.kind == ErrorKind.EFFORT_REJECTED && effort != null) {
+            val rejectedEffort = effort
+            effort = null
+            onRejectEffort(ctx.provider, ctx.model, rejectedEffort)
+            onRejectEffort(ctx.provider, ctx.model, "effort")
+            ctx.client.translate(
+                model = ctx.model,
+                system = systemPrompt,
+                text = textToSend,
+                effort = null,
+            )
+        } else {
+            throw e
+        }
+    }
+
+    val decodedBlock = runSuspendCatching {
+        Prompt.decode(reply.text, 1).first()
+    }.getOrElse {
+        reply.text.replace(Regex("^⟦1⟧\\s*"), "").trim()
+    }
+
+    // Persist completed translation even if cancellation arrived while the provider call was finishing.
+    return withContext(NonCancellable) {
+        val latestChunk = loadChunk(chunkId) ?: chunk
+        if (!isChunkOwnedByJob(latestChunk.jobId, ctx.job.id)) return@withContext false
+        val merged = mergeEditedBlock(
+            existingTranslatedText = latestChunk.translatedText,
+            blockCount = latestChunk.blockCount,
+            blockInChunkIndex = blockInChunkIndex,
+            newBlockText = decodedBlock,
+        ) ?: return@withContext false
+
+        val now = nowProvider()
+        val cacheContext = provenanceTracker.recordAndResolveCacheContext(
+            jobContext = ctx.jobContext,
+            chunkId = chunkId,
+            blockCount = latestChunk.blockCount,
+            blockInChunkIndex = blockInChunkIndex,
+            target = ctx.target,
+        )
+        saveEditedChunk(
+            ctx.job.id,
+            chunkId,
+            merged.encodedText,
+            now,
+            merged.allBlocksTranslated,
+            cacheContext,
+        )
+        true
+    }
+}
 
 internal fun resolveRetranslationTarget(
     jobProviderName: String,
@@ -1653,6 +1803,7 @@ class ReviewExportViewModel(private val app: Application) : AndroidViewModel(app
     private val bookDao = database.books()
     private val seriesDao = database.series()
     private val settings = ProviderSettings(app)
+    private val retranslationProvenance = ChunkRetranslationProvenanceTracker()
 
     private val jobIdFlow = MutableStateFlow<Long?>(null)
     private val filterController = ReviewFilterController()
@@ -1844,6 +1995,7 @@ class ReviewExportViewModel(private val app: Application) : AndroidViewModel(app
         if (jobIdFlow.value == jobId) return
         batchRunner.reset()
         singleBlockRunner.reset()
+        retranslationProvenance.clear()
         findReplaceController.reset()
         filterController.resetFilters()
         actionState.update {
@@ -2010,14 +2162,6 @@ class ReviewExportViewModel(private val app: Application) : AndroidViewModel(app
         }
     }
 
-    private data class ResolvedRetranslationContext(
-        val job: TranslationJob,
-        val provider: Provider,
-        val client: ProviderClient,
-        val model: String,
-        val jobGlossary: List<GlossaryTerm>,
-    )
-
     private suspend fun resolveRetranslationContext(jobIdHint: Long? = null): ResolvedRetranslationContext {
         val currentJob = uiState.value.job
             ?: jobIdHint?.let { dao.jobById(it) }
@@ -2031,18 +2175,20 @@ class ReviewExportViewModel(private val app: Application) : AndroidViewModel(app
             lastProvider = settings.lastProvider,
             lastModel = settings::lastModel,
         ) ?: throw MissingCredentialException("Nenhum provedor configurado. Configure uma chave em Ajustes.")
-        val provider = target.provider
-        val model = target.model
 
-        val client: ProviderClient = settings.client(provider)
-            ?: throw MissingCredentialException("Credencial ausente ou sessão expirada para ${provider.label}")
-        val jobGlossary = Glossary.parseSnapshot(currentJob.glossarySnapshot)
-        return ResolvedRetranslationContext(
+        val client: ProviderClient = settings.client(target.provider)
+            ?: throw MissingCredentialException("Credencial ausente ou sessão expirada para ${target.provider.label}")
+        val jobContext = TranslationJobContextLoader.load(
             job = currentJob,
-            provider = provider,
+            bookDao = bookDao,
+            seriesDao = seriesDao,
+            preloadedBook = uiState.value.book,
+        )
+        return ResolvedRetranslationContext(
+            jobContext = jobContext,
+            target = target,
             client = client,
-            model = model,
-            jobGlossary = jobGlossary,
+            promptAssembler = jobContext.createPromptAssembler(),
         )
     }
 
@@ -2051,81 +2197,29 @@ class ReviewExportViewModel(private val app: Application) : AndroidViewModel(app
         blockInChunkIndex: Int,
         preResolvedContext: ResolvedRetranslationContext? = null,
     ): Boolean = withContext(Dispatchers.IO) {
-        val chunk = dao.chunkById(chunkId) ?: error("Bloco não encontrado (chunk $chunkId)")
-        val count = maxOf(1, chunk.blockCount)
-        if (blockInChunkIndex !in 0 until count) return@withContext false
-
-        val ctx = preResolvedContext ?: resolveRetranslationContext(chunk.jobId)
-        if (!isChunkOwnedByJob(chunk.jobId, ctx.job.id)) return@withContext false
-        val sourceBlocks = EpubExporter.decodeChunkBlocks(chunk.sourceText, chunk.blockCount)
-        val originalBlock = sourceBlocks?.getOrNull(blockInChunkIndex) ?: chunk.sourceText
-
-        val matched = Glossary.matchTerms(originalBlock, ctx.jobGlossary)
-        val systemPrompt = Prompt.systemPrompt(
-            glossary = matched,
-            styleNotes = ctx.job.styleNotesSnapshot,
-            customInstructions = ctx.job.customInstructionsSnapshot,
-        )
-
-        val rejectedEfforts = settings.rejectedEfforts(ctx.provider, ctx.model)
-        var effort = (ctx.job.effort ?: "medium").takeUnless {
-            rejectedEfforts.contains(it) || rejectedEfforts.contains("effort")
+        val ctx = preResolvedContext ?: run {
+            val chunk = dao.chunkById(chunkId) ?: error("Bloco não encontrado (chunk $chunkId)")
+            resolveRetranslationContext(chunk.jobId)
         }
-        val textToSend = "⟦1⟧\n$originalBlock"
-
-        val reply = try {
-            ctx.client.translate(
-                model = ctx.model,
-                system = systemPrompt,
-                text = textToSend,
-                effort = effort,
-            )
-        } catch (e: ProviderError) {
-            if (e.kind == ErrorKind.EFFORT_REJECTED && effort != null) {
-                val rejectedEffort = effort
-                effort = null
-                settings.rejectEffort(ctx.provider, ctx.model, rejectedEffort)
-                settings.rejectEffort(ctx.provider, ctx.model, "effort")
-                ctx.client.translate(
-                    model = ctx.model,
-                    system = systemPrompt,
-                    text = textToSend,
-                    effort = null,
+        executeSingleBlockRetranslation(
+            chunkId = chunkId,
+            blockInChunkIndex = blockInChunkIndex,
+            ctx = ctx,
+            provenanceTracker = retranslationProvenance,
+            loadChunk = dao::chunkById,
+            rejectedEffortsFor = settings::rejectedEfforts,
+            onRejectEffort = settings::rejectEffort,
+            saveEditedChunk = { jobId, id, translatedText, updatedAt, markCompleted, cacheContext ->
+                dao.saveEditedChunkAndSyncJob(
+                    jobId = jobId,
+                    chunkId = id,
+                    translatedText = translatedText,
+                    updatedAt = updatedAt,
+                    markCompleted = markCompleted,
+                    cacheContext = cacheContext,
                 )
-            } else {
-                throw e
-            }
-        }
-
-        val decodedBlock = runSuspendCatching {
-            Prompt.decode(reply.text, 1).first()
-        }.getOrElse {
-            reply.text.replace(Regex("^⟦1⟧\\s*"), "").trim()
-        }
-
-        // Persist completed translation even if cancellation arrived while the provider call was finishing.
-        withContext(NonCancellable) {
-            val latestChunk = dao.chunkById(chunkId) ?: chunk
-            if (!isChunkOwnedByJob(latestChunk.jobId, ctx.job.id)) return@withContext false
-            val merged = mergeEditedBlock(
-                existingTranslatedText = latestChunk.translatedText,
-                blockCount = latestChunk.blockCount,
-                blockInChunkIndex = blockInChunkIndex,
-                newBlockText = decodedBlock,
-            ) ?: return@withContext false
-
-            val now = System.currentTimeMillis()
-            val cacheContext = buildCacheContext(ctx.job)
-            dao.saveEditedChunkAndSyncJob(
-                jobId = ctx.job.id,
-                chunkId = chunkId,
-                translatedText = merged.encodedText,
-                updatedAt = now,
-                markCompleted = merged.allBlocksTranslated,
-                cacheContext = cacheContext,
-            )
-            true
-        }
+            },
+        )
     }
 
     fun retranslateBlock(chunkId: Long, blockInChunkIndex: Int) {

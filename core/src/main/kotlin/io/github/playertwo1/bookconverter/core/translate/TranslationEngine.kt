@@ -205,21 +205,15 @@ class TranslationEngine(
         val progressMutex = Mutex()
         val rateLimitGate = SharedRateLimitGate(delayFn)
         val stopping = AtomicBoolean(false)
-        val glossaryIndex = if (glossary.isNotEmpty()) {
-            Glossary.buildIndex(glossary)
-        } else {
-            null
-        }
-        val characterIndex = if (characters.isNotEmpty()) {
-            Glossary.buildIndex(characters)
-        } else {
-            null
-        }
-        val examplePairIndex = if (examplePairs.isNotEmpty()) {
-            SeriesRag.buildIndex(examplePairs)
-        } else {
-            null
-        }
+        val promptAssembler = TranslationPromptAssembler(
+            glossary = glossary,
+            characters = characters,
+            examplePairs = examplePairs,
+            styleNotes = styleNotes,
+            bookContext = bookContext,
+            customInstructions = customInstructions,
+            basePrompt = systemPrompt,
+        )
 
         // AC08: Reconcile chunks stranded IN_PROGRESS from previous crashed/killed runs
         storeMutex.withLock {
@@ -329,18 +323,7 @@ class TranslationEngine(
             }
 
             try {
-                val matchedGlossary = glossaryIndex?.matchTerms(chunk.sourceText).orEmpty()
-                val matchedCharacters = characterIndex?.matchTerms(chunk.sourceText).orEmpty()
-                val rankedPairs = examplePairIndex?.rankRelevantPairs(chunk.sourceText, topK = 5).orEmpty()
-                val promptToSend = Prompt.systemPrompt(
-                    glossary = matchedGlossary,
-                    styleNotes = styleNotes,
-                    basePrompt = systemPrompt,
-                    characters = matchedCharacters,
-                    examplePairs = rankedPairs,
-                    bookContext = bookContext,
-                    customInstructions = customInstructions,
-                )
+                val promptToSend = promptAssembler.systemPromptFor(chunk.sourceText)
                 chunkLoop@ while (true) {
                     currentCoroutineContext().ensureActive()
 

@@ -32,18 +32,17 @@ fun preview(
     customInstructions: String? = null,
 ): PreviewResult {
     val request = Prompt.encode(sample)
-    val rankedPairs = if (examplePairs.isNotEmpty()) {
-        SeriesRag.rankRelevantPairs(request, examplePairs, topK = 5)
-    } else {
-        emptyList()
-    }
-    val system = Prompt.systemPrompt(
+    val promptAssembler = TranslationPromptAssembler(
         glossary = glossary,
-        styleNotes = styleNotes,
         characters = characters,
-        examplePairs = rankedPairs,
+        examplePairs = examplePairs,
+        styleNotes = styleNotes,
         bookContext = bookContext,
         customInstructions = customInstructions,
+    )
+    val system = promptAssembler.systemPromptFor(
+        sourceText = request,
+        filterTermsToSource = false,
     )
     var rejected = false
     val t = try {
