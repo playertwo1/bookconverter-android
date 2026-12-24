@@ -543,13 +543,7 @@ internal class ReviewFindReplaceController(
         loadChunksById: suspend (Long) -> Map<Long, TranslationChunk>,
         persistUpdates: suspend (jobId: Long, updates: List<BulkChunkUpdate>, updatedAt: Long) -> Unit,
     ): Boolean {
-        val currentAction = state.value
-        if (currentAction.isExporting ||
-            currentAction.batchRetranslate.isRunning ||
-            currentAction.retranslatingBlockKey != null ||
-            currentAction.findReplace.isApplying ||
-            activeOperationJob?.isActive == true
-        ) {
+        if (activeOperationJob?.isActive == true) {
             return false
         }
         val activeJobId = currentJobId()
@@ -557,10 +551,22 @@ internal class ReviewFindReplaceController(
             return false
         }
 
+        var acquired = false
+        lateinit var snapshotFindReplace: FindReplaceState
+        state.update { current ->
+            if (current.isBusy) {
+                acquired = false
+                current
+            } else {
+                acquired = true
+                snapshotFindReplace = current.findReplace
+                current.copy(findReplace = current.findReplace.copy(isApplying = true))
+            }
+        }
+        if (!acquired) return false
+
         cancelPendingPreview()
         val generation = runGeneration.get()
-        val snapshotFindReplace = currentAction.findReplace
-        state.update { it.copy(findReplace = it.findReplace.copy(isApplying = true)) }
 
         activeOperationJob = scope.launch {
             try {
@@ -670,13 +676,7 @@ internal class ReviewFindReplaceController(
         currentUiJobId: Long?,
         persistRestore: suspend (jobId: Long, updates: List<BulkChunkUpdate>, updatedAt: Long) -> Unit,
     ): Boolean {
-        val currentAction = state.value
-        if (currentAction.isExporting ||
-            currentAction.batchRetranslate.isRunning ||
-            currentAction.retranslatingBlockKey != null ||
-            currentAction.findReplace.isApplying ||
-            activeOperationJob?.isActive == true
-        ) {
+        if (activeOperationJob?.isActive == true) {
             return false
         }
         val checkpoint = lastUndoCheckpoint ?: return false
@@ -684,10 +684,21 @@ internal class ReviewFindReplaceController(
         val activeJobId = currentJobId()
         if (activeJobId != null && activeJobId != checkpoint.jobId) return false
 
+        var acquired = false
+        state.update { current ->
+            if (current.isBusy) {
+                acquired = false
+                current
+            } else {
+                acquired = true
+                current.copy(findReplace = current.findReplace.copy(isApplying = true))
+            }
+        }
+        if (!acquired) return false
+
         cancelPendingPreview()
         val generation = runGeneration.get()
         val expectedJobId = checkpoint.jobId
-        state.update { it.copy(findReplace = it.findReplace.copy(isApplying = true)) }
 
         activeOperationJob = scope.launch {
             try {
@@ -746,6 +757,33 @@ internal class ReviewFindReplaceController(
             }
         }
         return true
+    }
+
+    fun invalidateUndoCheckpoint(expectedJobId: Long? = null) {
+        val checkpoint = lastUndoCheckpoint
+        if (expectedJobId != null && checkpoint != null && checkpoint.jobId != expectedJobId) {
+            return
+        }
+        lastUndoCheckpoint = null
+        state.update { current ->
+            val clearUndoFeedback = current.blockFeedback?.retryAction == ReviewBlockRetryAction.UndoFindAndReplace
+            val nextFindReplace = if (current.findReplace.canUndoLastApply || current.findReplace.lastUndoSummary != null) {
+                current.findReplace.copy(
+                    canUndoLastApply = false,
+                    lastUndoSummary = null,
+                )
+            } else {
+                current.findReplace
+            }
+            if (nextFindReplace === current.findReplace && !clearUndoFeedback) {
+                current
+            } else {
+                current.copy(
+                    findReplace = nextFindReplace,
+                    blockFeedback = if (clearUndoFeedback) null else current.blockFeedback,
+                )
+            }
+        }
     }
 
     fun reset() {
@@ -842,9 +880,20 @@ data class ReviewExportUiState(
     val errorMessage: String? = null,
     val blockFeedback: ReviewBlockFeedback? = null,
     val findReplace: FindReplaceState = FindReplaceState(),
+    val isSavingEdit: Boolean = false,
 ) {
     val hasActiveFilters: Boolean
         get() = filter != ReviewFilter.TODOS || selectedSpineIndex != null || searchQuery.isNotBlank()
+
+    val isBusy: Boolean
+        get() = when {
+            isExporting -> true
+            batchRetranslate.isRunning -> true
+            retranslatingBlockKey != null -> true
+            findReplace.isApplying -> true
+            isSavingEdit -> true
+            else -> false
+        }
 }
 
 internal data class DecodedChunksSnapshot(
@@ -1212,7 +1261,18 @@ internal data class ReviewActionState(
     val errorMessage: String? = null,
     val blockFeedback: ReviewBlockFeedback? = null,
     val findReplace: FindReplaceState = FindReplaceState(),
-)
+    val isSavingEdit: Boolean = false,
+) {
+    val isBusy: Boolean
+        get() = when {
+            isExporting -> true
+            batchRetranslate.isRunning -> true
+            retranslatingBlockKey != null -> true
+            findReplace.isApplying -> true
+            isSavingEdit -> true
+            else -> false
+        }
+}
 
 internal class MissingCredentialException(message: String) : Exception(message)
 
@@ -1304,30 +1364,34 @@ internal class ReviewBatchRetranslationRunner(
     ): Boolean {
         val snapshot = targets.distinct()
         if (snapshot.isEmpty()) return false
-        val current = state.value
-        if (current.isExporting || current.batchRetranslate.isRunning || current.retranslatingBlockKey != null) {
-            return false
+        var acquired = false
+        state.update { current ->
+            if (current.isBusy) {
+                acquired = false
+                current
+            } else {
+                acquired = true
+                current.copy(
+                    errorMessage = null,
+                    statusMessage = null,
+                    batchRetranslate = BatchRetranslateState(
+                        isRunning = true,
+                        completedCount = 0,
+                        succeededCount = 0,
+                        totalCount = snapshot.size,
+                        activeBlockKey = null,
+                        failedBlockKeys = emptyList(),
+                        cancelled = false,
+                        fatalErrorMessage = null,
+                    ),
+                )
+            }
         }
+        if (!acquired) return false
 
         val generation = runGeneration.incrementAndGet()
         val runCancelled = AtomicBoolean(false)
         activeCancelFlag = runCancelled
-        state.update {
-            it.copy(
-                errorMessage = null,
-                statusMessage = null,
-                batchRetranslate = BatchRetranslateState(
-                    isRunning = true,
-                    completedCount = 0,
-                    succeededCount = 0,
-                    totalCount = snapshot.size,
-                    activeBlockKey = null,
-                    failedBlockKeys = emptyList(),
-                    cancelled = false,
-                    fatalErrorMessage = null,
-                ),
-            )
-        }
 
         batchJob = scope.launch(dispatcher) {
             var completedCount = 0
@@ -1491,13 +1555,19 @@ internal class ReviewSingleBlockRetranslationRunner(
         blockInChunkIndex: Int,
         execute: suspend () -> Boolean,
     ): Boolean {
-        val current = state.value
-        if (current.batchRetranslate.isRunning || current.isExporting || current.retranslatingBlockKey != null) {
-            return false
-        }
         val blockKey = "$chunkId:$blockInChunkIndex"
+        var acquired = false
+        state.update { current ->
+            if (current.isBusy) {
+                acquired = false
+                current
+            } else {
+                acquired = true
+                current.copy(retranslatingBlockKey = blockKey)
+            }
+        }
+        if (!acquired) return false
         val generation = runGeneration.incrementAndGet()
-        state.update { it.copy(retranslatingBlockKey = blockKey) }
 
         activeJob = scope.launch(dispatcher) {
             try {
@@ -1548,6 +1618,98 @@ internal class ReviewSingleBlockRetranslationRunner(
         activeJob?.cancel()
         activeJob = null
         state.update { it.copy(retranslatingBlockKey = null) }
+    }
+}
+
+internal class ReviewBlockEditSaveRunner(
+    private val scope: CoroutineScope,
+    private val state: MutableStateFlow<ReviewActionState>,
+    private val emitFeedback: (
+        message: String,
+        isError: Boolean,
+        retryAction: ReviewBlockRetryAction?,
+    ) -> Unit,
+    private val onSaved: () -> Unit = {},
+    private val dispatcher: CoroutineDispatcher = Dispatchers.IO,
+) {
+    private var activeJob: Job? = null
+    private val runGeneration = AtomicLong(0L)
+
+    private inline fun updateStateIfCurrent(
+        generation: Long,
+        transform: (ReviewActionState) -> ReviewActionState,
+    ) {
+        state.update { current ->
+            if (runGeneration.get() != generation) current else transform(current)
+        }
+    }
+
+    fun start(
+        chunkId: Long,
+        blockInChunkIndex: Int,
+        newText: String,
+        save: suspend () -> Boolean,
+    ): Boolean {
+        var acquired = false
+        state.update { current ->
+            if (current.isBusy) {
+                acquired = false
+                current
+            } else {
+                acquired = true
+                current.copy(isSavingEdit = true)
+            }
+        }
+        if (!acquired) return false
+
+        val generation = runGeneration.incrementAndGet()
+        activeJob = scope.launch(dispatcher) {
+            try {
+                runSuspendCatching {
+                    val saved = save()
+                    if (runGeneration.get() != generation) return@runSuspendCatching
+                    if (saved) {
+                        onSaved()
+                        updateStateIfCurrent(generation) { it.copy(isSavingEdit = false) }
+                        emitFeedback(
+                            "Bloco atualizado com sucesso!",
+                            false,
+                            null,
+                        )
+                    } else {
+                        updateStateIfCurrent(generation) { it.copy(isSavingEdit = false) }
+                    }
+                }.onFailure { e ->
+                    if (runGeneration.get() != generation) return@onFailure
+                    updateStateIfCurrent(generation) { it.copy(isSavingEdit = false) }
+                    emitFeedback(
+                        "Erro ao salvar alteração: ${e.message ?: e.javaClass.simpleName}",
+                        true,
+                        ReviewBlockRetryAction.SaveEditedBlock(
+                            chunkId = chunkId,
+                            blockInChunkIndex = blockInChunkIndex,
+                            newText = newText,
+                        ),
+                    )
+                }
+            } finally {
+                updateStateIfCurrent(generation) {
+                    if (it.isSavingEdit) {
+                        it.copy(isSavingEdit = false)
+                    } else {
+                        it
+                    }
+                }
+            }
+        }
+        return true
+    }
+
+    fun reset() {
+        runGeneration.incrementAndGet()
+        activeJob?.cancel()
+        activeJob = null
+        state.update { it.copy(isSavingEdit = false) }
     }
 }
 
@@ -1659,14 +1821,21 @@ internal class ReviewExportActionRunner(
         onError: (Exception) -> String,
         block: suspend () -> T,
     ): T? {
-        if (state.value.isExporting || state.value.batchRetranslate.isRunning) return null
-        state.update {
-            it.copy(
-                isExporting = true,
-                exportProgressLabel = progressLabel,
-                errorMessage = null,
-            )
+        var acquired = false
+        state.update { current ->
+            if (current.isBusy) {
+                acquired = false
+                current
+            } else {
+                acquired = true
+                current.copy(
+                    isExporting = true,
+                    exportProgressLabel = progressLabel,
+                    errorMessage = null,
+                )
+            }
         }
+        if (!acquired) return null
         return try {
             block()
         } catch (ce: CancellationException) {
@@ -1761,7 +1930,7 @@ internal class ReviewDriveUploadController(
         format: String,
         performUpload: suspend (DriveUploadGateway) -> DriveUploadedFile,
     ): Job? {
-        if (actionRunner.state.value.isExporting || actionRunner.state.value.batchRetranslate.isRunning) return null
+        if (actionRunner.state.value.isBusy) return null
         return scope.launch {
             val outcome = actionRunner.runExport(
                 progressLabel = ReviewExportProgressLabels.uploadToDrive(format),
@@ -1842,6 +2011,18 @@ class ReviewExportViewModel(private val app: Application) : AndroidViewModel(app
                 isError = isError,
                 retryAction = retryAction,
                 clearRetranslatingKey = clearRetranslatingKey,
+            )
+        },
+        dispatcher = Dispatchers.IO,
+    )
+    private val editSaveRunner = ReviewBlockEditSaveRunner(
+        scope = viewModelScope,
+        state = actionState,
+        emitFeedback = { message, isError, retryAction ->
+            actionRunner.emitBlockFeedback(
+                message = message,
+                isError = isError,
+                retryAction = retryAction,
             )
         },
         dispatcher = Dispatchers.IO,
@@ -1932,6 +2113,7 @@ class ReviewExportViewModel(private val app: Application) : AndroidViewModel(app
             errorMessage = action.errorMessage,
             blockFeedback = action.blockFeedback,
             findReplace = action.findReplace,
+            isSavingEdit = action.isSavingEdit,
         )
     }.stateIn(
         scope = viewModelScope,
@@ -1995,6 +2177,7 @@ class ReviewExportViewModel(private val app: Application) : AndroidViewModel(app
         if (jobIdFlow.value == jobId) return
         batchRunner.reset()
         singleBlockRunner.reset()
+        editSaveRunner.reset()
         retranslationProvenance.clear()
         findReplaceController.reset()
         filterController.resetFilters()
@@ -2003,6 +2186,7 @@ class ReviewExportViewModel(private val app: Application) : AndroidViewModel(app
                 errorMessage = null,
                 blockFeedback = null,
                 retranslatingBlockKey = null,
+                isSavingEdit = false,
                 findReplace = FindReplaceState(),
             )
         }
@@ -2121,15 +2305,18 @@ class ReviewExportViewModel(private val app: Application) : AndroidViewModel(app
     }
 
     fun saveEditedBlock(chunkId: Long, blockInChunkIndex: Int, newText: String) {
-        viewModelScope.launch(Dispatchers.IO) {
-            runSuspendCatching {
-                val chunk = dao.chunkById(chunkId) ?: return@launch
+        editSaveRunner.start(
+            chunkId = chunkId,
+            blockInChunkIndex = blockInChunkIndex,
+            newText = newText,
+            save = {
+                val chunk = dao.chunkById(chunkId) ?: return@start false
                 val merged = mergeEditedBlock(
                     existingTranslatedText = chunk.translatedText,
                     blockCount = chunk.blockCount,
                     blockInChunkIndex = blockInChunkIndex,
                     newBlockText = newText,
-                ) ?: return@launch
+                ) ?: return@start false
 
                 val now = System.currentTimeMillis()
                 val targetJob = uiState.value.job ?: dao.jobById(chunk.jobId)
@@ -2143,23 +2330,10 @@ class ReviewExportViewModel(private val app: Application) : AndroidViewModel(app
                     markCompleted = merged.allBlocksTranslated,
                     cacheContext = cacheContext,
                 )
-
-                actionRunner.emitBlockFeedback(
-                    message = "Bloco atualizado com sucesso!",
-                    isError = false,
-                )
-            }.onFailure { e ->
-                actionRunner.emitBlockFeedback(
-                    message = "Erro ao salvar alteração: ${e.message ?: e.javaClass.simpleName}",
-                    isError = true,
-                    retryAction = ReviewBlockRetryAction.SaveEditedBlock(
-                        chunkId = chunkId,
-                        blockInChunkIndex = blockInChunkIndex,
-                        newText = newText,
-                    ),
-                )
-            }
-        }
+                findReplaceController.invalidateUndoCheckpoint(expectedJobId = targetJobId)
+                true
+            },
+        )
     }
 
     private suspend fun resolveRetranslationContext(jobIdHint: Long? = null): ResolvedRetranslationContext {
@@ -2218,6 +2392,7 @@ class ReviewExportViewModel(private val app: Application) : AndroidViewModel(app
                     markCompleted = markCompleted,
                     cacheContext = cacheContext,
                 )
+                findReplaceController.invalidateUndoCheckpoint(expectedJobId = jobId)
             },
         )
     }
@@ -2288,7 +2463,7 @@ class ReviewExportViewModel(private val app: Application) : AndroidViewModel(app
     }
 
     fun exportToUri(uri: Uri) {
-        if (actionState.value.isExporting || actionState.value.batchRetranslate.isRunning) return
+        if (actionState.value.isBusy) return
         val mode = actionState.value.exportMode
         val bilingualStyle = actionState.value.bilingualStyle
         viewModelScope.launch {
@@ -2334,6 +2509,7 @@ class ReviewExportViewModel(private val app: Application) : AndroidViewModel(app
     }
 
     suspend fun prepareShareExport(): Pair<Uri, ExportValidationReport>? {
+        if (actionState.value.isBusy) return null
         val mode = actionState.value.exportMode
         val bilingualStyle = actionState.value.bilingualStyle
         val result = actionRunner.runExport(
@@ -2394,7 +2570,7 @@ class ReviewExportViewModel(private val app: Application) : AndroidViewModel(app
     }
 
     fun exportBookAsDocx(uri: Uri) {
-        if (actionState.value.isExporting || actionState.value.batchRetranslate.isRunning) return
+        if (actionState.value.isBusy) return
         viewModelScope.launch {
             val completed = actionRunner.runExport(
                 progressLabel = ReviewExportProgressLabels.EXPORT_DOCX,
@@ -2421,7 +2597,7 @@ class ReviewExportViewModel(private val app: Application) : AndroidViewModel(app
     }
 
     fun exportBookAsPdf(uri: Uri) {
-        if (actionState.value.isExporting || actionState.value.batchRetranslate.isRunning) return
+        if (actionState.value.isBusy) return
         viewModelScope.launch {
             val completed = actionRunner.runExport(
                 progressLabel = ReviewExportProgressLabels.EXPORT_PDF,
@@ -2447,7 +2623,7 @@ class ReviewExportViewModel(private val app: Application) : AndroidViewModel(app
     }
 
     fun uploadToDrive(format: String = "EPUB") {
-        if (actionState.value.isExporting || actionState.value.batchRetranslate.isRunning) return
+        if (actionState.value.isBusy) return
         val mode = actionState.value.exportMode
         val bilingualStyle = actionState.value.bilingualStyle
 
