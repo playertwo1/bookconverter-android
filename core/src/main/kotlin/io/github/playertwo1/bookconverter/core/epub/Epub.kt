@@ -5,6 +5,7 @@ import org.jsoup.Jsoup
 import org.jsoup.nodes.Document
 import org.jsoup.nodes.Element
 import org.jsoup.nodes.Node
+import org.jsoup.nodes.TextNode
 import org.jsoup.parser.ParseSettings
 import org.jsoup.parser.Parser
 import org.jsoup.parser.Tag
@@ -428,10 +429,12 @@ class Epub private constructor(
                     } else {
                         null
                     }
+                var lastSiblingParent: Element? = null
+                var lastParentInsertions: IdentityHashMap<Node, Element>? = null
                 for ((el, replacement) in pendingReplacements) {
                     when (mode) {
                         EpubExportMode.MONOLINGUAL -> {
-                            el.html(replacement)
+                            setHtmlOrPlainText(el, replacement)
                         }
                         EpubExportMode.BILINGUAL -> {
                             if (el.normalName() in INLINE_BILINGUAL_TAGS) {
@@ -465,13 +468,13 @@ class Epub private constructor(
                                         val span = el.appendElement("span")
                                             .attr("class", BILINGUAL_CLASS)
                                         applyBilingualLang(span, isEpub2)
-                                        span.html(replacement)
+                                        setHtmlOrPlainText(span, replacement)
                                     }
                                     BilingualPlacement.ABOVE -> {
                                         val span = el.appendElement("span")
                                             .attr("class", BILINGUAL_CLASS)
                                         applyBilingualLang(span, isEpub2)
-                                        span.html(replacement)
+                                        setHtmlOrPlainText(span, replacement)
                                         el.appendElement("br")
                                         appendOriginal()
                                     }
@@ -480,17 +483,24 @@ class Epub private constructor(
                                 if (hasOriginalColor) {
                                     el.addClass(BILINGUAL_ORIGINAL_CLASS)
                                 }
-                                val sibling = Element(Tag.valueOf("p"), "")
+                                val sibling = Element(PARAGRAPH_TAG, "")
                                     .attr("class", BILINGUAL_CLASS)
                                 applyBilingualLang(sibling, isEpub2)
-                                sibling.html(replacement)
+                                setHtmlOrPlainText(sibling, replacement)
                                 val parent = el.parent()
                                 if (parent != null) {
-                                    pendingBilingualSiblings!!
-                                        .getOrPut(parent) { IdentityHashMap() }[el] = sibling
-                                    var siblingLeafCount = 0
-                                    forEachLeafBlock(sibling) { _, _ -> siblingLeafCount++ }
-                                    addedSiblingBlocks += siblingLeafCount
+                                    val insertions = if (parent === lastSiblingParent) {
+                                        lastParentInsertions!!
+                                    } else {
+                                        pendingBilingualSiblings!!
+                                            .getOrPut(parent) { IdentityHashMap(pendingReplacements.size) }
+                                            .also {
+                                                lastSiblingParent = parent
+                                                lastParentInsertions = it
+                                            }
+                                    }
+                                    insertions[el] = sibling
+                                    addedSiblingBlocks += countLeafBlocks(sibling)
                                 }
                             }
                         }
@@ -499,21 +509,20 @@ class Epub private constructor(
                     replacedBlocks++
                 }
                 if (pendingBilingualSiblings != null && pendingBilingualSiblings.isNotEmpty()) {
+                    val insertAbove = bilingualStyle.placement == BilingualPlacement.ABOVE
                     for ((parent, insertions) in pendingBilingualSiblings) {
                         val originalChildren = ArrayList(parent.childNodes())
                         for (idx in originalChildren.lastIndex downTo 0) {
                             originalChildren[idx].remove()
                         }
                         for (child in originalChildren) {
-                            when (bilingualStyle.placement) {
-                                BilingualPlacement.ABOVE -> {
-                                    insertions[child]?.let { parent.appendChild(it) }
-                                    parent.appendChild(child)
-                                }
-                                BilingualPlacement.BELOW -> {
-                                    parent.appendChild(child)
-                                    insertions[child]?.let { parent.appendChild(it) }
-                                }
+                            val sibling = if (child is Element) insertions[child] else null
+                            if (insertAbove) {
+                                if (sibling != null) parent.appendChild(sibling)
+                                parent.appendChild(child)
+                            } else {
+                                parent.appendChild(child)
+                                if (sibling != null) parent.appendChild(sibling)
                             }
                         }
                     }
@@ -592,6 +601,7 @@ class Epub private constructor(
         // "div" counts only as a leaf: some books (Gutenberg boilerplate, cheap conversions) put prose in bare divs.
         private val BLOCK_TAGS = setOf("p", "div", "h1", "h2", "h3", "h4", "h5", "h6", "li", "blockquote", "dt", "dd", "figcaption", "td", "th")
         private val INLINE_BILINGUAL_TAGS = setOf("li", "td", "th", "dt", "dd", "figcaption")
+        private val PARAGRAPH_TAG = Tag.valueOf("p")
         internal const val BILINGUAL_CLASS = "bc-bilingual-trans"
         internal const val BILINGUAL_ORIGINAL_CLASS = "bc-bilingual-orig"
         internal const val BILINGUAL_LANG = "pt-BR"
@@ -1440,6 +1450,64 @@ class Epub private constructor(
                 }
             }
             return parts.joinToString("/")
+        }
+
+        private fun setHtmlOrPlainText(el: Element, html: String) {
+            var hasMarkup = false
+            for (i in 0 until html.length) {
+                val ch = html[i]
+                if (ch == '<' || ch == '&' || ch == '\r') {
+                    hasMarkup = true
+                    break
+                }
+            }
+            if (hasMarkup) {
+                el.html(html)
+            } else {
+                el.text(html)
+            }
+        }
+
+        private fun countLeafBlocks(root: Element): Int {
+            if (root.normalName() in BLOCK_TAGS && !containsDescendantBlockTag(root)) {
+                return if (hasNonBlankText(root)) 1 else 0
+            }
+            var count = 0
+            forEachLeafBlock(root) { _, _ -> count++ }
+            return count
+        }
+
+        private fun containsDescendantBlockTag(el: Element, depthRemaining: Int = 64): Boolean {
+            if (depthRemaining <= 0) return true
+            val count = el.childNodeSize()
+            for (i in 0 until count) {
+                val node = el.childNode(i)
+                if (node is Element) {
+                    if (node.normalName() in BLOCK_TAGS || containsDescendantBlockTag(node, depthRemaining - 1)) {
+                        return true
+                    }
+                }
+            }
+            return false
+        }
+
+        private fun hasNonBlankText(el: Element, depthRemaining: Int = 64): Boolean {
+            if (depthRemaining <= 0) return el.text().isNotBlank()
+            val count = el.childNodeSize()
+            for (i in 0 until count) {
+                when (val node = el.childNode(i)) {
+                    is TextNode -> {
+                        val raw = node.wholeText
+                        for (j in 0 until raw.length) {
+                            if (!raw[j].isWhitespace()) return true
+                        }
+                    }
+                    is Element -> {
+                        if (hasNonBlankText(node, depthRemaining - 1)) return true
+                    }
+                }
+            }
+            return false
         }
 
         /**
