@@ -10,6 +10,7 @@ import io.github.playertwo1.bookconverter.data.AppDatabase
 import io.github.playertwo1.bookconverter.data.Book
 import io.github.playertwo1.bookconverter.data.BookDeleteResult
 import io.github.playertwo1.bookconverter.data.BookTranslationSummary
+import io.github.playertwo1.bookconverter.data.ImportResult
 import io.github.playertwo1.bookconverter.data.JobStatus
 import io.github.playertwo1.bookconverter.data.importEpub
 import io.github.playertwo1.bookconverter.ui.components.formatBookDeletedMessage
@@ -23,11 +24,133 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 
 enum class LibraryFilter { ALL, TRANSLATED, PENDING }
+
+data class BatchImportFailure(
+    val displayName: String,
+    val errorMessage: String,
+)
+
+data class BatchImportSummary(
+    val importedBooks: List<Book>,
+    val duplicates: List<Book>,
+    val failures: List<BatchImportFailure>,
+    val linkedSeriesNames: List<String> = emptyList(),
+) {
+    val importedBookIds: List<Long> get() = importedBooks.map { it.id }
+}
+
+fun formatBatchImportSummary(summary: BatchImportSummary): String {
+    val parts = mutableListOf<String>()
+    val importedCount = summary.importedBooks.size
+    if (importedCount > 0) {
+        parts += if (importedCount == 1) "1 livro importado" else "$importedCount livros importados"
+    }
+    val duplicateCount = summary.duplicates.size
+    if (duplicateCount > 0) {
+        parts += if (duplicateCount == 1) "1 já estava na biblioteca" else "$duplicateCount já estavam na biblioteca"
+    }
+    val failureCount = summary.failures.size
+    if (failureCount > 0) {
+        val label = if (failureCount == 1) "1 falha" else "$failureCount falhas"
+        val preview = summary.failures.take(2).joinToString("; ") { "${it.displayName}: ${it.errorMessage}" }
+        val overflow = if (failureCount > 2) "; +${failureCount - 2}" else ""
+        parts += "$label ($preview$overflow)"
+    }
+    if (importedCount > 0 && summary.linkedSeriesNames.distinct().size == 1 && failureCount == 0 && duplicateCount == 0) {
+        parts += "série “${summary.linkedSeriesNames.first()}”"
+    }
+    return parts.joinToString(" · ")
+}
+
+internal suspend fun <T> importMultipleSequentially(
+    items: List<T>,
+    displayNameOf: (T) -> String,
+    importOne: suspend (T) -> ImportResult,
+): BatchImportSummary {
+    val imported = mutableListOf<Book>()
+    val duplicates = mutableListOf<Book>()
+    val failures = mutableListOf<BatchImportFailure>()
+    val linkedSeries = mutableListOf<String>()
+
+    for (item in items) {
+        val name = displayNameOf(item)
+        try {
+            val result = importOne(item)
+            if (result.alreadyInLibrary) {
+                duplicates += result.book
+            } else {
+                imported += result.book
+                result.linkedSeriesName?.let { linkedSeries += it }
+            }
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (e: EpubException) {
+            failures += BatchImportFailure(
+                displayName = name,
+                errorMessage = e.message ?: "Arquivo inválido",
+            )
+        } catch (e: Exception) {
+            failures += BatchImportFailure(
+                displayName = name,
+                errorMessage = e.message ?: e.javaClass.simpleName,
+            )
+        }
+    }
+
+    return BatchImportSummary(
+        importedBooks = imported,
+        duplicates = duplicates,
+        failures = failures,
+        linkedSeriesNames = linkedSeries,
+    )
+}
+
+data class LibrarySelectionState(
+    val active: Boolean = false,
+    val selectedBookIds: List<Long> = emptyList(),
+) {
+    val selectedCount: Int get() = selectedBookIds.size
+
+    fun isSelected(bookId: Long): Boolean = bookId in selectedBookIds
+
+    fun enter(initialIds: List<Long> = emptyList()): LibrarySelectionState =
+        LibrarySelectionState(
+            active = true,
+            selectedBookIds = initialIds.distinct(),
+        )
+
+    fun toggle(bookId: Long): LibrarySelectionState {
+        val next = if (bookId in selectedBookIds) {
+            selectedBookIds.filterNot { it == bookId }
+        } else {
+            selectedBookIds + bookId
+        }
+        return copy(active = true, selectedBookIds = next)
+    }
+
+    fun selectAll(visibleIds: List<Long>): LibrarySelectionState {
+        if (visibleIds.isEmpty()) return copy(active = true)
+        val existing = selectedBookIds.toHashSet()
+        val additions = visibleIds.filter { it !in existing }
+        return copy(active = true, selectedBookIds = selectedBookIds + additions)
+    }
+
+    fun deselectAll(visibleIds: Set<Long>): LibrarySelectionState =
+        copy(selectedBookIds = selectedBookIds.filterNot { it in visibleIds })
+
+    fun prune(validIds: Set<Long>): LibrarySelectionState {
+        val pruned = selectedBookIds.filter { it in validIds }
+        return if (pruned.size == selectedBookIds.size) this else copy(selectedBookIds = pruned)
+    }
+
+    fun exit(): LibrarySelectionState = LibrarySelectionState(active = false, selectedBookIds = emptyList())
+}
 
 sealed interface BookTranslationStatus {
     data class Translated(val jobId: Long) : BookTranslationStatus
@@ -233,6 +356,9 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
     private val _importing = MutableStateFlow(false)
     val importing: StateFlow<Boolean> = _importing.asStateFlow()
 
+    private val _selection = MutableStateFlow(LibrarySelectionState())
+    val selection: StateFlow<LibrarySelectionState> = _selection.asStateFlow()
+
     private val deleteController = LibraryDeleteController(
         scope = viewModelScope,
         deleteAction = { bookId -> QueueManager.deleteBook(getApplication<Application>(), bookId) },
@@ -240,8 +366,41 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
     )
     val deletingBookId: StateFlow<Long?> = deleteController.deletingBookId
 
+    init {
+        viewModelScope.launch {
+            bookItems.collect { items ->
+                val validIds = items.mapTo(HashSet(items.size)) { it.book.id }
+                _selection.update { it.prune(validIds) }
+            }
+        }
+    }
+
     fun setFilter(filter: LibraryFilter) {
         _filter.value = filter
+    }
+
+    fun enterSelectionMode(initialBookIds: List<Long> = emptyList()) {
+        _selection.update { it.enter(initialBookIds) }
+    }
+
+    fun toggleSelectionMode() {
+        _selection.update { if (it.active) it.exit() else it.enter() }
+    }
+
+    fun toggleBookSelection(bookId: Long) {
+        _selection.update { it.toggle(bookId) }
+    }
+
+    fun selectAllVisible(visibleBookIds: List<Long>) {
+        _selection.update { it.selectAll(visibleBookIds) }
+    }
+
+    fun deselectAllVisible(visibleBookIds: Set<Long>) {
+        _selection.update { it.deselectAll(visibleBookIds) }
+    }
+
+    fun clearSelection() {
+        _selection.value = LibrarySelectionState()
     }
 
     fun deleteBook(bookId: Long, onFinished: () -> Unit = {}) {
@@ -252,21 +411,28 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
         _message.value = text
     }
 
+    private fun resolveDisplayName(uri: Uri): String {
+        val resolver = getApplication<Application>().contentResolver
+        return resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+            if (c.moveToFirst()) c.getString(0) else null
+        } ?: "livro.epub"
+    }
+
+    private suspend fun importSingleUri(uri: Uri): ImportResult = withContext(Dispatchers.IO) {
+        val app = getApplication<Application>()
+        val resolver = app.contentResolver
+        val name = resolveDisplayName(uri)
+        val stream = resolver.openInputStream(uri) ?: error("não consegui abrir o arquivo")
+        stream.use {
+            importEpub(it, name, File(app.filesDir, "books"), dao, seriesDao = seriesDao)
+        }
+    }
+
     fun import(uri: Uri, onImported: (Long) -> Unit) {
         viewModelScope.launch {
             _importing.value = true
             try {
-                val app = getApplication<Application>()
-                val result = withContext(Dispatchers.IO) {
-                    val resolver = app.contentResolver
-                    val name = resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
-                        if (c.moveToFirst()) c.getString(0) else null
-                    } ?: "livro.epub"
-                    val stream = resolver.openInputStream(uri) ?: error("não consegui abrir o arquivo")
-                    stream.use {
-                        importEpub(it, name, File(app.filesDir, "books"), dao, seriesDao = seriesDao)
-                    }
-                }
+                val result = importSingleUri(uri)
                 _message.value = when {
                     result.alreadyInLibrary -> "“${result.book.title}” já está na biblioteca"
                     result.linkedSeriesName != null -> "“${result.book.title}” importado · série “${result.linkedSeriesName}”"
@@ -277,6 +443,39 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
                 throw e
             } catch (e: EpubException) {
                 _message.value = e.message
+            } catch (e: Exception) {
+                _message.value = "Falha ao importar: " + (e.message ?: e.javaClass.simpleName)
+            } finally {
+                _importing.value = false
+            }
+        }
+    }
+
+    fun importMultiple(uris: List<Uri>, onSingleImported: (Long) -> Unit) {
+        if (uris.isEmpty()) return
+        if (uris.size == 1) {
+            import(uris.first(), onSingleImported)
+            return
+        }
+        viewModelScope.launch {
+            _importing.value = true
+            try {
+                val summary = withContext(Dispatchers.IO) {
+                    importMultipleSequentially(
+                        items = uris,
+                        displayNameOf = ::resolveDisplayName,
+                        importOne = ::importSingleUri,
+                    )
+                }
+                _message.value = formatBatchImportSummary(summary)
+                if (summary.importedBookIds.isNotEmpty()) {
+                    _selection.value = LibrarySelectionState(
+                        active = true,
+                        selectedBookIds = summary.importedBookIds,
+                    )
+                }
+            } catch (ce: CancellationException) {
+                throw ce
             } catch (e: Exception) {
                 _message.value = "Falha ao importar: " + (e.message ?: e.javaClass.simpleName)
             } finally {
