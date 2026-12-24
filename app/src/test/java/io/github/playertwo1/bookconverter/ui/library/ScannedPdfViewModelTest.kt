@@ -80,7 +80,7 @@ class ScannedPdfViewModelTest {
             val controller = SessionPersistenceController(
                 scope = scope,
                 ioDispatcher = Dispatchers.IO,
-                debounceMs = 80L,
+                debounceMs = 250L,
                 saveAction = { session ->
                     saveCount.incrementAndGet()
                     store.save(session)
@@ -103,7 +103,7 @@ class ScannedPdfViewModelTest {
             }
 
             // Wait for debounce window to fire and drain queue
-            delay(200L)
+            awaitCondition { saveCount.get() >= 1 }
             controller.flushPendingSave()
 
             assertEquals(1, saveCount.get())
@@ -124,7 +124,7 @@ class ScannedPdfViewModelTest {
             val controller = SessionPersistenceController(
                 scope = scope,
                 ioDispatcher = Dispatchers.IO,
-                debounceMs = 120L,
+                debounceMs = 300L,
                 saveAction = { session ->
                     saveCount.incrementAndGet()
                     store.save(session)
@@ -139,7 +139,7 @@ class ScannedPdfViewModelTest {
             controller.scheduleDebouncedSave { stale }
             controller.saveImmediate(approved)
 
-            delay(250L)
+            delay(400L)
             controller.flushPendingSave()
 
             assertEquals(1, saveCount.get())

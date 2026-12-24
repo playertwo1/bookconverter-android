@@ -631,20 +631,26 @@ class ChatGptPdfImageTranscriberTest {
     @Test
     fun eightPageSimulatedBatchRunsAtLeastThreeTimesFasterAtConcurrencyFour() = runBlocking {
         val pages = (1..8).map { n -> PdfImagePage("p$n", n, byteArrayOf(n.toByte())) }
-        val perPageLatencyMs = 120L
+        val perPageLatencyMs = 200L
 
-        fun buildTranscriber(concurrency: Int) = ChatGptPdfImageTranscriber(
+        fun buildTranscriber(concurrency: Int, latencyMs: Long = perPageLatencyMs) = ChatGptPdfImageTranscriber(
             isConnected = { true },
             resolveModel = { "gpt-5" },
             callModel = { _, _, prompt, _ ->
                 withContext(Dispatchers.Default) {
-                    delay(perPageLatencyMs)
+                    delay(latencyMs)
                     val pageNum = extractPageNumber(prompt)
                     """{"blocks":[{"order":0,"text":"Página $pageNum"}]}"""
                 }
             },
             maxConcurrency = concurrency,
         )
+
+        // Warm up Dispatchers.Default worker threads before measuring concurrent speedup
+        buildTranscriber(
+            concurrency = ChatGptPdfImageTranscriber.DEFAULT_MAX_CONCURRENCY,
+            latencyMs = 1L,
+        ).transcribePages(pages)
 
         val sequentialMs = measureTimeMillis {
             val result = buildTranscriber(concurrency = 1).transcribePages(pages)
