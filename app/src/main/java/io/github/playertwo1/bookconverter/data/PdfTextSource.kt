@@ -163,8 +163,12 @@ private class AndroidPdfTextSource(
 
 private fun sanitizeXml10(value: String): String = buildString {
     value.codePoints().forEach { codePoint ->
-        if (codePoint == 0x9 || codePoint == 0xA || codePoint == 0xD ||
-            codePoint in 0x20..0xD7FF || codePoint in 0xE000..0xFFFD || codePoint in 0x10000..0x10FFFF
+        if (codePoint == 0x9 ||
+            codePoint == 0xA ||
+            codePoint == 0xD ||
+            codePoint in 0x20..0xD7FF ||
+            codePoint in 0xE000..0xFFFD ||
+            codePoint in 0x10000..0x10FFFF
         ) {
             appendCodePoint(codePoint)
         }

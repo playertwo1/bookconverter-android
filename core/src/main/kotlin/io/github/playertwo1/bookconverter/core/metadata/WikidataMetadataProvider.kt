@@ -242,7 +242,9 @@ class WikidataMetadataProvider(
                 .mapNotNull { qid -> allEntities[qid]?.toWikidataNamedItem() }
 
             // Keep only literary works/books carrying an author, ISBN, Open Library ID, or literary P31
-            val hasLiterarySignal = author != null || isbn != null || olId != null ||
+            val hasLiterarySignal = author != null ||
+                isbn != null ||
+                olId != null ||
                 instanceOf.any { it in LITERARY_P31 }
             if (!hasLiterarySignal) return@mapNotNull null
 
