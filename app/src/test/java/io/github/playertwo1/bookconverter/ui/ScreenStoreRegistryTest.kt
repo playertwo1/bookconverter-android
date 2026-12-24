@@ -188,4 +188,22 @@ class ScreenStoreRegistryTest {
         assertEquals(30, createdVms.size)
         assertTrue(createdVms.all { it.clearedCount == 1 && !it.scope.isActive })
     }
+
+    @Test
+    fun syncActiveKeys_managesBatchTranslateStoreKeyLifecycle() {
+        val registry = ScreenStoreRegistry()
+        val batchKey = ScreenStoreKeys.batchTranslate(listOf(1L, 2L, 3L))
+        assertEquals("batch-translate-1,2,3", batchKey)
+
+        val vm = registry.ownerFor(batchKey).trackingVm(batchKey)
+        registry.syncActiveKeys(setOf(batchKey))
+        assertEquals(setOf(batchKey), registry.activeKeys)
+        assertEquals(0, vm.clearedCount)
+        assertTrue(vm.scope.isActive)
+
+        registry.syncActiveKeys(emptySet())
+        assertTrue(registry.activeKeys.isEmpty())
+        assertEquals(1, vm.clearedCount)
+        assertFalse(vm.scope.isActive)
+    }
 }

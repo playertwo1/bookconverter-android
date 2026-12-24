@@ -18,7 +18,6 @@ import io.github.playertwo1.bookconverter.core.provider.ProviderError
 import io.github.playertwo1.bookconverter.core.provider.translationModels
 import io.github.playertwo1.bookconverter.core.translate.Chunk
 import io.github.playertwo1.bookconverter.core.translate.Estimate
-import io.github.playertwo1.bookconverter.core.translate.Glossary
 import io.github.playertwo1.bookconverter.core.translate.GlossaryTerm
 import io.github.playertwo1.bookconverter.core.translate.PreviewResult
 import io.github.playertwo1.bookconverter.core.translate.Prompt
@@ -30,14 +29,10 @@ import io.github.playertwo1.bookconverter.data.AppDatabase
 import io.github.playertwo1.bookconverter.data.Book
 import io.github.playertwo1.bookconverter.data.BookContextBuilder
 import io.github.playertwo1.bookconverter.data.BookMetadataReviewSelection
-import io.github.playertwo1.bookconverter.data.ChunkStatus
-import io.github.playertwo1.bookconverter.data.JobStatus
 import io.github.playertwo1.bookconverter.data.MemoryCategory
 import io.github.playertwo1.bookconverter.data.ProviderSettings
-import io.github.playertwo1.bookconverter.data.TranslationCacheContext
 import io.github.playertwo1.bookconverter.ui.runSuspendCatching
 import io.github.playertwo1.bookconverter.data.SeriesSummary
-import io.github.playertwo1.bookconverter.data.TranslationJob
 import io.github.playertwo1.bookconverter.data.applyMetadataToBook
 import io.github.playertwo1.bookconverter.data.buildNewGlossaryEntries
 import io.github.playertwo1.bookconverter.data.defaultAppliedFields
@@ -466,67 +461,16 @@ class NewTranslationViewModel internal constructor(
         model: String,
         customInstructions: String?,
         encodedSources: List<String>,
-    ): Map<String, String> {
-        if (encodedSources.isEmpty()) return emptyMap()
-        val series = seriesId?.let { db.series().byId(it) }
-        val (glossarySnapshot, styleNotesSnapshot) = if (series != null) {
-            val entries = db.series().glossaryForSeries(series.id)
-            val terms = entries.map { entry ->
-                GlossaryTerm(
-                    source = entry.sourceTerm,
-                    target = entry.targetTerm,
-                    notes = entry.notes,
-                )
-            }
-            Glossary.serializeSnapshot(terms) to series.styleNotes.takeIf { it.isNotBlank() }
-        } else {
-            null to null
-        }
-        val cacheContext = TranslationCacheContext(
-            bookId = book.id,
-            provider = provider.name,
-            modelId = model,
-            glossarySnapshot = glossarySnapshot,
-            styleNotesSnapshot = styleNotesSnapshot,
-            customInstructionsSnapshot = customInstructions,
-            bookContext = BookContextBuilder.build(book, series),
-        )
-        return findCachedTranslationsBySource(cacheContext, encodedSources)
-    }
-
-    private suspend fun findCachedTranslationsBySource(
-        cacheContext: TranslationCacheContext,
-        encodedSources: List<String>,
-    ): Map<String, String> {
-        if (encodedSources.isEmpty()) return emptyMap()
-        val keyBySource = LinkedHashMap<String, String>(encodedSources.size)
-        val uniqueKeys = ArrayList<String>(encodedSources.size)
-        for (source in encodedSources) {
-            if (source !in keyBySource) {
-                val key = cacheContext.buildKeyParts(source).cacheKey
-                keyBySource[source] = key
-                uniqueKeys += key
-            }
-        }
-        val translationByKey = HashMap<String, String>(uniqueKeys.size)
-        val dao = db.translations()
-        for (slice in uniqueKeys.chunked(500)) {
-            for (entry in dao.findCacheEntriesByKeys(slice)) {
-                if (entry.translatedText.isNotBlank()) {
-                    translationByKey[entry.cacheKey] = entry.translatedText
-                }
-            }
-        }
-        if (translationByKey.isEmpty()) return emptyMap()
-        val result = LinkedHashMap<String, String>(translationByKey.size)
-        for ((source, key) in keyBySource) {
-            val translated = translationByKey[key]
-            if (translated != null) {
-                result[source] = translated
-            }
-        }
-        return result
-    }
+    ): Map<String, String> = TranslationJobPreparer.lookupCachedSourceTexts(
+        book = book,
+        seriesId = seriesId,
+        provider = provider,
+        model = model,
+        customInstructions = customInstructions,
+        encodedSources = encodedSources,
+        seriesDao = db.series(),
+        translationDao = db.translations(),
+    )
 
     private fun loadBook() {
         bookLoadRunner.loadBook()
@@ -1035,81 +979,26 @@ class NewTranslationViewModel internal constructor(
                     val now = System.currentTimeMillis()
                     // Batch cannot apply a ceiling; it only gets here after "Batch sem teto".
                     val tokenBudget = if (s.batchMode) null else s.budget.toLongOrNull()?.takeIf { it > 0 }
-
-                    val selectedSeriesId = s.selectedSeriesId
-                    val series = selectedSeriesId?.let { db.series().byId(it) }
-
-                    val (glossarySnapshot, styleNotesSnapshot, glossaryVersion) = if (series != null) {
-                        val entries = db.series().glossaryForSeries(series.id)
-                        val terms = entries.map { entry ->
-                            GlossaryTerm(
-                                source = entry.sourceTerm,
-                                target = entry.targetTerm,
-                                notes = entry.notes,
-                            )
-                        }
-                        val snapshot = Glossary.serializeSnapshot(terms)
-                        val styleNotes = series.styleNotes.takeIf { it.isNotBlank() }
-                        Triple(snapshot, styleNotes, series.glossaryVersion)
-                    } else {
-                        Triple(null, null, null)
-                    }
-
-                    if (book.seriesId != selectedSeriesId) {
-                        db.books().setSeries(book.id, selectedSeriesId)
-                    }
-
-                    val cachedBySource = if (s.useTranslationCache) {
-                        val cacheContext = TranslationCacheContext(
-                            bookId = book.id,
-                            provider = provider.name,
+                    val seriesSnapshot = TranslationJobPreparer.loadSeriesSnapshot(db.series(), s.selectedSeriesId)
+                    val result = TranslationJobPreparer.prepareAndCreateJob(
+                        book = book,
+                        queuedChunks = queuedChunks,
+                        config = PreparedTranslationJobConfig(
+                            provider = provider,
                             modelId = model,
-                            glossarySnapshot = glossarySnapshot,
-                            styleNotesSnapshot = styleNotesSnapshot,
-                            customInstructionsSnapshot = s.normalizedCustomInstructions,
-                            bookContext = BookContextBuilder.build(book, series),
-                        )
-                        findCachedTranslationsBySource(
-                            cacheContext = cacheContext,
-                            encodedSources = queuedChunks.map(Prompt::encode),
-                        )
-                    } else {
-                        emptyMap()
-                    }
-
-                    val chunkEntities = buildTranslationChunkEntities(
-                        chunks = queuedChunks,
+                            effort = s.effort,
+                            tokenBudget = tokenBudget,
+                            seriesId = s.selectedSeriesId,
+                            customInstructions = s.normalizedCustomInstructions,
+                            useBatchMode = s.batchMode,
+                            useTranslationCache = s.useTranslationCache,
+                        ),
+                        seriesSnapshot = seriesSnapshot,
                         now = now,
-                        cachedTranslationsBySource = cachedBySource,
+                        bookDao = db.books(),
+                        translationDao = db.translations(),
                     )
-                    val cachedDoneCount = chunkEntities.count { it.status == ChunkStatus.COMPLETED }
-                    val allCached = cachedDoneCount == chunkEntities.size && chunkEntities.isNotEmpty()
-
-                    val job = TranslationJob(
-                        bookId = book.id,
-                        status = if (allCached) JobStatus.COMPLETED else JobStatus.QUEUED,
-                        provider = provider.name,
-                        modelId = model,
-                        effort = s.effort,
-                        tokenBudget = tokenBudget,
-                        blockTotal = queuedChunks.size,
-                        blockDone = cachedDoneCount,
-                        inputTokens = 0,
-                        outputTokens = 0,
-                        failureReason = null,
-                        createdAt = now,
-                        updatedAt = now,
-                        seriesId = selectedSeriesId,
-                        glossaryVersion = glossaryVersion,
-                        glossarySnapshot = glossarySnapshot,
-                        styleNotesSnapshot = styleNotesSnapshot,
-                        customInstructionsSnapshot = s.normalizedCustomInstructions,
-                        executionMode = if (s.batchMode) "BATCH" else "SYNC",
-                    )
-
-                    val dao = db.translations()
-                    dao.createJobWithChunks(job, chunkEntities)
-                    if (!allCached) {
+                    if (!result.allCached) {
                         QueueManager.enqueue(getApplication())
                     }
                 }
