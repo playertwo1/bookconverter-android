@@ -1,0 +1,543 @@
+package io.github.playertwo1.bookconverter.ui.review
+
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import io.github.playertwo1.bookconverter.core.epub.BilingualPlacement
+import io.github.playertwo1.bookconverter.core.epub.BilingualStyleConfig
+import io.github.playertwo1.bookconverter.core.epub.BilingualStyleCss
+import io.github.playertwo1.bookconverter.core.epub.BilingualStylePreset
+import io.github.playertwo1.bookconverter.ui.components.AdaptiveFilterPill
+import io.github.playertwo1.bookconverter.ui.components.AdaptiveTwoColumnRow
+import io.github.playertwo1.bookconverter.ui.theme.BookconverterTheme
+import io.github.playertwo1.bookconverter.ui.theme.bookconverterTextFieldColors
+
+private data class ColorSwatchOption(
+    val hex: String?,
+    val label: String,
+)
+
+private val TRANSLATED_COLOR_SWATCHES = listOf(
+    ColorSwatchOption(null, "Padrão"),
+    ColorSwatchOption("#4B5563", "Grafite"),
+    ColorSwatchOption("#1D4ED8", "Azul"),
+    ColorSwatchOption("#047857", "Verde"),
+    ColorSwatchOption("#92400E", "Sépia"),
+    ColorSwatchOption("#9F1239", "Vinho"),
+)
+
+private val ORIGINAL_COLOR_SWATCHES = listOf(
+    ColorSwatchOption(null, "Padrão"),
+    ColorSwatchOption("#1F2937", "Escuro"),
+    ColorSwatchOption("#4B5563", "Cinza"),
+    ColorSwatchOption("#1E3A8A", "Azul escuro"),
+    ColorSwatchOption("#78350F", "Sépia"),
+)
+
+internal data class CustomCssPreviewCues(
+    val colorHex: String? = null,
+    val italic: Boolean? = null,
+    val bold: Boolean? = null,
+    val opacity: Float? = null,
+)
+
+internal fun parseCustomCssPreviewCues(rawCss: String): CustomCssPreviewCues {
+    val sanitized = BilingualStyleCss.sanitizeCustomCss(rawCss)
+    if (sanitized.isEmpty()) return CustomCssPreviewCues()
+    var colorHex: String? = null
+    var italic: Boolean? = null
+    var bold: Boolean? = null
+    var opacity: Float? = null
+    for (decl in sanitized.split(';')) {
+        val trimmed = decl.trim()
+        val colon = trimmed.indexOf(':')
+        if (colon <= 0) continue
+        val prop = trimmed.substring(0, colon).trim().lowercase()
+        val value = trimmed.substring(colon + 1).trim().lowercase()
+        when (prop) {
+            "color" -> BilingualStyleCss.sanitizeHexColor(value)?.let { colorHex = it }
+            "font-style" -> when (value) {
+                "italic", "oblique" -> italic = true
+                "normal" -> italic = false
+            }
+            "font-weight" -> when {
+                value == "bold" || value == "bolder" || (value.toIntOrNull() ?: 0) >= 600 -> bold = true
+                value == "normal" || (value.toIntOrNull() ?: 700) in 100..500 -> bold = false
+            }
+            "opacity" -> value.toFloatOrNull()?.let { opacity = it.coerceIn(0.25f, 1f) }
+        }
+    }
+    return CustomCssPreviewCues(
+        colorHex = colorHex,
+        italic = italic,
+        bold = bold,
+        opacity = opacity,
+    )
+}
+
+internal fun parseHexColorOrNull(hex: String?): Color? {
+    val sanitized = BilingualStyleCss.sanitizeHexColor(hex) ?: return null
+    val digits = sanitized.removePrefix("#")
+    val expanded = if (digits.length == 3) {
+        buildString(6) {
+            for (ch in digits) {
+                append(ch)
+                append(ch)
+            }
+        }
+    } else {
+        digits
+    }
+    val rgb = expanded.toLongOrNull(16) ?: return null
+    return Color(0xFF000000L or rgb)
+}
+
+internal fun BilingualStylePreset.displayLabel(): String = when (this) {
+    BilingualStylePreset.CLASSIC_BORDER -> "Clássico"
+    BilingualStylePreset.ITALIC_SUBTLE -> "Itálico"
+    BilingualStylePreset.INDENTED_CARD -> "Destaque"
+    BilingualStylePreset.MINIMAL -> "Minimal"
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun BilingualStylePanel(
+    style: BilingualStyleConfig,
+    enabled: Boolean,
+    onSelectPlacement: (BilingualPlacement) -> Unit,
+    onSelectPreset: (BilingualStylePreset) -> Unit,
+    onSelectOriginalColor: (String?) -> Unit,
+    onSelectTranslatedColor: (String?) -> Unit,
+    onCustomCssChange: (String) -> Unit,
+    onReset: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val isDefault = style == BilingualStyleConfig()
+    var cssExpanded by rememberSaveable { mutableStateOf(style.customCss.isNotBlank()) }
+    val cssWarning = remember(style.customCss) {
+        BilingualStyleCss.validateCustomCss(style.customCss)
+    }
+
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .testTag("bilingual_style_panel")
+            .clip(RoundedCornerShape(12.dp))
+            .background(BookconverterTheme.colors.field.copy(alpha = 0.65f))
+            .border(1.dp, BookconverterTheme.colors.stroke, RoundedCornerShape(12.dp))
+            .padding(12.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = "Estilo do EPUB bilíngue",
+                fontSize = 13.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = BookconverterTheme.colors.textPrimary,
+                modifier = Modifier.weight(1f, fill = false),
+            )
+            TextButton(
+                onClick = onReset,
+                enabled = enabled && !isDefault,
+                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+            ) {
+                Text(
+                    text = "Restaurar padrão",
+                    fontSize = 12.sp,
+                    color = if (enabled && !isDefault) {
+                        BookconverterTheme.colors.accentText
+                    } else {
+                        BookconverterTheme.colors.textTertiary
+                    },
+                )
+            }
+        }
+
+        Spacer(Modifier.height(6.dp))
+
+        // Placement
+        Text(
+            text = "Posição da tradução",
+            fontSize = 12.sp,
+            color = BookconverterTheme.colors.textSecondary,
+        )
+        Spacer(Modifier.height(6.dp))
+        AdaptiveTwoColumnRow(
+            modifier = Modifier.selectableGroup(),
+            first = { itemModifier ->
+                AdaptiveFilterPill(
+                    label = "Abaixo do original",
+                    selected = style.placement == BilingualPlacement.BELOW,
+                    onClick = { onSelectPlacement(BilingualPlacement.BELOW) },
+                    enabled = enabled,
+                    modifier = itemModifier,
+                    shape = RoundedCornerShape(8.dp),
+                    unselectedContainerColor = BookconverterTheme.colors.surface,
+                    selectedContentColor = BookconverterTheme.colors.textPrimary,
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                )
+            },
+            second = { itemModifier ->
+                AdaptiveFilterPill(
+                    label = "Acima do original",
+                    selected = style.placement == BilingualPlacement.ABOVE,
+                    onClick = { onSelectPlacement(BilingualPlacement.ABOVE) },
+                    enabled = enabled,
+                    modifier = itemModifier,
+                    shape = RoundedCornerShape(8.dp),
+                    unselectedContainerColor = BookconverterTheme.colors.surface,
+                    selectedContentColor = BookconverterTheme.colors.textPrimary,
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                )
+            },
+        )
+
+        Spacer(Modifier.height(10.dp))
+
+        // Curated style presets
+        Text(
+            text = "Estilo visual",
+            fontSize = 12.sp,
+            color = BookconverterTheme.colors.textSecondary,
+        )
+        Spacer(Modifier.height(6.dp))
+        FlowRow(
+            modifier = Modifier
+                .fillMaxWidth()
+                .selectableGroup(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            BilingualStylePreset.entries.forEach { preset ->
+                AdaptiveFilterPill(
+                    label = preset.displayLabel(),
+                    selected = style.preset == preset,
+                    onClick = { onSelectPreset(preset) },
+                    enabled = enabled,
+                    shape = RoundedCornerShape(8.dp),
+                    unselectedContainerColor = BookconverterTheme.colors.surface,
+                    selectedContentColor = BookconverterTheme.colors.textPrimary,
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                )
+            }
+        }
+
+        Spacer(Modifier.height(10.dp))
+
+        // Color swatches
+        BilingualColorSwatchSection(
+            title = "Cor da tradução",
+            options = TRANSLATED_COLOR_SWATCHES,
+            selectedHex = BilingualStyleCss.sanitizeHexColor(style.translatedColorHex),
+            enabled = enabled,
+            onSelect = onSelectTranslatedColor,
+        )
+
+        Spacer(Modifier.height(8.dp))
+
+        BilingualColorSwatchSection(
+            title = "Cor do original",
+            options = ORIGINAL_COLOR_SWATCHES,
+            selectedHex = BilingualStyleCss.sanitizeHexColor(style.originalColorHex),
+            enabled = enabled,
+            onSelect = onSelectOriginalColor,
+        )
+
+        Spacer(Modifier.height(12.dp))
+
+        // Live two-paragraph preview
+        Text(
+            text = "Prévia no leitor",
+            fontSize = 12.sp,
+            color = BookconverterTheme.colors.textSecondary,
+        )
+        Spacer(Modifier.height(6.dp))
+        BilingualLivePreview(style = style)
+
+        Spacer(Modifier.height(10.dp))
+
+        // Collapsible custom CSS
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(8.dp))
+                .clickable(enabled = enabled, role = Role.Button) { cssExpanded = !cssExpanded }
+                .defaultMinSize(minHeight = 40.dp)
+                .padding(horizontal = 4.dp, vertical = 6.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = "CSS personalizado (avançado)",
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Medium,
+                color = BookconverterTheme.colors.textPrimary,
+            )
+            Text(
+                text = if (cssExpanded) "Ocultar" else "Expandir",
+                fontSize = 12.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = BookconverterTheme.colors.accentText,
+            )
+        }
+
+        if (cssExpanded) {
+            Spacer(Modifier.height(4.dp))
+            OutlinedTextField(
+                value = style.customCss,
+                onValueChange = onCustomCssChange,
+                enabled = enabled,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("bilingual_custom_css_field"),
+                placeholder = {
+                    Text(
+                        text = "Ex.: font-style: italic; letter-spacing: 0.02em;",
+                        fontSize = 12.sp,
+                        color = BookconverterTheme.colors.textTertiary,
+                    )
+                },
+                colors = bookconverterTextFieldColors(),
+                maxLines = 4,
+                shape = RoundedCornerShape(8.dp),
+            )
+            Spacer(Modifier.height(4.dp))
+            Text(
+                text = "Declarações aplicadas apenas em .bc-bilingual-trans, sem alterar o restante do livro.",
+                fontSize = 11.sp,
+                color = BookconverterTheme.colors.textTertiary,
+            )
+            if (cssWarning != null) {
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    text = cssWarning,
+                    fontSize = 11.sp,
+                    color = BookconverterTheme.colors.warning,
+                )
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun BilingualColorSwatchSection(
+    title: String,
+    options: List<ColorSwatchOption>,
+    selectedHex: String?,
+    enabled: Boolean,
+    onSelect: (String?) -> Unit,
+) {
+    Column(modifier = Modifier.fillMaxWidth()) {
+        Text(
+            text = title,
+            fontSize = 12.sp,
+            color = BookconverterTheme.colors.textSecondary,
+        )
+        Spacer(Modifier.height(6.dp))
+        FlowRow(
+            modifier = Modifier
+                .fillMaxWidth()
+                .selectableGroup(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            options.forEach { option ->
+                val normalized = BilingualStyleCss.sanitizeHexColor(option.hex)
+                val isSelected = selectedHex == normalized
+                val swatchColor = parseHexColorOrNull(normalized)
+                val borderColor = if (isSelected) {
+                    BookconverterTheme.colors.accent
+                } else {
+                    BookconverterTheme.colors.stroke
+                }
+                val bgColor = if (isSelected) {
+                    BookconverterTheme.colors.accentSoft
+                } else {
+                    BookconverterTheme.colors.surface
+                }
+                Surface(
+                    shape = RoundedCornerShape(999.dp),
+                    color = bgColor,
+                    border = BorderStroke(if (isSelected) 1.5.dp else 1.dp, borderColor),
+                    modifier = Modifier
+                        .defaultMinSize(minHeight = 36.dp)
+                        .clip(RoundedCornerShape(999.dp))
+                        .semantics {
+                            selected = isSelected
+                            contentDescription = "$title: ${option.label}"
+                        }
+                        .clickable(enabled = enabled, role = Role.RadioButton) {
+                            onSelect(normalized)
+                        },
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        if (swatchColor != null) {
+                            Box(
+                                modifier = Modifier
+                                    .size(14.dp)
+                                    .clip(CircleShape)
+                                    .background(swatchColor)
+                                    .border(1.dp, BookconverterTheme.colors.stroke, CircleShape),
+                            )
+                            Spacer(Modifier.width(6.dp))
+                        }
+                        Text(
+                            text = option.label,
+                            fontSize = 11.sp,
+                            fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
+                            color = BookconverterTheme.colors.textPrimary,
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun BilingualLivePreview(style: BilingualStyleConfig) {
+    val cues = remember(style.customCss) { parseCustomCssPreviewCues(style.customCss) }
+    val origColor = parseHexColorOrNull(style.originalColorHex) ?: BookconverterTheme.colors.textPrimary
+    val transColor = parseHexColorOrNull(cues.colorHex)
+        ?: parseHexColorOrNull(style.translatedColorHex)
+        ?: BookconverterTheme.colors.textPrimary
+    val transItalic = cues.italic ?: (style.preset == BilingualStylePreset.ITALIC_SUBTLE)
+    val transWeight = if (cues.bold == true) FontWeight.SemiBold else FontWeight.Normal
+    val transAlpha = cues.opacity ?: when (style.preset) {
+        BilingualStylePreset.CLASSIC_BORDER -> 0.82f
+        BilingualStylePreset.ITALIC_SUBTLE -> 0.88f
+        BilingualStylePreset.INDENTED_CARD -> 0.92f
+        BilingualStylePreset.MINIMAL -> 0.90f
+    }
+
+    val originalParagraph: @Composable () -> Unit = {
+        Text(
+            text = "Call me Ishmael. Some years ago—never mind how long precisely...",
+            fontSize = 12.sp,
+            lineHeight = 17.sp,
+            color = origColor,
+        )
+    }
+
+    val translatedParagraph: @Composable () -> Unit = {
+        val borderColor = Color(0xFF888888)
+        val accentBorderColor = Color(0xFF666666)
+        val blockModifier = when (style.preset) {
+            BilingualStylePreset.CLASSIC_BORDER ->
+                Modifier
+                    .fillMaxWidth()
+                    .drawBehind {
+                        val strokePx = 2.dp.toPx()
+                        drawLine(
+                            color = borderColor,
+                            start = Offset(strokePx / 2f, 0f),
+                            end = Offset(strokePx / 2f, size.height),
+                            strokeWidth = strokePx,
+                        )
+                    }
+                    .padding(start = 10.dp)
+            BilingualStylePreset.INDENTED_CARD ->
+                Modifier
+                    .fillMaxWidth()
+                    .border(1.dp, borderColor.copy(alpha = 0.7f), RoundedCornerShape(4.dp))
+                    .drawBehind {
+                        val strokePx = 3.dp.toPx()
+                        drawLine(
+                            color = accentBorderColor,
+                            start = Offset(strokePx / 2f, 0f),
+                            end = Offset(strokePx / 2f, size.height),
+                            strokeWidth = strokePx,
+                        )
+                    }
+                    .padding(horizontal = 10.dp, vertical = 6.dp)
+            BilingualStylePreset.ITALIC_SUBTLE,
+            BilingualStylePreset.MINIMAL,
+            -> Modifier.fillMaxWidth()
+        }
+
+        Box(modifier = blockModifier) {
+            Text(
+                text = "Chame-me de Ismael. Há alguns anos — não importa exatamente quantos...",
+                fontSize = 12.sp,
+                lineHeight = 17.sp,
+                fontStyle = if (transItalic) FontStyle.Italic else FontStyle.Normal,
+                fontWeight = transWeight,
+                color = transColor,
+                modifier = Modifier.alpha(transAlpha),
+            )
+        }
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("bilingual_style_preview")
+            .clip(RoundedCornerShape(8.dp))
+            .background(BookconverterTheme.colors.surface)
+            .border(1.dp, BookconverterTheme.colors.stroke, RoundedCornerShape(8.dp))
+            .padding(10.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        when (style.placement) {
+            BilingualPlacement.BELOW -> {
+                originalParagraph()
+                translatedParagraph()
+            }
+            BilingualPlacement.ABOVE -> {
+                translatedParagraph()
+                originalParagraph()
+            }
+        }
+    }
+}

@@ -15,11 +15,13 @@
     <ID>CyclomaticComplexMethod:BatchProviders.kt$GeminiBatchClient$override suspend fun pollBatch(batchId: String): BatchStatus</ID>
     <ID>CyclomaticComplexMethod:BookMetadataModels.kt$fun mergeNamedItems( existing: List&lt;MetadataNamedItem&gt;, incoming: List&lt;MetadataNamedItem&gt;, ): List&lt;MetadataNamedItem&gt;</ID>
     <ID>CyclomaticComplexMethod:ChatGptAuth.kt$ChatGptAuth$internal fun verifyIdToken(jwt: String, audience: String, nonce: String?): JsonObject</ID>
+    <ID>CyclomaticComplexMethod:Epub.kt$Epub$internal fun rewriteToFileWithStats( outputFile: File, mode: EpubExportMode = EpubExportMode.MONOLINGUAL, bilingualStyle: BilingualStyleConfig = BilingualStyleConfig(), replaceByIndex: (spineIndex: Int, blockIndex: Int) -&gt; String?, ): RewritePassStats</ID>
     <ID>CyclomaticComplexMethod:Epub.kt$Epub.Companion$private fun extractIsbn(opf: Document): String?</ID>
     <ID>CyclomaticComplexMethod:Epub.kt$Epub.Companion$private fun rewriteExistingTocLabels( book: Epub, entries: EpubEntrySource, originalEntries: EpubEntrySource, overrides: LinkedHashMap&lt;String, ByteArray&gt;, mode: EpubExportMode, replaceTocByIndex: (Int) -&gt; String?, )</ID>
     <ID>CyclomaticComplexMethod:Epub.kt$Epub.Companion$private fun rewriteOpfMetadata( book: Epub, entries: EpubEntrySource, overrides: LinkedHashMap&lt;String, ByteArray&gt;, mode: EpubExportMode, replaceMetadataByIndex: (Int) -&gt; String?, )</ID>
     <ID>CyclomaticComplexMethod:Epub.kt$Epub.Companion$private fun writeGeneratedToc( book: Epub, entries: EpubEntrySource, overrides: LinkedHashMap&lt;String, ByteArray&gt;, ): List&lt;String&gt;</ID>
     <ID>CyclomaticComplexMethod:Epub.kt$Epub.Companion$private fun writeStreaming( archive: EpubEntrySource, overrides: Map&lt;String, ByteArray&gt;, output: OutputStream, )</ID>
+    <ID>CyclomaticComplexMethod:EpubExporter.kt$BilingualStyleCss$fun sanitizeCustomCss(raw: String): String</ID>
     <ID>CyclomaticComplexMethod:EpubExporter.kt$EpubExporter$private fun validateAgainstSnapshot( original: OriginalStructureSnapshot, exportedBook: Epub, translatedBlocks: Int = -1, untranslatedBlocks: Int = -1, modifiedSpineIndices: BooleanArray? = null, ): ExportValidationReport</ID>
     <ID>CyclomaticComplexMethod:EpubPerformanceAndStreamingExportTest.kt$EpubPerformanceAndStreamingExportTest$@Test fun benchmarkNestedMultiChapterImportAndExportSpeedup()</ID>
     <ID>CyclomaticComplexMethod:EpubPerformanceAndStreamingExportTest.kt$EpubPerformanceAndStreamingExportTest$@Test fun bilingualBatchedSiblingInsertionPreservesWhitespaceCommentsAndSpeedsUpLargeChapter()</ID>
@@ -43,7 +45,7 @@
     <ID>LargeClass:TranslationEngineTest.kt$TranslationEngineTest</ID>
     <ID>LongMethod:BatchProvidersTest.kt$BatchProvidersTest$@Test fun synthetic500ChunkStreamingSubmissionAndIngestionKeepsHeapBounded()</ID>
     <ID>LongMethod:BookMetadataAggregatorTest.kt$BookMetadataAggregatorTest$@Test fun mergesSourcesPrioritizesWikidataHardcoverForPositionAndDeduplicatesCharactersAndPlaces()</ID>
-    <ID>LongMethod:Epub.kt$Epub$internal fun rewriteToFileWithStats( outputFile: File, mode: EpubExportMode = EpubExportMode.MONOLINGUAL, replaceByIndex: (spineIndex: Int, blockIndex: Int) -&gt; String?, ): RewritePassStats</ID>
+    <ID>LongMethod:Epub.kt$Epub$internal fun rewriteToFileWithStats( outputFile: File, mode: EpubExportMode = EpubExportMode.MONOLINGUAL, bilingualStyle: BilingualStyleConfig = BilingualStyleConfig(), replaceByIndex: (spineIndex: Int, blockIndex: Int) -&gt; String?, ): RewritePassStats</ID>
     <ID>LongMethod:Epub.kt$Epub.Companion$private fun rewriteExistingTocLabels( book: Epub, entries: EpubEntrySource, originalEntries: EpubEntrySource, overrides: LinkedHashMap&lt;String, ByteArray&gt;, mode: EpubExportMode, replaceTocByIndex: (Int) -&gt; String?, )</ID>
     <ID>LongMethod:Epub.kt$Epub.Companion$private fun writeGeneratedToc( book: Epub, entries: EpubEntrySource, overrides: LinkedHashMap&lt;String, ByteArray&gt;, ): List&lt;String&gt;</ID>
     <ID>LongMethod:EpubExporterTest.kt$EpubExporterTest$@Test fun bilingualExportFormatsTocLabelsTitleDescriptionAndDeclaresPtBrAlongsideSourceLanguage()</ID>
@@ -62,6 +64,7 @@
     <ID>LoopWithTooManyJumpStatements:BookMetadataModels.kt$for</ID>
     <ID>LoopWithTooManyJumpStatements:Epub.kt$Epub.Companion$for</ID>
     <ID>LoopWithTooManyJumpStatements:Epub.kt$Epub.Companion$while</ID>
+    <ID>LoopWithTooManyJumpStatements:EpubExporter.kt$BilingualStyleCss$for</ID>
     <ID>LoopWithTooManyJumpStatements:EpubExporter.kt$EpubExporter$for</ID>
     <ID>LoopWithTooManyJumpStatements:Providers.kt$ChatGptClient$while</ID>
     <ID>LoopWithTooManyJumpStatements:SeriesMemory.kt$SeriesMemoryExtractor$for</ID>
@@ -74,6 +77,7 @@
     <ID>NestedBlockDepth:MobiEpubPackager.kt$MobiEpubPackager$private fun writeEpubZip( memoryEntries: Map&lt;String, ByteArray&gt;, fileEntries: List&lt;Pair&lt;String, File&gt;&gt;, outputEpub: File, )</ID>
     <ID>NestedBlockDepth:OAuthLoopback.kt$OAuthLoopback$fun awaitCallback(server: ServerSocket, heading: String, timeoutMs: Int = DEFAULT_TIMEOUT_MS): Map&lt;String, String&gt;</ID>
     <ID>ReturnCount:Epub.kt$Epub.Companion$private fun writeGeneratedToc( book: Epub, entries: EpubEntrySource, overrides: LinkedHashMap&lt;String, ByteArray&gt;, ): List&lt;String&gt;</ID>
+    <ID>ReturnCount:EpubExporter.kt$BilingualStyleCss$fun validateCustomCss(raw: String): String?</ID>
     <ID>ReturnCount:GitHubUpdateChecker.kt$GitHubUpdateChecker.Companion$private fun parseVersion(raw: String): ParsedVersion?</ID>
     <ID>ReturnCount:Glossary.kt$Glossary.Index$private fun findChild(state: Int, ch: Char): Int</ID>
     <ID>ReturnCount:MobiEpubPackager.kt$MobiEpubPackager$private fun findMatchingResource(recindexStr: String?, src: String?, resourceIndex: ResourceIndex): File?</ID>

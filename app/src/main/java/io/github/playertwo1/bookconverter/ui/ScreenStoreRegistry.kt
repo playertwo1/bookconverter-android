@@ -7,6 +7,7 @@ import androidx.lifecycle.ViewModelStoreOwner
 object ScreenStoreKeys {
     fun verify(bookId: Long): String = "verify-$bookId"
     fun translate(bookId: Long): String = "translate-$bookId"
+    fun batchTranslate(bookIds: List<Long>): String = "batch-translate-${bookIds.joinToString(",")}"
     fun review(jobId: Long): String = "review-$jobId"
 }
 

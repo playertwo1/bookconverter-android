@@ -396,6 +396,7 @@ class Epub private constructor(
     internal fun rewriteToFileWithStats(
         outputFile: File,
         mode: EpubExportMode = EpubExportMode.MONOLINGUAL,
+        bilingualStyle: BilingualStyleConfig = BilingualStyleConfig(),
         replaceByIndex: (spineIndex: Int, blockIndex: Int) -> String?,
     ): RewritePassStats {
         val overrides = LinkedHashMap<String, ByteArray>()
@@ -404,6 +405,7 @@ class Epub private constructor(
         var totalBlocks = 0
         var replacedBlocks = 0
         val isEpub2 = version?.startsWith("2") == true
+        val hasOriginalColor = BilingualStyleCss.sanitizeHexColor(bilingualStyle.originalColorHex) != null
 
         spine.forEachIndexed { i, path ->
             val doc = parse(path)
@@ -433,12 +435,51 @@ class Epub private constructor(
                         }
                         EpubExportMode.BILINGUAL -> {
                             if (el.normalName() in INLINE_BILINGUAL_TAGS) {
-                                el.appendElement("br")
-                                val span = el.appendElement("span")
-                                    .attr("class", BILINGUAL_CLASS)
-                                applyBilingualLang(span, isEpub2)
-                                span.html(replacement)
+                                val originalChildren = if (hasOriginalColor || bilingualStyle.placement == BilingualPlacement.ABOVE) {
+                                    val nodes = ArrayList(el.childNodes())
+                                    for (idx in nodes.lastIndex downTo 0) {
+                                        nodes[idx].remove()
+                                    }
+                                    nodes
+                                } else {
+                                    null
+                                }
+                                val appendOriginal: () -> Unit = {
+                                    if (originalChildren != null) {
+                                        if (hasOriginalColor && originalChildren.isNotEmpty()) {
+                                            val origSpan = el.appendElement("span").attr("class", BILINGUAL_ORIGINAL_CLASS)
+                                            for (node in originalChildren) {
+                                                origSpan.appendChild(node)
+                                            }
+                                        } else {
+                                            for (node in originalChildren) {
+                                                el.appendChild(node)
+                                            }
+                                        }
+                                    }
+                                }
+                                when (bilingualStyle.placement) {
+                                    BilingualPlacement.BELOW -> {
+                                        appendOriginal()
+                                        el.appendElement("br")
+                                        val span = el.appendElement("span")
+                                            .attr("class", BILINGUAL_CLASS)
+                                        applyBilingualLang(span, isEpub2)
+                                        span.html(replacement)
+                                    }
+                                    BilingualPlacement.ABOVE -> {
+                                        val span = el.appendElement("span")
+                                            .attr("class", BILINGUAL_CLASS)
+                                        applyBilingualLang(span, isEpub2)
+                                        span.html(replacement)
+                                        el.appendElement("br")
+                                        appendOriginal()
+                                    }
+                                }
                             } else {
+                                if (hasOriginalColor) {
+                                    el.addClass(BILINGUAL_ORIGINAL_CLASS)
+                                }
                                 val sibling = Element(Tag.valueOf("p"), "")
                                     .attr("class", BILINGUAL_CLASS)
                                 applyBilingualLang(sibling, isEpub2)
@@ -464,8 +505,16 @@ class Epub private constructor(
                             originalChildren[idx].remove()
                         }
                         for (child in originalChildren) {
-                            parent.appendChild(child)
-                            insertions[child]?.let { parent.appendChild(it) }
+                            when (bilingualStyle.placement) {
+                                BilingualPlacement.ABOVE -> {
+                                    insertions[child]?.let { parent.appendChild(it) }
+                                    parent.appendChild(child)
+                                }
+                                BilingualPlacement.BELOW -> {
+                                    parent.appendChild(child)
+                                    insertions[child]?.let { parent.appendChild(it) }
+                                }
+                            }
                         }
                     }
                 }
@@ -475,7 +524,7 @@ class Epub private constructor(
             totalBlocks += blockIdx
             if (changed) {
                 if (mode == EpubExportMode.BILINGUAL) {
-                    injectBilingualStyle(doc)
+                    injectBilingualStyle(doc, bilingualStyle)
                 }
                 overrides[path] = serialize(doc)
             }
@@ -544,12 +593,10 @@ class Epub private constructor(
         private val BLOCK_TAGS = setOf("p", "div", "h1", "h2", "h3", "h4", "h5", "h6", "li", "blockquote", "dt", "dd", "figcaption", "td", "th")
         private val INLINE_BILINGUAL_TAGS = setOf("li", "td", "th", "dt", "dd", "figcaption")
         internal const val BILINGUAL_CLASS = "bc-bilingual-trans"
+        internal const val BILINGUAL_ORIGINAL_CLASS = "bc-bilingual-orig"
         internal const val BILINGUAL_LANG = "pt-BR"
         const val METADATA_SPINE_INDEX = -2
         const val TOC_SPINE_INDEX = -1
-        private const val BILINGUAL_CSS =
-            ".$BILINGUAL_CLASS { color: inherit; opacity: 0.82; } " +
-                "p.$BILINGUAL_CLASS { margin-top: 0.25em; margin-bottom: 0.85em; padding-left: 0.65em; border-left: 2px solid #888888; }"
         private val FONT_OBFUSCATION = setOf("http://www.idpf.org/2008/embedding", "http://ns.adobe.com/pdf/enc#RC")
         private val XHTML_TYPES = setOf("application/xhtml+xml", "text/html")
 
@@ -1369,7 +1416,7 @@ class Epub private constructor(
             }
         }
 
-        private fun injectBilingualStyle(doc: Document) {
+        private fun injectBilingualStyle(doc: Document, style: BilingualStyleConfig) {
             val head = headOf(doc) ?: firstElementByLocalName(doc, "html")?.prependElement("head") ?: return
             val alreadyInjected = head.children().any { child ->
                 child.normalName().substringAfter(':') == "style" &&
@@ -1378,7 +1425,7 @@ class Epub private constructor(
             if (!alreadyInjected) {
                 head.appendElement("style")
                     .attr("type", "text/css")
-                    .text(BILINGUAL_CSS)
+                    .text(BilingualStyleCss.buildCss(style))
             }
         }
 

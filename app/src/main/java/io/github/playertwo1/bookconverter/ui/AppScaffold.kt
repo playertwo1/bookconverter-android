@@ -28,6 +28,7 @@ import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -52,6 +53,7 @@ import io.github.playertwo1.bookconverter.ui.series.SeriesScreen
 import io.github.playertwo1.bookconverter.ui.settings.ProvidersScreen
 import io.github.playertwo1.bookconverter.ui.settings.SettingsScreen
 import io.github.playertwo1.bookconverter.ui.theme.BookconverterTheme
+import io.github.playertwo1.bookconverter.ui.translate.BatchTranslationScreen
 import io.github.playertwo1.bookconverter.ui.translate.NewTranslationScreen
 import io.github.playertwo1.bookconverter.ui.verify.VerificationScreen
 import androidx.compose.material3.Surface as M3Surface
@@ -72,6 +74,12 @@ fun AppScaffold(
     var tab by rememberSaveable { mutableStateOf(Tab.Biblioteca) }
     var openBookId by rememberSaveable { mutableStateOf<Long?>(null) }
     var translateBookId by rememberSaveable { mutableStateOf<Long?>(null) }
+    var translateBookIds by rememberSaveable(
+        stateSaver = listSaver(
+            save = { it },
+            restore = { it },
+        ),
+    ) { mutableStateOf<List<Long>>(emptyList()) }
     var reviewJobId by rememberSaveable { mutableStateOf<Long?>(null) }
     var openSeriesId by rememberSaveable { mutableStateOf<Long?>(null) }
     var showProviders by rememberSaveable { mutableStateOf(false) }
@@ -81,10 +89,11 @@ fun AppScaffold(
     var pendingScannedPdfUri by rememberSaveable { mutableStateOf<String?>(null) }
     var restoreBannerMessage by rememberSaveable { mutableStateOf(initialRestoreMessage) }
     var libraryStatusMessage by rememberSaveable { mutableStateOf<String?>(null) }
-    val activeStoreKeys = remember(openBookId, translateBookId, reviewJobId) {
+    val activeStoreKeys = remember(openBookId, translateBookId, translateBookIds, reviewJobId) {
         buildSet {
             openBookId?.let { add(ScreenStoreKeys.verify(it)) }
             translateBookId?.let { add(ScreenStoreKeys.translate(it)) }
+            translateBookIds.takeIf { it.isNotEmpty() }?.let { add(ScreenStoreKeys.batchTranslate(it)) }
             reviewJobId?.let { add(ScreenStoreKeys.review(it)) }
         }
     }
@@ -94,6 +103,7 @@ fun AppScaffold(
     Box(Modifier.fillMaxSize().background(BookconverterTheme.colors.background)) {
         val verifying = openBookId
         val translating = translateBookId
+        val translatingBatch = translateBookIds
         val reviewing = reviewJobId
         val openingSeries = openSeriesId
         when {
@@ -142,6 +152,23 @@ fun AppScaffold(
                     ReviewExportScreen(
                         jobId = reviewing,
                         onBack = { reviewJobId = null },
+                    )
+                }
+            }
+            translatingBatch.isNotEmpty() -> {
+                BackHandler { translateBookIds = emptyList() }
+                CompositionLocalProvider(
+                    LocalViewModelStoreOwner provides screenStores.ownerFor(ScreenStoreKeys.batchTranslate(translatingBatch)),
+                ) {
+                    BatchTranslationScreen(
+                        bookIds = translatingBatch,
+                        onBack = { translateBookIds = emptyList() },
+                        onOpenProviders = { showProviders = true },
+                        onStarted = {
+                            translateBookIds = emptyList()
+                            openBookId = null
+                            tab = Tab.Atividade
+                        },
                     )
                 }
             }
@@ -195,6 +222,7 @@ fun AppScaffold(
                 when (tab) {
                     Tab.Biblioteca -> LibraryScreen(
                         onOpenBook = { openBookId = it },
+                        onBatchTranslate = { ids -> translateBookIds = ids },
                         onReviewExport = { reviewJobId = it },
                         onOpenActivity = {
                             openBookId = null
@@ -221,6 +249,7 @@ fun AppScaffold(
                         onRestoreCompleted = { message ->
                             openBookId = null
                             translateBookId = null
+                            translateBookIds = emptyList()
                             reviewJobId = null
                             openSeriesId = null
                             showProviders = false

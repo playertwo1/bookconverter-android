@@ -71,6 +71,8 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import io.github.playertwo1.bookconverter.core.epub.BilingualPlacement
+import io.github.playertwo1.bookconverter.core.epub.BilingualStylePreset
 import io.github.playertwo1.bookconverter.core.epub.EpubExportMode
 import io.github.playertwo1.bookconverter.data.EpubExportPipeline
 import io.github.playertwo1.bookconverter.ui.components.AdaptiveControlsDefaults
@@ -169,6 +171,12 @@ fun ReviewExportScreen(
         uiState = uiState,
         onBack = onBack,
         onSetExportMode = vm::setExportMode,
+        onSetBilingualPlacement = vm::setBilingualPlacement,
+        onSetBilingualPreset = vm::setBilingualPreset,
+        onSetBilingualOriginalColor = vm::setBilingualOriginalColor,
+        onSetBilingualTranslatedColor = vm::setBilingualTranslatedColor,
+        onSetBilingualCustomCss = vm::setBilingualCustomCss,
+        onResetBilingualStyle = vm::resetBilingualStyle,
         onSaveEpub = {
             createDocumentLauncher.launch(
                 ReviewEpubExportNaming.fileName(safeTitle, uiState.exportMode),
@@ -232,6 +240,12 @@ internal fun ReviewExportContent(
     uiState: ReviewExportUiState,
     onBack: () -> Unit,
     onSetExportMode: (EpubExportMode) -> Unit = {},
+    onSetBilingualPlacement: (BilingualPlacement) -> Unit = {},
+    onSetBilingualPreset: (BilingualStylePreset) -> Unit = {},
+    onSetBilingualOriginalColor: (String?) -> Unit = {},
+    onSetBilingualTranslatedColor: (String?) -> Unit = {},
+    onSetBilingualCustomCss: (String) -> Unit = {},
+    onResetBilingualStyle: () -> Unit = {},
     onSaveEpub: () -> Unit = {},
     onShareEpub: () -> Unit = {},
     onUploadToDrive: (String) -> Unit = {},
@@ -510,6 +524,20 @@ internal fun ReviewExportContent(
                                     )
                                 },
                             )
+
+                            if (uiState.exportMode == EpubExportMode.BILINGUAL) {
+                                Spacer(Modifier.height(12.dp))
+                                BilingualStylePanel(
+                                    style = uiState.bilingualStyle,
+                                    enabled = exportActionsEnabled,
+                                    onSelectPlacement = onSetBilingualPlacement,
+                                    onSelectPreset = onSetBilingualPreset,
+                                    onSelectOriginalColor = onSetBilingualOriginalColor,
+                                    onSelectTranslatedColor = onSetBilingualTranslatedColor,
+                                    onCustomCssChange = onSetBilingualCustomCss,
+                                    onReset = onResetBilingualStyle,
+                                )
+                            }
 
                             Spacer(Modifier.height(12.dp))
 

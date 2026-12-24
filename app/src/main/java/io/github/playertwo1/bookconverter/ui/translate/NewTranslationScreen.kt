@@ -854,10 +854,12 @@ fun NewTranslationScreen(
 }
 
 @Composable
-private fun CustomInstructionsCard(
+internal fun CustomInstructionsCard(
     value: String,
     onValueChange: (String) -> Unit,
     modifier: Modifier = Modifier,
+    fieldLabel: String = "Instruções para este livro",
+    helperText: String = "Aplicado na prévia e em todos os blocos.",
 ) {
     var expanded by rememberSaveable { mutableStateOf(false) }
     val trimmed = value.trim()
@@ -928,7 +930,7 @@ private fun CustomInstructionsCard(
                     OutlinedTextField(
                         value = value,
                         onValueChange = onValueChange,
-                        label = { Text("Instruções para este livro") },
+                        label = { Text(fieldLabel) },
                         placeholder = {
                             Text("Ex.: Português técnico claro; mantenha termos de programação em inglês.")
                         },
@@ -939,7 +941,7 @@ private fun CustomInstructionsCard(
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
                                 Text(
-                                    text = "Aplicado na prévia e em todos os blocos.",
+                                    text = helperText,
                                     color = BookconverterTheme.colors.textTertiary,
                                     fontSize = 12.sp,
                                     modifier = Modifier.weight(1f),

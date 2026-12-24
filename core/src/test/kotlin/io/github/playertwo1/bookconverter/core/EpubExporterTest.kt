@@ -1,5 +1,9 @@
 package io.github.playertwo1.bookconverter.core
 
+import io.github.playertwo1.bookconverter.core.epub.BilingualPlacement
+import io.github.playertwo1.bookconverter.core.epub.BilingualStyleConfig
+import io.github.playertwo1.bookconverter.core.epub.BilingualStyleCss
+import io.github.playertwo1.bookconverter.core.epub.BilingualStylePreset
 import io.github.playertwo1.bookconverter.core.epub.ChunkTranslationInput
 import io.github.playertwo1.bookconverter.core.epub.Epub
 import io.github.playertwo1.bookconverter.core.epub.EpubException
@@ -1831,6 +1835,166 @@ class EpubExporterTest {
             assertTrue(navHtml.contains("Sumário"))
             assertTrue(navHtml.contains("Nota da editora."))
             assertTrue(navHtml.contains(".bc-bilingual-trans"))
+        }
+    }
+
+    @Test
+    fun bilingualDefaultConfigPreservesLegacyBelowLayoutAndCss() {
+        val originalFile = tmp.newFile("bilingual_default_orig.epub")
+        val outputFile = tmp.newFile("bilingual_default_out.epub")
+        createSyntheticEpub(originalFile, byteArrayOf(1, 2, 3), "p { color: black; }")
+
+        val report = EpubExporter.exportPtBr(
+            originalFile = originalFile,
+            outputFile = outputFile,
+            translatedByBlockId = mapOf(
+                "0:0" to "Capítulo Um",
+                "0:1" to "Era uma noite escura e tempestuosa.",
+            ),
+            mode = EpubExportMode.BILINGUAL,
+        )
+        assertTrue(report.issues.toString(), report.valid)
+
+        Epub.open(outputFile).use { exported ->
+            val c1Doc = Jsoup.parse(exported.readEntry("OEBPS/text/c1.xhtml")!!.decodeToString(), "", Parser.xmlParser())
+            val h1 = c1Doc.selectFirst("h1")!!
+            val next = h1.nextElementSibling()!!
+            assertEquals("p", next.normalName())
+            assertTrue(next.hasClass("bc-bilingual-trans"))
+            assertEquals("Capítulo Um", next.text())
+            assertFalse("Default config must not add original helper class", h1.hasClass("bc-bilingual-orig"))
+
+            val styleText = c1Doc.selectFirst("head style[type=text/css]")!!.text()
+            assertEquals(
+                ".bc-bilingual-trans { color: inherit; opacity: 0.82; } p.bc-bilingual-trans { margin-top: 0.25em; margin-bottom: 0.85em; padding-left: 0.65em; border-left: 2px solid #888888; }",
+                styleText,
+            )
+        }
+    }
+
+    @Test
+    fun bilingualAbovePlacementOrdersSiblingsAndInlineTagsBeforeOriginal() {
+        val originalFile = tmp.newFile("bilingual_above_orig.epub")
+        val outputFile = tmp.newFile("bilingual_above_out.epub")
+        createSyntheticEpub(originalFile, byteArrayOf(1, 2, 3), "p { color: black; }")
+        val withListFile = tmp.newFile("bilingual_above_list.epub")
+        repackEpub(originalFile, withListFile) { entries ->
+            entries["OEBPS/text/c1.xhtml"] = """
+                <html xmlns="http://www.w3.org/1999/xhtml"><head><title>C1</title></head><body>
+                <h1>Chapter One</h1>
+                <p>It was a dark night.</p>
+                <ul><li>First item</li></ul>
+                </body></html>
+            """.trimIndent().toByteArray()
+        }
+
+        val style = BilingualStyleConfig(
+            placement = BilingualPlacement.ABOVE,
+            preset = BilingualStylePreset.ITALIC_SUBTLE,
+            originalColorHex = "#1F2937",
+            translatedColorHex = "#1D4ED8",
+            customCss = "letter-spacing: 0.02em;",
+        )
+        val report = EpubExporter.exportPtBr(
+            originalFile = withListFile,
+            outputFile = outputFile,
+            translatedByBlockId = mapOf(
+                "0:0" to "Capítulo Um",
+                "0:1" to "Era uma noite escura.",
+                "0:2" to "Primeiro item",
+            ),
+            mode = EpubExportMode.BILINGUAL,
+            bilingualStyle = style,
+        )
+        assertTrue(report.issues.toString(), report.valid)
+
+        Epub.open(outputFile).use { exported ->
+            val c1Doc = Jsoup.parse(exported.readEntry("OEBPS/text/c1.xhtml")!!.decodeToString(), "", Parser.xmlParser())
+            val h1 = c1Doc.selectFirst("h1")!!
+            val prevOfH1 = h1.previousElementSibling()!!
+            assertEquals("p", prevOfH1.normalName())
+            assertTrue(prevOfH1.hasClass("bc-bilingual-trans"))
+            assertEquals("Capítulo Um", prevOfH1.text())
+            assertTrue(h1.hasClass("bc-bilingual-orig"))
+
+            val pOrig = c1Doc.select("p").first { it.text() == "It was a dark night." }
+            val prevOfP = pOrig.previousElementSibling()!!
+            assertTrue(prevOfP.hasClass("bc-bilingual-trans"))
+            assertEquals("Era uma noite escura.", prevOfP.text())
+            assertTrue(pOrig.hasClass("bc-bilingual-orig"))
+
+            // Inline bilingual tag <li> must place translated span + <br/> before original span.
+            val li = c1Doc.selectFirst("li")!!
+            val liChildren = li.children()
+            assertEquals(3, liChildren.size)
+            assertEquals("span", liChildren[0].normalName())
+            assertTrue(liChildren[0].hasClass("bc-bilingual-trans"))
+            assertEquals("Primeiro item", liChildren[0].text())
+            assertEquals("br", liChildren[1].normalName())
+            assertEquals("span", liChildren[2].normalName())
+            assertTrue(liChildren[2].hasClass("bc-bilingual-orig"))
+            assertEquals("First item", liChildren[2].text())
+
+            val styles = c1Doc.select("head style[type=text/css]")
+            assertEquals(1, styles.size)
+            val css = styles[0].text()
+            assertTrue(css.contains(".bc-bilingual-orig { color: #1F2937; }"))
+            assertTrue(css.contains("color: #1D4ED8;"))
+            assertTrue(css.contains("font-style: italic;"))
+            assertTrue(css.contains("letter-spacing: 0.02em;"))
+            assertTrue(css.contains("margin-top: 0.85em; margin-bottom: 0.25em;"))
+        }
+    }
+
+    @Test
+    fun bilingualCustomCssSanitizesHtmlTagsAndUnsafeConstructsWithoutDuplicatingStyleBlocks() {
+        val originalFile = tmp.newFile("bilingual_unsafe_orig.epub")
+        val outputFile = tmp.newFile("bilingual_unsafe_out.epub")
+        createSyntheticEpub(originalFile, byteArrayOf(1, 2, 3), "p { color: black; }")
+        val withExistingStyle = tmp.newFile("bilingual_existing_style.epub")
+        repackEpub(originalFile, withExistingStyle) { entries ->
+            entries["OEBPS/text/c2.xhtml"] = """
+                <html xmlns="http://www.w3.org/1999/xhtml"><head><style type="text/css">.bc-bilingual-trans { color: green; }</style></head><body>
+                <h1>Chapter Two</h1><p>Morning came.</p>
+                </body></html>
+            """.trimIndent().toByteArray()
+        }
+
+        val unsafeCss = "font-style: italic; </style><script>alert(1)</script>; } body { font-size: 99px; }; @import url(evil.css); background: url(http://x); letter-spacing: 0.03em;"
+        val sanitized = BilingualStyleCss.sanitizeCustomCss(unsafeCss)
+        assertEquals("font-style: italic; letter-spacing: 0.03em;", sanitized)
+        assertNotNull(BilingualStyleCss.validateCustomCss(unsafeCss))
+        assertNull(BilingualStyleCss.validateCustomCss("font-style: italic; letter-spacing: 0.03em;"))
+
+        val report = EpubExporter.exportPtBr(
+            originalFile = withExistingStyle,
+            outputFile = outputFile,
+            translatedByBlockId = mapOf(
+                "0:0" to "Capítulo Um",
+                "1:0" to "Capítulo Dois",
+            ),
+            mode = EpubExportMode.BILINGUAL,
+            bilingualStyle = BilingualStyleConfig(
+                preset = BilingualStylePreset.MINIMAL,
+                customCss = unsafeCss,
+            ),
+        )
+        assertTrue(report.issues.toString(), report.valid)
+
+        Epub.open(outputFile).use { exported ->
+            val c1Raw = exported.readEntry("OEBPS/text/c1.xhtml")!!.decodeToString()
+            assertFalse(c1Raw.contains("<script>"))
+            assertFalse(c1Raw.contains("font-size: 99px"))
+            assertFalse(c1Raw.contains("@import"))
+            val c1Doc = Jsoup.parse(c1Raw, "", Parser.xmlParser())
+            assertEquals(1, c1Doc.select("head style[type=text/css]").size)
+            val c1Css = c1Doc.selectFirst("head style[type=text/css]")!!.text()
+            assertTrue(c1Css.contains("font-style: italic;"))
+            assertTrue(c1Css.contains("letter-spacing: 0.03em;"))
+
+            // c2 already had a .bc-bilingual-trans <style> block — must not duplicate it.
+            val c2Doc = Jsoup.parse(exported.readEntry("OEBPS/text/c2.xhtml")!!.decodeToString(), "", Parser.xmlParser())
+            assertEquals(1, c2Doc.select("head style[type=text/css]").size)
         }
     }
 }

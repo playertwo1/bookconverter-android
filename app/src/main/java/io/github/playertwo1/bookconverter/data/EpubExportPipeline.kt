@@ -1,5 +1,6 @@
 package io.github.playertwo1.bookconverter.data
 
+import io.github.playertwo1.bookconverter.core.epub.BilingualStyleConfig
 import io.github.playertwo1.bookconverter.core.epub.ChunkTranslationInput
 import io.github.playertwo1.bookconverter.core.epub.EpubExportMode
 import io.github.playertwo1.bookconverter.core.epub.EpubExporter
@@ -41,8 +42,9 @@ internal object EpubExportPipeline {
         tempFileName: String,
         chunks: List<TranslationChunk>,
         mode: EpubExportMode = EpubExportMode.MONOLINGUAL,
+        bilingualStyle: BilingualStyleConfig = BilingualStyleConfig(),
         noinline onInvalidReport: ((ExportValidationReport) -> Unit)? = null,
-        noinline exporter: (File, File, List<ChunkTranslationInput>, EpubExportMode) -> ExportValidationReport =
+        noinline exporter: (File, File, List<ChunkTranslationInput>, EpubExportMode, BilingualStyleConfig) -> ExportValidationReport =
             EpubExporter::exportPtBrFromChunks,
         block: (tempFile: File, report: ExportValidationReport) -> T,
     ): T {
@@ -53,7 +55,7 @@ internal object EpubExportPipeline {
         exportsDir.mkdirs()
         val tempOut = File(exportsDir, tempFileName)
         return try {
-            val report = exporter(originalFile, tempOut, chunkInputs, mode)
+            val report = exporter(originalFile, tempOut, chunkInputs, mode, bilingualStyle)
             if (!report.valid) {
                 onInvalidReport?.invoke(report)
                 error("EPUB não aprovado na validação: ${report.issues.joinToString("; ")}")
@@ -69,7 +71,8 @@ internal object EpubExportPipeline {
         outputFile: File,
         chunks: List<TranslationChunk>,
         mode: EpubExportMode = EpubExportMode.MONOLINGUAL,
-        exporter: (File, File, List<ChunkTranslationInput>, EpubExportMode) -> ExportValidationReport =
+        bilingualStyle: BilingualStyleConfig = BilingualStyleConfig(),
+        exporter: (File, File, List<ChunkTranslationInput>, EpubExportMode, BilingualStyleConfig) -> ExportValidationReport =
             EpubExporter::exportPtBrFromChunks,
     ): ExportValidationReport {
         if (!originalFile.exists()) {
@@ -77,7 +80,7 @@ internal object EpubExportPipeline {
         }
         val chunkInputs = toChunkInputs(chunks)
         outputFile.parentFile?.mkdirs()
-        val report = exporter(originalFile, outputFile, chunkInputs, mode)
+        val report = exporter(originalFile, outputFile, chunkInputs, mode, bilingualStyle)
         if (!report.valid) {
             outputFile.delete()
         }
