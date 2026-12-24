@@ -1,13 +1,12 @@
 package io.github.playertwo1.bookconverter.ui.quicktranslate
 
-import io.github.playertwo1.bookconverter.data.DriveUploadGateway
-
 import io.github.playertwo1.bookconverter.core.provider.DriveUploadedFile
 import io.github.playertwo1.bookconverter.core.provider.ErrorKind
 import io.github.playertwo1.bookconverter.core.provider.Provider
 import io.github.playertwo1.bookconverter.core.provider.ProviderClient
 import io.github.playertwo1.bookconverter.core.provider.ProviderError
 import io.github.playertwo1.bookconverter.core.provider.Translation
+import io.github.playertwo1.bookconverter.data.DriveUploadGateway
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -56,15 +55,13 @@ class QuickTranslateControllerTest {
             consentedProviders += provider
         }
 
-        override fun rejectedEfforts(provider: Provider, model: String): Set<String> =
-            rejected[provider to model].orEmpty()
+        override fun rejectedEfforts(provider: Provider, model: String): Set<String> = rejected[provider to model].orEmpty()
 
         override fun rejectEffort(provider: Provider, model: String, effort: String) {
             rejected.getOrPut(provider to model) { mutableSetOf() } += effort
         }
 
-        override fun client(provider: Provider): ProviderClient? =
-            if (provider in keys) clients[provider] else null
+        override fun client(provider: Provider): ProviderClient? = if (provider in keys) clients[provider] else null
     }
 
     private class FakeProviderClient(
@@ -74,8 +71,7 @@ class QuickTranslateControllerTest {
         },
     ) : ProviderClient {
         override fun listModels(): List<String> = listModelsBlock()
-        override fun translate(model: String, system: String, text: String, effort: String?): Translation =
-            translateBlock(model, system, text, effort)
+        override fun translate(model: String, system: String, text: String, effort: String?): Translation = translateBlock(model, system, text, effort)
     }
 
     private suspend fun waitUntil(timeoutMs: Long = 3_000L, predicate: () -> Boolean) {

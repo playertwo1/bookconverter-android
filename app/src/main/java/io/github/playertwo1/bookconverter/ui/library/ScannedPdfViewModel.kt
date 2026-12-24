@@ -17,8 +17,10 @@ import io.github.playertwo1.bookconverter.data.PdfAgentConsent
 import io.github.playertwo1.bookconverter.data.PdfAgentId
 import io.github.playertwo1.bookconverter.data.PdfAgentRegistry
 import io.github.playertwo1.bookconverter.data.PdfEditableExporter
-import io.github.playertwo1.bookconverter.data.PdfImagePage
+import io.github.playertwo1.bookconverter.data.PdfPageDescriptor
 import io.github.playertwo1.bookconverter.data.PdfPageTranscript
+import io.github.playertwo1.bookconverter.data.PdfPageTranscriptionOutcome
+import io.github.playertwo1.bookconverter.data.PdfRenderSession
 import io.github.playertwo1.bookconverter.data.PdfTranscriptionWorkflow
 import io.github.playertwo1.bookconverter.data.ProviderSettings
 import io.github.playertwo1.bookconverter.data.ReviewedPdfPage
@@ -48,6 +50,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.IOException
@@ -74,6 +78,7 @@ class ScannedPdfViewModel(app: Application) : AndroidViewModel(app) {
     val previewState: StateFlow<ScannedPreviewState> = _previewState.asStateFlow()
 
     private var stagedFile: File? = null
+
     @Volatile
     private var currentDocHash: String? = null
     private var importJob: Job? = null
@@ -293,7 +298,9 @@ class ScannedPdfViewModel(app: Application) : AndroidViewModel(app) {
                         pages = state.pages.map {
                             if (it.pageNumber == event.pageNumber) {
                                 it.copy(text = event.text, status = ScannedPageStatus.TRANSCRIBED, error = null)
-                            } else it
+                            } else {
+                                it
+                            }
                         },
                         errorMessage = null,
                     )
@@ -311,7 +318,9 @@ class ScannedPdfViewModel(app: Application) : AndroidViewModel(app) {
                                     it.status
                                 }
                                 it.copy(unreadableMarker = event.marker, status = nextStatus, error = null)
-                            } else it
+                            } else {
+                                it
+                            }
                         },
                         errorMessage = null,
                     )
@@ -326,7 +335,9 @@ class ScannedPdfViewModel(app: Application) : AndroidViewModel(app) {
                                 return@update state.copy(errorMessage = "Página ${p.pageNumber} está vazia: preencha o texto ou informe um marcador de trecho ilegível.")
                             }
                             p.copy(status = ScannedPageStatus.APPROVED, error = null)
-                        } else p
+                        } else {
+                            p
+                        }
                     }
                     val nextPending = updated.firstOrNull { it.pageNumber > event.pageNumber && it.status != ScannedPageStatus.APPROVED }?.pageNumber
                         ?: event.pageNumber
@@ -380,52 +391,41 @@ class ScannedPdfViewModel(app: Application) : AndroidViewModel(app) {
             return
         }
 
+        val batches = targets.chunked(AUTO_BATCH_PAGE_LIMIT)
+        val totalBatches = batches.size
+
         _uiState.update {
             it.copy(
                 step = ScannedPdfStep.TRANSCRIBING,
                 errorMessage = null,
-                statusText = if (previewOnly) "Transcrevendo prévia (até 2 páginas)…" else "Transcrevendo páginas selecionadas…",
+                statusText = if (previewOnly) "Preparando prévia (até 2 páginas)…" else "Preparando páginas selecionadas…",
                 progressCurrent = 0,
                 progressTotal = targets.size,
+                transcriptionPhase = ScannedTranscriptionPhase.RENDERING,
+                currentBatch = 1,
+                totalBatches = totalBatches,
             )
         }
 
         val generation = activeImportGeneration.get()
         processingJob = viewModelScope.launch {
+            var renderSession: PdfRenderSession? = null
             try {
                 persistence.flushPendingSave()
                 if (activeImportGeneration.get() != generation) return@launch
-                val rendered = ArrayList<PdfImagePage>(targets.size)
-                var totalBytes = 0L
-                withContext(Dispatchers.IO) {
-                    repository.openRenderSession(file).use { renderSession ->
-                        for ((idx, page) in targets.withIndex()) {
-                            ensureActive()
-                            val jpeg = renderSession.renderPageJpeg(page.pageNumber)
-                            totalBytes += jpeg.size
-                            if (totalBytes > PdfTranscriptionWorkflow.MAX_SELECTED_IMAGE_BYTES) {
-                                throw IOException("O lote selecionado excede 16 MiB de imagens. Selecione menos páginas por vez e retome depois.")
-                            }
-                            rendered += PdfImagePage(page.stableId, page.pageNumber, jpeg)
-                            if (activeImportGeneration.get() == generation) {
-                                _uiState.update { it.copy(statusText = "Renderizando página ${page.pageNumber} (${idx + 1}/${targets.size})…") }
-                            }
-                        }
-                    }
-                }
-                if (activeImportGeneration.get() != generation) return@launch
-
-                val selectedIds = rendered.map { it.stableId }.toSet()
-                val consent = PdfAgentConsent(
-                    agentId = PdfAgentId.CODEX,
-                    selectedPageIds = selectedIds,
-                    externalProcessingConfirmed = _uiState.value.externalConsentChecked,
-                    quotaUseConfirmed = _uiState.value.quotaConsentChecked,
-                )
 
                 val completed = AtomicInteger(0)
+                val renderedCount = AtomicInteger(0)
                 val appliedPageNumbers = Collections.synchronizedSet(mutableSetOf<Int>())
                 val isStillActive = { activeImportGeneration.get() == generation }
+                val renderMutex = Mutex()
+                val allOutcomes = ArrayList<PdfPageTranscriptionOutcome>(targets.size)
+
+                renderSession = withContext(Dispatchers.IO) {
+                    repository.openRenderSession(file)
+                }
+                val activeRenderSession = renderSession
+
                 val transcriber = ChatGptPdfImageTranscriber.create(
                     settings = settings,
                     selectedModel = _uiState.value.selectedModel,
@@ -440,34 +440,120 @@ class ScannedPdfViewModel(app: Application) : AndroidViewModel(app) {
                             isActive = isStillActive,
                         )
                     },
+                    onPageFailed = { _, pageNumber, message ->
+                        recordFailedPage(
+                            uiState = _uiState,
+                            pageNumber = pageNumber,
+                            errorMessage = message,
+                            totalTargets = targets.size,
+                            completed = completed,
+                            appliedPageNumbers = appliedPageNumbers,
+                            onPersist = ::persistCurrentSessionDebounced,
+                            isActive = isStillActive,
+                        )
+                    },
                 )
                 val workflow = PdfTranscriptionWorkflow(PdfAgentRegistry(listOf(transcriber)))
-                val transcripts = workflow.transcribe(rendered, selectedIds, consent)
-                if (activeImportGeneration.get() != generation) return@launch
-                val missingTranscripts = transcripts.filter { it.pageNumber !in appliedPageNumbers }
 
-                val firstPage = targets.first().pageNumber
+                for ((batchIndex, batchPages) in batches.withIndex()) {
+                    ensureActive()
+                    if (activeImportGeneration.get() != generation) return@launch
+                    val batchNumber = batchIndex + 1
+                    _uiState.update { state ->
+                        if (activeImportGeneration.get() != generation) return@update state
+                        state.copy(
+                            currentBatch = batchNumber,
+                            totalBatches = totalBatches,
+                        )
+                    }
+                    val descriptors = batchPages.map { PdfPageDescriptor(it.stableId, it.pageNumber) }
+                    val selectedIds = descriptors.map { it.stableId }.toSet()
+                    val consent = PdfAgentConsent(
+                        agentId = PdfAgentId.CODEX,
+                        selectedPageIds = selectedIds,
+                        externalProcessingConfirmed = _uiState.value.externalConsentChecked,
+                        quotaUseConfirmed = _uiState.value.quotaConsentChecked,
+                    )
+                    val batchOutcomes = workflow.transcribeStreaming(
+                        pages = descriptors,
+                        selectedPageIds = selectedIds,
+                        consent = consent,
+                        enforceBatchByteLimit = false,
+                        renderPage = { descriptor ->
+                            ensureActive()
+                            val bytes = renderMutex.withLock {
+                                withContext(Dispatchers.IO) {
+                                    activeRenderSession.renderPageJpeg(descriptor.pageNumber)
+                                }
+                            }
+                            val renderedSoFar = renderedCount.incrementAndGet()
+                            if (activeImportGeneration.get() == generation) {
+                                _uiState.update { cur ->
+                                    if (activeImportGeneration.get() != generation) return@update cur
+                                    val doneSoFar = completed.get()
+                                    if (doneSoFar == 0) {
+                                        cur.copy(
+                                            transcriptionPhase = ScannedTranscriptionPhase.RENDERING,
+                                            statusText = "Renderizando página ${descriptor.pageNumber} ($renderedSoFar/${targets.size})…",
+                                        )
+                                    } else {
+                                        cur
+                                    }
+                                }
+                            }
+                            bytes
+                        },
+                    )
+                    allOutcomes += batchOutcomes
+                }
+
+                if (activeImportGeneration.get() != generation) return@launch
+                val missingTranscripts = allOutcomes
+                    .filterIsInstance<PdfPageTranscriptionOutcome.Success>()
+                    .map { it.transcript }
+                    .filter { it.pageNumber !in appliedPageNumbers }
+                val missingFailures = allOutcomes
+                    .filterIsInstance<PdfPageTranscriptionOutcome.Failure>()
+                    .filter { it.pageNumber !in appliedPageNumbers }
+
+                val failedPages = allOutcomes.filterIsInstance<PdfPageTranscriptionOutcome.Failure>()
+                val succeededCount = allOutcomes.count { it is PdfPageTranscriptionOutcome.Success }
+                val firstFocusPage = failedPages.firstOrNull()?.pageNumber ?: targets.first().pageNumber
                 _uiState.update { cur ->
                     if (activeImportGeneration.get() != generation) return@update cur
+                    var updatedPages = if (missingTranscripts.isEmpty()) {
+                        cur.pages
+                    } else {
+                        applyTranscriptsToPages(cur.pages, missingTranscripts)
+                    }
+                    if (missingFailures.isNotEmpty()) {
+                        val failByPage = missingFailures.associateBy { it.pageNumber }
+                        updatedPages = updatedPages.map { page ->
+                            val fail = failByPage[page.pageNumber] ?: return@map page
+                            page.copy(status = ScannedPageStatus.FAILED, error = fail.message)
+                        }
+                    }
+                    val summaryStatus = when {
+                        failedPages.isNotEmpty() && succeededCount > 0 ->
+                            "$succeededCount página(s) transcritas e ${failedPages.size} falharam. Revise ou refaça as páginas com erro."
+                        failedPages.isNotEmpty() ->
+                            "${failedPages.size} página(s) falharam na transcrição. Tente novamente na revisão."
+                        previewOnly ->
+                            "Prévia concluída. Revise as páginas antes de enviar o restante."
+                        else ->
+                            "Transcrição concluída. Revise e salve o PDF editável."
+                    }
                     cur.copy(
-                        pages = if (missingTranscripts.isEmpty()) {
-                            cur.pages
-                        } else {
-                            applyTranscriptsToPages(cur.pages, missingTranscripts)
-                        },
+                        pages = updatedPages,
                         step = ScannedPdfStep.REVIEW,
                         previewCompleted = cur.previewCompleted || previewOnly,
-                        activeReviewPage = firstPage,
-                        statusText = if (previewOnly) {
-                            "Prévia concluída. Revise as páginas antes de enviar o restante."
-                        } else {
-                            "Transcrição concluída. Revise e salve o PDF editável."
-                        },
+                        activeReviewPage = firstFocusPage,
+                        statusText = summaryStatus,
                     )
                 }
                 if (activeImportGeneration.get() != generation) return@launch
                 persistCurrentSession()
-                loadPreviewBitmap(firstPage)
+                loadPreviewBitmap(firstFocusPage)
             } catch (cancel: CancellationException) {
                 applyProcessingCancellation(
                     generation = generation,
@@ -506,6 +592,13 @@ class ScannedPdfViewModel(app: Application) : AndroidViewModel(app) {
                         )
                     }
                 }
+            } finally {
+                val sessionToClose = renderSession
+                if (sessionToClose != null) {
+                    withContext(NonCancellable + Dispatchers.IO) {
+                        runCatching { sessionToClose.close() }
+                    }
+                }
             }
         }
     }
@@ -516,7 +609,9 @@ class ScannedPdfViewModel(app: Application) : AndroidViewModel(app) {
                 pages = state.pages.map {
                     if (it.pageNumber == pageNumber) {
                         it.copy(selected = true, status = ScannedPageStatus.PENDING, error = null)
-                    } else it
+                    } else {
+                        it
+                    }
                 },
             )
         }
@@ -908,10 +1003,9 @@ internal fun cleanupScannedPdfExportsDir(exportsDir: File) {
     }
 }
 
-internal fun formatSessionSaveError(error: IOException): String =
-    error.message?.takeIf { it.isNotBlank() }
-        ?.let { "Não foi possível salvar o progresso da sessão: $it" }
-        ?: "Não foi possível salvar o progresso da sessão no dispositivo."
+internal fun formatSessionSaveError(error: IOException): String = error.message?.takeIf { it.isNotBlank() }
+    ?.let { "Não foi possível salvar o progresso da sessão: $it" }
+    ?: "Não foi possível salvar o progresso da sessão no dispositivo."
 
 internal suspend fun performScannedPdfImport(
     generation: Long,
@@ -1006,6 +1100,8 @@ internal fun applyProcessingCancellation(
     }
 }
 
+internal const val AUTO_BATCH_PAGE_LIMIT = 8
+
 internal fun recordTranscribedPage(
     uiState: MutableStateFlow<ScannedPdfUiState>,
     transcript: PdfPageTranscript,
@@ -1024,7 +1120,42 @@ internal fun recordTranscribedPage(
         state.copy(
             pages = applyTranscriptsToPages(state.pages, listOf(transcript)),
             progressCurrent = nextProgress,
+            transcriptionPhase = ScannedTranscriptionPhase.TRANSCRIBING,
             statusText = "Página ${transcript.pageNumber} transcrita ($nextProgress/$totalTargets).",
+        )
+    }
+    if (isActive()) {
+        onPersist()
+    }
+}
+
+internal fun recordFailedPage(
+    uiState: MutableStateFlow<ScannedPdfUiState>,
+    pageNumber: Int,
+    errorMessage: String,
+    totalTargets: Int,
+    completed: AtomicInteger,
+    appliedPageNumbers: MutableSet<Int>,
+    onPersist: () -> Unit,
+    isActive: () -> Boolean = { true },
+) {
+    if (!isActive()) return
+    val done = completed.incrementAndGet()
+    appliedPageNumbers += pageNumber
+    uiState.update { state ->
+        if (!isActive()) return@update state
+        val nextProgress = maxOf(state.progressCurrent, done)
+        state.copy(
+            pages = state.pages.map { page ->
+                if (page.pageNumber == pageNumber) {
+                    page.copy(status = ScannedPageStatus.FAILED, error = errorMessage)
+                } else {
+                    page
+                }
+            },
+            progressCurrent = nextProgress,
+            transcriptionPhase = ScannedTranscriptionPhase.TRANSCRIBING,
+            statusText = "Falha na página $pageNumber ($nextProgress/$totalTargets). Continuando…",
         )
     }
     if (isActive()) {
@@ -1048,20 +1179,6 @@ internal fun applyTranscriptsToPages(
             error = null,
         )
     }
-}
-
-internal fun <T> replacePreviewBitmap(target: MutableStateFlow<T?>, next: T?) {
-    target.value = next
-}
-
-internal fun <T> replacePreviewBitmapIfActive(
-    target: MutableStateFlow<T?>,
-    next: T?,
-    generation: Long,
-    activeGeneration: AtomicLong,
-) {
-    if (activeGeneration.get() != generation) return
-    replacePreviewBitmap(target, next)
 }
 
 internal suspend fun loadScannedPreviewState(
@@ -1152,21 +1269,20 @@ internal data class PageRangeApplyResult(
     val applied: Boolean,
 )
 
-internal fun applyPageRangeToState(state: ScannedPdfUiState, input: String): PageRangeApplyResult =
-    when (val parsed = parsePageRangeInput(input, state.pageCount)) {
-        is PageRangeParseResult.Valid -> PageRangeApplyResult(
-            state = state.copy(
-                pages = state.pages.map { page -> page.copy(selected = page.pageNumber in parsed.pages) },
-                pageRangeError = null,
-                errorMessage = null,
-            ),
-            applied = true,
-        )
-        is PageRangeParseResult.Invalid -> PageRangeApplyResult(
-            state = state.copy(pageRangeError = parsed.message),
-            applied = false,
-        )
-    }
+internal fun applyPageRangeToState(state: ScannedPdfUiState, input: String): PageRangeApplyResult = when (val parsed = parsePageRangeInput(input, state.pageCount)) {
+    is PageRangeParseResult.Valid -> PageRangeApplyResult(
+        state = state.copy(
+            pages = state.pages.map { page -> page.copy(selected = page.pageNumber in parsed.pages) },
+            pageRangeError = null,
+            errorMessage = null,
+        ),
+        applied = true,
+    )
+    is PageRangeParseResult.Invalid -> PageRangeApplyResult(
+        state = state.copy(pageRangeError = parsed.message),
+        applied = false,
+    )
+}
 
 internal fun formatExportedPdfSummary(report: EditablePdfReport, isShare: Boolean): String {
     val pageLabel = if (report.pages == 1) "1 página" else "${report.pages} páginas"

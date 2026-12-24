@@ -26,6 +26,7 @@ object PdfEditableExporter {
     const val MAX_REVIEWED_TEXT_BYTES = 4L * 1024 * 1024
     private const val REQUIRED_S_EXTENSION_VERSION = 13
     private val PDF_HEADER_BYTES = "%PDF-".toByteArray(Charsets.US_ASCII)
+    private val WHITESPACE_REGEX = Regex("\\s+")
 
     /**
      * Returns whether the current Android runtime supports automated PDF text-layer verification
@@ -37,13 +38,12 @@ object PdfEditableExporter {
     ): Boolean = sdkInt >= Build.VERSION_CODES.VANILLA_ICE_CREAM &&
         sExtensionVersionProvider() >= REQUIRED_S_EXTENSION_VERSION
 
-    fun write(sourcePageCount: Int, pages: List<ReviewedPdfPage>, title: String, output: File): EditablePdfReport =
-        writeInternal(
-            sourcePageCount = sourcePageCount,
-            pages = pages,
-            title = title,
-            output = output,
-        )
+    fun write(sourcePageCount: Int, pages: List<ReviewedPdfPage>, title: String, output: File): EditablePdfReport = writeInternal(
+        sourcePageCount = sourcePageCount,
+        pages = pages,
+        title = title,
+        output = output,
+    )
 
     internal fun writeInternal(
         sourcePageCount: Int,
@@ -152,13 +152,26 @@ object PdfEditableExporter {
         } finally {
             runCatching { descriptor.close() }
         }
+        verifyExtractedTextContainsAll(extracted = extracted, expectedTexts = expectedTexts)
+    }
+
+    internal fun verifyExtractedTextContainsAll(extracted: String, expectedTexts: List<String>) {
         val normalized = normalize(extracted)
-        if (expectedTexts.any { normalize(it).isNotEmpty() && !normalized.contains(normalize(it)) }) {
-            throw IOException("A camada de texto do PDF reconstruído não contém toda a transcrição revisada")
+        var searchCursor = 0
+        for (expected in expectedTexts) {
+            val needle = normalize(expected)
+            if (needle.isEmpty()) continue
+            val found = normalized.indexOf(needle, startIndex = searchCursor)
+            if (found >= 0) {
+                searchCursor = found + needle.length
+            } else if (searchCursor > 0 && normalized.indexOf(needle) >= 0) {
+                // Out-of-order text run fallback: keep searchCursor monotonic.
+            } else {
+                throw IOException("A camada de texto do PDF reconstruído não contém toda a transcrição revisada")
+            }
         }
         if (extracted.isBlank()) throw IOException("O PDF não contém texto visível e extraível")
     }
 
-    private fun normalize(value: String): String =
-        Normalizer.normalize(value, Normalizer.Form.NFKC).replace(Regex("\\s+"), " ").trim()
+    private fun normalize(value: String): String = Normalizer.normalize(value, Normalizer.Form.NFKC).replace(WHITESPACE_REGEX, " ").trim()
 }

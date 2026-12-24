@@ -547,6 +547,9 @@ internal class SettingsController(
 
     fun confirmSelectedFolder() {
         val current = _uiState.value
+        if (current.isFoldersLoading || current.isCreatingFolder || current.foldersError != null) {
+            return
+        }
         driveFolderDirty = true
         driveStore.setFolder(current.currentBrowseId, current.currentBrowseName)
         folderLoadJob?.cancel()
@@ -771,8 +774,7 @@ class SettingsViewModel(private val app: Application) : AndroidViewModel(app) {
             override fun setFolder(id: String, name: String) = driveSettings.setFolder(id, name)
             override fun clearAuth() = driveSettings.clearAuth()
             override suspend fun listFolders(parentId: String): List<DriveFolder> = driveSettings.listFolders(parentId)
-            override suspend fun createFolder(name: String, parentId: String): DriveFolder =
-                driveSettings.createFolder(name, parentId)
+            override suspend fun createFolder(name: String, parentId: String): DriveFolder = driveSettings.createFolder(name, parentId)
         },
         hardcoverStore = object : HardcoverTokenGateway {
             override fun hasToken(): Boolean = providerSettings.hasHardcoverToken()
@@ -781,30 +783,24 @@ class SettingsViewModel(private val app: Application) : AndroidViewModel(app) {
         driveOAuth = object : DriveOAuthGateway {
             private val auth = GoogleDriveAuth()
             override fun listen(): ServerSocket = GoogleDriveAuth.listen()
-            override fun start(port: Int, clientId: String, clientSecret: String?): PendingGoogleSignIn =
-                auth.start(port, clientId, clientSecret)
+            override fun start(port: Int, clientId: String, clientSecret: String?): PendingGoogleSignIn = auth.start(port, clientId, clientSecret)
             override fun openBrowser(url: String) {
                 val browserIntent = Intent(Intent.ACTION_VIEW, url.toUri())
                     .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                 app.startActivity(browserIntent)
             }
-            override fun awaitCallback(server: ServerSocket): Map<String, String> =
-                GoogleDriveAuth.awaitCallback(server)
+            override fun awaitCallback(server: ServerSocket): Map<String, String> = GoogleDriveAuth.awaitCallback(server)
             override suspend fun awaitForeground() {
                 ProcessLifecycleOwner.get().lifecycle.withStateAtLeast(Lifecycle.State.STARTED) {}
             }
-            override fun finish(pending: PendingGoogleSignIn, callback: Map<String, String>): GoogleDriveTokens =
-                auth.finish(pending, callback)
+            override fun finish(pending: PendingGoogleSignIn, callback: Map<String, String>): GoogleDriveTokens = auth.finish(pending, callback)
         },
         backupGateway = object : BackupGateway {
-            override suspend fun exportBackup(uriString: String): BackupSummary =
-                BackupManager.exportBackup(app, uriString.toUri())
-            override suspend fun restoreBackup(uriString: String): RestoreResult =
-                BackupManager.restoreBackup(app, uriString.toUri())
+            override suspend fun exportBackup(uriString: String): BackupSummary = BackupManager.exportBackup(app, uriString.toUri())
+            override suspend fun restoreBackup(uriString: String): RestoreResult = BackupManager.restoreBackup(app, uriString.toUri())
         },
         updateGateway = object : UpdateGateway {
-            override fun checkForUpdate(currentVersion: String): UpdateCheckResult =
-                updateChecker.checkForUpdate(currentVersion)
+            override fun checkForUpdate(currentVersion: String): UpdateCheckResult = updateChecker.checkForUpdate(currentVersion)
         },
         openExternalBrowser = { url ->
             app.startActivity(
@@ -855,8 +851,7 @@ class SettingsViewModel(private val app: Application) : AndroidViewModel(app) {
     fun navigateFolderBack() = controller.navigateFolderBack()
     fun navigateFolderToRoot() = controller.navigateFolderToRoot()
     fun retryLoadFolders() = controller.retryLoadFolders()
-    fun createDriveFolder(rawName: String, onCreated: () -> Unit = {}) =
-        controller.createDriveFolder(rawName, onCreated)
+    fun createDriveFolder(rawName: String, onCreated: () -> Unit = {}) = controller.createDriveFolder(rawName, onCreated)
     fun confirmSelectedFolder() = controller.confirmSelectedFolder()
 
     fun clearBackupMessages() = controller.clearBackupMessages()
@@ -868,8 +863,7 @@ class SettingsViewModel(private val app: Application) : AndroidViewModel(app) {
 
     fun setUseTranslationCacheByDefault(enabled: Boolean) = controller.setUseTranslationCacheByDefault(enabled)
     fun clearAllTranslationCache() = controller.clearAllTranslationCache()
-    fun clearTranslationCacheForBook(bookId: Long, bookTitle: String) =
-        controller.clearTranslationCacheForBook(bookId, bookTitle)
+    fun clearTranslationCacheForBook(bookId: Long, bookTitle: String) = controller.clearTranslationCacheForBook(bookId, bookTitle)
 
     override fun onCleared() {
         controller.clear()

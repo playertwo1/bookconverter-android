@@ -118,7 +118,7 @@ class ReviewBlockMergeTest {
                 blockCount = 2,
                 blockInChunkIndex = -1,
                 newBlockText = "Texto",
-            )
+            ),
         )
         assertNull(
             mergeEditedBlock(
@@ -126,7 +126,7 @@ class ReviewBlockMergeTest {
                 blockCount = 2,
                 blockInChunkIndex = 2,
                 newBlockText = "Texto",
-            )
+            ),
         )
     }
 

@@ -72,10 +72,9 @@ class MainActivity : ComponentActivity() {
     companion object {
         const val EXTRA_RESTORE_MESSAGE = "io.github.playertwo1.bookconverter.EXTRA_RESTORE_MESSAGE"
 
-        internal fun createPostRestoreIntent(context: Context, summaryMessage: String): Intent =
-            Intent(context, MainActivity::class.java).apply {
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
-                putExtra(EXTRA_RESTORE_MESSAGE, summaryMessage)
-            }
+        internal fun createPostRestoreIntent(context: Context, summaryMessage: String): Intent = Intent(context, MainActivity::class.java).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
+            putExtra(EXTRA_RESTORE_MESSAGE, summaryMessage)
+        }
     }
 }

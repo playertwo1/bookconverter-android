@@ -144,7 +144,7 @@ interface TranslationDao {
                 ELSE 11
             END,
             TranslationJob.createdAt ASC
-        """
+        """,
     )
     fun observeAllJobsWithBook(): Flow<List<JobWithBook>>
 
@@ -175,7 +175,7 @@ interface TranslationDao {
             END,
             createdAt ASC
         LIMIT 1
-        """
+        """,
     )
     suspend fun nextRunnableJob(): TranslationJob?
 
@@ -201,12 +201,11 @@ interface TranslationDao {
             END,
             createdAt ASC
         LIMIT 1
-        """
+        """,
     )
     suspend fun nextRunnableJobExcludingNonEmpty(excludedIds: Collection<Long>): TranslationJob?
 
-    suspend fun nextRunnableJobExcluding(excludedIds: Collection<Long>): TranslationJob? =
-        if (excludedIds.isEmpty()) nextRunnableJob() else nextRunnableJobExcludingNonEmpty(excludedIds)
+    suspend fun nextRunnableJobExcluding(excludedIds: Collection<Long>): TranslationJob? = if (excludedIds.isEmpty()) nextRunnableJob() else nextRunnableJobExcludingNonEmpty(excludedIds)
 
     @Query("UPDATE TranslationJob SET status = :status, failureReason = :failureReason, updatedAt = :updatedAt WHERE id = :jobId")
     suspend fun updateJobStatus(jobId: Long, status: String, failureReason: String?, updatedAt: Long)
@@ -245,7 +244,7 @@ interface TranslationDao {
               '${JobStatus.PAUSED}',
               '${JobStatus.PAUSED_BUDGET}'
           )
-        """
+        """,
     )
     suspend fun cancelActiveJobsForBook(bookId: Long, updatedAt: Long): Int
 
@@ -285,7 +284,8 @@ interface TranslationDao {
         updateJobStatus(jobId, JobStatus.QUEUED, null, updatedAt)
     }
 
-    @Query("""
+    @Query(
+        """
         UPDATE TranslationChunk 
         SET status = 'COMPLETED', 
             translatedText = :translatedText, 
@@ -294,7 +294,8 @@ interface TranslationDao {
             outputTokens = :outputTokens, 
             updatedAt = :updatedAt 
         WHERE id = :chunkId
-    """)
+    """,
+    )
     suspend fun updateChunkCompleted(
         chunkId: Long,
         translatedText: String,
@@ -317,18 +318,20 @@ interface TranslationDao {
             COALESCE(SUM(CASE WHEN status = 'FAILED' THEN 1 ELSE 0 END), 0) AS failedChunks
         FROM TranslationChunk
         WHERE jobId = :jobId
-        """
+        """,
     )
     suspend fun batchApplySummary(jobId: Long): BatchApplySummary
 
-    @Query("""
+    @Query(
+        """
         UPDATE TranslationJob
         SET blockDone = blockDone + :deltaDone,
             inputTokens = inputTokens + :deltaInputTokens,
             outputTokens = outputTokens + :deltaOutputTokens,
             updatedAt = :updatedAt
         WHERE id = :jobId
-    """)
+    """,
+    )
     suspend fun applyJobProgressDelta(
         jobId: Long,
         deltaDone: Int,
@@ -337,14 +340,16 @@ interface TranslationDao {
         updatedAt: Long,
     )
 
-    @Query("""
+    @Query(
+        """
         UPDATE TranslationJob 
         SET blockDone = (SELECT COUNT(*) FROM TranslationChunk WHERE jobId = :jobId AND status = 'COMPLETED'),
             inputTokens = (SELECT COALESCE(SUM(inputTokens), 0) FROM TranslationChunk WHERE jobId = :jobId),
             outputTokens = (SELECT COALESCE(SUM(outputTokens), 0) FROM TranslationChunk WHERE jobId = :jobId),
             updatedAt = :updatedAt 
         WHERE id = :jobId
-    """)
+    """,
+    )
     suspend fun syncJobProgress(jobId: Long, updatedAt: Long)
 
     @Transaction
@@ -526,27 +531,31 @@ interface TranslationDao {
         return batchApplySummary(jobId)
     }
 
-    @Query("""
+    @Query(
+        """
         UPDATE TranslationChunk 
         SET status = 'COMPLETED', 
             translatedText = :translatedText, 
             errorMessage = NULL, 
             updatedAt = :updatedAt 
         WHERE id = :chunkId
-    """)
+    """,
+    )
     suspend fun updateChunkEdited(
         chunkId: Long,
         translatedText: String?,
         updatedAt: Long,
     )
 
-    @Query("""
+    @Query(
+        """
         UPDATE TranslationChunk
         SET status = :status,
             translatedText = :translatedText,
             updatedAt = :updatedAt
         WHERE id = :chunkId
-    """)
+    """,
+    )
     suspend fun updateChunkPartialEdit(
         chunkId: Long,
         status: String,
@@ -622,8 +631,11 @@ interface TranslationDao {
             if (previous.jobId == jobId) {
                 val wasCompleted = previous.status == ChunkStatus.COMPLETED
                 val isCompleted = update.status == ChunkStatus.COMPLETED
-                if (!wasCompleted && isCompleted) deltaDone += 1
-                else if (wasCompleted && !isCompleted) deltaDone -= 1
+                if (!wasCompleted && isCompleted) {
+                    deltaDone += 1
+                } else if (wasCompleted && !isCompleted) {
+                    deltaDone -= 1
+                }
             }
             if (update.status == ChunkStatus.COMPLETED && cacheContext != null && !update.translatedText.isNullOrBlank()) {
                 val parts = cacheContext.buildKeyParts(previous.sourceText)
@@ -659,7 +671,7 @@ interface TranslationDao {
             contextFingerprint = excluded.contextFingerprint,
             translatedText = excluded.translatedText,
             updatedAt = excluded.updatedAt
-        """
+        """,
     )
     suspend fun upsertCacheEntry(
         cacheKey: String,
@@ -686,7 +698,7 @@ interface TranslationDao {
         INNER JOIN Book b ON b.id = c.bookId
         GROUP BY c.bookId, b.title
         ORDER BY entryCount DESC, b.title ASC
-        """
+        """,
     )
     fun observeCachedBooks(): Flow<List<CachedBookSummary>>
 
@@ -720,7 +732,7 @@ interface TranslationDao {
         WHERE jobId = :jobId AND status = 'PENDING' AND chunkIndex > :afterChunkIndex
         ORDER BY chunkIndex ASC
         LIMIT :limit
-        """
+        """,
     )
     suspend fun pendingChunksPage(
         jobId: Long,
@@ -739,7 +751,7 @@ interface TranslationDao {
 
     @Query(
         "SELECT id AS jobId, bookId, status, blockDone, blockTotal, updatedAt " +
-            "FROM TranslationJob ORDER BY updatedAt DESC"
+            "FROM TranslationJob ORDER BY updatedAt DESC",
     )
     fun observeBookTranslationSummaries(): Flow<List<BookTranslationSummary>>
 }

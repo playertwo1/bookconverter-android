@@ -8,7 +8,7 @@ data class MobiExtractResult(
     val title: String?,
     val author: String?,
     val language: String?,
-    val errorMessage: String?
+    val errorMessage: String?,
 )
 
 object NativeMobiBridge {
@@ -26,7 +26,7 @@ object NativeMobiBridge {
             title = result.getOrNull(2),
             author = result.getOrNull(3),
             language = result.getOrNull(4),
-            errorMessage = result.getOrNull(5)
+            errorMessage = result.getOrNull(5),
         )
     }
 }

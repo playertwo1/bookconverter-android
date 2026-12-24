@@ -143,6 +143,36 @@ class TranslationCacheTest {
         assertEquals(1, withHalfCached.cachedChunkCount)
         assertEquals(2, withAllCached.cachedChunkCount)
         assertNull(zeroEstimate)
+
+        // Pre-encoded lists yield identical counts and uncached chunks
+        val withPreEncoded = NewTranslationState(
+            provider = Provider.OPENAI,
+            model = "gpt-4o",
+            chunks = chunks,
+            encodedChunks = chunks.map(Prompt::encode),
+            preview = basePreview,
+            useTranslationCache = true,
+            cachedChunkSources = setOf(Prompt.encode(chunk0)),
+        )
+        assertEquals(1, withPreEncoded.cachedChunkCount)
+        assertEquals(listOf(chunk1), withPreEncoded.uncachedQueuedChunks)
+
+        // Budget or batch mode edits do not change CacheLookupSignature
+        val baseSig = io.github.playertwo1.bookconverter.ui.translate.cacheLookupSignatureFrom(withPreEncoded)
+        val budgetSig = io.github.playertwo1.bookconverter.ui.translate.cacheLookupSignatureFrom(
+            withPreEncoded.copy(budget = "50000", useBatchMode = true),
+        )
+        assertEquals(baseSig, budgetSig)
+
+        // Only customInstructions changes trigger debounce detection
+        val instrSig = io.github.playertwo1.bookconverter.ui.translate.cacheLookupSignatureFrom(
+            withPreEncoded.copy(customInstructions = "Tom formal"),
+        )
+        assertTrue(io.github.playertwo1.bookconverter.ui.translate.isOnlyCustomInstructionsChanged(baseSig, instrSig))
+        val cacheOffSig = io.github.playertwo1.bookconverter.ui.translate.cacheLookupSignatureFrom(
+            withPreEncoded.copy(useTranslationCache = false),
+        )
+        assertEquals(false, io.github.playertwo1.bookconverter.ui.translate.isOnlyCustomInstructionsChanged(baseSig, cacheOffSig))
     }
 
     @Test

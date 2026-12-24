@@ -34,16 +34,24 @@ Always run the full CI check before pushing changes. These commands match `.gith
   ```
 - **Direct Gradle command**:
   ```bash
-  ./gradlew test :app:lintDebug assembleDebug --stacktrace
+  ./gradlew spotlessCheck detekt test :app:lintDebug assembleDebug --stacktrace
   ```
+- **Auto-format Kotlin / Gradle files (Spotless + ktlint)**:
+  ```bash
+  ./gradlew spotlessApply
+  ```
+- **Install local `pre-push` hook**:
+  - Linux / macOS: `./scripts/install-hooks.sh`
+  - Windows / PowerShell: `pwsh -File scripts/install-hooks.ps1`
 
 ### Notes
 
 - **Gradle wrapper permissions**: `gradlew` is tracked with executable permissions (`100755`) in Git, so `./gradlew` and `./scripts/ci.sh` can be executed directly on fresh Linux and macOS checkouts without running `chmod +x gradlew`.
 - **Repository hygiene**: `.github/workflows/repo-hygiene.yml` runs on `push` to `main` and on `pull_request`. It rejects tracked `.exe`, `.zip`, `.dll`, and `.docx` files, as well as any tracked file larger than 500 KB unless explicitly listed in `.github/hygiene-allowlist.txt`.
 - **Provider API keys**: Both `scripts/ci.sh` and `scripts/ci.ps1` unset `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, and `GEMINI_API_KEY` by default so `ProviderSpikeTest` is skipped offline. Do not add provider secrets or release keystores to CI workflows.
+- **Code Formatting & Static Analysis**: Spotless (`ktlint`, configured via `.editorconfig`) and Detekt (`config/detekt/detekt.yml`, with committed baselines `core/detekt-baseline.xml` and `app/detekt-baseline.xml` for pre-existing findings) run as part of `./scripts/ci.sh`, `scripts/ci.ps1`, and `.github/workflows/ci.yml`. New or modified code must pass both `spotlessCheck` and `detekt` without adding new baseline entries.
 - **Android Lint**: `:app:lintDebug` must pass with a zero exit code. Do not disable lint rules or suppress lint errors to work around failures.
-- **Reports**: Test reports are written to `core/build/reports/tests/` and `app/build/reports/tests/`. Debug lint reports are written to `app/build/reports/lint-results-debug.*`.
+- **Reports**: Test reports are written to `core/build/reports/tests/` and `app/build/reports/tests/`. Detekt reports are written to `core/build/reports/detekt/` and `app/build/reports/detekt/`. Debug lint reports are written to `app/build/reports/lint-results-debug.*`.
 - **Instrumented tests**: `:app:connectedDebugAndroidTest` requires a connected device or emulator and is intentionally out of scope for CI.
 
 ## Release Builds & Signing
@@ -69,5 +77,10 @@ Release APK builds (`:app:assembleRelease`) require signing credentials and fail
   ```bash
   ./gradlew :app:assembleRelease -PallowUnsignedRelease=true --stacktrace
   ```
-- **Automated releases**: Pushing a SemVer tag `vX.Y.Z` matching `versionName` in `app/build.gradle.kts` triggers `.github/workflows/release.yml`, which runs `./scripts/ci.sh`, builds and verifies the signed APK (`bookconverter-<tag>.apk`), generates `SHA256SUMS.txt`, attests build provenance, and publishes the GitHub Release via the `release` environment.
+- **Automated releases**: Pushing a SemVer tag `vX.Y.Z` matching `versionName` in `app/build.gradle.kts` triggers `.github/workflows/release.yml`, which is serialized per tag via `concurrency`, runs `./scripts/ci.sh`, builds and verifies the signed APK (`bookconverter-<tag>.apk`), generates `SHA256SUMS.txt`, verifies checksums (`sha256sum -c SHA256SUMS.txt`) before attesting build provenance, and idempotently creates or updates the GitHub Release via the `release` environment.
+- **GitHub `release` Environment setup**: Configure the `release` environment in repository Settings → Environments with required reviewers and deployment tag protection (`v[0-9]+.[0-9]+.[0-9]+`) so publishing requires explicit approval and only runs for release tags.
+- **Local checksum verification**: To verify a downloaded release APK against `SHA256SUMS.txt`:
+  ```bash
+  sha256sum -c SHA256SUMS.txt
+  ```
 

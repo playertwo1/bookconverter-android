@@ -10,7 +10,6 @@ import io.github.playertwo1.bookconverter.core.provider.BatchItemResult
 import io.github.playertwo1.bookconverter.core.provider.Provider
 import io.github.playertwo1.bookconverter.worker.TranslationRunner
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.launch
@@ -40,21 +39,19 @@ class BatchAndDeltaProgressTest {
         return builder.build()
     }
 
-    private suspend fun insertBook(db: AppDatabase): Long {
-        return db.books().insert(
-            Book(
-                title = "Livro Teste",
-                author = "Autor",
-                language = "en",
-                format = "EPUB",
-                sha256 = "sha_${System.nanoTime()}_${(1..100000).random()}",
-                privatePath = "/tmp/book_${System.nanoTime()}.epub",
-                sourceName = "book.epub",
-                sizeBytes = 1024L,
-                importedAt = System.currentTimeMillis(),
-            )
-        )
-    }
+    private suspend fun insertBook(db: AppDatabase): Long = db.books().insert(
+        Book(
+            title = "Livro Teste",
+            author = "Autor",
+            language = "en",
+            format = "EPUB",
+            sha256 = "sha_${System.nanoTime()}_${(1..100000).random()}",
+            privatePath = "/tmp/book_${System.nanoTime()}.epub",
+            sourceName = "book.epub",
+            sizeBytes = 1024L,
+            importedAt = System.currentTimeMillis(),
+        ),
+    )
 
     private suspend fun createJob(db: AppDatabase, chunkCount: Int): Long {
         val bookId = insertBook(db)
@@ -316,7 +313,7 @@ class BatchAndDeltaProgressTest {
                 if (recording.get() == 1) {
                     capturedSql.add(sqlQuery)
                 }
-            }
+            },
         )
         try {
             val dao = db.translations()
@@ -594,7 +591,7 @@ class BatchAndDeltaProgressTest {
                         inputTokens = 50L,
                         outputTokens = 60L,
                         updatedAt = 1700L,
-                    )
+                    ),
                 ),
                 failed = emptyList(),
                 updatedAt = 1700L,
@@ -764,7 +761,7 @@ class BatchAndDeltaProgressTest {
                 if (recording.get() == 1) {
                     capturedSql.add(sqlQuery)
                 }
-            }
+            },
         )
         try {
             val dao = db.translations()

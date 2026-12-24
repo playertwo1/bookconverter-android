@@ -45,11 +45,13 @@ class DestructiveConfirmDialogContractTest {
     fun settingsScreenGuardsHardcoverAndDriveRemovals() {
         val src = resolveSource("io/github/playertwo1/bookconverter/ui/settings/SettingsScreen.kt")
         val dialogCount = Regex("""DestructiveConfirmDialog\s*\(""").findAll(src).count()
-        assertEquals("SettingsScreen.kt must use DestructiveConfirmDialog for Hardcover, Drive, and translation cache clear", 3, dialogCount)
+        assertEquals("SettingsScreen.kt must use DestructiveConfirmDialog for Hardcover, Drive, all-cache, and per-book cache clear", 4, dialogCount)
         assertFalse("Hardcover removal button must not call vm::removeHardcoverToken directly", src.contains("onClick = vm::removeHardcoverToken"))
         assertFalse("Drive disconnect button must not call vm::disconnectDrive directly", src.contains("onClick = vm::disconnectDrive"))
+        assertFalse("Per-book cache clear must not call vm::clearTranslationCacheForBook directly", src.contains("onClearBook = vm::clearTranslationCacheForBook"))
         assertTrue("Hardcover removal must invoke vm.removeHardcoverToken() on confirm", src.contains("vm.removeHardcoverToken()"))
         assertTrue("Drive disconnect must invoke vm.disconnectDrive() on confirm", src.contains("vm.disconnectDrive()"))
+        assertTrue("Per-book cache clear must invoke vm.clearTranslationCacheForBook(...) on confirm", src.contains("vm.clearTranslationCacheForBook("))
         assertFalse("driveClientSecret must never use rememberSaveable", Regex("""driveClientSecret\s+by\s+rememberSaveable""").containsMatchIn(src))
         assertFalse("hardcoverTokenInput must never use rememberSaveable", Regex("""hardcoverTokenInput\s+by\s+rememberSaveable""").containsMatchIn(src))
     }

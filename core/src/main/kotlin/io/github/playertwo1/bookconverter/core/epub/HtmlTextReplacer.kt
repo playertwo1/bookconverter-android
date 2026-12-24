@@ -1,9 +1,11 @@
 package io.github.playertwo1.bookconverter.core.epub
 
 import org.jsoup.Jsoup
+import org.jsoup.nodes.Document
 import org.jsoup.nodes.Entities
 import org.jsoup.nodes.Node
 import org.jsoup.nodes.TextNode
+import java.util.regex.Matcher
 import java.util.regex.PatternSyntaxException
 
 data class TextReplaceOptions(
@@ -30,6 +32,12 @@ data class HtmlReplaceResult(
  * Inline tags, attributes, and structural markup are never modified.
  */
 object HtmlTextReplacer {
+
+    private val xhtmlOutputSettings: Document.OutputSettings = Document.OutputSettings()
+        .prettyPrint(false)
+        .escapeMode(Entities.EscapeMode.xhtml)
+
+    private val whitespaceRegex = Regex("\\s+")
 
     fun compilePattern(
         pattern: String,
@@ -66,7 +74,18 @@ object HtmlTextReplacer {
         regex: Regex,
         replacement: String,
         useRegexReplacement: Boolean = false,
+        includeUpdatedHtml: Boolean = true,
     ): HtmlReplaceResult {
+        if (html.indexOf('<') < 0 && html.indexOf('&') < 0) {
+            return replacePlainTextFastPath(
+                text = html,
+                regex = regex,
+                replacement = replacement,
+                useRegexReplacement = useRegexReplacement,
+                includeUpdatedHtml = includeUpdatedHtml,
+            )
+        }
+
         val doc = Jsoup.parseBodyFragment(html)
         doc.outputSettings()
             .prettyPrint(false)
@@ -74,26 +93,19 @@ object HtmlTextReplacer {
         val body = doc.body()
         val beforePlain = body.text()
 
-        val safeReplacement = if (useRegexReplacement) {
-            replacement
-        } else {
-            Regex.escapeReplacement(replacement)
-        }
-
         var totalMatches = 0
 
         fun visit(node: Node) {
             if (node is TextNode) {
                 val originalText = node.wholeText
-                val matches = regex.findAll(originalText).count()
+                val (updated, matches) = replaceSinglePass(
+                    text = originalText,
+                    regex = regex,
+                    replacement = replacement,
+                    useRegexReplacement = useRegexReplacement,
+                )
                 if (matches > 0) {
                     totalMatches += matches
-                    val updated = try {
-                        regex.replace(originalText, safeReplacement)
-                    } catch (_: RuntimeException) {
-                        // Fall back to literal replacement if a regex group reference ($1, etc.) is invalid.
-                        regex.replace(originalText, Regex.escapeReplacement(replacement))
-                    }
                     node.text(updated)
                 }
             } else {
@@ -107,7 +119,7 @@ object HtmlTextReplacer {
 
         if (totalMatches == 0) {
             return HtmlReplaceResult(
-                updatedHtml = html,
+                updatedHtml = if (includeUpdatedHtml) html else "",
                 matchCount = 0,
                 beforePlainText = beforePlain,
                 afterPlainText = beforePlain,
@@ -115,10 +127,78 @@ object HtmlTextReplacer {
         }
 
         return HtmlReplaceResult(
-            updatedHtml = body.html(),
+            updatedHtml = if (includeUpdatedHtml) body.html() else "",
             matchCount = totalMatches,
             beforePlainText = beforePlain,
             afterPlainText = body.text(),
         )
     }
+
+    private fun replacePlainTextFastPath(
+        text: String,
+        regex: Regex,
+        replacement: String,
+        useRegexReplacement: Boolean,
+        includeUpdatedHtml: Boolean,
+    ): HtmlReplaceResult {
+        val (updated, matches) = replaceSinglePass(
+            text = text,
+            regex = regex,
+            replacement = replacement,
+            useRegexReplacement = useRegexReplacement,
+        )
+        val beforePlain = normalizePlainWhitespace(text)
+        if (matches == 0) {
+            return HtmlReplaceResult(
+                updatedHtml = if (includeUpdatedHtml) text else "",
+                matchCount = 0,
+                beforePlainText = beforePlain,
+                afterPlainText = beforePlain,
+            )
+        }
+        val updatedHtml = if (!includeUpdatedHtml) {
+            ""
+        } else if (updated.indexOf('<') >= 0 || updated.indexOf('>') >= 0 || updated.indexOf('&') >= 0) {
+            Entities.escape(updated, xhtmlOutputSettings)
+        } else {
+            updated
+        }
+        return HtmlReplaceResult(
+            updatedHtml = updatedHtml,
+            matchCount = matches,
+            beforePlainText = beforePlain,
+            afterPlainText = normalizePlainWhitespace(updated),
+        )
+    }
+
+    private fun replaceSinglePass(
+        text: String,
+        regex: Regex,
+        replacement: String,
+        useRegexReplacement: Boolean,
+    ): Pair<String, Int> {
+        val matcher = regex.toPattern().matcher(text)
+        if (!matcher.find()) return text to 0
+
+        val sb = StringBuffer(text.length)
+        var count = 0
+        val literalReplacement = Matcher.quoteReplacement(replacement)
+        do {
+            count++
+            if (useRegexReplacement) {
+                try {
+                    matcher.appendReplacement(sb, replacement)
+                } catch (_: RuntimeException) {
+                    // Fall back to literal replacement if a regex group reference ($9, etc.) is invalid.
+                    matcher.appendReplacement(sb, literalReplacement)
+                }
+            } else {
+                matcher.appendReplacement(sb, literalReplacement)
+            }
+        } while (matcher.find())
+        matcher.appendTail(sb)
+        return sb.toString() to count
+    }
+
+    private fun normalizePlainWhitespace(text: String): String = whitespaceRegex.replace(text, " ").trim()
 }

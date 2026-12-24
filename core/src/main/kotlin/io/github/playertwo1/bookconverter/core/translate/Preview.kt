@@ -5,64 +5,66 @@ import io.github.playertwo1.bookconverter.core.provider.ProviderClient
 import io.github.playertwo1.bookconverter.core.provider.ProviderError
 
 class PreviewResult(
-  val sample: Chunk,
-  /** Inner HTML per block, same order as [sample]'s blocks. */
-  val translated: List<String>,
-  /** Model ID the provider reports having used (may be a dated snapshot of the requested one). */
-  val model: String,
-  /** The effort actually applied; null when none was sent or it was refused. */
-  val effortApplied: String?,
-  /** True when the requested effort was refused (AC06) and the call ran without it. */
-  val effortRejected: Boolean,
-  val inputTokens: Long?,
-  val outputTokens: Long?,
+    val sample: Chunk,
+    /** Inner HTML per block, same order as [sample]'s blocks. */
+    val translated: List<String>,
+    /** Model ID the provider reports having used (may be a dated snapshot of the requested one). */
+    val model: String,
+    /** The effort actually applied; null when none was sent or it was refused. */
+    val effortApplied: String?,
+    /** True when the requested effort was refused (AC06) and the call ran without it. */
+    val effortRejected: Boolean,
+    val inputTokens: Long?,
+    val outputTokens: Long?,
 )
 
 /** Translates the sample once. An effort the model refuses is dropped, never forced (AC06); other errors propagate. */
 fun preview(
-  client: ProviderClient,
-  model: String,
-  effort: String?,
-  sample: Chunk,
-  glossary: List<GlossaryTerm> = emptyList(),
-  styleNotes: String? = null,
-  characters: List<GlossaryTerm> = emptyList(),
-  examplePairs: List<GlossaryTerm> = emptyList(),
-  bookContext: BookContext? = null,
-  customInstructions: String? = null,
+    client: ProviderClient,
+    model: String,
+    effort: String?,
+    sample: Chunk,
+    glossary: List<GlossaryTerm> = emptyList(),
+    styleNotes: String? = null,
+    characters: List<GlossaryTerm> = emptyList(),
+    examplePairs: List<GlossaryTerm> = emptyList(),
+    bookContext: BookContext? = null,
+    customInstructions: String? = null,
 ): PreviewResult {
-  val request = Prompt.encode(sample)
-  val rankedPairs = if (examplePairs.isNotEmpty()) {
-    SeriesRag.rankRelevantPairs(request, examplePairs, topK = 5)
-  } else {
-    emptyList()
-  }
-  val system = Prompt.systemPrompt(
-    glossary = glossary,
-    styleNotes = styleNotes,
-    characters = characters,
-    examplePairs = rankedPairs,
-    bookContext = bookContext,
-    customInstructions = customInstructions,
-  )
-  var rejected = false
-  val t = try {
-    client.translate(model, system, request, effort)
-  } catch (e: ProviderError) {
-    if (effort == null || e.kind != ErrorKind.EFFORT_REJECTED) throw e
-    rejected = true
-    client.translate(model, system, request, null)
-  }
-  return PreviewResult(sample, Prompt.decode(t.text, sample.blocks.size), t.model, effort.takeUnless { rejected }, rejected, t.inputTokens, t.outputTokens)
+    val request = Prompt.encode(sample)
+    val rankedPairs = if (examplePairs.isNotEmpty()) {
+        SeriesRag.rankRelevantPairs(request, examplePairs, topK = 5)
+    } else {
+        emptyList()
+    }
+    val system = Prompt.systemPrompt(
+        glossary = glossary,
+        styleNotes = styleNotes,
+        characters = characters,
+        examplePairs = rankedPairs,
+        bookContext = bookContext,
+        customInstructions = customInstructions,
+    )
+    var rejected = false
+    val t = try {
+        client.translate(model, system, request, effort)
+    } catch (e: ProviderError) {
+        if (effort == null || e.kind != ErrorKind.EFFORT_REJECTED) throw e
+        rejected = true
+        client.translate(model, system, request, null)
+    }
+    return PreviewResult(sample, Prompt.decode(t.text, sample.blocks.size), t.model, effort.takeUnless { rejected }, rejected, t.inputTokens, t.outputTokens)
 }
 
 /** Point estimate for the whole book (D12: tokens only). Shown with [MARGIN] and labelled "estimado". */
 data class Estimate(val calls: Int, val inputTokens: Long, val outputTokens: Long) {
-  val low get() = Estimate(calls, (inputTokens * (1 - MARGIN)).toLong(), (outputTokens * (1 - MARGIN)).toLong())
-  val high get() = Estimate(calls, (inputTokens * (1 + MARGIN)).toLong(), (outputTokens * (1 + MARGIN)).toLong())
-  val total get() = inputTokens + outputTokens
+    val low get() = Estimate(calls, (inputTokens * (1 - MARGIN)).toLong(), (outputTokens * (1 - MARGIN)).toLong())
+    val high get() = Estimate(calls, (inputTokens * (1 + MARGIN)).toLong(), (outputTokens * (1 + MARGIN)).toLong())
+    val total get() = inputTokens + outputTokens
 
-  companion object { const val MARGIN = 0.3 }
+    companion object {
+        const val MARGIN = 0.3
+    }
 }
 
 /**
@@ -71,20 +73,20 @@ data class Estimate(val calls: Int, val inputTokens: Long, val outputTokens: Lon
  * Null when the provider did not report usage.
  */
 fun estimate(
-  result: PreviewResult,
-  chunks: List<Chunk>,
-  customInstructions: String? = null,
+    result: PreviewResult,
+    chunks: List<Chunk>,
+    customInstructions: String? = null,
 ): Estimate? {
-  val input = result.inputTokens ?: return null
-  val output = result.outputTokens ?: return null
-  val ratio = chunks.sumOf { it.htmlChars }.toDouble() / result.sample.htmlChars
-  val fixedPromptChars = Prompt.systemPrompt(customInstructions = customInstructions).length
-  val fixed = minOf(input, (fixedPromptChars / CHARS_PER_TOKEN).toLong())
-  return Estimate(
-    calls = chunks.size,
-    inputTokens = (chunks.size * fixed + ratio * (input - fixed)).toLong(),
-    outputTokens = (ratio * output).toLong(),
-  )
+    val input = result.inputTokens ?: return null
+    val output = result.outputTokens ?: return null
+    val ratio = chunks.sumOf { it.htmlChars }.toDouble() / result.sample.htmlChars
+    val fixedPromptChars = Prompt.systemPrompt(customInstructions = customInstructions).length
+    val fixed = minOf(input, (fixedPromptChars / CHARS_PER_TOKEN).toLong())
+    return Estimate(
+        calls = chunks.size,
+        inputTokens = (chunks.size * fixed + ratio * (input - fixed)).toLong(),
+        outputTokens = (ratio * output).toLong(),
+    )
 }
 
 private const val CHARS_PER_TOKEN = 4

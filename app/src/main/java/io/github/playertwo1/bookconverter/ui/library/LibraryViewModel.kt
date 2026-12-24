@@ -6,11 +6,13 @@ import android.provider.OpenableColumns
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import io.github.playertwo1.bookconverter.core.epub.EpubException
+import io.github.playertwo1.bookconverter.core.provider.Provider
 import io.github.playertwo1.bookconverter.data.AppDatabase
 import io.github.playertwo1.bookconverter.data.Book
 import io.github.playertwo1.bookconverter.data.BookDeleteResult
 import io.github.playertwo1.bookconverter.data.BookTranslationSummary
 import io.github.playertwo1.bookconverter.data.JobStatus
+import io.github.playertwo1.bookconverter.data.ProviderSettings
 import io.github.playertwo1.bookconverter.data.importEpub
 import io.github.playertwo1.bookconverter.ui.components.formatBookDeletedMessage
 import io.github.playertwo1.bookconverter.worker.QueueManager
@@ -34,6 +36,8 @@ sealed interface BookTranslationStatus {
     data class InProgress(val jobId: Long, val percent: Int) : BookTranslationStatus
     data class Queued(val jobId: Long) : BookTranslationStatus
     data class Paused(val jobId: Long, val percent: Int) : BookTranslationStatus
+    data class Failed(val jobId: Long, val percent: Int) : BookTranslationStatus
+    data class Cancelled(val jobId: Long, val percent: Int) : BookTranslationStatus
     data object NotTranslated : BookTranslationStatus
 }
 
@@ -79,6 +83,32 @@ fun resolveBookRowActions(item: LibraryBookItem): BookRowActions = when (val sta
         reviewJobId = item.latestCompletedJobId ?: status.jobId.takeIf { item.activeJobHasProgress },
         showOpenActivity = true,
     )
+    is BookTranslationStatus.Failed -> BookRowActions(
+        reviewJobId = item.latestCompletedJobId ?: status.jobId.takeIf { item.activeJobHasProgress },
+        showOpenActivity = true,
+    )
+    is BookTranslationStatus.Cancelled -> BookRowActions(
+        reviewJobId = item.latestCompletedJobId ?: status.jobId.takeIf { item.activeJobHasProgress },
+        showOpenActivity = true,
+    )
+}
+
+fun filterLibraryBookItems(
+    items: List<LibraryBookItem>,
+    filter: LibraryFilter,
+    query: String,
+): List<LibraryBookItem> {
+    val byFilter = when (filter) {
+        LibraryFilter.ALL -> items
+        LibraryFilter.TRANSLATED -> items.filter { it.hasCompletedTranslation }
+        LibraryFilter.PENDING -> items.filter { !it.hasCompletedTranslation }
+    }
+    val needle = query.trim()
+    if (needle.isEmpty()) return byFilter
+    return byFilter.filter { item ->
+        item.book.title.contains(needle, ignoreCase = true) ||
+            item.book.author.orEmpty().contains(needle, ignoreCase = true)
+    }
 }
 
 private fun progressPercent(blockDone: Int, blockTotal: Int): Int {
@@ -154,6 +184,23 @@ fun resolveBookTranslationStatus(
         )
     }
 
+    ordered.firstOrNull { it.status == JobStatus.FAILED || it.status == JobStatus.CANCELLED }?.let { terminal ->
+        val percent = progressPercent(terminal.blockDone, terminal.blockTotal)
+        val terminalStatus = if (terminal.status == JobStatus.FAILED) {
+            BookTranslationStatus.Failed(jobId = terminal.jobId, percent = percent)
+        } else {
+            BookTranslationStatus.Cancelled(jobId = terminal.jobId, percent = percent)
+        }
+        return BookTranslationResolution(
+            status = terminalStatus,
+            hasCompleted = hasCompleted,
+            latestCompletedJobId = latestCompletedJobId,
+            activeJobHasProgress = terminal.blockDone > 0,
+            totalTranslations = totalTranslations,
+            activeOrQueuedTranslations = activeOrQueuedTranslations,
+        )
+    }
+
     return BookTranslationResolution(
         status = BookTranslationStatus.NotTranslated,
         hasCompleted = hasCompleted,
@@ -201,6 +248,23 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
     private val db = AppDatabase.get(app)
     private val dao = db.books()
     private val seriesDao = db.series()
+    private val providerSettings = ProviderSettings(app)
+
+    private val _hasConfiguredProvider = MutableStateFlow(true)
+    val hasConfiguredProvider: StateFlow<Boolean> = _hasConfiguredProvider.asStateFlow()
+
+    init {
+        refreshProviderReadiness()
+    }
+
+    fun refreshProviderReadiness() {
+        viewModelScope.launch {
+            val configured = withContext(Dispatchers.IO) {
+                Provider.entries.any { providerSettings.hasKey(it) }
+            }
+            _hasConfiguredProvider.value = configured
+        }
+    }
 
     val books: StateFlow<List<Book>> = dao.all()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())

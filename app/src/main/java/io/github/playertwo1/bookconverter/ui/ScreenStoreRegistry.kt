@@ -26,8 +26,7 @@ class ScreenStoreRegistry : ViewModel() {
     val activeKeys: Set<String>
         get() = stores.keys.toSet()
 
-    fun ownerFor(key: String): ViewModelStoreOwner =
-        stores.getOrPut(key) { ChildViewModelStoreOwner() }
+    fun ownerFor(key: String): ViewModelStoreOwner = stores.getOrPut(key) { ChildViewModelStoreOwner() }
 
     fun syncActiveKeys(activeKeys: Set<String>) {
         val staleKeys = stores.keys.filter { it !in activeKeys }

@@ -175,51 +175,48 @@ object BackupManager {
         File(parent, "${dbFile.name}-journal").delete()
     }
 
-    private fun readSnapshotMetadataFromFile(snapshotFile: File): SnapshotMetadata {
-        return SQLiteDatabase.openDatabase(
-            snapshotFile.absolutePath,
-            null,
-            SQLiteDatabase.OPEN_READONLY,
-        ).use { snapshotDb ->
-            fun countRows(tableName: String): Int =
-                snapshotDb.rawQuery("SELECT COUNT(*) FROM $tableName", null).use { cursor ->
-                    if (cursor.moveToFirst()) cursor.getInt(0) else 0
-                }
-
-            val booksCount = countRows("Book")
-            val seriesCount = countRows("Series")
-            val jobsCount = countRows("TranslationJob")
-            val dbVersion = snapshotDb.version
-
-            val seriesGlossaries = mutableListOf<Pair<Long, String>>()
-            snapshotDb.rawQuery("SELECT id FROM Series", null).use { seriesCursor ->
-                while (seriesCursor.moveToNext()) {
-                    val seriesId = seriesCursor.getLong(0)
-                    val terms = mutableListOf<GlossaryTerm>()
-                    snapshotDb.rawQuery(
-                        "SELECT sourceTerm, targetTerm, notes FROM GlossaryEntry WHERE seriesId = ? ORDER BY sourceTerm COLLATE NOCASE ASC",
-                        arrayOf(seriesId.toString()),
-                    ).use { glossaryCursor ->
-                        while (glossaryCursor.moveToNext()) {
-                            val sourceTerm = glossaryCursor.getString(0)
-                            val targetTerm = glossaryCursor.getString(1)
-                            val notes = if (glossaryCursor.isNull(2)) null else glossaryCursor.getString(2)
-                            terms.add(GlossaryTerm(source = sourceTerm, target = targetTerm, notes = notes))
-                        }
-                    }
-                    val formatted = Glossary.formatDesktopTxt(terms)
-                    seriesGlossaries.add(seriesId to formatted)
-                }
-            }
-
-            SnapshotMetadata(
-                booksCount = booksCount,
-                seriesCount = seriesCount,
-                jobsCount = jobsCount,
-                dbVersion = dbVersion,
-                seriesGlossaries = seriesGlossaries,
-            )
+    private fun readSnapshotMetadataFromFile(snapshotFile: File): SnapshotMetadata = SQLiteDatabase.openDatabase(
+        snapshotFile.absolutePath,
+        null,
+        SQLiteDatabase.OPEN_READONLY,
+    ).use { snapshotDb ->
+        fun countRows(tableName: String): Int = snapshotDb.rawQuery("SELECT COUNT(*) FROM $tableName", null).use { cursor ->
+            if (cursor.moveToFirst()) cursor.getInt(0) else 0
         }
+
+        val booksCount = countRows("Book")
+        val seriesCount = countRows("Series")
+        val jobsCount = countRows("TranslationJob")
+        val dbVersion = snapshotDb.version
+
+        val seriesGlossaries = mutableListOf<Pair<Long, String>>()
+        snapshotDb.rawQuery("SELECT id FROM Series", null).use { seriesCursor ->
+            while (seriesCursor.moveToNext()) {
+                val seriesId = seriesCursor.getLong(0)
+                val terms = mutableListOf<GlossaryTerm>()
+                snapshotDb.rawQuery(
+                    "SELECT sourceTerm, targetTerm, notes FROM GlossaryEntry WHERE seriesId = ? ORDER BY sourceTerm COLLATE NOCASE ASC",
+                    arrayOf(seriesId.toString()),
+                ).use { glossaryCursor ->
+                    while (glossaryCursor.moveToNext()) {
+                        val sourceTerm = glossaryCursor.getString(0)
+                        val targetTerm = glossaryCursor.getString(1)
+                        val notes = if (glossaryCursor.isNull(2)) null else glossaryCursor.getString(2)
+                        terms.add(GlossaryTerm(source = sourceTerm, target = targetTerm, notes = notes))
+                    }
+                }
+                val formatted = Glossary.formatDesktopTxt(terms)
+                seriesGlossaries.add(seriesId to formatted)
+            }
+        }
+
+        SnapshotMetadata(
+            booksCount = booksCount,
+            seriesCount = seriesCount,
+            jobsCount = jobsCount,
+            dbVersion = dbVersion,
+            seriesGlossaries = seriesGlossaries,
+        )
     }
 
     internal fun validateSqliteIntegrity(dbFile: File) {
@@ -290,7 +287,7 @@ object BackupManager {
     ): RestoreResult = withContext(Dispatchers.IO) {
         val tempDir = File(
             cacheDir,
-            "restore_${System.currentTimeMillis()}_${UUID.randomUUID().toString().take(8)}"
+            "restore_${System.currentTimeMillis()}_${UUID.randomUUID().toString().take(8)}",
         )
         if (!tempDir.mkdirs()) {
             throw IOException("Não foi possível criar diretório temporário para restauração: ${tempDir.absolutePath}")
@@ -403,8 +400,6 @@ object BackupManager {
 }
 
 // Top-level delegating functions for convenience and flexible imports
-suspend fun exportBackup(context: Context, targetUri: Uri): BackupSummary =
-    BackupManager.exportBackup(context, targetUri)
+suspend fun exportBackup(context: Context, targetUri: Uri): BackupSummary = BackupManager.exportBackup(context, targetUri)
 
-suspend fun restoreBackup(context: Context, sourceUri: Uri): RestoreResult =
-    BackupManager.restoreBackup(context, sourceUri)
+suspend fun restoreBackup(context: Context, sourceUri: Uri): RestoreResult = BackupManager.restoreBackup(context, sourceUri)

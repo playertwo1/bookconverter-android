@@ -34,13 +34,13 @@ import io.github.playertwo1.bookconverter.data.ChunkStatus
 import io.github.playertwo1.bookconverter.data.JobStatus
 import io.github.playertwo1.bookconverter.data.MemoryCategory
 import io.github.playertwo1.bookconverter.data.ProviderSettings
-import io.github.playertwo1.bookconverter.data.TranslationCacheContext
-import io.github.playertwo1.bookconverter.ui.runSuspendCatching
 import io.github.playertwo1.bookconverter.data.SeriesSummary
+import io.github.playertwo1.bookconverter.data.TranslationCacheContext
 import io.github.playertwo1.bookconverter.data.TranslationJob
 import io.github.playertwo1.bookconverter.data.applyMetadataToBook
 import io.github.playertwo1.bookconverter.data.buildNewGlossaryEntries
 import io.github.playertwo1.bookconverter.data.defaultAppliedFields
+import io.github.playertwo1.bookconverter.ui.runSuspendCatching
 import io.github.playertwo1.bookconverter.ui.series.BookMetadataLookupUiState
 import io.github.playertwo1.bookconverter.ui.series.buildMetadataLookupUiState
 import io.github.playertwo1.bookconverter.worker.QueueManager
@@ -75,6 +75,7 @@ sealed interface Models {
 sealed interface PreviewState {
     data object Idle : PreviewState
     data object Running : PreviewState
+
     /** [estimate] is null when the provider reported no token usage. */
     data class Done(val result: PreviewResult, val estimate: Estimate?) : PreviewState
     data class Failed(val message: String) : PreviewState
@@ -89,18 +90,21 @@ sealed interface BookMetadataFetchState {
     data class Failed(val message: String) : BookMetadataFetchState
 }
 
-fun Book.hasEnrichedMetadata(): Boolean =
-    !metadataSourcesJson.isNullOrBlank() ||
-        !summary.isNullOrBlank() ||
-        !charactersJson.isNullOrBlank() ||
-        !locationsJson.isNullOrBlank()
+fun Book.hasEnrichedMetadata(): Boolean = !metadataSourcesJson.isNullOrBlank() ||
+    !summary.isNullOrBlank() ||
+    !charactersJson.isNullOrBlank() ||
+    !locationsJson.isNullOrBlank()
 
 data class NewTranslationState(
     val book: Book? = null,
     /** Null while the EPUB is being read. */
     val chunks: List<Chunk>? = null,
+    /** Pre-encoded [Prompt.encode] strings index-aligned with [chunks]. */
+    val encodedChunks: List<String> = emptyList(),
     /** Compact OPF metadata and TOC label chunks queued alongside selected spine chunks. */
     val metadataAndTocChunks: List<Chunk> = emptyList(),
+    /** Pre-encoded [Prompt.encode] strings index-aligned with [metadataAndTocChunks]. */
+    val encodedMetadataAndTocChunks: List<String> = emptyList(),
     val chapters: List<TranslationChapter> = emptyList(),
     /** Null means all translatable chunks are selected; emptySet means zero chapters selected. */
     val selectedSpineIndices: Set<Int>? = null,
@@ -151,6 +155,7 @@ data class NewTranslationState(
             if (selected.isEmpty()) return emptyList()
             return all.filter { it.blocks.first().spineIndex in selected }
         }
+
     /** All chunks queued for translation: OPF metadata + TOC labels followed by selected spine chunks. */
     val queuedChunks: List<Chunk>
         get() {
@@ -158,18 +163,65 @@ data class NewTranslationState(
             if (spineSelected.isEmpty()) return emptyList()
             return metadataAndTocChunks + spineSelected
         }
+
     /** Chunks that actually need an LLM API call (excluding cache hits when caching is enabled). */
     val uncachedQueuedChunks: List<Chunk>
         get() {
-            val queued = queuedChunks
-            if (!useTranslationCache || cachedChunkSources.isEmpty()) return queued
-            return queued.filter { Prompt.encode(it) !in cachedChunkSources }
+            val all = chunks ?: return emptyList()
+            val selected = selectedSpineIndices
+            if (selected != null && selected.isEmpty()) return emptyList()
+            if (!useTranslationCache || cachedChunkSources.isEmpty()) return queuedChunks
+
+            val usePreEncodedMeta = encodedMetadataAndTocChunks.size == metadataAndTocChunks.size
+            val usePreEncodedMain = encodedChunks.size == all.size
+            val selectedMainIndices = ArrayList<Int>(all.size)
+            for (i in all.indices) {
+                if (selected == null || all[i].blocks.first().spineIndex in selected) {
+                    selectedMainIndices.add(i)
+                }
+            }
+            if (selectedMainIndices.isEmpty()) return emptyList()
+
+            val result = ArrayList<Chunk>(metadataAndTocChunks.size + selectedMainIndices.size)
+            for (i in metadataAndTocChunks.indices) {
+                val encoded = if (usePreEncodedMeta) encodedMetadataAndTocChunks[i] else Prompt.encode(metadataAndTocChunks[i])
+                if (encoded !in cachedChunkSources) {
+                    result.add(metadataAndTocChunks[i])
+                }
+            }
+            for (i in selectedMainIndices) {
+                val encoded = if (usePreEncodedMain) encodedChunks[i] else Prompt.encode(all[i])
+                if (encoded !in cachedChunkSources) {
+                    result.add(all[i])
+                }
+            }
+            return result
         }
     val cachedChunkCount: Int
         get() {
             if (!useTranslationCache || cachedChunkSources.isEmpty()) return 0
-            val queued = queuedChunks
-            return (queued.size - uncachedQueuedChunks.size).coerceAtLeast(0)
+            val all = chunks ?: return 0
+            val selected = selectedSpineIndices
+            if (selected != null && selected.isEmpty()) return 0
+
+            val usePreEncodedMain = encodedChunks.size == all.size
+            var hasSelectedMain = false
+            var hits = 0
+            for (i in all.indices) {
+                if (selected == null || all[i].blocks.first().spineIndex in selected) {
+                    hasSelectedMain = true
+                    val encoded = if (usePreEncodedMain) encodedChunks[i] else Prompt.encode(all[i])
+                    if (encoded in cachedChunkSources) hits++
+                }
+            }
+            if (!hasSelectedMain) return 0
+
+            val usePreEncodedMeta = encodedMetadataAndTocChunks.size == metadataAndTocChunks.size
+            for (i in metadataAndTocChunks.indices) {
+                val encoded = if (usePreEncodedMeta) encodedMetadataAndTocChunks[i] else Prompt.encode(metadataAndTocChunks[i])
+                if (encoded in cachedChunkSources) hits++
+            }
+            return hits
         }
     val selectedChapterCount: Int
         get() = chapters.count { it.spineIndex in effectiveSelectedSpineIndices }
@@ -182,9 +234,11 @@ data class NewTranslationState(
     val canPreview: Boolean get() = provider != null && model != null && sample != null && preview != PreviewState.Running
     val canStart: Boolean get() = provider != null && model != null && selectedChunks.isNotEmpty() && preview != PreviewState.Running && !starting && !batchCeilingConflict
     val batchMode: Boolean get() = useBatchMode && supportsBatch
+
     /** Batch sends every pending block at once and cannot stop at the ceiling: the user must choose. */
     val batchCeilingConflict: Boolean
         get() = batchMode && (budget.toLongOrNull() ?: 0L) > 0L && batchWithoutCeilingFor != budget
+
     /** Upper estimate above the ceiling: the screen warns before the user starts. */
     val overBudget: Boolean
         get() {
@@ -214,7 +268,77 @@ internal data class LoadedBookContent(
     val chunks: List<Chunk>,
     val chapters: List<TranslationChapter>,
     val metadataAndTocChunks: List<Chunk> = emptyList(),
+    val encodedChunks: List<String> = emptyList(),
+    val encodedMetadataAndTocChunks: List<String> = emptyList(),
 )
+
+internal const val CACHE_INSTRUCTIONS_DEBOUNCE_MS = 300L
+
+internal data class CacheLookupSignature(
+    val book: Book?,
+    val chunks: List<Chunk>?,
+    val metadataAndTocChunks: List<Chunk>,
+    val encodedChunks: List<String>,
+    val encodedMetadataAndTocChunks: List<String>,
+    val selectedSpineIndices: Set<Int>?,
+    val provider: Provider?,
+    val model: String?,
+    val seriesId: Long?,
+    val glossaryVersion: Int?,
+    val styleNotes: String?,
+    val customInstructions: String?,
+    val useCache: Boolean,
+) {
+    fun resolveQueuedEncodedSources(): List<String> {
+        val all = chunks ?: return emptyList()
+        val selected = selectedSpineIndices
+        if (selected != null && selected.isEmpty()) return emptyList()
+
+        val usePreEncodedMain = encodedChunks.size == all.size
+        val selectedMainEncoded = ArrayList<String>(all.size)
+        for (i in all.indices) {
+            if (selected == null || all[i].blocks.first().spineIndex in selected) {
+                selectedMainEncoded.add(if (usePreEncodedMain) encodedChunks[i] else Prompt.encode(all[i]))
+            }
+        }
+        if (selectedMainEncoded.isEmpty()) return emptyList()
+
+        if (metadataAndTocChunks.isEmpty()) return selectedMainEncoded
+        val usePreEncodedMeta = encodedMetadataAndTocChunks.size == metadataAndTocChunks.size
+        val result = ArrayList<String>(metadataAndTocChunks.size + selectedMainEncoded.size)
+        for (i in metadataAndTocChunks.indices) {
+            result.add(if (usePreEncodedMeta) encodedMetadataAndTocChunks[i] else Prompt.encode(metadataAndTocChunks[i]))
+        }
+        result.addAll(selectedMainEncoded)
+        return result
+    }
+}
+
+internal fun cacheLookupSignatureFrom(st: NewTranslationState): CacheLookupSignature {
+    val selectedSeries = st.selectedSeries?.series
+    return CacheLookupSignature(
+        book = st.book,
+        chunks = st.chunks,
+        metadataAndTocChunks = st.metadataAndTocChunks,
+        encodedChunks = st.encodedChunks,
+        encodedMetadataAndTocChunks = st.encodedMetadataAndTocChunks,
+        selectedSpineIndices = st.selectedSpineIndices,
+        provider = st.provider,
+        model = st.model,
+        seriesId = st.selectedSeriesId,
+        glossaryVersion = selectedSeries?.glossaryVersion,
+        styleNotes = selectedSeries?.styleNotes,
+        customInstructions = st.normalizedCustomInstructions,
+        useCache = st.useTranslationCache,
+    )
+}
+
+internal fun isOnlyCustomInstructionsChanged(
+    previous: CacheLookupSignature?,
+    current: CacheLookupSignature,
+): Boolean = previous != null &&
+    previous.customInstructions != current.customInstructions &&
+    previous.copy(customInstructions = current.customInstructions) == current
 
 internal class BookLoadRunner(
     private val scope: CoroutineScope,
@@ -233,7 +357,9 @@ internal class BookLoadRunner(
                 loadError = null,
                 book = null,
                 chunks = null,
+                encodedChunks = emptyList(),
                 metadataAndTocChunks = emptyList(),
+                encodedMetadataAndTocChunks = emptyList(),
                 chapters = emptyList(),
                 selectedSpineIndices = null,
             )
@@ -241,7 +367,7 @@ internal class BookLoadRunner(
         loadJob = scope.launch {
             val loaded = withContext(ioDispatcher) {
                 try {
-                    val content = if (loadContentAction != null) {
+                    val rawContent = if (loadContentAction != null) {
                         loadContentAction()
                     } else {
                         val (book, chunks) = loadAction()
@@ -255,14 +381,30 @@ internal class BookLoadRunner(
                             ),
                         )
                     }
-                    Result.success(content)
+                    val encodedChunks = if (rawContent.encodedChunks.size == rawContent.chunks.size) {
+                        rawContent.encodedChunks
+                    } else {
+                        rawContent.chunks.map(Prompt::encode)
+                    }
+                    val encodedMetadataAndTocChunks = if (rawContent.encodedMetadataAndTocChunks.size == rawContent.metadataAndTocChunks.size) {
+                        rawContent.encodedMetadataAndTocChunks
+                    } else {
+                        rawContent.metadataAndTocChunks.map(Prompt::encode)
+                    }
+                    Result.success(
+                        rawContent.copy(
+                            encodedChunks = encodedChunks,
+                            encodedMetadataAndTocChunks = encodedMetadataAndTocChunks,
+                        ),
+                    )
                 } catch (ce: CancellationException) {
                     throw ce
                 } catch (e: Exception) {
                     Result.failure(e)
                 }
             }
-            loaded.onSuccess { (book, chunks, chapters, metadataAndTocChunks) ->
+            loaded.onSuccess { content ->
+                val (book, chunks, chapters, metadataAndTocChunks, encodedChunks, encodedMetadataAndTocChunks) = content
                 if (state.value.loadError != null) return@onSuccess
                 val alreadyEnriched = book.hasEnrichedMetadata()
                 val defaultSelection = chapters.mapTo(linkedSetOf()) { it.spineIndex }
@@ -271,7 +413,9 @@ internal class BookLoadRunner(
                     st.copy(
                         book = book,
                         chunks = chunks,
+                        encodedChunks = encodedChunks,
                         metadataAndTocChunks = metadataAndTocChunks,
+                        encodedMetadataAndTocChunks = encodedMetadataAndTocChunks,
                         chapters = chapters,
                         selectedSpineIndices = defaultSelection,
                         selectedSeriesId = selectedId,
@@ -318,7 +462,7 @@ class NewTranslationViewModel internal constructor(
                     tokenProvider = { settings.hardcoverToken() },
                     appVersion = appVersion,
                 ),
-            )
+            ),
         )
     }
     private val _state = MutableStateFlow(NewTranslationState())
@@ -383,18 +527,6 @@ class NewTranslationViewModel internal constructor(
         },
     )
 
-    private data class CacheLookupSignature(
-        val book: Book?,
-        val queuedSources: List<String>,
-        val provider: Provider?,
-        val model: String?,
-        val seriesId: Long?,
-        val glossaryVersion: Int?,
-        val styleNotes: String?,
-        val customInstructions: String?,
-        val useCache: Boolean,
-    )
-
     init {
         loadBook()
 
@@ -404,46 +536,47 @@ class NewTranslationViewModel internal constructor(
         (settings.lastProvider?.takeIf { it in available } ?: available.firstOrNull())?.let(::selectProvider)
 
         viewModelScope.launch {
+            var previousSig: CacheLookupSignature? = null
             state
-                .map { st ->
-                    val selectedSeries = st.selectedSeries?.series
-                    CacheLookupSignature(
-                        book = st.book,
-                        queuedSources = if (st.useTranslationCache) st.queuedChunks.map(Prompt::encode) else emptyList(),
-                        provider = st.provider,
-                        model = st.model,
-                        seriesId = st.selectedSeriesId,
-                        glossaryVersion = selectedSeries?.glossaryVersion,
-                        styleNotes = selectedSeries?.styleNotes,
-                        customInstructions = st.normalizedCustomInstructions,
-                        useCache = st.useTranslationCache,
-                    )
-                }
+                .map(::cacheLookupSignatureFrom)
                 .distinctUntilChanged()
                 .collectLatest { sig ->
+                    val prev = previousSig
+                    previousSig = sig
+                    if (isOnlyCustomInstructionsChanged(prev, sig) && sig.useCache) {
+                        kotlinx.coroutines.delay(CACHE_INSTRUCTIONS_DEBOUNCE_MS)
+                    }
                     val matchedSources = if (
                         !sig.useCache ||
                         sig.book == null ||
                         sig.provider == null ||
                         sig.model == null ||
-                        sig.queuedSources.isEmpty()
+                        sig.chunks.isNullOrEmpty()
                     ) {
                         emptySet()
                     } else {
                         withContext(Dispatchers.IO) {
-                            lookupCachedSourceTexts(
-                                book = sig.book,
-                                seriesId = sig.seriesId,
-                                provider = sig.provider,
-                                model = sig.model,
-                                customInstructions = sig.customInstructions,
-                                encodedSources = sig.queuedSources,
-                            ).keys
+                            val encodedSources = sig.resolveQueuedEncodedSources()
+                            if (encodedSources.isEmpty()) {
+                                emptySet()
+                            } else {
+                                lookupCachedSourceTexts(
+                                    book = sig.book,
+                                    seriesId = sig.seriesId,
+                                    provider = sig.provider,
+                                    model = sig.model,
+                                    customInstructions = sig.customInstructions,
+                                    encodedSources = encodedSources,
+                                ).keys
+                            }
                         }
                     }
                     _state.update { st ->
-                        if (st.cachedChunkSources == matchedSources) st
-                        else st.copy(cachedChunkSources = matchedSources).withRecalculatedPreview()
+                        if (st.cachedChunkSources == matchedSources) {
+                            st
+                        } else {
+                            st.copy(cachedChunkSources = matchedSources).withRecalculatedPreview()
+                        }
                     }
                 }
         }
@@ -451,11 +584,14 @@ class NewTranslationViewModel internal constructor(
 
     fun setUseTranslationCache(enabled: Boolean) {
         _state.update { st ->
-            if (st.useTranslationCache == enabled) st
-            else st.copy(
-                useTranslationCache = enabled,
-                cachedChunkSources = if (enabled) st.cachedChunkSources else emptySet(),
-            ).withRecalculatedPreview()
+            if (st.useTranslationCache == enabled) {
+                st
+            } else {
+                st.copy(
+                    useTranslationCache = enabled,
+                    cachedChunkSources = if (enabled) st.cachedChunkSources else emptySet(),
+                ).withRecalculatedPreview()
+            }
         }
     }
 
@@ -541,8 +677,10 @@ class NewTranslationViewModel internal constructor(
         val available = Provider.entries.filter(settings::hasKey)
         val current = _state.value.provider
         _state.update { it.copy(available = available) }
-        if (current == null || current !in available) (available.firstOrNull())?.let(::selectProvider)
-            ?: _state.update { it.copy(provider = null, models = Models.Idle, model = null) }
+        if (current == null || current !in available) {
+            (available.firstOrNull())?.let(::selectProvider)
+                ?: _state.update { it.copy(provider = null, models = Models.Idle, model = null) }
+        }
     }
 
     fun selectProvider(p: Provider) {
@@ -648,8 +786,8 @@ class NewTranslationViewModel internal constructor(
             _state.update {
                 it.copy(
                     metadataFetch = BookMetadataFetchState.NotFound(
-                        "Nenhuma informação encontrada online. Você pode buscar manualmente ou continuar mesmo assim."
-                    )
+                        "Nenhuma informação encontrada online. Você pode buscar manualmente ou continuar mesmo assim.",
+                    ),
                 )
             }
             return
@@ -715,11 +853,11 @@ class NewTranslationViewModel internal constructor(
                     } else if (allFailed) {
                         val details = response.failedSources.joinToString("; ") { "${it.source.displayName}: ${it.message}" }
                         BookMetadataFetchState.Failed(
-                            "Não foi possível consultar as fontes online ($details). Você pode tentar novamente ou continuar mesmo assim."
+                            "Não foi possível consultar as fontes online ($details). Você pode tentar novamente ou continuar mesmo assim.",
                         )
                     } else {
                         BookMetadataFetchState.NotFound(
-                            "Nenhuma informação encontrada online. Você pode buscar manualmente ou continuar mesmo assim."
+                            "Nenhuma informação encontrada online. Você pode buscar manualmente ou continuar mesmo assim.",
                         )
                     }
                     _state.update {
@@ -735,8 +873,8 @@ class NewTranslationViewModel internal constructor(
                 _state.update {
                     it.copy(
                         metadataFetch = BookMetadataFetchState.Failed(
-                            "Falha ao buscar informações do livro: ${e.message ?: e.javaClass.simpleName}"
-                        )
+                            "Falha ao buscar informações do livro: ${e.message ?: e.javaClass.simpleName}",
+                        ),
                     )
                 }
             }
@@ -769,17 +907,21 @@ class NewTranslationViewModel internal constructor(
         if (current == expected) return _state.value.book != null
         metadataReviewBook = null
         _state.update {
-            if (it.book == null) it else it.copy(
-                book = current,
-                selectedSeriesId = if (it.selectedSeriesId == it.book.seriesId) current.seriesId else it.selectedSeriesId,
-                showMetadataLookup = false,
-                metadataLookup = BookMetadataLookupUiState(),
-                metadataFetch = if (current.hasEnrichedMetadata()) {
-                    BookMetadataFetchState.Ready()
-                } else {
-                    BookMetadataFetchState.Failed("O livro foi alterado durante a busca. Busque novamente.")
-                },
-            )
+            if (it.book == null) {
+                it
+            } else {
+                it.copy(
+                    book = current,
+                    selectedSeriesId = if (it.selectedSeriesId == it.book.seriesId) current.seriesId else it.selectedSeriesId,
+                    showMetadataLookup = false,
+                    metadataLookup = BookMetadataLookupUiState(),
+                    metadataFetch = if (current.hasEnrichedMetadata()) {
+                        BookMetadataFetchState.Ready()
+                    } else {
+                        BookMetadataFetchState.Failed("O livro foi alterado durante a busca. Busque novamente.")
+                    },
+                )
+            }
         }
         return false
     }
@@ -812,7 +954,7 @@ class NewTranslationViewModel internal constructor(
                 it.copy(
                     metadataLookup = BookMetadataLookupUiState(
                         error = "Informe ISBN, título ou autor para buscar.",
-                    )
+                    ),
                 )
             }
             return
@@ -837,7 +979,7 @@ class NewTranslationViewModel internal constructor(
                             isLoading = false,
                             hasSearched = true,
                             error = "Falha na busca: ${e.message ?: e.javaClass.simpleName}",
-                        )
+                        ),
                     )
                 }
             }
@@ -914,7 +1056,7 @@ class NewTranslationViewModel internal constructor(
                     it.copy(
                         showMetadataLookup = false,
                         metadataFetch = BookMetadataFetchState.Failed(
-                            "Falha ao salvar informações: ${e.message ?: e.javaClass.simpleName}"
+                            "Falha ao salvar informações: ${e.message ?: e.javaClass.simpleName}",
                         ),
                     )
                 }
@@ -1002,7 +1144,7 @@ class NewTranslationViewModel internal constructor(
                 val recalculated = if (done != null) {
                     val currentUncached = st.uncachedQueuedChunks
                     done.copy(
-                        estimate = if (currentUncached.isEmpty()) null else estimate(done.result, currentUncached, st.normalizedCustomInstructions)
+                        estimate = if (currentUncached.isEmpty()) null else estimate(done.result, currentUncached, st.normalizedCustomInstructions),
                     )
                 } else {
                     next
@@ -1121,7 +1263,7 @@ class NewTranslationViewModel internal constructor(
                 _state.update {
                     it.copy(
                         starting = false,
-                        startError = "Falha ao iniciar tradução: " + (e.message ?: e.javaClass.simpleName)
+                        startError = "Falha ao iniciar tradução: " + (e.message ?: e.javaClass.simpleName),
                     )
                 }
             }

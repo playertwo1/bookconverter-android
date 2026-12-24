@@ -11,7 +11,6 @@ import io.github.playertwo1.bookconverter.data.ScannedPageStatus
 import io.github.playertwo1.bookconverter.data.ScannedPdfSession
 import io.github.playertwo1.bookconverter.data.ScannedPdfSessionStore
 import io.github.playertwo1.bookconverter.data.StagedScannedPdf
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
@@ -928,31 +927,6 @@ class ScannedPdfViewModelTest {
     }
 
     @Test
-    fun previewBitmapReplacementDoesNotRecyclePreviousBitmap() {
-        class FakePreviewBitmap(val id: Int) {
-            var recycled: Boolean = false
-                private set
-        }
-
-        val flow = MutableStateFlow<FakePreviewBitmap?>(null)
-        val first = FakePreviewBitmap(1)
-        val second = FakePreviewBitmap(2)
-
-        replacePreviewBitmap(flow, first)
-        assertEquals(first, flow.value)
-
-        // Page switch
-        replacePreviewBitmap(flow, second)
-        assertEquals(second, flow.value)
-        assertFalse("Previous preview bitmap must not be recycled synchronously", first.recycled)
-
-        // Discard / onCleared
-        replacePreviewBitmap(flow, null)
-        assertNull(flow.value)
-        assertFalse("Cleared preview bitmap must not be recycled synchronously", second.recycled)
-    }
-
-    @Test
     fun cleanupScannedPdfExportsDirDeletesOnlyScannedPdfFilesAndPreservesSiblingWorkflows() {
         val cacheDir = tempFolder.newFolder("cache")
         val exportsRoot = ExportCacheDirs.root(cacheDir).apply { mkdirs() }
@@ -1692,7 +1666,7 @@ class ScannedPdfViewModelTest {
                 pages = listOf(ScannedPageUi(1, "p1", selected = true)),
             ),
         )
-        val previewFlow = MutableStateFlow<String?>(null)
+        val previewFlow = MutableStateFlow<ScannedPreviewState>(ScannedPreviewState.Idle)
         val flushCalled = AtomicBoolean(false)
         val persistCalled = AtomicBoolean(false)
         val completed = AtomicInteger(0)
@@ -1733,13 +1707,15 @@ class ScannedPdfViewModelTest {
         assertEquals("Validando PDF…", uiState.value.statusText)
 
         // 3. Stale bitmap render must be rejected
-        replacePreviewBitmapIfActive(
+        loadScannedPreviewState(
             target = previewFlow,
-            next = "stale-bitmap",
+            pageNumber = 1,
             generation = oldGeneration,
             activeGeneration = activeGeneration,
+            renderBitmap = { throw AssertionError("Stale generation must not render") },
+            ioDispatcher = Dispatchers.Unconfined,
         )
-        assertNull(previewFlow.value)
+        assertEquals(ScannedPreviewState.Idle, previewFlow.value)
 
         // 4. Stale import failure must not invoke onFailure and must clean up orphan
         val workDir = tempFolder.newFolder("stale-failure")
@@ -1925,6 +1901,42 @@ class ScannedPdfViewModelTest {
         assertEquals(4, findNextPendingOrFailedPage(pages, currentPage = 2))
         assertEquals(2, findNextPendingOrFailedPage(pages, currentPage = 4))
         assertNull(findNextPendingOrFailedPage(listOf(ScannedPageUi(1, "p1", status = ScannedPageStatus.APPROVED, text = "a")), currentPage = 1))
+    }
+
+    @Test
+    fun recordFailedPageMarksPageFailedAdvancesProgressAndPersists() {
+        val uiState = MutableStateFlow(
+            ScannedPdfUiState(
+                step = ScannedPdfStep.TRANSCRIBING,
+                progressCurrent = 0,
+                progressTotal = 2,
+                pages = listOf(
+                    ScannedPageUi(1, "p1", selected = true),
+                    ScannedPageUi(2, "p2", selected = true),
+                ),
+            ),
+        )
+        val completed = AtomicInteger(0)
+        val applied = java.util.Collections.synchronizedSet(mutableSetOf<Int>())
+        val persistCount = AtomicInteger(0)
+
+        recordFailedPage(
+            uiState = uiState,
+            pageNumber = 2,
+            errorMessage = "JSON inválido na página 2",
+            totalTargets = 2,
+            completed = completed,
+            appliedPageNumbers = applied,
+            onPersist = { persistCount.incrementAndGet() },
+        )
+
+        assertEquals(1, completed.get())
+        assertEquals(1, uiState.value.progressCurrent)
+        assertEquals(ScannedTranscriptionPhase.TRANSCRIBING, uiState.value.transcriptionPhase)
+        assertEquals(ScannedPageStatus.FAILED, uiState.value.pages[1].status)
+        assertEquals("JSON inválido na página 2", uiState.value.pages[1].error)
+        assertEquals(1, persistCount.get())
+        assertTrue(2 in applied)
     }
 
     private suspend fun awaitCondition(timeoutMs: Long = 3_000L, predicate: () -> Boolean) {

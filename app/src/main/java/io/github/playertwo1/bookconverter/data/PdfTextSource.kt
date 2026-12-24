@@ -2,13 +2,13 @@ package io.github.playertwo1.bookconverter.data
 
 import android.content.ContentResolver
 import android.graphics.pdf.PdfRenderer
+import android.graphics.pdf.content.PdfPageTextContent
 import android.net.Uri
 import android.os.Build
 import android.os.ParcelFileDescriptor
 import android.os.StatFs
 import android.os.ext.SdkExtensions
 import android.provider.OpenableColumns
-import android.graphics.pdf.content.PdfPageTextContent
 import java.io.Closeable
 import java.io.File
 import java.io.IOException
@@ -106,8 +106,7 @@ object PdfTextSourceFactory {
         }
     }
 
-    fun open(resolver: ContentResolver, uri: Uri, cacheDir: File): PdfTextSource =
-        openPrivateCopy(stage(resolver, uri, cacheDir), deleteWhenClosed = true)
+    fun open(resolver: ContentResolver, uri: Uri, cacheDir: File): PdfTextSource = openPrivateCopy(stage(resolver, uri, cacheDir), deleteWhenClosed = true)
 
     fun openPrivateCopy(privateCopy: File, deleteWhenClosed: Boolean = false): PdfTextSource {
         if (!privateCopy.isFile || privateCopy.length() !in 5..MAX_FILE_BYTES) throw IOException("Cópia privada do PDF ausente ou inválida")
@@ -166,6 +165,8 @@ private fun sanitizeXml10(value: String): String = buildString {
     value.codePoints().forEach { codePoint ->
         if (codePoint == 0x9 || codePoint == 0xA || codePoint == 0xD ||
             codePoint in 0x20..0xD7FF || codePoint in 0xE000..0xFFFD || codePoint in 0x10000..0x10FFFF
-        ) appendCodePoint(codePoint)
+        ) {
+            appendCodePoint(codePoint)
+        }
     }
 }

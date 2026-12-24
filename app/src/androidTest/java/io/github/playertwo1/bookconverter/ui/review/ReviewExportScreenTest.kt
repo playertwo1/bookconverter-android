@@ -267,4 +267,40 @@ class ReviewExportScreenTest {
 
         assertNull(state.blockFeedback)
     }
+
+    @Test
+    fun editDialog_withUnsavedChanges_promptsDiscardConfirmationOnCancel() {
+        val block = ReviewBlockItem(
+            chunkId = 1L,
+            chunkIndex = 0,
+            spineIndex = 0,
+            blockInChunkIndex = 0,
+            globalIndex = 1,
+            originalText = "Call me Ishmael.",
+            translatedText = "Chame-me de Ismael.",
+            status = "COMPLETED",
+        )
+
+        composeRule.setContent {
+            BookconverterTheme(themeMode = AppThemeMode.AMOLED) {
+                ReviewExportContent(
+                    uiState = baseUiState(listOf(block)),
+                    onBack = {},
+                )
+            }
+        }
+
+        composeRule.onNodeWithTag("review_blocks_list")
+            .performScrollToNode(hasContentDescription("Editar bloco #1"))
+        composeRule.onNodeWithContentDescription("Editar bloco #1").performClick()
+
+        composeRule.onNodeWithTag("edit_dialog_translation_field")
+            .performTextReplacement("Texto alterado sem salvar")
+        composeRule.onNodeWithText("Cancelar").performClick()
+
+        composeRule.onNodeWithText("Descartar alterações?").assertIsDisplayed()
+        composeRule.onNodeWithContentDescription("Descartar alterações do bloco").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Editar Bloco #1").assertDoesNotExist()
+    }
 }

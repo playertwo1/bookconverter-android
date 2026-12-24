@@ -10,7 +10,6 @@ import io.github.playertwo1.bookconverter.core.provider.Provider
 import io.github.playertwo1.bookconverter.core.provider.ProviderClient
 import io.github.playertwo1.bookconverter.core.provider.ProviderError
 import io.github.playertwo1.bookconverter.core.provider.fallbackModel
-import io.github.playertwo1.bookconverter.data.shortLabel
 import io.github.playertwo1.bookconverter.core.provider.translationModels
 import io.github.playertwo1.bookconverter.core.translate.Glossary
 import io.github.playertwo1.bookconverter.core.translate.GlossaryTerm
@@ -26,6 +25,7 @@ import io.github.playertwo1.bookconverter.data.ProviderSettings
 import io.github.playertwo1.bookconverter.data.Series
 import io.github.playertwo1.bookconverter.data.asUploadGateway
 import io.github.playertwo1.bookconverter.data.label
+import io.github.playertwo1.bookconverter.data.shortLabel
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
@@ -625,7 +625,7 @@ internal class QuickTranslateController(
                                 "Traduzindo parte ${index + 1}/${blocks.size}…"
                             } else {
                                 "Traduzindo…"
-                            }
+                            },
                         )
                     }
 
@@ -973,10 +973,10 @@ class QuickTranslateViewModel(app: Application) : AndroidViewModel(app) {
 
         internal const val BASE_TRANSLATE_PROMPT =
             "You are a literary translator. Translate the text the user sends into Brazilian Portuguese (pt-BR) " +
-            "for publication: natural, fluent prose that keeps the author's tone, register, rhythm and meaning, " +
-            "with no omissions, additions or explanations. " +
-            "Preserve paragraph breaks and proper names unless a glossary says otherwise. " +
-            "Reply with the translation only: no preamble, notes or code fences."
+                "for publication: natural, fluent prose that keeps the author's tone, register, rhythm and meaning, " +
+                "with no omissions, additions or explanations. " +
+                "Preserve paragraph breaks and proper names unless a glossary says otherwise. " +
+                "Reply with the translation only: no preamble, notes or code fences."
 
         fun splitIntoBlocks(text: String, maxChars: Int = 3000): List<String> {
             val trimmed = text.trim()

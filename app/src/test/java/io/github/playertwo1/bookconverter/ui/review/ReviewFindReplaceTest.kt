@@ -138,4 +138,54 @@ class ReviewFindReplaceTest {
         assertEquals(0, preview.totalMatches)
         assertTrue(preview.previewItems.isEmpty())
     }
+
+    @Test
+    fun previewCapRetainsAtMost30ItemsWhileFullApplyReplacesAllMatchingBlocks() {
+        val totalBlocks = 45
+        val blocks = (1..totalBlocks).map { idx ->
+            ReviewBlockItem(
+                chunkId = idx.toLong(),
+                chunkIndex = idx - 1,
+                spineIndex = 0,
+                blockInChunkIndex = 0,
+                globalIndex = idx,
+                originalText = "Original $idx",
+                translatedText = "O Imperador visitou o salão $idx e o Imperador falou.",
+                status = ChunkStatus.COMPLETED,
+            )
+        }
+
+        val cappedPreview = computeFindReplacePreview(
+            blocks = blocks,
+            findQuery = "Imperador",
+            replaceText = "Soberano",
+            options = TextReplaceOptions(),
+            scope = FindReplaceScope.ALL_BOOK,
+            selectedSpineIndex = null,
+            maxPreviewItems = FIND_REPLACE_MAX_PREVIEW_ITEMS,
+            includeUpdatedHtml = false,
+        )
+
+        assertNull(cappedPreview.patternError)
+        assertEquals(totalBlocks * 2, cappedPreview.totalMatches)
+        assertEquals(totalBlocks, cappedPreview.affectedBlockCount)
+        assertEquals(FIND_REPLACE_MAX_PREVIEW_ITEMS, cappedPreview.previewItems.size)
+        assertTrue(cappedPreview.previewItems.all { it.updatedHtml.isEmpty() })
+
+        val fullApply = computeFindReplacePreview(
+            blocks = blocks,
+            findQuery = "Imperador",
+            replaceText = "Soberano",
+            options = TextReplaceOptions(),
+            scope = FindReplaceScope.ALL_BOOK,
+            selectedSpineIndex = null,
+            maxPreviewItems = Int.MAX_VALUE,
+            includeUpdatedHtml = true,
+        )
+
+        assertEquals(totalBlocks * 2, fullApply.totalMatches)
+        assertEquals(totalBlocks, fullApply.affectedBlockCount)
+        assertEquals(totalBlocks, fullApply.previewItems.size)
+        assertTrue(fullApply.previewItems.all { it.updatedHtml.contains("Soberano") && !it.updatedHtml.contains("Imperador") })
+    }
 }

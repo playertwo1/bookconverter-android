@@ -58,7 +58,7 @@ class ReviewChunkBlockMapperTest {
                         originalText = original,
                         translatedText = translated,
                         status = blockStatus,
-                    )
+                    ),
                 )
             }
         }
@@ -92,8 +92,7 @@ class ReviewChunkBlockMapperTest {
         updatedAt = 1_000L,
     )
 
-    private fun encodeBlocks(vararg texts: String): String =
-        EpubExporter.encodeEditedBlocks(texts.toList())
+    private fun encodeBlocks(vararg texts: String): String = EpubExporter.encodeEditedBlocks(texts.toList())
 
     @Test
     fun matchesLegacyLoopAcrossEdgeCases() {
@@ -462,7 +461,7 @@ class ReviewChunkBlockMapperTest {
                             originalText = original,
                             translatedText = translated,
                             status = if (isBlockTranslated) ChunkStatus.COMPLETED else c.status,
-                        )
+                        ),
                     )
                 }
             }
@@ -484,9 +483,9 @@ class ReviewChunkBlockMapperTest {
         val cachedElapsedMs = (System.nanoTime() - cachedStartNs) / 1_000_000.0
 
         println(
-            "ReviewChunkBlockMapper benchmark (${chunkCount} chunks x ${blocksPerChunk} blocks, ${sequentialUpdates} updates): " +
+            "ReviewChunkBlockMapper benchmark ($chunkCount chunks x $blocksPerChunk blocks, $sequentialUpdates updates): " +
                 "legacy=${"%.2f".format(legacyElapsedMs)}ms (${legacyDecodeCalls.get()} decodes) vs " +
-                "cached=${"%.2f".format(cachedElapsedMs)}ms (${cachedDecodeCalls.get()} decodes)"
+                "cached=${"%.2f".format(cachedElapsedMs)}ms (${cachedDecodeCalls.get()} decodes)",
         )
 
         assertEquals(legacyLast, cachedLast)

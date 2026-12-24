@@ -140,4 +140,96 @@ class PdfEditableExporterTest {
         }
         assertTrue(caught != null)
     }
+
+    @Test
+    fun verifyExtractedTextContainsAllHandlesSequentialDuplicateNfkcAndOutOfOrderText() {
+        val extracted = buildString {
+            append("Página 1\n")
+            append("Capítulo  ﬁnal   com   espaços\n\n")
+            append("Página 2\n")
+            append("Trecho repetido\n\n")
+            append("Página 3\n")
+            append("Trecho repetido\n")
+            append("[borrado]")
+        }
+
+        // Sequential + NFKC ligature + duplicate pages + whitespace-only expected skipped
+        PdfEditableExporter.verifyExtractedTextContainsAll(
+            extracted = extracted,
+            expectedTexts = listOf(
+                "Capítulo final com espaços",
+                "   ",
+                "Trecho repetido",
+                "Trecho repetido",
+                "[borrado]",
+            ),
+        )
+
+        // Out-of-order fallback preserves exact contains equivalence
+        PdfEditableExporter.verifyExtractedTextContainsAll(
+            extracted = extracted,
+            expectedTexts = listOf(
+                "[borrado]",
+                "Capítulo final com espaços",
+            ),
+        )
+    }
+
+    @Test
+    fun verifyExtractedTextContainsAllThrowsOnMissingOrBlankText() {
+        var missingError: IOException? = null
+        try {
+            PdfEditableExporter.verifyExtractedTextContainsAll(
+                extracted = "Página 1\nConteúdo parcial",
+                expectedTexts = listOf("Conteúdo parcial", "Trecho ausente"),
+            )
+        } catch (e: IOException) {
+            missingError = e
+        }
+        assertTrue(
+            "Expected missing text IOException",
+            missingError?.message.orEmpty().contains("não contém toda a transcrição revisada"),
+        )
+
+        var blankError: IOException? = null
+        try {
+            PdfEditableExporter.verifyExtractedTextContainsAll(
+                extracted = "   \n\t  ",
+                expectedTexts = listOf("   "),
+            )
+        } catch (e: IOException) {
+            blankError = e
+        }
+        assertTrue(
+            "Expected blank text IOException",
+            blankError?.message.orEmpty().contains("texto visível e extraível"),
+        )
+    }
+
+    @Test
+    fun verifyExtractedTextContainsAllScalesLinearlyOn500Page4MiBDocument() {
+        val pageCount = PdfEditableExporter.MAX_PAGES
+        val filler = "Palavra de exemplo para simular texto revisado em português. ".repeat(120)
+        val expectedTexts = ArrayList<String>(pageCount * 2)
+        val extracted = buildString(4 * 1024 * 1024) {
+            for (page in 1..pageCount) {
+                val pageBody = "Página $page início $filler fim-$page"
+                val marker = "nota-$page"
+                expectedTexts += pageBody
+                expectedTexts += marker
+                append("Página ").append(page).append('\n')
+                append(pageBody).append('\n')
+                append('[').append(marker).append("]\n\n")
+            }
+        }
+
+        val startNanos = System.nanoTime()
+        PdfEditableExporter.verifyExtractedTextContainsAll(extracted, expectedTexts)
+        val elapsedMillis = (System.nanoTime() - startNanos) / 1_000_000L
+
+        assertTrue(
+            "Expected linear 500-page verification to finish well under 5000ms, took ${elapsedMillis}ms",
+            elapsedMillis < 5_000L,
+        )
+    }
 }

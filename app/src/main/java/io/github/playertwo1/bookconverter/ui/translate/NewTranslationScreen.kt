@@ -6,7 +6,6 @@ import android.content.pm.PackageManager
 import android.text.Html
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.core.content.ContextCompat
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -46,13 +45,12 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.Surface as M3Surface
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.setValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -73,6 +71,7 @@ import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -99,6 +98,7 @@ import io.github.playertwo1.bookconverter.ui.theme.BookconverterTheme
 import io.github.playertwo1.bookconverter.ui.theme.PrimaryButton
 import io.github.playertwo1.bookconverter.ui.theme.Serif
 import io.github.playertwo1.bookconverter.ui.theme.bookconverterTextFieldColors
+import androidx.compose.material3.Surface as M3Surface
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
@@ -123,7 +123,7 @@ fun NewTranslationScreen(
 
     val context = LocalContext.current
     val notificationPermissionLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.RequestPermission()
+        ActivityResultContracts.RequestPermission(),
     ) { _ ->
         vm.startTranslation(onStarted = onStarted)
     }
@@ -131,7 +131,7 @@ fun NewTranslationScreen(
     val onStartClick = {
         val granted = ContextCompat.checkSelfPermission(
             context,
-            Manifest.permission.POST_NOTIFICATIONS
+            Manifest.permission.POST_NOTIFICATIONS,
         ) == PackageManager.PERMISSION_GRANTED
         if (!granted) {
             notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
@@ -151,531 +151,539 @@ fun NewTranslationScreen(
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = 24.dp),
         ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Box(
-                Modifier
-                    .size(48.dp)
-                    .clickable(role = Role.Button, onClickLabel = "Voltar", onClick = onBack)
-                    .semantics { contentDescription = "Voltar" },
-                contentAlignment = Alignment.Center,
-            ) {
-                Text("‹", fontSize = 28.sp, color = BookconverterTheme.colors.textPrimary)
-            }
-            Text("Nova tradução", fontSize = 17.sp, color = BookconverterTheme.colors.textPrimary, fontWeight = FontWeight.SemiBold)
-        }
-
-        if (err != null) {
-            M3Surface(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(top = 24.dp),
-                shape = RoundedCornerShape(16.dp),
-                color = BookconverterTheme.colors.dangerSoft,
-                border = BorderStroke(1.dp, BookconverterTheme.colors.danger),
-            ) {
-                Column(
-                    modifier = Modifier.padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(
+                    Modifier
+                        .size(48.dp)
+                        .clickable(role = Role.Button, onClickLabel = "Voltar", onClick = onBack)
+                        .semantics { contentDescription = "Voltar" },
+                    contentAlignment = Alignment.Center,
                 ) {
-                    Text(
-                        text = err,
-                        color = BookconverterTheme.colors.danger,
-                        fontSize = 14.sp,
-                        fontWeight = FontWeight.Medium,
-                    )
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    Text("‹", fontSize = 28.sp, color = BookconverterTheme.colors.textPrimary)
+                }
+                Text("Nova tradução", fontSize = 17.sp, color = BookconverterTheme.colors.textPrimary, fontWeight = FontWeight.SemiBold)
+            }
+
+            if (err != null) {
+                M3Surface(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 24.dp),
+                    shape = RoundedCornerShape(16.dp),
+                    color = BookconverterTheme.colors.dangerSoft,
+                    border = BorderStroke(1.dp, BookconverterTheme.colors.danger),
+                ) {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
-                        PrimaryButton(
-                            onClick = vm::retryLoadBook,
-                            modifier = Modifier.weight(1f),
-                            shape = RoundedCornerShape(12.dp),
+                        Text(
+                            text = err,
+                            color = BookconverterTheme.colors.danger,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Medium,
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
-                            Text(
-                                text = "Tentar novamente",
-                                fontSize = 14.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                textAlign = TextAlign.Center,
-                            )
+                            PrimaryButton(
+                                onClick = vm::retryLoadBook,
+                                modifier = Modifier.weight(1f),
+                                shape = RoundedCornerShape(12.dp),
+                            ) {
+                                Text(
+                                    text = "Tentar novamente",
+                                    fontSize = 14.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    textAlign = TextAlign.Center,
+                                )
+                            }
+                            AdaptiveOutlinedButton(
+                                onClick = onBack,
+                                modifier = Modifier.weight(1f),
+                                shape = RoundedCornerShape(12.dp),
+                            ) {
+                                Text(
+                                    text = "Voltar",
+                                    fontSize = 14.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    textAlign = TextAlign.Center,
+                                )
+                            }
                         }
-                        AdaptiveOutlinedButton(
-                            onClick = onBack,
-                            modifier = Modifier.weight(1f),
-                            shape = RoundedCornerShape(12.dp),
-                        ) {
-                            Text(
-                                text = "Voltar",
-                                fontSize = 14.sp,
-                                fontWeight = FontWeight.Medium,
-                                textAlign = TextAlign.Center,
-                            )
-                        }
                     }
                 }
-            }
-        } else if (book == null || chunks == null) {
-            Column(
-                Modifier.fillMaxWidth().padding(top = 96.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-            ) {
-                CircularProgressIndicator(color = BookconverterTheme.colors.accent)
-                Spacer(Modifier.height(12.dp))
-                Text("Lendo o livro…", color = BookconverterTheme.colors.textSecondary)
-            }
-        } else {
-            Spacer(Modifier.height(16.dp))
-            Card {
-                Box(Modifier.size(8.dp).clip(CircleShape).background(BookconverterTheme.colors.accent))
-                Spacer(Modifier.width(16.dp))
-                Column(Modifier.weight(1f)) {
-                    Text(
-                        book.title,
-                        color = BookconverterTheme.colors.textPrimary,
-                        fontSize = 17.sp,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    Text(
-                        "Inglês → Português (Brasil) · ${count(chunks.size)} trechos",
-                        color = BookconverterTheme.colors.textSecondary,
-                        fontSize = 13.sp,
-                    )
-                }
-            }
-
-            SectionTitle("Capítulos")
-            val totalChapters = state.chapters.size
-            val selectedChaptersCount = state.selectedChapterCount
-            val selectedChunksCount = state.selectedChunks.size
-            Card(onClick = if (totalChapters > 0) { { showChaptersSheet = true } } else null) {
-                Column(Modifier.weight(1f)) {
-                    val chapterTitle = when {
-                        totalChapters == 0 -> "Nenhum capítulo traduzível"
-                        selectedChaptersCount == 0 -> "Nenhum capítulo selecionado (0/${count(totalChapters)})"
-                        state.allChaptersSelected -> "Todos os capítulos (${count(selectedChaptersCount)}/${count(totalChapters)})"
-                        else -> "${count(selectedChaptersCount)} de ${count(totalChapters)} capítulos"
-                    }
-                    Text(
-                        chapterTitle,
-                        color = if (selectedChaptersCount == 0 && totalChapters > 0) {
-                            BookconverterTheme.colors.danger
-                        } else {
-                            BookconverterTheme.colors.textPrimary
-                        },
-                        fontSize = 17.sp,
-                        fontWeight = FontWeight.SemiBold,
-                    )
-                    val chunkWord = if (selectedChunksCount == 1) "trecho" else "trechos"
-                    Text(
-                        "${count(selectedChunksCount)} $chunkWord · ${count(state.bookChars)} caracteres",
-                        color = BookconverterTheme.colors.textSecondary,
-                        fontSize = 13.sp,
-                        modifier = Modifier.padding(top = 2.dp),
-                    )
-                }
-                if (totalChapters > 0) {
-                    Text("›", color = BookconverterTheme.colors.textSecondary, fontSize = 17.sp)
-                }
-            }
-
-            BookMetadataCard(
-                book = book,
-                fetchState = state.metadataFetch,
-                onRetry = vm::retryAutoMetadataFetch,
-                onOpenManualLookup = vm::openMetadataLookup,
-                modifier = Modifier.padding(top = 12.dp),
-            )
-
-            SectionTitle("Série e Glossário")
-            val selectedSeriesSummary = state.selectedSeries
-            Card(onClick = { showSeriesSheet = true }) {
-                Column(Modifier.weight(1f)) {
-                    if (selectedSeriesSummary != null) {
-                        Text(
-                            selectedSeriesSummary.series.name,
-                            color = BookconverterTheme.colors.textPrimary,
-                            fontSize = 17.sp,
-                            fontWeight = FontWeight.SemiBold,
-                        )
-                        val termText = "${count(selectedSeriesSummary.termCount)} ${if (selectedSeriesSummary.termCount == 1) "termo" else "termos"}"
-                        val versionText = "v${selectedSeriesSummary.series.glossaryVersion}"
-                        val styleText = if (selectedSeriesSummary.series.styleNotes.isNotBlank()) " · com estilo" else ""
-                        Text(
-                            "$termText · Glossário $versionText$styleText",
-                            color = BookconverterTheme.colors.textSecondary,
-                            fontSize = 13.sp,
-                            modifier = Modifier.padding(top = 2.dp),
-                        )
-                    } else {
-                        Text(
-                            "Sem série",
-                            color = BookconverterTheme.colors.textPrimary,
-                            fontSize = 17.sp,
-                            fontWeight = FontWeight.SemiBold,
-                        )
-                        Text(
-                            "Nenhum termo de glossário ou estilo aplicado",
-                            color = BookconverterTheme.colors.textSecondary,
-                            fontSize = 13.sp,
-                            modifier = Modifier.padding(top = 2.dp),
-                        )
-                    }
-                }
-                Text("›", color = BookconverterTheme.colors.textSecondary, fontSize = 17.sp)
-            }
-
-            CustomInstructionsCard(
-                value = state.customInstructions,
-                onValueChange = vm::setCustomInstructions,
-                modifier = Modifier.padding(top = 12.dp),
-            )
-
-            SectionTitle("Provedor de IA")
-            if (state.available.isEmpty()) {
-                Card(onClick = onOpenProviders) {
-                    Column(Modifier.weight(1f)) {
-                        Text("Nenhuma chave salva", color = BookconverterTheme.colors.textPrimary, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
-                        Text("Adicione uma chave em Provedores de IA", color = BookconverterTheme.colors.textSecondary, fontSize = 13.sp)
-                    }
-                    Text("›", color = BookconverterTheme.colors.textSecondary, fontSize = 17.sp)
+            } else if (book == null || chunks == null) {
+                Column(
+                    Modifier.fillMaxWidth().padding(top = 96.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    CircularProgressIndicator(color = BookconverterTheme.colors.accent)
+                    Spacer(Modifier.height(12.dp))
+                    Text("Lendo o livro…", color = BookconverterTheme.colors.textSecondary)
                 }
             } else {
-                FlowRow(
-                    modifier = Modifier.fillMaxWidth().selectableGroup(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    state.available.forEach { p ->
-                        Chip(
-                            label = p.shortLabel,
-                            selected = state.provider == p,
-                            enabled = true,
-                            onClick = { vm.selectProvider(p) },
-                        )
-                    }
-                }
-                TextButton(
-                    onClick = onOpenProviders,
-                    modifier = Modifier.defaultMinSize(minHeight = AdaptiveControlsDefaults.MinTouchTargetHeight),
-                ) {
-                    Text("Configurar provedores", color = BookconverterTheme.colors.textSecondary, fontSize = 13.sp)
-                }
-            }
-
-            val provider = state.provider
-            if (provider != null) {
-                Text("Modelo", color = BookconverterTheme.colors.textSecondary, fontSize = 15.sp, modifier = Modifier.padding(top = 16.dp))
-                when (val m = state.models) {
-                    Models.Idle, Models.Loading -> Row(
-                        Modifier.padding(top = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        CircularProgressIndicator(Modifier.size(20.dp), color = BookconverterTheme.colors.accent, strokeWidth = 2.dp)
-                        Spacer(Modifier.width(12.dp))
-                        Text("Carregando modelos…", color = BookconverterTheme.colors.textSecondary, fontSize = 13.sp)
-                    }
-                    is Models.Failed -> {
-                        Text(m.message, color = BookconverterTheme.colors.danger, fontSize = 13.sp, modifier = Modifier.padding(top = 8.dp))
-                        TextButton(
-                            onClick = vm::retryModels,
-                            modifier = Modifier.defaultMinSize(minHeight = AdaptiveControlsDefaults.MinTouchTargetHeight),
-                        ) {
-                            Text("Tentar de novo", color = BookconverterTheme.colors.accentText, fontSize = 13.sp)
-                        }
-                    }
-                    is Models.Ready -> if (m.ids.isEmpty()) {
+                Spacer(Modifier.height(16.dp))
+                Card {
+                    Box(Modifier.size(8.dp).clip(CircleShape).background(BookconverterTheme.colors.accent))
+                    Spacer(Modifier.width(16.dp))
+                    Column(Modifier.weight(1f)) {
                         Text(
-                            "Nenhum modelo de texto disponível para esta chave.",
+                            book.title,
+                            color = BookconverterTheme.colors.textPrimary,
+                            fontSize = 17.sp,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(
+                            "Inglês → Português (Brasil) · ${count(chunks.size)} trechos",
                             color = BookconverterTheme.colors.textSecondary,
                             fontSize = 13.sp,
-                            modifier = Modifier.padding(top = 8.dp),
                         )
+                    }
+                }
+
+                SectionTitle("Capítulos")
+                val totalChapters = state.chapters.size
+                val selectedChaptersCount = state.selectedChapterCount
+                val selectedChunksCount = state.selectedChunks.size
+                Card(
+                    onClick = if (totalChapters > 0) {
+                        { showChaptersSheet = true }
                     } else {
-                        Card(onClick = { showSheet = true }) {
+                        null
+                    },
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        val chapterTitle = when {
+                            totalChapters == 0 -> "Nenhum capítulo traduzível"
+                            selectedChaptersCount == 0 -> "Nenhum capítulo selecionado (0/${count(totalChapters)})"
+                            state.allChaptersSelected -> "Todos os capítulos (${count(selectedChaptersCount)}/${count(totalChapters)})"
+                            else -> "${count(selectedChaptersCount)} de ${count(totalChapters)} capítulos"
+                        }
+                        Text(
+                            chapterTitle,
+                            color = if (selectedChaptersCount == 0 && totalChapters > 0) {
+                                BookconverterTheme.colors.danger
+                            } else {
+                                BookconverterTheme.colors.textPrimary
+                            },
+                            fontSize = 17.sp,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        val chunkWord = if (selectedChunksCount == 1) "trecho" else "trechos"
+                        Text(
+                            "${count(selectedChunksCount)} $chunkWord · ${count(state.bookChars)} caracteres",
+                            color = BookconverterTheme.colors.textSecondary,
+                            fontSize = 13.sp,
+                            modifier = Modifier.padding(top = 2.dp),
+                        )
+                    }
+                    if (totalChapters > 0) {
+                        Text("›", color = BookconverterTheme.colors.textSecondary, fontSize = 17.sp)
+                    }
+                }
+
+                BookMetadataCard(
+                    book = book,
+                    fetchState = state.metadataFetch,
+                    onRetry = vm::retryAutoMetadataFetch,
+                    onOpenManualLookup = vm::openMetadataLookup,
+                    modifier = Modifier.padding(top = 12.dp),
+                )
+
+                SectionTitle("Série e Glossário")
+                val selectedSeriesSummary = state.selectedSeries
+                Card(onClick = { showSeriesSheet = true }) {
+                    Column(Modifier.weight(1f)) {
+                        if (selectedSeriesSummary != null) {
                             Text(
-                                state.model ?: "Selecionar modelo compatível",
+                                selectedSeriesSummary.series.name,
                                 color = BookconverterTheme.colors.textPrimary,
                                 fontSize = 17.sp,
-                                modifier = Modifier.weight(1f),
-                            )
-                            Text("›", color = BookconverterTheme.colors.textSecondary, fontSize = 17.sp)
-                        }
-                    }
-                }
-            }
-
-            if (state.model != null) {
-                Text("Esforço de tradução", color = BookconverterTheme.colors.textSecondary, fontSize = 15.sp, modifier = Modifier.padding(top = 16.dp))
-                val efforts: List<String?> = listOf(null) + EFFORT_LEVELS
-                FlowRow(
-                    modifier = Modifier.fillMaxWidth().padding(top = 8.dp).selectableGroup(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    efforts.forEach { e ->
-                        Chip(
-                            label = effortLabel(e),
-                            selected = state.effort == e,
-                            enabled = e == null || e !in state.rejectedEfforts,
-                            onClick = { vm.selectEffort(e) },
-                        )
-                    }
-                }
-                Text(
-                    "Padrão deixa o provedor decidir. Níveis que o modelo recusar ficam indisponíveis.",
-                    color = BookconverterTheme.colors.textTertiary,
-                    fontSize = 12.sp,
-                    modifier = Modifier.padding(top = 8.dp),
-                )
-
-                M3Surface(
-                    modifier = Modifier
-                        .padding(top = 16.dp)
-                        .fillMaxWidth(),
-                    color = BookconverterTheme.colors.surface,
-                    shape = RoundedCornerShape(16.dp),
-                    border = BorderStroke(1.dp, BookconverterTheme.colors.stroke),
-                ) {
-                    AdaptiveSwitchRow(
-                        checked = state.useBatchMode && state.supportsBatch,
-                        onCheckedChange = { vm.setUseBatchMode(it) },
-                        enabled = state.supportsBatch,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .defaultMinSize(minHeight = 64.dp)
-                            .clip(RoundedCornerShape(16.dp)),
-                        contentPadding = PaddingValues(16.dp),
-                        spacing = 12.dp,
-                    ) {
-                        Column(Modifier.weight(1f)) {
-                            Text(
-                                "Modo econômico (Batch API)",
-                                color = if (state.supportsBatch) BookconverterTheme.colors.textPrimary else BookconverterTheme.colors.textSecondary,
-                                fontSize = 15.sp,
                                 fontWeight = FontWeight.SemiBold,
                             )
+                            val termText = "${count(selectedSeriesSummary.termCount)} ${if (selectedSeriesSummary.termCount == 1) "termo" else "termos"}"
+                            val versionText = "v${selectedSeriesSummary.series.glossaryVersion}"
+                            val styleText = if (selectedSeriesSummary.series.styleNotes.isNotBlank()) " · com estilo" else ""
                             Text(
-                                "Custo menor em lote assíncrono (até 24h). Disponível apenas com chave API (OpenAI, Anthropic, Gemini).",
+                                "$termText · Glossário $versionText$styleText",
                                 color = BookconverterTheme.colors.textSecondary,
-                                fontSize = 12.sp,
-                                modifier = Modifier.padding(top = 4.dp),
+                                fontSize = 13.sp,
+                                modifier = Modifier.padding(top = 2.dp),
                             )
-                        }
-                    }
-                }
-
-                M3Surface(
-                    modifier = Modifier
-                        .padding(top = 12.dp)
-                        .fillMaxWidth(),
-                    color = BookconverterTheme.colors.surface,
-                    shape = RoundedCornerShape(16.dp),
-                    border = BorderStroke(1.dp, BookconverterTheme.colors.stroke),
-                ) {
-                    AdaptiveSwitchRow(
-                        checked = state.useTranslationCache,
-                        onCheckedChange = { vm.setUseTranslationCache(it) },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .defaultMinSize(minHeight = 64.dp)
-                            .clip(RoundedCornerShape(16.dp)),
-                        contentPadding = PaddingValues(16.dp),
-                        spacing = 12.dp,
-                    ) {
-                        Column(Modifier.weight(1f)) {
+                        } else {
                             Text(
-                                "Reaproveitar cache local",
+                                "Sem série",
                                 color = BookconverterTheme.colors.textPrimary,
-                                fontSize = 15.sp,
+                                fontSize = 17.sp,
                                 fontWeight = FontWeight.SemiBold,
                             )
                             Text(
-                                if (state.useTranslationCache && state.cachedChunkCount > 0) {
-                                    val totalQueued = state.queuedChunks.size
-                                    if (state.cachedChunkCount >= totalQueued && totalQueued > 0) {
-                                        "Todos os ${count(totalQueued)} blocos já estão em cache (0 tokens necessários)."
-                                    } else {
-                                        "${count(state.cachedChunkCount)} de ${count(totalQueued)} blocos serão reaproveitados do cache sem gastar tokens."
-                                    }
-                                } else {
-                                    "Pula blocos já traduzidos com o mesmo modelo, glossário e instruções."
-                                },
-                                color = if (state.useTranslationCache && state.cachedChunkCount > 0) {
-                                    BookconverterTheme.colors.accent
-                                } else {
-                                    BookconverterTheme.colors.textSecondary
-                                },
-                                fontSize = 12.sp,
-                                modifier = Modifier.padding(top = 4.dp),
-                            )
-                        }
-                    }
-                }
-            }
-
-            SectionTitle("Prévia e custo estimado")
-            if (state.selectedChapterCount == 0 && state.chapters.isNotEmpty()) {
-                Text(
-                    "Selecione ao menos 1 capítulo para gerar uma prévia e estimar os tokens.",
-                    color = BookconverterTheme.colors.danger,
-                    fontSize = 13.sp,
-                )
-            } else {
-                state.sample?.let { sample ->
-                    val scopeDescription = if (state.isPartialSelection) {
-                        val capWord = if (state.selectedChapterCount == 1) "capítulo selecionado" else "capítulos selecionados"
-                        "dos ${count(state.selectedChapterCount)} $capWord (${count(state.bookChars)} caracteres)"
-                    } else {
-                        "do livro inteiro (${count(state.bookChars)} caracteres)"
-                    }
-                    Text(
-                        "Traduz um trecho de ${count(sample.htmlChars)} caracteres para você conferir a qualidade e estimar os tokens $scopeDescription.",
-                        color = BookconverterTheme.colors.textSecondary,
-                        fontSize = 13.sp,
-                    )
-                }
-            }
-            AppButton(
-                "Gerar prévia",
-                enabled = state.canPreview,
-                modifier = Modifier.fillMaxWidth().padding(top = 12.dp),
-            ) { vm.requestPreview() }
-            if (state.preview == PreviewState.Running) {
-                Row(Modifier.padding(top = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-                    CircularProgressIndicator(Modifier.size(20.dp), color = BookconverterTheme.colors.accent, strokeWidth = 2.dp)
-                    Spacer(Modifier.width(12.dp))
-                    Text("Traduzindo a amostra…", color = BookconverterTheme.colors.textSecondary, fontSize = 13.sp)
-                }
-            }
-
-            when (val pv = state.preview) {
-                PreviewState.Idle, PreviewState.Running -> Unit
-                is PreviewState.Failed -> Card {
-                    Text("!", color = BookconverterTheme.colors.danger, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
-                    Spacer(Modifier.width(16.dp))
-                    Text(pv.message, color = BookconverterTheme.colors.textPrimary, fontSize = 13.sp, modifier = Modifier.weight(1f))
-                }
-                is PreviewState.Done -> PreviewDone(
-                    result = pv.result,
-                    estimate = pv.estimate,
-                    budget = state.budget,
-                    overBudget = state.overBudget,
-                    batchMode = state.batchMode,
-                    isPartialSelection = state.isPartialSelection,
-                    selectedChapterCount = state.selectedChapterCount,
-                    hasSelectedChapters = state.selectedChunks.isNotEmpty(),
-                    onBudget = vm::setBudget,
-                )
-            }
-
-            if (state.startError != null) {
-                Text(
-                    state.startError ?: "",
-                    color = BookconverterTheme.colors.danger,
-                    fontSize = 13.sp,
-                    modifier = Modifier.padding(top = 12.dp)
-                )
-            }
-
-            if (state.batchCeilingConflict) {
-                Card(Modifier.padding(top = 12.dp)) {
-                    Column(Modifier.weight(1f)) {
-                        Text(
-                            "O modo econômico (Batch) envia todos os blocos de uma vez e não consegue parar no teto de ${count(state.budget.toLong())} tokens.",
-                            color = BookconverterTheme.colors.textPrimary,
-                            fontSize = 13.sp,
-                        )
-                        FlowRow(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(top = 12.dp),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            AdaptiveOutlinedButton(
-                                onClick = { vm.setUseBatchMode(false) },
-                                minHeight = AdaptiveControlsDefaults.MinTouchTargetHeight,
-                            ) { Text("Modo normal com teto", fontSize = 13.sp) }
-                            AdaptiveOutlinedButton(
-                                onClick = vm::confirmBatchWithoutCeiling,
-                                minHeight = AdaptiveControlsDefaults.MinTouchTargetHeight,
-                            ) { Text("Batch sem teto", fontSize = 13.sp) }
-                        }
-                    }
-                }
-            }
-
-            Spacer(Modifier.height(16.dp))
-            AppButton(
-                label = if (state.starting) "Iniciando…" else "Iniciar tradução",
-                enabled = state.canStart,
-                modifier = Modifier.fillMaxWidth(),
-                onClick = onStartClick,
-            )
-            Spacer(Modifier.height(24.dp))
-
-            if (state.askConsent && provider != null) {
-                val sample = state.sample
-                if (sample != null) {
-                    AdaptiveFormDialog(
-                        title = "Enviar texto para ${provider.label}?",
-                        onDismissRequest = vm::dismissConsent,
-                        confirmButton = {
-                            TextButton(
-                                onClick = vm::acceptConsent,
-                                modifier = Modifier.defaultMinSize(
-                                    minHeight = AdaptiveControlsDefaults.MinTouchTargetHeight,
-                                ),
-                            ) {
-                                Text("Enviar", color = BookconverterTheme.colors.accentText)
-                            }
-                        },
-                    ) {
-                        val scopeSentence = if (state.isPartialSelection) {
-                            "A tradução enviaria os ${count(state.selectedChapterCount)} de ${count(state.chapters.size)} capítulos selecionados " +
-                                "(≈ ${count(state.bookChars)} caracteres)."
-                        } else {
-                            "A tradução completa enviaria o livro todo (≈ ${count(state.bookChars)} caracteres)."
-                        }
-                        Text(
-                            "Para gerar a prévia, o app envia um trecho do livro (${count(sample.htmlChars)} caracteres) " +
-                                "ao provedor ${provider.label} usando a sua " +
-                                (if (provider == Provider.CHATGPT) "conta do ChatGPT" else "chave") +
-                                ". $scopeSentence O provedor processa e pode reter o texto conforme a política dele:",
-                            fontSize = 13.sp,
-                        )
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(top = 4.dp)
-                                .defaultMinSize(minHeight = AdaptiveControlsDefaults.MinTouchTargetHeight)
-                                .clip(RoundedCornerShape(8.dp))
-                                .clickable(
-                                    role = Role.Button,
-                                    onClickLabel = "Abrir política de privacidade",
-                                ) { uriHandler.openUri(provider.privacyUrl) }
-                                .padding(vertical = 8.dp),
-                            contentAlignment = Alignment.CenterStart,
-                        ) {
-                            Text(
-                                provider.privacyUrl,
-                                color = BookconverterTheme.colors.accentText,
+                                "Nenhum termo de glossário ou estilo aplicado",
+                                color = BookconverterTheme.colors.textSecondary,
                                 fontSize = 13.sp,
-                                textDecoration = TextDecoration.Underline,
+                                modifier = Modifier.padding(top = 2.dp),
                             )
                         }
-                        if (provider == Provider.GEMINI) {
+                    }
+                    Text("›", color = BookconverterTheme.colors.textSecondary, fontSize = 17.sp)
+                }
+
+                CustomInstructionsCard(
+                    value = state.customInstructions,
+                    onValueChange = vm::setCustomInstructions,
+                    modifier = Modifier.padding(top = 12.dp),
+                )
+
+                SectionTitle("Provedor de IA")
+                if (state.available.isEmpty()) {
+                    Card(onClick = onOpenProviders) {
+                        Column(Modifier.weight(1f)) {
+                            Text("Nenhuma chave salva", color = BookconverterTheme.colors.textPrimary, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
+                            Text("Adicione uma chave em Provedores de IA", color = BookconverterTheme.colors.textSecondary, fontSize = 13.sp)
+                        }
+                        Text("›", color = BookconverterTheme.colors.textSecondary, fontSize = 17.sp)
+                    }
+                } else {
+                    FlowRow(
+                        modifier = Modifier.fillMaxWidth().selectableGroup(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        state.available.forEach { p ->
+                            Chip(
+                                label = p.shortLabel,
+                                selected = state.provider == p,
+                                enabled = true,
+                                onClick = { vm.selectProvider(p) },
+                            )
+                        }
+                    }
+                    TextButton(
+                        onClick = onOpenProviders,
+                        modifier = Modifier.defaultMinSize(minHeight = AdaptiveControlsDefaults.MinTouchTargetHeight),
+                    ) {
+                        Text("Configurar provedores", color = BookconverterTheme.colors.textSecondary, fontSize = 13.sp)
+                    }
+                }
+
+                val provider = state.provider
+                if (provider != null) {
+                    Text("Modelo", color = BookconverterTheme.colors.textSecondary, fontSize = 15.sp, modifier = Modifier.padding(top = 16.dp))
+                    when (val m = state.models) {
+                        Models.Idle, Models.Loading -> Row(
+                            Modifier.padding(top = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            CircularProgressIndicator(Modifier.size(20.dp), color = BookconverterTheme.colors.accent, strokeWidth = 2.dp)
+                            Spacer(Modifier.width(12.dp))
+                            Text("Carregando modelos…", color = BookconverterTheme.colors.textSecondary, fontSize = 13.sp)
+                        }
+                        is Models.Failed -> {
+                            Text(m.message, color = BookconverterTheme.colors.danger, fontSize = 13.sp, modifier = Modifier.padding(top = 8.dp))
+                            TextButton(
+                                onClick = vm::retryModels,
+                                modifier = Modifier.defaultMinSize(minHeight = AdaptiveControlsDefaults.MinTouchTargetHeight),
+                            ) {
+                                Text("Tentar de novo", color = BookconverterTheme.colors.accentText, fontSize = 13.sp)
+                            }
+                        }
+                        is Models.Ready -> if (m.ids.isEmpty()) {
                             Text(
-                                "No nível gratuito da API Gemini, o Google pode usar o conteúdo para melhorar os produtos.",
+                                "Nenhum modelo de texto disponível para esta chave.",
+                                color = BookconverterTheme.colors.textSecondary,
                                 fontSize = 13.sp,
                                 modifier = Modifier.padding(top = 8.dp),
                             )
+                        } else {
+                            Card(onClick = { showSheet = true }) {
+                                Text(
+                                    state.model ?: "Selecionar modelo compatível",
+                                    color = BookconverterTheme.colors.textPrimary,
+                                    fontSize = 17.sp,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                Text("›", color = BookconverterTheme.colors.textSecondary, fontSize = 17.sp)
+                            }
+                        }
+                    }
+                }
+
+                if (state.model != null) {
+                    Text("Esforço de tradução", color = BookconverterTheme.colors.textSecondary, fontSize = 15.sp, modifier = Modifier.padding(top = 16.dp))
+                    val efforts: List<String?> = listOf(null) + EFFORT_LEVELS
+                    FlowRow(
+                        modifier = Modifier.fillMaxWidth().padding(top = 8.dp).selectableGroup(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        efforts.forEach { e ->
+                            Chip(
+                                label = effortLabel(e),
+                                selected = state.effort == e,
+                                enabled = e == null || e !in state.rejectedEfforts,
+                                onClick = { vm.selectEffort(e) },
+                            )
+                        }
+                    }
+                    Text(
+                        "Padrão deixa o provedor decidir. Níveis que o modelo recusar ficam indisponíveis.",
+                        color = BookconverterTheme.colors.textTertiary,
+                        fontSize = 12.sp,
+                        modifier = Modifier.padding(top = 8.dp),
+                    )
+
+                    M3Surface(
+                        modifier = Modifier
+                            .padding(top = 16.dp)
+                            .fillMaxWidth(),
+                        color = BookconverterTheme.colors.surface,
+                        shape = RoundedCornerShape(16.dp),
+                        border = BorderStroke(1.dp, BookconverterTheme.colors.stroke),
+                    ) {
+                        AdaptiveSwitchRow(
+                            checked = state.useBatchMode && state.supportsBatch,
+                            onCheckedChange = { vm.setUseBatchMode(it) },
+                            enabled = state.supportsBatch,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .defaultMinSize(minHeight = 64.dp)
+                                .clip(RoundedCornerShape(16.dp)),
+                            contentPadding = PaddingValues(16.dp),
+                            spacing = 12.dp,
+                        ) {
+                            Column(Modifier.weight(1f)) {
+                                Text(
+                                    "Modo econômico (Batch API)",
+                                    color = if (state.supportsBatch) BookconverterTheme.colors.textPrimary else BookconverterTheme.colors.textSecondary,
+                                    fontSize = 15.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                                Text(
+                                    "Custo menor em lote assíncrono (até 24h). Disponível apenas com chave API (OpenAI, Anthropic, Gemini).",
+                                    color = BookconverterTheme.colors.textSecondary,
+                                    fontSize = 12.sp,
+                                    modifier = Modifier.padding(top = 4.dp),
+                                )
+                            }
+                        }
+                    }
+
+                    M3Surface(
+                        modifier = Modifier
+                            .padding(top = 12.dp)
+                            .fillMaxWidth(),
+                        color = BookconverterTheme.colors.surface,
+                        shape = RoundedCornerShape(16.dp),
+                        border = BorderStroke(1.dp, BookconverterTheme.colors.stroke),
+                    ) {
+                        AdaptiveSwitchRow(
+                            checked = state.useTranslationCache,
+                            onCheckedChange = { vm.setUseTranslationCache(it) },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .defaultMinSize(minHeight = 64.dp)
+                                .clip(RoundedCornerShape(16.dp)),
+                            contentPadding = PaddingValues(16.dp),
+                            spacing = 12.dp,
+                        ) {
+                            Column(Modifier.weight(1f)) {
+                                val cachedCount = state.cachedChunkCount
+                                val totalQueued = state.queuedChunks.size
+                                val hasCacheHits = state.useTranslationCache && cachedCount > 0
+                                Text(
+                                    "Reaproveitar cache local",
+                                    color = BookconverterTheme.colors.textPrimary,
+                                    fontSize = 15.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                                Text(
+                                    if (hasCacheHits) {
+                                        if (cachedCount >= totalQueued && totalQueued > 0) {
+                                            "Todos os ${count(totalQueued)} blocos já estão em cache (0 tokens necessários)."
+                                        } else {
+                                            "${count(cachedCount)} de ${count(totalQueued)} blocos serão reaproveitados do cache sem gastar tokens."
+                                        }
+                                    } else {
+                                        "Pula blocos já traduzidos com o mesmo modelo, glossário e instruções."
+                                    },
+                                    color = if (hasCacheHits) {
+                                        BookconverterTheme.colors.accent
+                                    } else {
+                                        BookconverterTheme.colors.textSecondary
+                                    },
+                                    fontSize = 12.sp,
+                                    modifier = Modifier.padding(top = 4.dp),
+                                )
+                            }
+                        }
+                    }
+                }
+
+                SectionTitle("Prévia e custo estimado")
+                if (state.selectedChapterCount == 0 && state.chapters.isNotEmpty()) {
+                    Text(
+                        "Selecione ao menos 1 capítulo para gerar uma prévia e estimar os tokens.",
+                        color = BookconverterTheme.colors.danger,
+                        fontSize = 13.sp,
+                    )
+                } else {
+                    state.sample?.let { sample ->
+                        val scopeDescription = if (state.isPartialSelection) {
+                            val capWord = if (state.selectedChapterCount == 1) "capítulo selecionado" else "capítulos selecionados"
+                            "dos ${count(state.selectedChapterCount)} $capWord (${count(state.bookChars)} caracteres)"
+                        } else {
+                            "do livro inteiro (${count(state.bookChars)} caracteres)"
+                        }
+                        Text(
+                            "Traduz um trecho de ${count(sample.htmlChars)} caracteres para você conferir a qualidade e estimar os tokens $scopeDescription.",
+                            color = BookconverterTheme.colors.textSecondary,
+                            fontSize = 13.sp,
+                        )
+                    }
+                }
+                AppButton(
+                    "Gerar prévia",
+                    enabled = state.canPreview,
+                    modifier = Modifier.fillMaxWidth().padding(top = 12.dp),
+                ) { vm.requestPreview() }
+                if (state.preview == PreviewState.Running) {
+                    Row(Modifier.padding(top = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                        CircularProgressIndicator(Modifier.size(20.dp), color = BookconverterTheme.colors.accent, strokeWidth = 2.dp)
+                        Spacer(Modifier.width(12.dp))
+                        Text("Traduzindo a amostra…", color = BookconverterTheme.colors.textSecondary, fontSize = 13.sp)
+                    }
+                }
+
+                when (val pv = state.preview) {
+                    PreviewState.Idle, PreviewState.Running -> Unit
+                    is PreviewState.Failed -> Card {
+                        Text("!", color = BookconverterTheme.colors.danger, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
+                        Spacer(Modifier.width(16.dp))
+                        Text(pv.message, color = BookconverterTheme.colors.textPrimary, fontSize = 13.sp, modifier = Modifier.weight(1f))
+                    }
+                    is PreviewState.Done -> PreviewDone(
+                        result = pv.result,
+                        estimate = pv.estimate,
+                        budget = state.budget,
+                        overBudget = state.overBudget,
+                        batchMode = state.batchMode,
+                        isPartialSelection = state.isPartialSelection,
+                        selectedChapterCount = state.selectedChapterCount,
+                        hasSelectedChapters = state.selectedChunks.isNotEmpty(),
+                        onBudget = vm::setBudget,
+                    )
+                }
+
+                if (state.startError != null) {
+                    Text(
+                        state.startError ?: "",
+                        color = BookconverterTheme.colors.danger,
+                        fontSize = 13.sp,
+                        modifier = Modifier.padding(top = 12.dp),
+                    )
+                }
+
+                if (state.batchCeilingConflict) {
+                    Card(Modifier.padding(top = 12.dp)) {
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                "O modo econômico (Batch) envia todos os blocos de uma vez e não consegue parar no teto de ${count(state.budget.toLong())} tokens.",
+                                color = BookconverterTheme.colors.textPrimary,
+                                fontSize = 13.sp,
+                            )
+                            FlowRow(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(top = 12.dp),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                AdaptiveOutlinedButton(
+                                    onClick = { vm.setUseBatchMode(false) },
+                                    minHeight = AdaptiveControlsDefaults.MinTouchTargetHeight,
+                                ) { Text("Modo normal com teto", fontSize = 13.sp) }
+                                AdaptiveOutlinedButton(
+                                    onClick = vm::confirmBatchWithoutCeiling,
+                                    minHeight = AdaptiveControlsDefaults.MinTouchTargetHeight,
+                                ) { Text("Batch sem teto", fontSize = 13.sp) }
+                            }
+                        }
+                    }
+                }
+
+                Spacer(Modifier.height(16.dp))
+                AppButton(
+                    label = if (state.starting) "Iniciando…" else "Iniciar tradução",
+                    enabled = state.canStart,
+                    modifier = Modifier.fillMaxWidth(),
+                    onClick = onStartClick,
+                )
+                Spacer(Modifier.height(24.dp))
+
+                if (state.askConsent && provider != null) {
+                    val sample = state.sample
+                    if (sample != null) {
+                        AdaptiveFormDialog(
+                            title = "Enviar texto para ${provider.label}?",
+                            onDismissRequest = vm::dismissConsent,
+                            confirmButton = {
+                                TextButton(
+                                    onClick = vm::acceptConsent,
+                                    modifier = Modifier.defaultMinSize(
+                                        minHeight = AdaptiveControlsDefaults.MinTouchTargetHeight,
+                                    ),
+                                ) {
+                                    Text("Enviar", color = BookconverterTheme.colors.accentText)
+                                }
+                            },
+                        ) {
+                            val scopeSentence = if (state.isPartialSelection) {
+                                "A tradução enviaria os ${count(state.selectedChapterCount)} de ${count(state.chapters.size)} capítulos selecionados " +
+                                    "(≈ ${count(state.bookChars)} caracteres)."
+                            } else {
+                                "A tradução completa enviaria o livro todo (≈ ${count(state.bookChars)} caracteres)."
+                            }
+                            Text(
+                                "Para gerar a prévia, o app envia um trecho do livro (${count(sample.htmlChars)} caracteres) " +
+                                    "ao provedor ${provider.label} usando a sua " +
+                                    (if (provider == Provider.CHATGPT) "conta do ChatGPT" else "chave") +
+                                    ". $scopeSentence O provedor processa e pode reter o texto conforme a política dele:",
+                                fontSize = 13.sp,
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(top = 4.dp)
+                                    .defaultMinSize(minHeight = AdaptiveControlsDefaults.MinTouchTargetHeight)
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .clickable(
+                                        role = Role.Button,
+                                        onClickLabel = "Abrir política de privacidade",
+                                    ) { uriHandler.openUri(provider.privacyUrl) }
+                                    .padding(vertical = 8.dp),
+                                contentAlignment = Alignment.CenterStart,
+                            ) {
+                                Text(
+                                    provider.privacyUrl,
+                                    color = BookconverterTheme.colors.accentText,
+                                    fontSize = 13.sp,
+                                    textDecoration = TextDecoration.Underline,
+                                )
+                            }
+                            if (provider == Provider.GEMINI) {
+                                Text(
+                                    "No nível gratuito da API Gemini, o Google pode usar o conteúdo para melhorar os produtos.",
+                                    fontSize = 13.sp,
+                                    modifier = Modifier.padding(top = 8.dp),
+                                )
+                            }
                         }
                     }
                 }
             }
-        }
         }
     }
 
@@ -1241,225 +1249,225 @@ internal fun ChapterChecklistSheetContent(
             .fillMaxWidth()
             .padding(horizontal = 24.dp),
     ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-            ) {
-                Text(
-                    text = "Selecionar capítulos",
-                    color = BookconverterTheme.colors.textPrimary,
-                    fontSize = 18.sp,
-                    fontWeight = FontWeight.SemiBold,
-                )
-                TextButton(
-                    onClick = onDismiss,
-                    modifier = Modifier.defaultMinSize(minHeight = AdaptiveControlsDefaults.MinTouchTargetHeight),
-                ) {
-                    Text("Concluir", color = BookconverterTheme.colors.accentText, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
-                }
-            }
-
-            val chunkWord = if (selectedChunkCount == 1) "trecho" else "trechos"
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
             Text(
-                text = "${count(selectedChapterCount)}/${count(chapters.size)} capítulos · ${count(selectedChunkCount)} $chunkWord · ${count(selectedCharCount)} caracteres",
-                color = BookconverterTheme.colors.textSecondary,
-                fontSize = 13.sp,
+                text = "Selecionar capítulos",
+                color = BookconverterTheme.colors.textPrimary,
+                fontSize = 18.sp,
+                fontWeight = FontWeight.SemiBold,
             )
-
-            if (selectedChapterCount == 0) {
-                Text(
-                    text = "Selecione ao menos 1 capítulo para gerar prévia ou iniciar a tradução.",
-                    color = BookconverterTheme.colors.danger,
-                    fontSize = 13.sp,
-                    modifier = Modifier.padding(top = 6.dp),
-                )
-            }
-
-            FlowRow(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(top = 12.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
+            TextButton(
+                onClick = onDismiss,
+                modifier = Modifier.defaultMinSize(minHeight = AdaptiveControlsDefaults.MinTouchTargetHeight),
             ) {
+                Text("Concluir", color = BookconverterTheme.colors.accentText, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+            }
+        }
+
+        val chunkWord = if (selectedChunkCount == 1) "trecho" else "trechos"
+        Text(
+            text = "${count(selectedChapterCount)}/${count(chapters.size)} capítulos · ${count(selectedChunkCount)} $chunkWord · ${count(selectedCharCount)} caracteres",
+            color = BookconverterTheme.colors.textSecondary,
+            fontSize = 13.sp,
+        )
+
+        if (selectedChapterCount == 0) {
+            Text(
+                text = "Selecione ao menos 1 capítulo para gerar prévia ou iniciar a tradução.",
+                color = BookconverterTheme.colors.danger,
+                fontSize = 13.sp,
+                modifier = Modifier.padding(top = 6.dp),
+            )
+        }
+
+        FlowRow(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(top = 12.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            AdaptiveOutlinedButton(
+                onClick = {
+                    rangeError = null
+                    onSelectAll()
+                },
+                enabled = !allChaptersSelected,
+                shape = RoundedCornerShape(12.dp),
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+            ) {
+                Text("Todos", fontSize = 13.sp)
+            }
+            AdaptiveOutlinedButton(
+                onClick = {
+                    rangeError = null
+                    onClearAll()
+                },
+                enabled = selectedChapterCount > 0,
+                shape = RoundedCornerShape(12.dp),
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+            ) {
+                Text("Limpar", fontSize = 13.sp)
+            }
+            if (chapters.size >= 2) {
                 AdaptiveOutlinedButton(
                     onClick = {
+                        showRangePicker = !showRangePicker
                         rangeError = null
-                        onSelectAll()
                     },
-                    enabled = !allChaptersSelected,
+                    modifier = Modifier.semantics {
+                        toggleableState = if (showRangePicker) ToggleableState.On else ToggleableState.Off
+                        stateDescription = if (showRangePicker) "Expandido" else "Recolhido"
+                    },
                     shape = RoundedCornerShape(12.dp),
+                    border = BorderStroke(
+                        1.dp,
+                        if (showRangePicker) BookconverterTheme.colors.accent else BookconverterTheme.colors.stroke,
+                    ),
+                    colors = ButtonDefaults.outlinedButtonColors(
+                        containerColor = if (showRangePicker) BookconverterTheme.colors.accentSoft else BookconverterTheme.colors.surface,
+                        contentColor = if (showRangePicker) BookconverterTheme.colors.accentText else BookconverterTheme.colors.textPrimary,
+                    ),
                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
                 ) {
-                    Text("Todos", fontSize = 13.sp)
+                    Text("Intervalo", fontSize = 13.sp)
                 }
-                AdaptiveOutlinedButton(
-                    onClick = {
-                        rangeError = null
-                        onClearAll()
-                    },
-                    enabled = selectedChapterCount > 0,
-                    shape = RoundedCornerShape(12.dp),
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+            }
+        }
+
+        if (showRangePicker && chapters.size >= 2) {
+            val rangeFields: @Composable (Modifier) -> Unit = { rowModifier ->
+                Row(
+                    modifier = rowModifier,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Text("Limpar", fontSize = 13.sp)
-                }
-                if (chapters.size >= 2) {
-                    AdaptiveOutlinedButton(
-                        onClick = {
-                            showRangePicker = !showRangePicker
+                    OutlinedTextField(
+                        value = rangeFrom,
+                        onValueChange = {
+                            rangeFrom = it.filter(Char::isDigit).take(4)
                             rangeError = null
                         },
-                        modifier = Modifier.semantics {
-                            toggleableState = if (showRangePicker) ToggleableState.On else ToggleableState.Off
-                            stateDescription = if (showRangePicker) "Expandido" else "Recolhido"
+                        label = { Text("De") },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        colors = bookconverterTextFieldColors(),
+                        modifier = Modifier.weight(1f),
+                    )
+                    OutlinedTextField(
+                        value = rangeTo,
+                        onValueChange = {
+                            rangeTo = it.filter(Char::isDigit).take(4)
+                            rangeError = null
                         },
-                        shape = RoundedCornerShape(12.dp),
-                        border = BorderStroke(
-                            1.dp,
-                            if (showRangePicker) BookconverterTheme.colors.accent else BookconverterTheme.colors.stroke,
-                        ),
-                        colors = ButtonDefaults.outlinedButtonColors(
-                            containerColor = if (showRangePicker) BookconverterTheme.colors.accentSoft else BookconverterTheme.colors.surface,
-                            contentColor = if (showRangePicker) BookconverterTheme.colors.accentText else BookconverterTheme.colors.textPrimary,
-                        ),
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
-                    ) {
-                        Text("Intervalo", fontSize = 13.sp)
-                    }
-                }
-            }
-
-            if (showRangePicker && chapters.size >= 2) {
-                val rangeFields: @Composable (Modifier) -> Unit = { rowModifier ->
-                    Row(
-                        modifier = rowModifier,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        OutlinedTextField(
-                            value = rangeFrom,
-                            onValueChange = {
-                                rangeFrom = it.filter(Char::isDigit).take(4)
-                                rangeError = null
-                            },
-                            label = { Text("De") },
-                            singleLine = true,
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                            colors = bookconverterTextFieldColors(),
-                            modifier = Modifier.weight(1f),
-                        )
-                        OutlinedTextField(
-                            value = rangeTo,
-                            onValueChange = {
-                                rangeTo = it.filter(Char::isDigit).take(4)
-                                rangeError = null
-                            },
-                            label = { Text("Até") },
-                            singleLine = true,
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                            colors = bookconverterTextFieldColors(),
-                            modifier = Modifier.weight(1f),
-                        )
-                    }
-                }
-                val applyButton: @Composable () -> Unit = {
-                    AdaptiveOutlinedButton(
-                        onClick = {
-                            val from = rangeFrom.toIntOrNull()
-                            val to = rangeTo.toIntOrNull()
-                            if (from == null || to == null || from < 1 || to < 1 || from > chapters.size || to > chapters.size) {
-                                rangeError = "Informe números entre 1 e ${count(chapters.size)}."
-                            } else {
-                                rangeError = null
-                                onSelectRange(from, to)
-                            }
-                        },
-                        minHeight = AdaptiveControlsDefaults.MinTouchTargetHeight,
-                        shape = RoundedCornerShape(12.dp),
-                        border = BorderStroke(1.dp, BookconverterTheme.colors.accent),
-                        colors = ButtonDefaults.outlinedButtonColors(
-                            containerColor = BookconverterTheme.colors.surface,
-                            contentColor = BookconverterTheme.colors.accentText,
-                        ),
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 12.dp),
-                    ) {
-                        Text("Aplicar", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-                    }
-                }
-                BoxWithConstraints(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(top = 12.dp),
-                ) {
-                    val stackApplyButton = maxWidth < 300.dp * LocalDensity.current.fontScale
-                    if (stackApplyButton) {
-                        Column(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            rangeFields(Modifier.fillMaxWidth())
-                            applyButton()
-                        }
-                    } else {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            rangeFields(Modifier.weight(1f))
-                            applyButton()
-                        }
-                    }
-                }
-                if (rangeError != null) {
-                    Text(
-                        text = rangeError.orEmpty(),
-                        color = BookconverterTheme.colors.danger,
-                        fontSize = 12.sp,
-                        modifier = Modifier.padding(top = 4.dp),
+                        label = { Text("Até") },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        colors = bookconverterTextFieldColors(),
+                        modifier = Modifier.weight(1f),
                     )
                 }
             }
-
-            Spacer(Modifier.height(8.dp))
-
-            LazyColumn(
+            val applyButton: @Composable () -> Unit = {
+                AdaptiveOutlinedButton(
+                    onClick = {
+                        val from = rangeFrom.toIntOrNull()
+                        val to = rangeTo.toIntOrNull()
+                        if (from == null || to == null || from < 1 || to < 1 || from > chapters.size || to > chapters.size) {
+                            rangeError = "Informe números entre 1 e ${count(chapters.size)}."
+                        } else {
+                            rangeError = null
+                            onSelectRange(from, to)
+                        }
+                    },
+                    minHeight = AdaptiveControlsDefaults.MinTouchTargetHeight,
+                    shape = RoundedCornerShape(12.dp),
+                    border = BorderStroke(1.dp, BookconverterTheme.colors.accent),
+                    colors = ButtonDefaults.outlinedButtonColors(
+                        containerColor = BookconverterTheme.colors.surface,
+                        contentColor = BookconverterTheme.colors.accentText,
+                    ),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 12.dp),
+                ) {
+                    Text("Aplicar", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                }
+            }
+            BoxWithConstraints(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .weight(1f, fill = false),
-                contentPadding = PaddingValues(bottom = 24.dp),
+                    .padding(top = 12.dp),
             ) {
-                itemsIndexed(chapters, key = { _, chapter -> chapter.spineIndex }) { index, chapter ->
-                    val checked = chapter.spineIndex in selectedSpineIndices
-                    AdaptiveCheckboxRow(
-                        checked = checked,
-                        onCheckedChange = { onToggleChapter(chapter.spineIndex) },
+                val stackApplyButton = maxWidth < 300.dp * LocalDensity.current.fontScale
+                if (stackApplyButton) {
+                    Column(
                         modifier = Modifier.fillMaxWidth(),
-                        contentPadding = PaddingValues(vertical = 8.dp),
-                        spacing = 12.dp,
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        Column(Modifier.weight(1f)) {
-                            Text(
-                                text = "${index + 1}. ${chapter.title}",
-                                color = if (checked) BookconverterTheme.colors.textPrimary else BookconverterTheme.colors.textSecondary,
-                                fontSize = 15.sp,
-                                fontWeight = if (checked) FontWeight.Medium else FontWeight.Normal,
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            val itemChunkWord = if (chapter.chunkCount == 1) "trecho" else "trechos"
-                            Text(
-                                text = "${count(chapter.chunkCount)} $itemChunkWord · ${count(chapter.charCount)} caracteres",
-                                color = BookconverterTheme.colors.textTertiary,
-                                fontSize = 12.sp,
-                                modifier = Modifier.padding(top = 2.dp),
-                            )
-                        }
+                        rangeFields(Modifier.fillMaxWidth())
+                        applyButton()
+                    }
+                } else {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        rangeFields(Modifier.weight(1f))
+                        applyButton()
+                    }
+                }
+            }
+            if (rangeError != null) {
+                Text(
+                    text = rangeError.orEmpty(),
+                    color = BookconverterTheme.colors.danger,
+                    fontSize = 12.sp,
+                    modifier = Modifier.padding(top = 4.dp),
+                )
+            }
+        }
+
+        Spacer(Modifier.height(8.dp))
+
+        LazyColumn(
+            modifier = Modifier
+                .fillMaxWidth()
+                .weight(1f, fill = false),
+            contentPadding = PaddingValues(bottom = 24.dp),
+        ) {
+            itemsIndexed(chapters, key = { _, chapter -> chapter.spineIndex }) { index, chapter ->
+                val checked = chapter.spineIndex in selectedSpineIndices
+                AdaptiveCheckboxRow(
+                    checked = checked,
+                    onCheckedChange = { onToggleChapter(chapter.spineIndex) },
+                    modifier = Modifier.fillMaxWidth(),
+                    contentPadding = PaddingValues(vertical = 8.dp),
+                    spacing = 12.dp,
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            text = "${index + 1}. ${chapter.title}",
+                            color = if (checked) BookconverterTheme.colors.textPrimary else BookconverterTheme.colors.textSecondary,
+                            fontSize = 15.sp,
+                            fontWeight = if (checked) FontWeight.Medium else FontWeight.Normal,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        val itemChunkWord = if (chapter.chunkCount == 1) "trecho" else "trechos"
+                        Text(
+                            text = "${count(chapter.chunkCount)} $itemChunkWord · ${count(chapter.charCount)} caracteres",
+                            color = BookconverterTheme.colors.textTertiary,
+                            fontSize = 12.sp,
+                            modifier = Modifier.padding(top = 2.dp),
+                        )
                     }
                 }
             }
         }
+    }
 }
 
 @Composable

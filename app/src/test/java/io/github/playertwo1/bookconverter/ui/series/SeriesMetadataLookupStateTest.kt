@@ -27,7 +27,7 @@ class SeriesMetadataLookupStateTest {
                     "Dune",
                     MetadataSource.OPEN_LIBRARY,
                     listOf(FieldOption("Dune", MetadataSource.OPEN_LIBRARY)),
-                )
+                ),
             ),
         )
         val resp = AggregatedSearchResponse(

@@ -64,5 +64,4 @@ class PdfTextSourceTest {
             assertTrue(error.message.orEmpty().contains("Android 15"))
         }
     }
-
 }

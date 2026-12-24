@@ -58,13 +58,13 @@ fun suggestSeriesName(bookTitle: String): String {
             entity = Series::class,
             parentColumns = ["id"],
             childColumns = ["seriesId"],
-            onDelete = ForeignKey.CASCADE
-        )
+            onDelete = ForeignKey.CASCADE,
+        ),
     ],
     indices = [
         Index("seriesId"),
-        Index(value = ["seriesId", "sourceTerm"], unique = true)
-    ]
+        Index(value = ["seriesId", "sourceTerm"], unique = true),
+    ],
 )
 data class GlossaryEntry(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
@@ -94,13 +94,13 @@ object MemoryStatus {
             entity = Series::class,
             parentColumns = ["id"],
             childColumns = ["seriesId"],
-            onDelete = ForeignKey.CASCADE
-        )
+            onDelete = ForeignKey.CASCADE,
+        ),
     ],
     indices = [
         Index("seriesId"),
-        Index(value = ["seriesId", "status"])
-    ]
+        Index(value = ["seriesId", "status"]),
+    ],
 )
 data class SeriesMemoryEntry(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
@@ -126,14 +126,16 @@ data class SeriesSummary(
 @Dao
 interface SeriesDao {
 
-    @Query("""
+    @Query(
+        """
         SELECT 
             s.*, 
             (SELECT COUNT(*) FROM Book b WHERE b.seriesId = s.id) AS bookCount, 
             (SELECT COUNT(*) FROM GlossaryEntry g WHERE g.seriesId = s.id) AS termCount 
         FROM Series s 
         ORDER BY s.name COLLATE NOCASE ASC
-    """)
+    """,
+    )
     fun observeAllSummaries(): Flow<List<SeriesSummary>>
 
     @Query("SELECT * FROM Series ORDER BY name COLLATE NOCASE ASC")

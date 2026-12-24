@@ -389,94 +389,91 @@ class QueueCoordinationTest {
             client: BatchProviderClient,
             pageSize: Int = TranslationRunner.DEFAULT_BATCH_PAGE_SIZE,
             commitWindowSize: Int = TranslationRunner.DEFAULT_BATCH_COMMIT_WINDOW,
-        ): BatchRunResult {
-            return TranslationRunner.executeBatchJobStep(
-                job = job,
-                batchClient = client,
-                pendingChunksPage = { afterChunkIndex, limit ->
-                    pageQueries += afterChunkIndex to limit
-                    chunks
-                        .filter { it.status == ChunkStatus.PENDING && it.chunkIndex > afterChunkIndex }
-                        .sortedBy { it.chunkIndex }
-                        .take(limit)
-                },
-                failedChunkCount = { chunks.count { it.status == ChunkStatus.FAILED } },
-                totalChunkCount = { chunks.size },
-                buildRequestItem = { c ->
-                    BatchRequestItem(
-                        customId = c.id.toString(),
-                        systemPrompt = "sys",
-                        userText = c.sourceText,
-                    )
-                },
-                batchChunkMeta = {
-                    chunks.associate { c ->
-                        c.id to BatchChunkMeta(c.id, c.status, c.blockCount, c.attemptCount)
+        ): BatchRunResult = TranslationRunner.executeBatchJobStep(
+            job = job,
+            batchClient = client,
+            pendingChunksPage = { afterChunkIndex, limit ->
+                pageQueries += afterChunkIndex to limit
+                chunks
+                    .filter { it.status == ChunkStatus.PENDING && it.chunkIndex > afterChunkIndex }
+                    .sortedBy { it.chunkIndex }
+                    .take(limit)
+            },
+            failedChunkCount = { chunks.count { it.status == ChunkStatus.FAILED } },
+            totalChunkCount = { chunks.size },
+            buildRequestItem = { c ->
+                BatchRequestItem(
+                    customId = c.id.toString(),
+                    systemPrompt = "sys",
+                    userText = c.sourceText,
+                )
+            },
+            batchChunkMeta = {
+                chunks.associate { c ->
+                    c.id to BatchChunkMeta(c.id, c.status, c.blockCount, c.attemptCount)
+                }
+            },
+            applyBatchResults = { completed, failed, _ ->
+                commitWindows += completed.size to failed.size
+                for (item in failed) {
+                    val idx = chunks.indexOfFirst { it.id == item.chunkId }
+                    if (idx >= 0) {
+                        chunks[idx] = chunks[idx].copy(
+                            status = ChunkStatus.FAILED,
+                            attemptCount = item.attemptCount,
+                            errorMessage = item.errorMessage,
+                        )
                     }
-                },
-                applyBatchResults = { completed, failed, _ ->
-                    commitWindows += completed.size to failed.size
-                    for (item in failed) {
-                        val idx = chunks.indexOfFirst { it.id == item.chunkId }
-                        if (idx >= 0) {
-                            chunks[idx] = chunks[idx].copy(
-                                status = ChunkStatus.FAILED,
-                                attemptCount = item.attemptCount,
-                                errorMessage = item.errorMessage,
-                            )
-                        }
+                }
+                for (item in completed) {
+                    val idx = chunks.indexOfFirst { it.id == item.chunkId }
+                    if (idx >= 0) {
+                        chunks[idx] = chunks[idx].copy(
+                            status = ChunkStatus.COMPLETED,
+                            translatedText = item.translatedText,
+                            errorMessage = null,
+                            inputTokens = item.inputTokens,
+                            outputTokens = item.outputTokens,
+                        )
                     }
-                    for (item in completed) {
-                        val idx = chunks.indexOfFirst { it.id == item.chunkId }
-                        if (idx >= 0) {
-                            chunks[idx] = chunks[idx].copy(
-                                status = ChunkStatus.COMPLETED,
-                                translatedText = item.translatedText,
-                                errorMessage = null,
-                                inputTokens = item.inputTokens,
-                                outputTokens = item.outputTokens,
-                            )
-                        }
-                    }
-                },
-                loadBatchSummary = {
-                    summaryQueries++
-                    BatchApplySummary(
-                        totalChunks = chunks.size,
-                        pendingChunks = chunks.count { it.status == ChunkStatus.PENDING },
-                        failedChunks = chunks.count { it.status == ChunkStatus.FAILED },
-                    )
-                },
-                updateJobStatus = { status, reason, ts ->
-                    job = job.copy(status = status, failureReason = reason, updatedAt = ts)
-                },
-                updateJobBatchId = { batchId, status, ts ->
-                    job = job.copy(remoteBatchId = batchId, status = status, updatedAt = ts)
-                },
-                clearJobBatchIdAndUpdateStatus = { status, reason, ts ->
-                    job = job.copy(remoteBatchId = null, status = status, failureReason = reason, updatedAt = ts)
-                },
-                onAutoUpload = { autoUploadCalls++ },
-                nowProvider = { 1000L },
-                pageSize = pageSize,
-                commitWindowSize = commitWindowSize,
-            )
-        }
+                }
+            },
+            loadBatchSummary = {
+                summaryQueries++
+                BatchApplySummary(
+                    totalChunks = chunks.size,
+                    pendingChunks = chunks.count { it.status == ChunkStatus.PENDING },
+                    failedChunks = chunks.count { it.status == ChunkStatus.FAILED },
+                )
+            },
+            updateJobStatus = { status, reason, ts ->
+                job = job.copy(status = status, failureReason = reason, updatedAt = ts)
+            },
+            updateJobBatchId = { batchId, status, ts ->
+                job = job.copy(remoteBatchId = batchId, status = status, updatedAt = ts)
+            },
+            clearJobBatchIdAndUpdateStatus = { status, reason, ts ->
+                job = job.copy(remoteBatchId = null, status = status, failureReason = reason, updatedAt = ts)
+            },
+            onAutoUpload = { autoUploadCalls++ },
+            nowProvider = { 1000L },
+            pageSize = pageSize,
+            commitWindowSize = commitWindowSize,
+        )
     }
 
-    private fun sampleChunk(id: Long, index: Int, status: String = ChunkStatus.PENDING): TranslationChunk =
-        TranslationChunk(
-            id = id,
-            jobId = 1L,
-            chunkIndex = index,
-            spineIndex = 0,
-            startBlockIndex = index,
-            endBlockIndex = index,
-            blockCount = 1,
-            sourceText = "⟦1⟧\nChunk $id",
-            status = status,
-            updatedAt = 100L,
-        )
+    private fun sampleChunk(id: Long, index: Int, status: String = ChunkStatus.PENDING): TranslationChunk = TranslationChunk(
+        id = id,
+        jobId = 1L,
+        chunkIndex = index,
+        spineIndex = 0,
+        startBlockIndex = index,
+        endBlockIndex = index,
+        blockCount = 1,
+        sourceText = "⟦1⟧\nChunk $id",
+        status = status,
+        updatedAt = 100L,
+    )
 
     @Test
     fun batchPartialFailureClearsRemoteBatchIdAndResumeSubmitsOnlyRemainingChunks() = runBlocking {
@@ -566,8 +563,7 @@ class QueueCoordinationTest {
             val pollHarness = InMemoryBatchHarness("batch_active", listOf(sampleChunk(1L, 0)))
             val pollErrorClient = object : BatchProviderClient {
                 override suspend fun submitBatch(model: String, effort: String?, items: Sequence<BatchRequestItem>) = error("must not resubmit")
-                override suspend fun pollBatch(batchId: String): BatchStatus =
-                    throw ProviderError(401, "Error $errorKind", errorKind)
+                override suspend fun pollBatch(batchId: String): BatchStatus = throw ProviderError(401, "Error $errorKind", errorKind)
                 override suspend fun fetchResults(batchId: String, onItem: suspend (BatchItemResult) -> Unit) = error("unused")
             }
             assertEquals(expectedRunResult, pollHarness.step(pollErrorClient))
@@ -579,9 +575,7 @@ class QueueCoordinationTest {
             val fetchErrorClient = object : BatchProviderClient {
                 override suspend fun submitBatch(model: String, effort: String?, items: Sequence<BatchRequestItem>) = error("must not resubmit")
                 override suspend fun pollBatch(batchId: String) = BatchStatus(batchId, BatchJobState.COMPLETED, 1, 1)
-                override suspend fun fetchResults(batchId: String, onItem: suspend (BatchItemResult) -> Unit) {
-                    throw ProviderError(401, "Error $errorKind", errorKind)
-                }
+                override suspend fun fetchResults(batchId: String, onItem: suspend (BatchItemResult) -> Unit): Unit = throw ProviderError(401, "Error $errorKind", errorKind)
             }
             assertEquals(expectedRunResult, fetchHarness.step(fetchErrorClient))
             assertEquals(expectedStatus, fetchHarness.job.status)
@@ -592,8 +586,7 @@ class QueueCoordinationTest {
         val recoverHarness = InMemoryBatchHarness("batch_existing", listOf(sampleChunk(1L, 0)))
         val invalidKeyClient = object : BatchProviderClient {
             override suspend fun submitBatch(model: String, effort: String?, items: Sequence<BatchRequestItem>) = error("must not resubmit")
-            override suspend fun pollBatch(batchId: String): BatchStatus =
-                throw ProviderError(401, "Chave inválida", ErrorKind.INVALID_KEY)
+            override suspend fun pollBatch(batchId: String): BatchStatus = throw ProviderError(401, "Chave inválida", ErrorKind.INVALID_KEY)
             override suspend fun fetchResults(batchId: String, onItem: suspend (BatchItemResult) -> Unit) = error("unused")
         }
         assertEquals(BatchRunResult.DONE, recoverHarness.step(invalidKeyClient))
@@ -759,12 +752,10 @@ class QueueCoordinationTest {
             else -> Int.MAX_VALUE
         }
 
-        fun nextRunnableJobExcluding(excludedIds: Set<Long>): TranslationJob? {
-            return jobs.values
-                .filter { statusRank(it.status) < Int.MAX_VALUE && it.id !in excludedIds }
-                .sortedWith(compareBy<TranslationJob>({ statusRank(it.status) }, { it.createdAt }))
-                .firstOrNull()
-        }
+        fun nextRunnableJobExcluding(excludedIds: Set<Long>): TranslationJob? = jobs.values
+            .filter { statusRank(it.status) < Int.MAX_VALUE && it.id !in excludedIds }
+            .sortedWith(compareBy<TranslationJob>({ statusRank(it.status) }, { it.createdAt }))
+            .firstOrNull()
 
         suspend fun runPass(
             batchClientFor: (TranslationJob) -> BatchProviderClient,
@@ -774,100 +765,98 @@ class QueueCoordinationTest {
                 null
             },
             onBeforeWaitBatchExit: () -> Unit = {},
-        ): RunResult {
-            return TranslationRunner.runQueuePass(
-                nextRunnableJob = { excludedIds -> nextRunnableJobExcluding(excludedIds) },
-                loadFreshJob = { id -> jobs[id] },
-                runBatchJob = { job ->
-                    events += "batch:${job.id}"
-                    TranslationRunner.executeBatchJobStep(
-                        job = job,
-                        batchClient = batchClientFor(job),
-                        pendingChunksPage = { afterChunkIndex, limit ->
-                            chunks
-                                .filter { it.jobId == job.id && it.status == ChunkStatus.PENDING && it.chunkIndex > afterChunkIndex }
-                                .sortedBy { it.chunkIndex }
-                                .take(limit)
-                        },
-                        failedChunkCount = { chunks.count { it.jobId == job.id && it.status == ChunkStatus.FAILED } },
-                        totalChunkCount = { chunks.count { it.jobId == job.id } },
-                        buildRequestItem = { c ->
-                            BatchRequestItem(
-                                customId = c.id.toString(),
-                                systemPrompt = "sys",
-                                userText = c.sourceText,
-                            )
-                        },
-                        batchChunkMeta = {
-                            chunks
-                                .filter { it.jobId == job.id }
-                                .associate { c -> c.id to BatchChunkMeta(c.id, c.status, c.blockCount, c.attemptCount) }
-                        },
-                        applyBatchResults = { completed, failed, _ ->
-                            for (item in failed) {
-                                val idx = chunks.indexOfFirst { it.id == item.chunkId }
-                                if (idx >= 0) {
-                                    chunks[idx] = chunks[idx].copy(
-                                        status = ChunkStatus.FAILED,
-                                        attemptCount = item.attemptCount,
-                                        errorMessage = item.errorMessage,
-                                    )
-                                }
+        ): RunResult = TranslationRunner.runQueuePass(
+            nextRunnableJob = { excludedIds -> nextRunnableJobExcluding(excludedIds) },
+            loadFreshJob = { id -> jobs[id] },
+            runBatchJob = { job ->
+                events += "batch:${job.id}"
+                TranslationRunner.executeBatchJobStep(
+                    job = job,
+                    batchClient = batchClientFor(job),
+                    pendingChunksPage = { afterChunkIndex, limit ->
+                        chunks
+                            .filter { it.jobId == job.id && it.status == ChunkStatus.PENDING && it.chunkIndex > afterChunkIndex }
+                            .sortedBy { it.chunkIndex }
+                            .take(limit)
+                    },
+                    failedChunkCount = { chunks.count { it.jobId == job.id && it.status == ChunkStatus.FAILED } },
+                    totalChunkCount = { chunks.count { it.jobId == job.id } },
+                    buildRequestItem = { c ->
+                        BatchRequestItem(
+                            customId = c.id.toString(),
+                            systemPrompt = "sys",
+                            userText = c.sourceText,
+                        )
+                    },
+                    batchChunkMeta = {
+                        chunks
+                            .filter { it.jobId == job.id }
+                            .associate { c -> c.id to BatchChunkMeta(c.id, c.status, c.blockCount, c.attemptCount) }
+                    },
+                    applyBatchResults = { completed, failed, _ ->
+                        for (item in failed) {
+                            val idx = chunks.indexOfFirst { it.id == item.chunkId }
+                            if (idx >= 0) {
+                                chunks[idx] = chunks[idx].copy(
+                                    status = ChunkStatus.FAILED,
+                                    attemptCount = item.attemptCount,
+                                    errorMessage = item.errorMessage,
+                                )
                             }
-                            for (item in completed) {
-                                val idx = chunks.indexOfFirst { it.id == item.chunkId }
-                                if (idx >= 0) {
-                                    chunks[idx] = chunks[idx].copy(
-                                        status = ChunkStatus.COMPLETED,
-                                        translatedText = item.translatedText,
-                                        errorMessage = null,
-                                        inputTokens = item.inputTokens,
-                                        outputTokens = item.outputTokens,
-                                    )
-                                }
+                        }
+                        for (item in completed) {
+                            val idx = chunks.indexOfFirst { it.id == item.chunkId }
+                            if (idx >= 0) {
+                                chunks[idx] = chunks[idx].copy(
+                                    status = ChunkStatus.COMPLETED,
+                                    translatedText = item.translatedText,
+                                    errorMessage = null,
+                                    inputTokens = item.inputTokens,
+                                    outputTokens = item.outputTokens,
+                                )
                             }
-                            val jobChunks = chunks.filter { it.jobId == job.id }
-                            jobs[job.id] = jobs.getValue(job.id).copy(
-                                blockDone = jobChunks.count { it.status == ChunkStatus.COMPLETED },
-                            )
-                        },
-                        loadBatchSummary = {
-                            val jobChunks = chunks.filter { it.jobId == job.id }
-                            BatchApplySummary(
-                                totalChunks = jobChunks.size,
-                                pendingChunks = jobChunks.count { it.status == ChunkStatus.PENDING },
-                                failedChunks = jobChunks.count { it.status == ChunkStatus.FAILED },
-                            )
-                        },
-                        updateJobStatus = { status, reason, ts ->
-                            jobs[job.id] = jobs.getValue(job.id).copy(
-                                status = status,
-                                failureReason = reason,
-                                updatedAt = ts,
-                            )
-                        },
-                        updateJobBatchId = { batchId, status, ts ->
-                            jobs[job.id] = jobs.getValue(job.id).copy(
-                                remoteBatchId = batchId,
-                                status = status,
-                                updatedAt = ts,
-                            )
-                        },
-                        clearJobBatchIdAndUpdateStatus = { status, reason, ts ->
-                            jobs[job.id] = jobs.getValue(job.id).copy(
-                                remoteBatchId = null,
-                                status = status,
-                                failureReason = reason,
-                                updatedAt = ts,
-                            )
-                        },
-                        nowProvider = { 2000L },
-                    )
-                },
-                runSyncJob = runSync,
-                onBeforeWaitBatchExit = onBeforeWaitBatchExit,
-            )
-        }
+                        }
+                        val jobChunks = chunks.filter { it.jobId == job.id }
+                        jobs[job.id] = jobs.getValue(job.id).copy(
+                            blockDone = jobChunks.count { it.status == ChunkStatus.COMPLETED },
+                        )
+                    },
+                    loadBatchSummary = {
+                        val jobChunks = chunks.filter { it.jobId == job.id }
+                        BatchApplySummary(
+                            totalChunks = jobChunks.size,
+                            pendingChunks = jobChunks.count { it.status == ChunkStatus.PENDING },
+                            failedChunks = jobChunks.count { it.status == ChunkStatus.FAILED },
+                        )
+                    },
+                    updateJobStatus = { status, reason, ts ->
+                        jobs[job.id] = jobs.getValue(job.id).copy(
+                            status = status,
+                            failureReason = reason,
+                            updatedAt = ts,
+                        )
+                    },
+                    updateJobBatchId = { batchId, status, ts ->
+                        jobs[job.id] = jobs.getValue(job.id).copy(
+                            remoteBatchId = batchId,
+                            status = status,
+                            updatedAt = ts,
+                        )
+                    },
+                    clearJobBatchIdAndUpdateStatus = { status, reason, ts ->
+                        jobs[job.id] = jobs.getValue(job.id).copy(
+                            remoteBatchId = null,
+                            status = status,
+                            failureReason = reason,
+                            updatedAt = ts,
+                        )
+                    },
+                    nowProvider = { 2000L },
+                )
+            },
+            runSyncJob = runSync,
+            onBeforeWaitBatchExit = onBeforeWaitBatchExit,
+        )
     }
 
     private fun sampleJob(
@@ -890,19 +879,18 @@ class QueueCoordinationTest {
         remoteBatchId = remoteBatchId,
     )
 
-    private fun sampleJobChunk(id: Long, jobId: Long, index: Int): TranslationChunk =
-        TranslationChunk(
-            id = id,
-            jobId = jobId,
-            chunkIndex = index,
-            spineIndex = 0,
-            startBlockIndex = index,
-            endBlockIndex = index,
-            blockCount = 1,
-            sourceText = "⟦1⟧\nChunk $id",
-            status = ChunkStatus.PENDING,
-            updatedAt = 100L,
-        )
+    private fun sampleJobChunk(id: Long, jobId: Long, index: Int): TranslationChunk = TranslationChunk(
+        id = id,
+        jobId = jobId,
+        chunkIndex = index,
+        spineIndex = 0,
+        startBlockIndex = index,
+        endBlockIndex = index,
+        blockCount = 1,
+        sourceText = "⟦1⟧\nChunk $id",
+        status = ChunkStatus.PENDING,
+        updatedAt = 100L,
+    )
 
     @Test
     fun runQueuePassRunsQueuedSyncJobWhileOlderWaitingBatchStaysPending() = runBlocking {
@@ -1074,9 +1062,7 @@ class QueueCoordinationTest {
                 batchClientFor = {
                     object : BatchProviderClient {
                         override suspend fun submitBatch(model: String, effort: String?, items: Sequence<BatchRequestItem>) = error("unused")
-                        override suspend fun pollBatch(batchId: String): BatchStatus {
-                            throw ProviderError(null, "Error $errorKind", errorKind)
-                        }
+                        override suspend fun pollBatch(batchId: String): BatchStatus = throw ProviderError(null, "Error $errorKind", errorKind)
                         override suspend fun fetchResults(batchId: String, onItem: suspend (BatchItemResult) -> Unit) = error("unused")
                     }
                 },

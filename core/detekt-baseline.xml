@@ -1,0 +1,110 @@
+<?xml version="1.0" ?>
+<SmellBaseline>
+  <ManuallySuppressedIssues/>
+  <CurrentIssues>
+    <ID>ComplexCondition:BookMetadataModels.kt$key.length &lt; 2 || key.all { it.isDigit() || it == ' ' } || key in OL_GENERIC_NOISE</ID>
+    <ID>ComplexCondition:Epub.kt$Block$spineIndex != other.spineIndex || index != other.index || html != other.html || text != other.text</ID>
+    <ID>ComplexCondition:Epub.kt$Epub.Companion$!isExplicit &amp;&amp; normalized.length == 13 &amp;&amp; !normalized.startsWith("978") &amp;&amp; !normalized.startsWith("979")</ID>
+    <ID>ComplexCondition:Epub.kt$Epub.Companion$isEpub3 &amp;&amp; navUsable || !isEpub3 &amp;&amp; ncxUsable</ID>
+    <ID>ComplexCondition:Glossary.kt$Glossary.Index$(startIdx == 0 || !text[startIdx - 1].isLetterOrDigit()) &amp;&amp; (endIdx == textLen || !text[endIdx].isLetterOrDigit())</ID>
+    <ID>ComplexCondition:MobiEpubPackager.kt$MobiEpubPackager$href != null &amp;&amp; !href.startsWith("http://") &amp;&amp; !href.startsWith("https://") &amp;&amp; !href.startsWith("../resources/")</ID>
+    <ID>ComplexCondition:MobiEpubPackager.kt$MobiEpubPackager$lower.startsWith("http://") || lower.startsWith("https://") || lower.startsWith("mailto:") || lower.startsWith("tel:") || lower.startsWith("data:")</ID>
+    <ID>ComplexCondition:MobiEpubPackager.kt$MobiEpubPackager$src != null &amp;&amp; !src.startsWith("http://") &amp;&amp; !src.startsWith("https://") &amp;&amp; !src.startsWith("../resources/")</ID>
+    <ID>ComplexCondition:PdfEpubPackager.kt$PdfEpubPackager$codePoint == 0x9 || codePoint == 0xA || codePoint == 0xD || codePoint in 0x20..0xD7FF || codePoint in 0xE000..0xFFFD || codePoint in 0x10000..0x10FFFF</ID>
+    <ID>ComplexCondition:Prompt.kt$Prompt$glossary.isEmpty() &amp;&amp; characters.isEmpty() &amp;&amp; examplePairs.isEmpty() &amp;&amp; styleNotes.isNullOrBlank() &amp;&amp; normalizedCustomInstructions == null &amp;&amp; !hasBookContext</ID>
+    <ID>CyclomaticComplexMethod:BatchProviders.kt$GeminiBatchClient$override suspend fun pollBatch(batchId: String): BatchStatus</ID>
+    <ID>CyclomaticComplexMethod:BookMetadataModels.kt$fun mergeNamedItems( existing: List&lt;MetadataNamedItem&gt;, incoming: List&lt;MetadataNamedItem&gt;, ): List&lt;MetadataNamedItem&gt;</ID>
+    <ID>CyclomaticComplexMethod:ChatGptAuth.kt$ChatGptAuth$internal fun verifyIdToken(jwt: String, audience: String, nonce: String?): JsonObject</ID>
+    <ID>CyclomaticComplexMethod:Epub.kt$Epub.Companion$private fun extractIsbn(opf: Document): String?</ID>
+    <ID>CyclomaticComplexMethod:Epub.kt$Epub.Companion$private fun rewriteExistingTocLabels( book: Epub, entries: EpubEntrySource, originalEntries: EpubEntrySource, overrides: LinkedHashMap&lt;String, ByteArray&gt;, mode: EpubExportMode, replaceTocByIndex: (Int) -&gt; String?, )</ID>
+    <ID>CyclomaticComplexMethod:Epub.kt$Epub.Companion$private fun rewriteOpfMetadata( book: Epub, entries: EpubEntrySource, overrides: LinkedHashMap&lt;String, ByteArray&gt;, mode: EpubExportMode, replaceMetadataByIndex: (Int) -&gt; String?, )</ID>
+    <ID>CyclomaticComplexMethod:Epub.kt$Epub.Companion$private fun writeGeneratedToc( book: Epub, entries: EpubEntrySource, overrides: LinkedHashMap&lt;String, ByteArray&gt;, ): List&lt;String&gt;</ID>
+    <ID>CyclomaticComplexMethod:Epub.kt$Epub.Companion$private fun writeStreaming( archive: EpubEntrySource, overrides: Map&lt;String, ByteArray&gt;, output: OutputStream, )</ID>
+    <ID>CyclomaticComplexMethod:EpubExporter.kt$EpubExporter$private fun validateAgainstSnapshot( original: OriginalStructureSnapshot, exportedBook: Epub, translatedBlocks: Int = -1, untranslatedBlocks: Int = -1, modifiedSpineIndices: BooleanArray? = null, ): ExportValidationReport</ID>
+    <ID>CyclomaticComplexMethod:EpubPerformanceAndStreamingExportTest.kt$EpubPerformanceAndStreamingExportTest$@Test fun benchmarkNestedMultiChapterImportAndExportSpeedup()</ID>
+    <ID>CyclomaticComplexMethod:EpubPerformanceAndStreamingExportTest.kt$EpubPerformanceAndStreamingExportTest$@Test fun bilingualBatchedSiblingInsertionPreservesWhitespaceCommentsAndSpeedsUpLargeChapter()</ID>
+    <ID>CyclomaticComplexMethod:Glossary.kt$Glossary.Index$fun matchTerms(text: String): List&lt;GlossaryTerm&gt;</ID>
+    <ID>CyclomaticComplexMethod:MobiEpubPackager.kt$MobiEpubPackager$fun packageExtractedDir( extractedDir: File, outputEpub: File, title: String?, author: String?, language: String?, )</ID>
+    <ID>CyclomaticComplexMethod:Prompt.kt$Prompt$fun systemPrompt( glossary: List&lt;GlossaryTerm&gt; = emptyList(), styleNotes: String? = null, basePrompt: String = SYSTEM, characters: List&lt;GlossaryTerm&gt; = emptyList(), examplePairs: List&lt;GlossaryTerm&gt; = emptyList(), bookContext: BookContext? = null, customInstructions: String? = null, ): String</ID>
+    <ID>CyclomaticComplexMethod:Providers.kt$internal fun classify(status: Int?, body: String?): ErrorKind</ID>
+    <ID>CyclomaticComplexMethod:SeriesMemory.kt$SeriesMemoryExtractor$internal fun parseProposalsOrNull( rawJson: String, sourceBookTitle: String, sampleText: String, ): List&lt;MemoryProposal&gt;?</ID>
+    <ID>CyclomaticComplexMethod:TranslationEngine.kt$TranslationEngine$suspend fun runJob( jobId: Long, client: ProviderClient, model: String, effort: Effort? = null, tokenBudget: Long? = null, store: TranslationStore, systemPrompt: String = Prompt.SYSTEM, glossary: List&lt;GlossaryTerm&gt; = emptyList(), styleNotes: String? = null, characters: List&lt;GlossaryTerm&gt; = emptyList(), examplePairs: List&lt;GlossaryTerm&gt; = emptyList(), onProgress: suspend (JobProgress) -&gt; Unit = {}, bookContext: BookContext? = null, maxConcurrency: Int = DEFAULT_MAX_CONCURRENCY, customInstructions: String? = null, ): JobOutcome</ID>
+    <ID>CyclomaticComplexMethod:WikidataMetadataProvider.kt$WikidataMetadataProvider$private suspend fun fetchByQids(qids: List&lt;String&gt;, query: BookMetadataQuery): List&lt;SourceBookCandidate&gt;</ID>
+    <ID>EmptyFunctionBlock:D5OpenRouterAndRagTest.kt$D5OpenRouterAndRagTest.&lt;no name provided&gt;${}</ID>
+    <ID>EmptyFunctionBlock:ProviderHttpAndSafeJsonTest.kt$ProviderHttpAndSafeJsonTest.&lt;no name provided&gt;.&lt;no name provided&gt;${}</ID>
+    <ID>EmptyFunctionBlock:TranslationResumeTest.kt$TranslationResumeTest.PersistedStore${}</ID>
+    <ID>ImplicitDefaultLocale:MobiEpubPackager.kt$MobiEpubPackager$String.format("%04d", index)</ID>
+    <ID>ImplicitDefaultLocale:MobiEpubPackager.kt$MobiEpubPackager$String.format("%04d", recindex)</ID>
+    <ID>ImplicitDefaultLocale:MobiEpubPackager.kt$MobiEpubPackager$String.format("%05d", recindex)</ID>
+    <ID>LargeClass:BatchProvidersTest.kt$BatchProvidersTest</ID>
+    <ID>LargeClass:Epub.kt$Epub$Companion</ID>
+    <ID>LargeClass:EpubExporterTest.kt$EpubExporterTest</ID>
+    <ID>LargeClass:SeriesMemoryTest.kt$SeriesMemoryTest</ID>
+    <ID>LargeClass:TranslationEngineTest.kt$TranslationEngineTest</ID>
+    <ID>LongMethod:BatchProvidersTest.kt$BatchProvidersTest$@Test fun synthetic500ChunkStreamingSubmissionAndIngestionKeepsHeapBounded()</ID>
+    <ID>LongMethod:BookMetadataAggregatorTest.kt$BookMetadataAggregatorTest$@Test fun mergesSourcesPrioritizesWikidataHardcoverForPositionAndDeduplicatesCharactersAndPlaces()</ID>
+    <ID>LongMethod:Epub.kt$Epub$internal fun rewriteToFileWithStats( outputFile: File, mode: EpubExportMode = EpubExportMode.MONOLINGUAL, replaceByIndex: (spineIndex: Int, blockIndex: Int) -&gt; String?, ): RewritePassStats</ID>
+    <ID>LongMethod:Epub.kt$Epub.Companion$private fun rewriteExistingTocLabels( book: Epub, entries: EpubEntrySource, originalEntries: EpubEntrySource, overrides: LinkedHashMap&lt;String, ByteArray&gt;, mode: EpubExportMode, replaceTocByIndex: (Int) -&gt; String?, )</ID>
+    <ID>LongMethod:Epub.kt$Epub.Companion$private fun writeGeneratedToc( book: Epub, entries: EpubEntrySource, overrides: LinkedHashMap&lt;String, ByteArray&gt;, ): List&lt;String&gt;</ID>
+    <ID>LongMethod:EpubExporterTest.kt$EpubExporterTest$@Test fun bilingualExportFormatsTocLabelsTitleDescriptionAndDeclaresPtBrAlongsideSourceLanguage()</ID>
+    <ID>LongMethod:EpubPerformanceAndStreamingExportTest.kt$EpubPerformanceAndStreamingExportTest$@Test fun bilingualBatchedSiblingInsertionPreservesWhitespaceCommentsAndSpeedsUpLargeChapter()</ID>
+    <ID>LongMethod:MobiEpubPackager.kt$MobiEpubPackager$fun packageExtractedDir( extractedDir: File, outputEpub: File, title: String?, author: String?, language: String?, )</ID>
+    <ID>LongMethod:MobiPackagerTest.kt$MobiPackagerTest$@Test fun packageExtractedDirMapsFlowAndPartAliasesAndMultiAnchorNcx()</ID>
+    <ID>LongMethod:MobiPackagerTest.kt$MobiPackagerTest$@Test fun packageExtractedDirProducesValidEpubWithHighCoverageAndCleanTOC()</ID>
+    <ID>LongMethod:PdfEpubPackager.kt$PdfEpubPackager$fun write( output: File, pageCount: Int, title: String, language: String?, incompletePages: Set&lt;Int&gt; = emptySet(), chapterTitles: Map&lt;Int, String&gt; = emptyMap(), readPage: (Int) -&gt; String, )</ID>
+    <ID>LongMethod:SeriesMemory.kt$SeriesMemoryExtractor$suspend fun extractFromEpub( epubFile: File, sourceBookTitle: String, client: ProviderClient, model: String, effort: String? = null, existingTerms: List&lt;GlossaryTerm&gt; = emptyList(), maxSamples: Int = 4, maxConcurrency: Int = DEFAULT_MAX_CONCURRENCY, onProgress: (Int, Int) -&gt; Unit = { _, _ -&gt; }, ): ExtractionResult</ID>
+    <ID>LongMethod:TranslationEngine.kt$TranslationEngine$fun launchWorker(chunk: StoredChunk): Job</ID>
+    <ID>LongMethod:TranslationEngine.kt$TranslationEngine$suspend fun runJob( jobId: Long, client: ProviderClient, model: String, effort: Effort? = null, tokenBudget: Long? = null, store: TranslationStore, systemPrompt: String = Prompt.SYSTEM, glossary: List&lt;GlossaryTerm&gt; = emptyList(), styleNotes: String? = null, characters: List&lt;GlossaryTerm&gt; = emptyList(), examplePairs: List&lt;GlossaryTerm&gt; = emptyList(), onProgress: suspend (JobProgress) -&gt; Unit = {}, bookContext: BookContext? = null, maxConcurrency: Int = DEFAULT_MAX_CONCURRENCY, customInstructions: String? = null, ): JobOutcome</ID>
+    <ID>LongMethod:WikidataMetadataProvider.kt$WikidataMetadataProvider$private suspend fun fetchByQids(qids: List&lt;String&gt;, query: BookMetadataQuery): List&lt;SourceBookCandidate&gt;</ID>
+    <ID>LongParameterList:Epub.kt$Epub$( private val archive: EpubEntrySource, private val opfPath: String, val title: String?, val author: String?, val language: String?, val languages: List&lt;String&gt; = listOfNotNull(language), val description: String? = null, val series: String? = null, val isbn: String? = null, val version: String?, /** Entry paths of the spine XHTML documents, in reading order. */ val spine: List&lt;String&gt;, /** OPF spine references before filtering to readable XHTML documents. */ val declaredSpine: List&lt;DeclaredSpineItem&gt;, val toc: List&lt;TocEntry&gt;, val tocWarnings: List&lt;String&gt;, val obfuscatedFonts: Boolean, )</ID>
+    <ID>LoopWithTooManyJumpStatements:BatchProviders.kt$AnthropicBatchClient$while</ID>
+    <ID>LoopWithTooManyJumpStatements:BatchProviders.kt$OpenAiBatchClient$while</ID>
+    <ID>LoopWithTooManyJumpStatements:BookMetadataModels.kt$for</ID>
+    <ID>LoopWithTooManyJumpStatements:Epub.kt$Epub.Companion$for</ID>
+    <ID>LoopWithTooManyJumpStatements:Epub.kt$Epub.Companion$while</ID>
+    <ID>LoopWithTooManyJumpStatements:EpubExporter.kt$EpubExporter$for</ID>
+    <ID>LoopWithTooManyJumpStatements:Providers.kt$ChatGptClient$while</ID>
+    <ID>LoopWithTooManyJumpStatements:SeriesMemory.kt$SeriesMemoryExtractor$for</ID>
+    <ID>LoopWithTooManyJumpStatements:TranslationEngine.kt$TranslationEngine$while</ID>
+    <ID>LoopWithTooManyJumpStatements:WikidataMetadataProvider.kt$WikidataMetadataProvider$for</ID>
+    <ID>MatchingDeclarationName:BatchStreamingJson.kt$JsonSinkWriter</ID>
+    <ID>MatchingDeclarationName:Chunks.kt$Chunk</ID>
+    <ID>NestedBlockDepth:Epub.kt$Epub.Companion$private fun writeStreaming( archive: EpubEntrySource, overrides: Map&lt;String, ByteArray&gt;, output: OutputStream, )</ID>
+    <ID>NestedBlockDepth:Glossary.kt$Glossary.Index$fun matchTerms(text: String): List&lt;GlossaryTerm&gt;</ID>
+    <ID>NestedBlockDepth:MobiEpubPackager.kt$MobiEpubPackager$private fun writeEpubZip( memoryEntries: Map&lt;String, ByteArray&gt;, fileEntries: List&lt;Pair&lt;String, File&gt;&gt;, outputEpub: File, )</ID>
+    <ID>NestedBlockDepth:OAuthLoopback.kt$OAuthLoopback$fun awaitCallback(server: ServerSocket, heading: String, timeoutMs: Int = DEFAULT_TIMEOUT_MS): Map&lt;String, String&gt;</ID>
+    <ID>ReturnCount:Epub.kt$Epub.Companion$private fun writeGeneratedToc( book: Epub, entries: EpubEntrySource, overrides: LinkedHashMap&lt;String, ByteArray&gt;, ): List&lt;String&gt;</ID>
+    <ID>ReturnCount:GitHubUpdateChecker.kt$GitHubUpdateChecker.Companion$private fun parseVersion(raw: String): ParsedVersion?</ID>
+    <ID>ReturnCount:Glossary.kt$Glossary.Index$private fun findChild(state: Int, ch: Char): Int</ID>
+    <ID>ReturnCount:MobiEpubPackager.kt$MobiEpubPackager$private fun findMatchingResource(recindexStr: String?, src: String?, resourceIndex: ResourceIndex): File?</ID>
+    <ID>ReturnCount:MobiEpubPackager.kt$MobiEpubPackager$private fun resolveChapterTarget(ref: String, chapterIndex: ChapterIndex): ChapterTarget?</ID>
+    <ID>ReturnCount:MobiEpubPackager.kt$MobiEpubPackager$private fun resolveResourceByRef(ref: String, resourceIndex: ResourceIndex): File?</ID>
+    <ID>SwallowedException:BatchStreamingJson.kt$StreamingJsonScanner$e: IllegalArgumentException</ID>
+    <ID>SwallowedException:BatchStreamingJson.kt$StreamingJsonScanner$e: SerializationException</ID>
+    <ID>SwallowedException:Epub.kt$Epub.Companion$e: ZipException</ID>
+    <ID>SwallowedException:ProviderHttp.kt$e: IOException</ID>
+    <ID>SwallowedException:ProviderHttp.kt$e: IllegalArgumentException</ID>
+    <ID>SwallowedException:ProviderHttp.kt$e: SerializationException</ID>
+    <ID>SwallowedException:Providers.kt$ChatGptClient$e: ProviderError</ID>
+    <ID>SwallowedException:Providers.kt$ChatGptClient$e: java.io.IOException</ID>
+    <ID>SwallowedException:TranslationEngine.kt$TranslationEngine$e: Exception</ID>
+    <ID>SwallowedException:TranslationEngine.kt$TranslationEngine$e: java.io.IOException</ID>
+    <ID>ThrowsCount:ChatGptAuth.kt$ChatGptAuth$internal fun verifyIdToken(jwt: String, audience: String, nonce: String?): JsonObject</ID>
+    <ID>ThrowsCount:ChatGptAuth.kt$ChatGptAuth$private fun tokensFrom(r: JsonObject, clientId: String, nonce: String?, previous: ChatGptTokens?): ChatGptTokens</ID>
+    <ID>ThrowsCount:Epub.kt$Epub.Companion$private fun checkDrm(entries: EpubEntrySource)</ID>
+    <ID>ThrowsCount:Epub.kt$Epub.Companion$private fun indexZipFile(zipFile: ZipFile): ZipFileEpubArchive</ID>
+    <ID>ThrowsCount:Epub.kt$Epub.Companion$private fun parseArchive(archive: EpubEntrySource): Epub</ID>
+    <ID>ThrowsCount:Epub.kt$Epub.Companion$private fun readZip(input: InputStream): LinkedHashMap&lt;String, ByteArray&gt;</ID>
+    <ID>ThrowsCount:Epub.kt$Epub.Companion$private fun writeStreaming( archive: EpubEntrySource, overrides: Map&lt;String, ByteArray&gt;, output: OutputStream, )</ID>
+    <ID>ThrowsCount:HardcoverMetadataProvider.kt$HardcoverMetadataProvider$private suspend fun postGraphQl(query: String, variables: JsonObject, bearer: String): JsonObject</ID>
+    <ID>ThrowsCount:OAuthLoopback.kt$OAuthLoopback$fun validateCallback(expectedState: String, callback: Map&lt;String, String&gt;): String</ID>
+    <ID>ThrowsCount:PdfEpubPackager.kt$PdfEpubPackager$fun write( output: File, pageCount: Int, title: String, language: String?, incompletePages: Set&lt;Int&gt; = emptySet(), chapterTitles: Map&lt;Int, String&gt; = emptyMap(), readPage: (Int) -&gt; String, )</ID>
+    <ID>ThrowsCount:ProviderHttp.kt$internal fun parseJsonObject( raw: String, status: Int? = 200, allowBlank: Boolean = false, ): JsonObject</ID>
+    <ID>ThrowsCount:Providers.kt$ChatGptClient$private fun streamResponses(body: JsonObject, model: String): Translation</ID>
+    <ID>TooGenericExceptionCaught:Epub.kt$Epub.Companion$t: Throwable</ID>
+    <ID>TooGenericExceptionCaught:EpubExporter.kt$EpubExporter$e: Exception</ID>
+    <ID>TooGenericExceptionCaught:PdfEpubPackager.kt$PdfEpubPackager$error: Throwable</ID>
+    <ID>TooGenericExceptionCaught:TranslationEngine.kt$TranslationEngine$e: Exception</ID>
+    <ID>UseCheckOrError:PdfEpubPackagerTest.kt$PdfEpubPackagerTest$throw IllegalStateException("Cancelado pelo usuário")</ID>
+  </CurrentIssues>
+</SmellBaseline>

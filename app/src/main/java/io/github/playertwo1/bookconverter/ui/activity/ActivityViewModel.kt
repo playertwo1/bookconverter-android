@@ -53,7 +53,7 @@ class ActivityViewModel(app: Application) : AndroidViewModel(app) {
         .stateIn(
             scope = viewModelScope,
             started = SharingStarted.WhileSubscribed(5000),
-            initialValue = ActivityUiState()
+            initialValue = ActivityUiState(),
         )
 
     fun pauseJob(jobId: Long) {

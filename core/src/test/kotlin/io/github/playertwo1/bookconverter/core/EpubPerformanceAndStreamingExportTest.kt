@@ -367,39 +367,37 @@ class EpubPerformanceAndStreamingExportTest {
         }
 
         // Legacy quadratic leaf block extraction + eager SHA-256 (pre-optimization reference)
-        fun legacyBlocksOf(book: Epub): List<Block> =
-            book.spine.indices.flatMap { spineIdx ->
+        fun legacyBlocksOf(book: Epub): List<Block> = book.spine.indices.flatMap { spineIdx ->
+            val bytes = book.readEntry(book.spine[spineIdx])!!
+            val doc = Jsoup.parse(String(bytes, Charsets.UTF_8), "", Parser.xmlParser())
+            val body = doc.allElements.firstOrNull { it.normalName().substringAfter(':') == "body" }
+                ?: return@flatMap emptyList()
+            body.allElements
+                .filter { el ->
+                    el.normalName() in blockTags &&
+                        el.allElements.drop(1).none { it.normalName() in blockTags } &&
+                        el.text().isNotBlank()
+                }
+                .mapIndexed { i, el -> Block(spineIdx, i, el.html(), el.text(), Epub.sha256(el.text())) }
+        }
+
+        fun legacyVerify(file: File): Int = Epub.open(file).use { book ->
+            var count = 0
+            for (spineIdx in book.spine.indices) {
                 val bytes = book.readEntry(book.spine[spineIdx])!!
                 val doc = Jsoup.parse(String(bytes, Charsets.UTF_8), "", Parser.xmlParser())
                 val body = doc.allElements.firstOrNull { it.normalName().substringAfter(':') == "body" }
-                    ?: return@flatMap emptyList()
-                body.allElements
-                    .filter { el ->
-                        el.normalName() in blockTags &&
-                            el.allElements.drop(1).none { it.normalName() in blockTags } &&
-                            el.text().isNotBlank()
-                    }
-                    .mapIndexed { i, el -> Block(spineIdx, i, el.html(), el.text(), Epub.sha256(el.text())) }
+                body?.text()?.length
+                val blocks = body?.allElements?.filter { el ->
+                    el.normalName() in blockTags &&
+                        el.allElements.drop(1).none { it.normalName() in blockTags } &&
+                        el.text().isNotBlank()
+                }?.mapIndexed { i, el -> Block(spineIdx, i, el.html(), el.text(), Epub.sha256(el.text())) }
+                    .orEmpty()
+                count += blocks.size
             }
-
-        fun legacyVerify(file: File): Int =
-            Epub.open(file).use { book ->
-                var count = 0
-                for (spineIdx in book.spine.indices) {
-                    val bytes = book.readEntry(book.spine[spineIdx])!!
-                    val doc = Jsoup.parse(String(bytes, Charsets.UTF_8), "", Parser.xmlParser())
-                    val body = doc.allElements.firstOrNull { it.normalName().substringAfter(':') == "body" }
-                    body?.text()?.length
-                    val blocks = body?.allElements?.filter { el ->
-                        el.normalName() in blockTags &&
-                            el.allElements.drop(1).none { it.normalName() in blockTags } &&
-                            el.text().isNotBlank()
-                    }?.mapIndexed { i, el -> Block(spineIdx, i, el.html(), el.text(), Epub.sha256(el.text())) }
-                        .orEmpty()
-                    count += blocks.size
-                }
-                count
-            }
+            count
+        }
 
         fun legacyFourPassExport(origFile: File, outFile: File): Int {
             // Pass 1: buildBlockMapFromChunks (open #1 + legacy blocks)

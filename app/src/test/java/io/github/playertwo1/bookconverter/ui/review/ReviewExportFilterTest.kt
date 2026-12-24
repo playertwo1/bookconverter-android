@@ -155,7 +155,7 @@ class ReviewExportFilterTest {
                 chapterTitlesBySpine = mapOf(0 to "Prólogo"),
                 totalBlocksCount = initialBlocks.size,
                 translatedBlocksCount = 3,
-            )
+            ),
         )
 
         val filteredFlow = controller.filteredSnapshotFlow(dataFlow) {

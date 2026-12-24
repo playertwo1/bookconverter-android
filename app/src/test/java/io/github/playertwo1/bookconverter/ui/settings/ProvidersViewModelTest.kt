@@ -14,7 +14,6 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -95,8 +94,7 @@ class ProvidersViewModelTest {
             if (!hasKey(p)) return null
             return object : ProviderClient {
                 override fun listModels(): List<String> = listOf("gpt-4o-mini")
-                override fun translate(model: String, system: String, text: String, effort: String?): Translation =
-                    error("Unused in test")
+                override fun translate(model: String, system: String, text: String, effort: String?): Translation = error("Unused in test")
             }
         }
     }

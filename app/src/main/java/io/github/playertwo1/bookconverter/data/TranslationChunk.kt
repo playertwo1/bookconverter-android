@@ -19,13 +19,13 @@ object ChunkStatus {
             entity = TranslationJob::class,
             parentColumns = ["id"],
             childColumns = ["jobId"],
-            onDelete = ForeignKey.CASCADE
-        )
+            onDelete = ForeignKey.CASCADE,
+        ),
     ],
     indices = [
         Index(value = ["jobId", "chunkIndex"], unique = true),
-        Index(value = ["jobId", "status"])
-    ]
+        Index(value = ["jobId", "status"]),
+    ],
 )
 data class TranslationChunk(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,

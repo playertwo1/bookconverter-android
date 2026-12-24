@@ -28,11 +28,9 @@ class ReviewAndEpubExportTest {
 
     private val context = InstrumentationRegistry.getInstrumentation().targetContext
 
-    private fun openDb(name: String): AppDatabase {
-        return Room.databaseBuilder(context, AppDatabase::class.java, name)
-            .addMigrations(AppDatabase.MIGRATION_1_2, AppDatabase.MIGRATION_2_3)
-            .build()
-    }
+    private fun openDb(name: String): AppDatabase = Room.databaseBuilder(context, AppDatabase::class.java, name)
+        .addMigrations(AppDatabase.MIGRATION_1_2, AppDatabase.MIGRATION_2_3)
+        .build()
 
     private fun deleteDb(name: String) {
         context.deleteDatabase(name)
@@ -159,7 +157,7 @@ class ReviewAndEpubExportTest {
                     sourceName = "original.epub",
                     sizeBytes = originalFile.length(),
                     importedAt = now,
-                )
+                ),
             )
 
             // Chunk 0: Spine 0 (Chapter One + Paragraph) - 2 blocos

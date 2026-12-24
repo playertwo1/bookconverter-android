@@ -30,8 +30,6 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
-import androidx.compose.material3.Surface as M3Surface
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -72,6 +70,7 @@ import io.github.playertwo1.bookconverter.ui.theme.BookconverterTheme
 import io.github.playertwo1.bookconverter.ui.theme.PrimaryButton
 import io.github.playertwo1.bookconverter.ui.theme.Serif
 import io.github.playertwo1.bookconverter.ui.theme.bookconverterTextFieldColors
+import androidx.compose.material3.Surface as M3Surface
 
 @Composable
 fun VerificationScreen(
@@ -95,92 +94,92 @@ fun VerificationScreen(
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = 24.dp),
         ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Box(
-                Modifier
-                    .size(48.dp)
-                    .clickable(role = Role.Button, onClickLabel = "Voltar", onClick = onBack)
-                    .semantics { contentDescription = "Voltar" },
-                contentAlignment = Alignment.Center,
-            ) {
-                Text("‹", fontSize = 28.sp, color = BookconverterTheme.colors.textPrimary)
-            }
-            Text("Verificação do arquivo", fontSize = 17.sp, color = BookconverterTheme.colors.textPrimary, fontWeight = FontWeight.SemiBold)
-        }
-        when (val s = state) {
-            is VerifyState.Loading -> Column(
-                Modifier.fillMaxWidth().padding(top = 96.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-            ) {
-                CircularProgressIndicator(color = BookconverterTheme.colors.accent)
-                Spacer(Modifier.height(12.dp))
-                Text("Verificando…", color = BookconverterTheme.colors.textSecondary)
-            }
-            is VerifyState.Failed -> M3Surface(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(top = 24.dp),
-                shape = RoundedCornerShape(16.dp),
-                color = BookconverterTheme.colors.dangerSoft,
-                border = BorderStroke(1.dp, BookconverterTheme.colors.danger),
-            ) {
-                Column(
-                    modifier = Modifier.padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(
+                    Modifier
+                        .size(48.dp)
+                        .clickable(role = Role.Button, onClickLabel = "Voltar", onClick = onBack)
+                        .semantics { contentDescription = "Voltar" },
+                    contentAlignment = Alignment.Center,
                 ) {
-                    Text(
-                        text = s.message,
-                        color = BookconverterTheme.colors.danger,
-                        fontSize = 14.sp,
-                        fontWeight = FontWeight.Medium,
-                    )
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    Text("‹", fontSize = 28.sp, color = BookconverterTheme.colors.textPrimary)
+                }
+                Text("Verificação do arquivo", fontSize = 17.sp, color = BookconverterTheme.colors.textPrimary, fontWeight = FontWeight.SemiBold)
+            }
+            when (val s = state) {
+                is VerifyState.Loading -> Column(
+                    Modifier.fillMaxWidth().padding(top = 96.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    CircularProgressIndicator(color = BookconverterTheme.colors.accent)
+                    Spacer(Modifier.height(12.dp))
+                    Text("Verificando…", color = BookconverterTheme.colors.textSecondary)
+                }
+                is VerifyState.Failed -> M3Surface(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 24.dp),
+                    shape = RoundedCornerShape(16.dp),
+                    color = BookconverterTheme.colors.dangerSoft,
+                    border = BorderStroke(1.dp, BookconverterTheme.colors.danger),
+                ) {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
-                        PrimaryButton(
-                            onClick = vm::retry,
-                            modifier = Modifier.weight(1f),
-                            shape = RoundedCornerShape(12.dp),
+                        Text(
+                            text = s.message,
+                            color = BookconverterTheme.colors.danger,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Medium,
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
-                            Text(
-                                text = "Tentar novamente",
-                                fontSize = 14.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                textAlign = TextAlign.Center,
-                            )
-                        }
-                        AdaptiveOutlinedButton(
-                            onClick = onBack,
-                            modifier = Modifier.weight(1f),
-                            shape = RoundedCornerShape(12.dp),
-                        ) {
-                            Text(
-                                text = "Voltar",
-                                fontSize = 14.sp,
-                                fontWeight = FontWeight.Medium,
-                                textAlign = TextAlign.Center,
-                            )
+                            PrimaryButton(
+                                onClick = vm::retry,
+                                modifier = Modifier.weight(1f),
+                                shape = RoundedCornerShape(12.dp),
+                            ) {
+                                Text(
+                                    text = "Tentar novamente",
+                                    fontSize = 14.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    textAlign = TextAlign.Center,
+                                )
+                            }
+                            AdaptiveOutlinedButton(
+                                onClick = onBack,
+                                modifier = Modifier.weight(1f),
+                                shape = RoundedCornerShape(12.dp),
+                            ) {
+                                Text(
+                                    text = "Voltar",
+                                    fontSize = 14.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    textAlign = TextAlign.Center,
+                                )
+                            }
                         }
                     }
                 }
+                is VerifyState.Ready -> ReadyContent(
+                    book = s.book,
+                    v = s.v,
+                    series = s.series,
+                    jobs = s.jobs,
+                    deleting = deleting,
+                    deleteError = deleteError,
+                    onStartTranslation = onStartTranslation,
+                    onReviewExport = onReviewExport,
+                    onOpenActivity = onOpenActivity,
+                    onCreateSeries = vm::createSeriesForBook,
+                    onDeleteBook = { onFinished ->
+                        vm.deleteBook(onDeleted = onBookDeleted, onFinished = onFinished)
+                    },
+                )
             }
-            is VerifyState.Ready -> ReadyContent(
-                book = s.book,
-                v = s.v,
-                series = s.series,
-                jobs = s.jobs,
-                deleting = deleting,
-                deleteError = deleteError,
-                onStartTranslation = onStartTranslation,
-                onReviewExport = onReviewExport,
-                onOpenActivity = onOpenActivity,
-                onCreateSeries = vm::createSeriesForBook,
-                onDeleteBook = { onFinished ->
-                    vm.deleteBook(onDeleted = onBookDeleted, onFinished = onFinished)
-                },
-            )
-        }
         }
     }
 }

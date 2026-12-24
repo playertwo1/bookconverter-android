@@ -82,31 +82,34 @@ object PdfEpubPackager {
         var totalBytes = 0L
         var hasText = false
         try {
-        ZipOutputStream(FileOutputStream(output)).use { zip ->
-            putStored(zip, "mimetype", "application/epub+zip".toByteArray(Charsets.US_ASCII))
-            put(zip, "META-INF/container.xml", """<?xml version="1.0" encoding="UTF-8"?><container xmlns="urn:oasis:names:tc:opendocument:xmlns:container" version="1.0"><rootfiles><rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/></rootfiles></container>""".toByteArray())
-            put(zip, "OEBPS/content.opf", opf.toByteArray(Charsets.UTF_8))
-            put(zip, "OEBPS/nav.xhtml", nav.toByteArray(Charsets.UTF_8))
-            put(zip, "OEBPS/styles/book.css", "body{font-family:serif;line-height:1.55;margin:5%;}h1{font-size:1.25em;} .missing{font-style:italic;}".toByteArray())
-            repeat(pageCount) { index ->
-                val text = readPage(index).trim()
-                val bytes = text.toByteArray(Charsets.UTF_8)
-                totalBytes += bytes.size
-                require(totalBytes <= MAX_EXTRACTED_BYTES) { "Texto extraído ultrapassa 20 MiB" }
-                if (text.isNotEmpty()) hasText = true
-                if (text.isEmpty() && index !in incompletePages) throw EpubException("A página ${index + 1} não tem texto extraível")
-                val pageMarkup = buildString {
-                    append("<?xml version=\"1.0\" encoding=\"utf-8\"?><html xmlns=\"http://www.w3.org/1999/xhtml\"><head><title>Página ")
-                        .append(index + 1).append("</title><link rel=\"stylesheet\" href=\"../styles/book.css\"/></head><body><h1>Página ")
-                        .append(index + 1).append("</h1>")
-                    if (text.isEmpty()) append("<p class=\"missing\">[Página sem texto extraível]</p>")
-                    else text.split(Regex("\\n{2,}")).forEach { paragraph -> append("<p>").append(escape(paragraph.replace('\n', ' '))).append("</p>") }
-                    append("</body></html>")
+            ZipOutputStream(FileOutputStream(output)).use { zip ->
+                putStored(zip, "mimetype", "application/epub+zip".toByteArray(Charsets.US_ASCII))
+                put(zip, "META-INF/container.xml", """<?xml version="1.0" encoding="UTF-8"?><container xmlns="urn:oasis:names:tc:opendocument:xmlns:container" version="1.0"><rootfiles><rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/></rootfiles></container>""".toByteArray())
+                put(zip, "OEBPS/content.opf", opf.toByteArray(Charsets.UTF_8))
+                put(zip, "OEBPS/nav.xhtml", nav.toByteArray(Charsets.UTF_8))
+                put(zip, "OEBPS/styles/book.css", "body{font-family:serif;line-height:1.55;margin:5%;}h1{font-size:1.25em;} .missing{font-style:italic;}".toByteArray())
+                repeat(pageCount) { index ->
+                    val text = readPage(index).trim()
+                    val bytes = text.toByteArray(Charsets.UTF_8)
+                    totalBytes += bytes.size
+                    require(totalBytes <= MAX_EXTRACTED_BYTES) { "Texto extraído ultrapassa 20 MiB" }
+                    if (text.isNotEmpty()) hasText = true
+                    if (text.isEmpty() && index !in incompletePages) throw EpubException("A página ${index + 1} não tem texto extraível")
+                    val pageMarkup = buildString {
+                        append("<?xml version=\"1.0\" encoding=\"utf-8\"?><html xmlns=\"http://www.w3.org/1999/xhtml\"><head><title>Página ")
+                            .append(index + 1).append("</title><link rel=\"stylesheet\" href=\"../styles/book.css\"/></head><body><h1>Página ")
+                            .append(index + 1).append("</h1>")
+                        if (text.isEmpty()) {
+                            append("<p class=\"missing\">[Página sem texto extraível]</p>")
+                        } else {
+                            text.split(Regex("\\n{2,}")).forEach { paragraph -> append("<p>").append(escape(paragraph.replace('\n', ' '))).append("</p>") }
+                        }
+                        append("</body></html>")
+                    }
+                    put(zip, "OEBPS/text/page-${index + 1}.xhtml", pageMarkup.toByteArray(Charsets.UTF_8))
                 }
-                put(zip, "OEBPS/text/page-${index + 1}.xhtml", pageMarkup.toByteArray(Charsets.UTF_8))
+                if (!hasText) throw EpubException("PDF sem texto extraível; nenhum EPUB foi gerado")
             }
-            if (!hasText) throw EpubException("PDF sem texto extraível; nenhum EPUB foi gerado")
-        }
         } catch (error: Throwable) {
             output.delete()
             throw error
@@ -140,9 +143,15 @@ object PdfEpubPackager {
 
     private fun sanitizeXml10(value: String): String = buildString {
         value.codePoints().forEach { codePoint ->
-            if (codePoint == 0x9 || codePoint == 0xA || codePoint == 0xD ||
-                codePoint in 0x20..0xD7FF || codePoint in 0xE000..0xFFFD || codePoint in 0x10000..0x10FFFF
-            ) appendCodePoint(codePoint)
+            if (codePoint == 0x9 ||
+                codePoint == 0xA ||
+                codePoint == 0xD ||
+                codePoint in 0x20..0xD7FF ||
+                codePoint in 0xE000..0xFFFD ||
+                codePoint in 0x10000..0x10FFFF
+            ) {
+                appendCodePoint(codePoint)
+            }
         }
     }
 }

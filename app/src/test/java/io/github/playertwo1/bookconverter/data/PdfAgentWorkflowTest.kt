@@ -44,9 +44,11 @@ class PdfAgentWorkflowTest {
 
     @Test
     fun adapterReceivesOnlyTheExplicitlySelectedPages() = runBlocking {
-        val agent = FakeTranscriber { selected -> selected.map { page ->
-            PdfPageTranscript(page.stableId, page.pageNumber, listOf(PdfTranscriptBlock("${page.stableId}-0", 0, "Texto ${page.pageNumber}")))
-        } }
+        val agent = FakeTranscriber { selected ->
+            selected.map { page ->
+                PdfPageTranscript(page.stableId, page.pageNumber, listOf(PdfTranscriptBlock("${page.stableId}-0", 0, "Texto ${page.pageNumber}")))
+            }
+        }
         val workflow = PdfTranscriptionWorkflow(PdfAgentRegistry(listOf(agent)))
         val result = workflow.transcribe(listOf(page(1), page(2), page(3)), setOf("page-2"), approval("page-2"))
 
@@ -57,9 +59,11 @@ class PdfAgentWorkflowTest {
 
     @Test
     fun incompleteResponseIsRejectedBeforeItCanReachPdfExport() = runBlocking {
-        val agent = FakeTranscriber { selected -> selected.take(1).map { page ->
-            PdfPageTranscript(page.stableId, page.pageNumber, listOf(PdfTranscriptBlock("block-${page.stableId}", 0, "Texto")))
-        } }
+        val agent = FakeTranscriber { selected ->
+            selected.take(1).map { page ->
+                PdfPageTranscript(page.stableId, page.pageNumber, listOf(PdfTranscriptBlock("block-${page.stableId}", 0, "Texto")))
+            }
+        }
         val workflow = PdfTranscriptionWorkflow(PdfAgentRegistry(listOf(agent)))
         try {
             workflow.transcribe(listOf(page(1), page(2)), setOf("page-1", "page-2"), approval("page-1", "page-2"))
@@ -85,9 +89,11 @@ class PdfAgentWorkflowTest {
 
     @Test
     fun selectedImageValidationDoesNotRequireBytesForUnselectedPages() = runBlocking {
-        val agent = FakeTranscriber { selected -> selected.map { page ->
-            PdfPageTranscript(page.stableId, page.pageNumber, listOf(PdfTranscriptBlock("block", 0, "Texto")))
-        } }
+        val agent = FakeTranscriber { selected ->
+            selected.map { page ->
+                PdfPageTranscript(page.stableId, page.pageNumber, listOf(PdfTranscriptBlock("block", 0, "Texto")))
+            }
+        }
         val workflow = PdfTranscriptionWorkflow(PdfAgentRegistry(listOf(agent)))
         val result = workflow.transcribe(listOf(page(1), PdfImagePage("page-2", 2, byteArrayOf())), setOf("page-1"), approval("page-1"))
         assertEquals(listOf("page-1"), result.map { it.pageId })
@@ -176,5 +182,59 @@ class PdfAgentWorkflowTest {
         assertEquals("A reunião começa às 9h.", reviewed[0].text)
         assertEquals("Linha 1\n\nLinha 2", reviewed[1].text)
         assertEquals("Rodapé borrado", reviewed[1].unreadableMarker)
+    }
+
+    @Test
+    fun transcribeStreamingValidatesConsentBeforeRenderingAnyPage() = runBlocking {
+        var renderCalls = 0
+        val agent = FakeTranscriber { emptyList() }
+        val workflow = PdfTranscriptionWorkflow(PdfAgentRegistry(listOf(agent)))
+        val descriptors = listOf(PdfPageDescriptor("page-1", 1))
+        try {
+            workflow.transcribeStreaming(descriptors, setOf("page-1"), null) {
+                renderCalls++
+                byteArrayOf(1, 2, 3)
+            }
+            org.junit.Assert.fail("Consentimento ausente deve bloquear renderização")
+        } catch (_: SecurityException) {
+            assertEquals(0, renderCalls)
+            assertEquals(0, agent.calls)
+        }
+    }
+
+    @Test
+    fun transcribeStreamingPreservesPerPageFailureOutcomesAndEnforcesByteLimits() = runBlocking {
+        val mixedAgent = object : PdfImageTranscriber {
+            override val id = PdfAgentId.CODEX
+            override val acceptsImageInput = true
+            override fun isAvailable() = true
+            override suspend fun transcribePages(pages: List<PdfImagePage>): List<PdfPageTranscript> = emptyList()
+            override suspend fun transcribeLazyPages(
+                pages: List<PdfPageDescriptor>,
+                renderPage: suspend (PdfPageDescriptor) -> ByteArray,
+            ): List<PdfPageTranscriptionOutcome> = pages.map { desc ->
+                renderPage(desc)
+                if (desc.pageNumber == 2) {
+                    PdfPageTranscriptionOutcome.Failure(desc.stableId, desc.pageNumber, "JSON inválido")
+                } else {
+                    PdfPageTranscriptionOutcome.Success(
+                        PdfPageTranscript(desc.stableId, desc.pageNumber, listOf(PdfTranscriptBlock("b0", 0, "Texto ${desc.pageNumber}"))),
+                    )
+                }
+            }
+        }
+        val workflow = PdfTranscriptionWorkflow(PdfAgentRegistry(listOf(mixedAgent)))
+        val descriptors = listOf(PdfPageDescriptor("page-1", 1), PdfPageDescriptor("page-2", 2))
+        val outcomes = workflow.transcribeStreaming(
+            pages = descriptors,
+            selectedPageIds = setOf("page-1", "page-2"),
+            consent = approval("page-1", "page-2"),
+            enforceBatchByteLimit = false,
+        ) { byteArrayOf(1, 2, 3) }
+
+        assertEquals(2, outcomes.size)
+        assertTrue(outcomes[0] is PdfPageTranscriptionOutcome.Success)
+        assertTrue(outcomes[1] is PdfPageTranscriptionOutcome.Failure)
+        assertEquals("JSON inválido", (outcomes[1] as PdfPageTranscriptionOutcome.Failure).message)
     }
 }

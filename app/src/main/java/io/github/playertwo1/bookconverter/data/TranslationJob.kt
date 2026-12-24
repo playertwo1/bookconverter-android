@@ -63,13 +63,13 @@ object JobStatus {
             entity = Book::class,
             parentColumns = ["id"],
             childColumns = ["bookId"],
-            onDelete = ForeignKey.CASCADE
-        )
+            onDelete = ForeignKey.CASCADE,
+        ),
     ],
     indices = [
         Index("bookId"),
-        Index("status")
-    ]
+        Index("status"),
+    ],
 )
 data class TranslationJob(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,

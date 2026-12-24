@@ -114,10 +114,8 @@ object EpubExporter {
     fun buildBlockMapFromChunks(
         originalFile: File,
         chunkTranslations: List<ChunkTranslationInput>,
-    ): Map<String, String> {
-        return Epub.open(originalFile).use { book ->
-            buildBlockMapFromChunks(book, chunkTranslations)
-        }
+    ): Map<String, String> = Epub.open(originalFile).use { book ->
+        buildBlockMapFromChunks(book, chunkTranslations)
     }
 
     /**
@@ -164,10 +162,8 @@ object EpubExporter {
         outputFile: File,
         translatedByBlockId: Map<String, String>,
         mode: EpubExportMode = EpubExportMode.MONOLINGUAL,
-    ): ExportValidationReport {
-        return exportPtBrInternal(originalFile, outputFile, mode) { spineIndex, blockIndex ->
-            translatedByBlockId["$spineIndex:$blockIndex"]?.takeIf { it.isNotBlank() }
-        }
+    ): ExportValidationReport = exportPtBrInternal(originalFile, outputFile, mode) { spineIndex, blockIndex ->
+        translatedByBlockId["$spineIndex:$blockIndex"]?.takeIf { it.isNotBlank() }
     }
 
     private fun exportPtBrInternal(
@@ -298,8 +294,7 @@ object EpubExporter {
             issues.add("Spine declarada no OPF divergente do original (referências, ordem ou itens não lineares)")
         }
 
-        fun tocTargets(items: List<TocEntry>): List<TocEntry> =
-            items.flatMap { listOf(it) + tocTargets(it.children) }
+        fun tocTargets(items: List<TocEntry>): List<TocEntry> = items.flatMap { listOf(it) + tocTargets(it.children) }
         val anchorCache = HashMap<String, Set<String>>()
         for (entry in tocTargets(exportedBook.toc)) {
             if (!exportedBook.hasEntry(entry.path)) {

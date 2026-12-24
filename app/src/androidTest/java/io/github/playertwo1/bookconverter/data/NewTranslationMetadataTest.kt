@@ -107,7 +107,7 @@ class NewTranslationMetadataTest {
         assertEquals(1, db.books().updateBook(book))
         db.withTransaction {
             db.openHelper.writableDatabase.execSQL(
-                "CREATE TRIGGER ignore_book_update BEFORE UPDATE ON Book BEGIN SELECT RAISE(IGNORE); END"
+                "CREATE TRIGGER ignore_book_update BEFORE UPDATE ON Book BEGIN SELECT RAISE(IGNORE); END",
             )
         }
         withPendingLookup(db, book, manual = true) { vm, finish ->
@@ -141,8 +141,14 @@ class NewTranslationMetadataTest {
 
     private fun response(isbn: String?) = AggregatedSearchResponse(
         candidates = BookMetadataAggregator.mergeCandidates(
-            listOf(SourceBookCandidate(MetadataSource.HARDCOVER, title = "Test book", isbn = isbn,
-                publisher = "Online publisher"))
+            listOf(
+                SourceBookCandidate(
+                    MetadataSource.HARDCOVER,
+                    title = "Test book",
+                    isbn = isbn,
+                    publisher = "Online publisher",
+                ),
+            ),
         ),
         sourceResults = emptyList(),
     )
@@ -174,8 +180,7 @@ class NewTranslationMetadataTest {
         }
     }
 
-    private suspend fun NewTranslationViewModel.awaitState(predicate: (NewTranslationState) -> Boolean) =
-        withTimeout(5_000) { state.first(predicate) }
+    private suspend fun NewTranslationViewModel.awaitState(predicate: (NewTranslationState) -> Boolean) = withTimeout(5_000) { state.first(predicate) }
 
     private fun withBook(exercise: suspend (AppDatabase, Book) -> Unit): Unit = runBlocking {
         val epub = File.createTempFile("metadata-test", ".epub", app.cacheDir)

@@ -42,8 +42,7 @@ class ChapterChecklistSheetTest {
     @get:Rule
     val composeRule = createComposeRule()
 
-    private fun hasStateDescription(expected: String): SemanticsMatcher =
-        SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, expected)
+    private fun hasStateDescription(expected: String): SemanticsMatcher = SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, expected)
 
     private fun SemanticsNodeInteraction.assertNoTextOverflow(): SemanticsNodeInteraction {
         val node = fetchSemanticsNode()

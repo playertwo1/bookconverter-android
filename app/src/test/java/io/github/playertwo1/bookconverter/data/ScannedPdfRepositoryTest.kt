@@ -156,6 +156,25 @@ class ScannedPdfRepositoryTest {
     }
 
     @Test
+    fun openInputFailureDeletesTempStageFile() {
+        val workDir = tempFolder.newFolder("open-input-failure")
+
+        try {
+            stageStreamWithLimits(
+                workDir = workDir,
+                reportedSizeBytes = 1024L,
+                usableSpaceProvider = { 200L * 1024 * 1024 },
+                openInput = { throw IOException("Não foi possível abrir o PDF selecionado") },
+            )
+            fail("Expected IOException when openInput throws")
+        } catch (error: IOException) {
+            assertTrue(error.message.orEmpty().contains("Não foi possível abrir"))
+        }
+
+        assertEquals("Temp stage file must be deleted when openInput fails", 0, workDir.listFiles()?.size ?: 0)
+    }
+
+    @Test
     fun renderSessionSerializesConcurrentPageRequestsWithMutex() = runBlocking {
         val activeRenders = AtomicInteger(0)
         val maxConcurrentRenders = AtomicInteger(0)

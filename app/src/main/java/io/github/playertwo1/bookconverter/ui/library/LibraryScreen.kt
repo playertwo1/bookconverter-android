@@ -29,6 +29,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -49,7 +50,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.material3.Surface as M3Surface
+import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import io.github.playertwo1.bookconverter.ui.components.AdaptiveControlsDefaults
@@ -63,6 +64,8 @@ import io.github.playertwo1.bookconverter.ui.sizeLabel
 import io.github.playertwo1.bookconverter.ui.theme.BookconverterTheme
 import io.github.playertwo1.bookconverter.ui.theme.PrimaryButton
 import io.github.playertwo1.bookconverter.ui.theme.Serif
+import io.github.playertwo1.bookconverter.ui.theme.bookconverterTextFieldColors
+import androidx.compose.material3.Surface as M3Surface
 
 @Composable
 fun LibraryScreen(
@@ -72,6 +75,7 @@ fun LibraryScreen(
     onOpenQuickTranslate: () -> Unit = {},
     onConvertPdf: () -> Unit = {},
     onOpenScannedPdf: () -> Unit = {},
+    onOpenProviders: () -> Unit = {},
     restoreBannerMessage: String? = null,
     onDismissRestoreBanner: () -> Unit = {},
     externalMessage: String? = null,
@@ -83,9 +87,16 @@ fun LibraryScreen(
     val message by vm.message.collectAsStateWithLifecycle()
     val importing by vm.importing.collectAsStateWithLifecycle()
     val deletingBookId by vm.deletingBookId.collectAsStateWithLifecycle()
+    val hasConfiguredProvider by vm.hasConfiguredProvider.collectAsStateWithLifecycle()
     var pendingDeleteBookId by rememberSaveable { mutableStateOf<Long?>(null) }
+    var searchQuery by rememberSaveable { mutableStateOf("") }
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) vm.import(uri, onOpenBook)
+    }
+
+    LifecycleResumeEffect(vm) {
+        vm.refreshProviderReadiness()
+        onPauseOrDispose {}
     }
 
     LaunchedEffect(externalMessage) {
@@ -97,11 +108,7 @@ fun LibraryScreen(
 
     val translatedCount = bookItems.count { it.hasCompletedTranslation }
     val pendingCount = bookItems.size - translatedCount
-    val visibleItems = when (filter) {
-        LibraryFilter.ALL -> bookItems
-        LibraryFilter.TRANSLATED -> bookItems.filter { it.hasCompletedTranslation }
-        LibraryFilter.PENDING -> bookItems.filter { !it.hasCompletedTranslation }
-    }
+    val visibleItems = filterLibraryBookItems(bookItems, filter, searchQuery)
 
     AdaptiveInsetContainer(includeIme = false) {
         LazyColumn(
@@ -228,6 +235,29 @@ fun LibraryScreen(
                         fontSize = 24.sp,
                     )
                     Spacer(Modifier.height(12.dp))
+                    OutlinedTextField(
+                        value = searchQuery,
+                        onValueChange = { searchQuery = it },
+                        placeholder = { Text("Buscar por título ou autor") },
+                        singleLine = true,
+                        colors = bookconverterTextFieldColors(),
+                        trailingIcon = if (searchQuery.isNotEmpty()) {
+                            {
+                                TextButton(
+                                    onClick = { searchQuery = "" },
+                                    modifier = Modifier.defaultMinSize(minHeight = AdaptiveControlsDefaults.MinTouchTargetHeight),
+                                ) {
+                                    Text("Limpar", color = BookconverterTheme.colors.accentText, fontSize = 13.sp)
+                                }
+                            }
+                        } else {
+                            null
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .defaultMinSize(minHeight = AdaptiveControlsDefaults.MinTouchTargetHeight),
+                    )
+                    Spacer(Modifier.height(12.dp))
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -255,17 +285,33 @@ fun LibraryScreen(
                 }
                 if (visibleItems.isEmpty()) {
                     item {
-                        val emptyText = when (filter) {
-                            LibraryFilter.TRANSLATED -> "Nenhum livro traduzido ainda."
-                            LibraryFilter.PENDING -> "Todos os livros já foram traduzidos."
-                            LibraryFilter.ALL -> "Nenhum livro encontrado."
+                        if (searchQuery.isNotBlank()) {
+                            Column(modifier = Modifier.padding(vertical = 12.dp)) {
+                                Text(
+                                    text = "Nenhum livro encontrado para \"${searchQuery.trim()}\".",
+                                    color = BookconverterTheme.colors.textSecondary,
+                                    fontSize = 14.sp,
+                                )
+                                TextButton(
+                                    onClick = { searchQuery = "" },
+                                    modifier = Modifier.defaultMinSize(minHeight = AdaptiveControlsDefaults.MinTouchTargetHeight),
+                                ) {
+                                    Text("Limpar busca", color = BookconverterTheme.colors.accentText, fontSize = 14.sp)
+                                }
+                            }
+                        } else {
+                            val emptyText = when (filter) {
+                                LibraryFilter.TRANSLATED -> "Nenhum livro traduzido ainda."
+                                LibraryFilter.PENDING -> "Todos os livros já foram traduzidos."
+                                LibraryFilter.ALL -> "Nenhum livro encontrado."
+                            }
+                            Text(
+                                text = emptyText,
+                                color = BookconverterTheme.colors.textSecondary,
+                                fontSize = 14.sp,
+                                modifier = Modifier.padding(vertical = 12.dp),
+                            )
                         }
-                        Text(
-                            text = emptyText,
-                            color = BookconverterTheme.colors.textSecondary,
-                            fontSize = 14.sp,
-                            modifier = Modifier.padding(vertical = 12.dp),
-                        )
                     }
                 } else {
                     items(visibleItems, key = { it.book.id }) { item ->
@@ -283,6 +329,45 @@ fun LibraryScreen(
                 item {
                     Spacer(Modifier.height(24.dp))
                     Text("Nenhum livro ainda. Importe um EPUB, MOBI ou AZW3 sem DRM.", color = BookconverterTheme.colors.textSecondary)
+                    if (!hasConfiguredProvider) {
+                        Spacer(Modifier.height(16.dp))
+                        M3Surface(
+                            modifier = Modifier.fillMaxWidth(),
+                            color = BookconverterTheme.colors.surface,
+                            shape = RoundedCornerShape(16.dp),
+                            border = BorderStroke(1.dp, BookconverterTheme.colors.stroke),
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(16.dp),
+                                verticalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                Text(
+                                    text = "Configure um provedor de IA",
+                                    color = BookconverterTheme.colors.textPrimary,
+                                    fontSize = 16.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                                Text(
+                                    text = "Antes de traduzir seus livros, conecte sua conta do ChatGPT ou adicione uma chave de API.",
+                                    color = BookconverterTheme.colors.textSecondary,
+                                    fontSize = 13.sp,
+                                )
+                                AdaptiveOutlinedButton(
+                                    onClick = onOpenProviders,
+                                    modifier = Modifier.fillMaxWidth(),
+                                    minHeight = AdaptiveControlsDefaults.MinTouchTargetHeight,
+                                    shape = RoundedCornerShape(12.dp),
+                                    border = BorderStroke(1.dp, BookconverterTheme.colors.accent),
+                                    colors = ButtonDefaults.outlinedButtonColors(
+                                        containerColor = BookconverterTheme.colors.accentSoft,
+                                        contentColor = BookconverterTheme.colors.accentText,
+                                    ),
+                                ) {
+                                    Text("Configurar provedor", fontWeight = FontWeight.SemiBold)
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -328,8 +413,11 @@ private fun BookRow(
     val indicatorColor = when (item.translationStatus) {
         is BookTranslationStatus.Translated -> BookconverterTheme.colors.positive
         is BookTranslationStatus.InProgress,
-        is BookTranslationStatus.Queued -> BookconverterTheme.colors.accent
+        is BookTranslationStatus.Queued,
+        -> BookconverterTheme.colors.accent
         is BookTranslationStatus.Paused -> BookconverterTheme.colors.warning
+        is BookTranslationStatus.Failed -> BookconverterTheme.colors.danger
+        is BookTranslationStatus.Cancelled -> BookconverterTheme.colors.textSecondary
         BookTranslationStatus.NotTranslated -> BookconverterTheme.colors.textTertiary
     }
     val borderColor = if (item.hasCompletedTranslation) BookconverterTheme.colors.positive.copy(alpha = 0.35f) else BookconverterTheme.colors.stroke
@@ -478,6 +566,14 @@ private fun TranslationStatusBadge(
             Triple("Na fila", BookconverterTheme.colors.accentSoft, BookconverterTheme.colors.accentText)
         is BookTranslationStatus.Paused ->
             Triple("Pausado ${status.percent}%", BookconverterTheme.colors.warningSoft, BookconverterTheme.colors.warning)
+        is BookTranslationStatus.Failed -> {
+            val label = if (status.percent > 0) "Falhou · ${status.percent}%" else "Falhou"
+            Triple(label, BookconverterTheme.colors.dangerSoft, BookconverterTheme.colors.danger)
+        }
+        is BookTranslationStatus.Cancelled -> {
+            val label = if (status.percent > 0) "Cancelado · ${status.percent}%" else "Cancelado"
+            Triple(label, BookconverterTheme.colors.field, BookconverterTheme.colors.textSecondary)
+        }
         BookTranslationStatus.NotTranslated -> return
     }
 
