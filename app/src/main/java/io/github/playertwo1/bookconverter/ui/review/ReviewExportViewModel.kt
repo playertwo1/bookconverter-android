@@ -5,6 +5,9 @@ import android.net.Uri
 import androidx.core.content.FileProvider
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import io.github.playertwo1.bookconverter.core.epub.BilingualPlacement
+import io.github.playertwo1.bookconverter.core.epub.BilingualStyleConfig
+import io.github.playertwo1.bookconverter.core.epub.BilingualStylePreset
 import io.github.playertwo1.bookconverter.core.epub.Epub
 import io.github.playertwo1.bookconverter.core.epub.EpubExportMode
 import io.github.playertwo1.bookconverter.core.epub.ExportValidationReport
@@ -804,6 +807,7 @@ data class ReviewExportUiState(
     val totalBlocksCount: Int = 0,
     val translatedBlocksCount: Int = 0,
     val exportMode: EpubExportMode = EpubExportMode.MONOLINGUAL,
+    val bilingualStyle: BilingualStyleConfig = BilingualStyleConfig(),
     val isExporting: Boolean = false,
     val exportProgressLabel: String? = null,
     val retranslatingBlockKey: String? = null,
@@ -1026,6 +1030,7 @@ internal class ReviewFilterController(
 
 internal data class ReviewActionState(
     val exportMode: EpubExportMode = EpubExportMode.MONOLINGUAL,
+    val bilingualStyle: BilingualStyleConfig = BilingualStyleConfig(),
     val isExporting: Boolean = false,
     val exportProgressLabel: String? = null,
     val retranslatingBlockKey: String? = null,
@@ -1517,6 +1522,10 @@ internal class ReviewExportActionRunner(
         state.update { it.copy(exportMode = mode) }
     }
 
+    fun setBilingualStyle(style: BilingualStyleConfig) {
+        state.update { it.copy(bilingualStyle = style) }
+    }
+
     fun recordExportReport(
         report: ExportValidationReport,
         mode: EpubExportMode,
@@ -1627,7 +1636,11 @@ class ReviewExportViewModel(private val app: Application) : AndroidViewModel(app
 
     private val jobIdFlow = MutableStateFlow<Long?>(null)
     private val filterController = ReviewFilterController()
-    private val actionRunner = ReviewExportActionRunner()
+    private val actionRunner = ReviewExportActionRunner(
+        state = MutableStateFlow(
+            ReviewActionState(bilingualStyle = settings.bilingualStyleConfig),
+        ),
+    )
     private val actionState = actionRunner.state
     private val findReplaceController = ReviewFindReplaceController(
         scope = viewModelScope,
@@ -1737,6 +1750,7 @@ class ReviewExportViewModel(private val app: Application) : AndroidViewModel(app
             totalBlocksCount = data.totalBlocksCount,
             translatedBlocksCount = data.translatedBlocksCount,
             exportMode = action.exportMode,
+            bilingualStyle = action.bilingualStyle,
             isExporting = action.isExporting,
             exportProgressLabel = action.exportProgressLabel,
             retranslatingBlockKey = action.retranslatingBlockKey,
@@ -1756,6 +1770,38 @@ class ReviewExportViewModel(private val app: Application) : AndroidViewModel(app
 
     fun setExportMode(mode: EpubExportMode) {
         actionRunner.setExportMode(mode)
+    }
+
+    private fun updateBilingualStyle(transform: (BilingualStyleConfig) -> BilingualStyleConfig) {
+        val updated = transform(actionState.value.bilingualStyle)
+        actionRunner.setBilingualStyle(updated)
+        settings.bilingualStyleConfig = updated
+    }
+
+    fun setBilingualPlacement(placement: BilingualPlacement) {
+        updateBilingualStyle { it.copy(placement = placement) }
+    }
+
+    fun setBilingualPreset(preset: BilingualStylePreset) {
+        updateBilingualStyle { it.copy(preset = preset) }
+    }
+
+    fun setBilingualOriginalColor(colorHex: String?) {
+        updateBilingualStyle { it.copy(originalColorHex = colorHex) }
+    }
+
+    fun setBilingualTranslatedColor(colorHex: String?) {
+        updateBilingualStyle { it.copy(translatedColorHex = colorHex) }
+    }
+
+    fun setBilingualCustomCss(customCss: String) {
+        updateBilingualStyle { it.copy(customCss = customCss) }
+    }
+
+    fun resetBilingualStyle() {
+        val defaultStyle = BilingualStyleConfig()
+        actionRunner.setBilingualStyle(defaultStyle)
+        settings.resetBilingualStyleConfig()
     }
 
     fun setSearchQuery(query: String) {
@@ -2130,6 +2176,7 @@ class ReviewExportViewModel(private val app: Application) : AndroidViewModel(app
     fun exportToUri(uri: Uri) {
         if (actionState.value.isExporting || actionState.value.batchRetranslate.isRunning) return
         val mode = actionState.value.exportMode
+        val bilingualStyle = actionState.value.bilingualStyle
         viewModelScope.launch {
             val report = actionRunner.runExport(
                 progressLabel = ReviewExportProgressLabels.EXPORT_EPUB,
@@ -2145,6 +2192,7 @@ class ReviewExportViewModel(private val app: Application) : AndroidViewModel(app
                         tempFileName = "tmp_export_${System.currentTimeMillis()}.epub",
                         chunks = chunks,
                         mode = mode,
+                        bilingualStyle = bilingualStyle,
                         onInvalidReport = { rep -> actionRunner.recordExportReport(report = rep, mode = mode) },
                     ) { tempOut, rep ->
                         app.contentResolver.openOutputStream(uri)?.use { outStream ->
@@ -2173,6 +2221,7 @@ class ReviewExportViewModel(private val app: Application) : AndroidViewModel(app
 
     suspend fun prepareShareExport(): Pair<Uri, ExportValidationReport>? {
         val mode = actionState.value.exportMode
+        val bilingualStyle = actionState.value.bilingualStyle
         val result = actionRunner.runExport(
             progressLabel = ReviewExportProgressLabels.PREPARE_SHARE,
             onError = { e -> "Falha ao preparar EPUB para compartilhar: ${e.message ?: e.javaClass.simpleName}" },
@@ -2192,6 +2241,7 @@ class ReviewExportViewModel(private val app: Application) : AndroidViewModel(app
                     outputFile = outFile,
                     chunks = chunks,
                     mode = mode,
+                    bilingualStyle = bilingualStyle,
                 )
                 if (!report.valid) {
                     return@withContext Pair<Uri?, ExportValidationReport>(null, report)
@@ -2285,6 +2335,7 @@ class ReviewExportViewModel(private val app: Application) : AndroidViewModel(app
     fun uploadToDrive(format: String = "EPUB") {
         if (actionState.value.isExporting || actionState.value.batchRetranslate.isRunning) return
         val mode = actionState.value.exportMode
+        val bilingualStyle = actionState.value.bilingualStyle
 
         driveUploadController.uploadToDrive(format) { driveSettings ->
             val book = uiState.value.book ?: error("Livro não carregado")
@@ -2300,6 +2351,7 @@ class ReviewExportViewModel(private val app: Application) : AndroidViewModel(app
                         tempFileName = "tmp_drive_${System.currentTimeMillis()}.epub",
                         chunks = chunks,
                         mode = mode,
+                        bilingualStyle = bilingualStyle,
                     ) { tempOut, _ ->
                         val fileName = ReviewEpubExportNaming.fileName(safeTitle, mode)
                         driveSettings.uploadToConfiguredFolder(fileName, "application/epub+zip", tempOut)

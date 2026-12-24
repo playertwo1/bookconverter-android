@@ -1,6 +1,10 @@
 package io.github.playertwo1.bookconverter.data
 
 import android.content.Context
+import io.github.playertwo1.bookconverter.core.epub.BilingualPlacement
+import io.github.playertwo1.bookconverter.core.epub.BilingualStyleConfig
+import io.github.playertwo1.bookconverter.core.epub.BilingualStyleCss
+import io.github.playertwo1.bookconverter.core.epub.BilingualStylePreset
 import io.github.playertwo1.bookconverter.core.provider.ChatGptAuth
 import io.github.playertwo1.bookconverter.core.provider.ChatGptClient
 import io.github.playertwo1.bookconverter.core.provider.ChatGptTokens
@@ -110,6 +114,22 @@ class ProviderSettings(context: Context) {
         get() = prefs.getBoolean("translation.cache.default_enabled", true)
         set(value) = prefs.edit().putBoolean("translation.cache.default_enabled", value).apply()
 
+    var bilingualStyleConfig: BilingualStyleConfig
+        get() = BilingualStylePreferencesCodec.read { key -> prefs.getString(key, null) }
+        set(value) {
+            val editor = prefs.edit()
+            BilingualStylePreferencesCodec.write(
+                config = value,
+                putString = { key, v -> editor.putString(key, v) },
+                remove = { key -> editor.remove(key) },
+            )
+            editor.apply()
+        }
+
+    fun resetBilingualStyleConfig() {
+        bilingualStyleConfig = BilingualStyleConfig()
+    }
+
     fun resolveModel(provider: Provider, client: ProviderClient): String = resolveProviderModel(
         provider = provider,
         savedModel = lastModel(provider),
@@ -165,3 +185,45 @@ val Provider.privacyUrl get() = when (this) {
     Provider.GEMINI -> "https://ai.google.dev/gemini-api/terms"
     Provider.OPENROUTER -> "https://openrouter.ai/privacy"
 }
+
+internal object BilingualStylePreferencesCodec {
+    const val KEY_PLACEMENT = "bilingual.placement"
+    const val KEY_PRESET = "bilingual.preset"
+    const val KEY_ORIGINAL_COLOR = "bilingual.original_color"
+    const val KEY_TRANSLATED_COLOR = "bilingual.translated_color"
+    const val KEY_CUSTOM_CSS = "bilingual.custom_css"
+
+    fun read(getString: (String) -> String?): BilingualStyleConfig {
+        val placement = getString(KEY_PLACEMENT)
+            ?.let { raw -> runCatching { BilingualPlacement.valueOf(raw) }.getOrNull() }
+            ?: BilingualPlacement.BELOW
+        val preset = getString(KEY_PRESET)
+            ?.let { raw -> runCatching { BilingualStylePreset.valueOf(raw) }.getOrNull() }
+            ?: BilingualStylePreset.CLASSIC_BORDER
+        val originalColor = BilingualStyleCss.sanitizeHexColor(getString(KEY_ORIGINAL_COLOR))
+        val translatedColor = BilingualStyleCss.sanitizeHexColor(getString(KEY_TRANSLATED_COLOR))
+        val customCss = getString(KEY_CUSTOM_CSS).orEmpty()
+        return BilingualStyleConfig(
+            placement = placement,
+            preset = preset,
+            originalColorHex = originalColor,
+            translatedColorHex = translatedColor,
+            customCss = customCss,
+        )
+    }
+
+    fun write(
+        config: BilingualStyleConfig,
+        putString: (String, String) -> Unit,
+        remove: (String) -> Unit,
+    ) {
+        putString(KEY_PLACEMENT, config.placement.name)
+        putString(KEY_PRESET, config.preset.name)
+        val orig = BilingualStyleCss.sanitizeHexColor(config.originalColorHex)
+        if (orig != null) putString(KEY_ORIGINAL_COLOR, orig) else remove(KEY_ORIGINAL_COLOR)
+        val trans = BilingualStyleCss.sanitizeHexColor(config.translatedColorHex)
+        if (trans != null) putString(KEY_TRANSLATED_COLOR, trans) else remove(KEY_TRANSLATED_COLOR)
+        if (config.customCss.isNotBlank()) putString(KEY_CUSTOM_CSS, config.customCss) else remove(KEY_CUSTOM_CSS)
+    }
+}
+

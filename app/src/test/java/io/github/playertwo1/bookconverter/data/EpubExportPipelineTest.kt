@@ -1,5 +1,8 @@
 package io.github.playertwo1.bookconverter.data
 
+import io.github.playertwo1.bookconverter.core.epub.BilingualPlacement
+import io.github.playertwo1.bookconverter.core.epub.BilingualStyleConfig
+import io.github.playertwo1.bookconverter.core.epub.BilingualStylePreset
 import io.github.playertwo1.bookconverter.core.epub.ChunkTranslationInput
 import io.github.playertwo1.bookconverter.core.epub.EpubExportMode
 import io.github.playertwo1.bookconverter.core.epub.ExportValidationReport
@@ -102,7 +105,13 @@ class EpubExportPipelineTest {
         val expectedReport = validReport()
         var stagedFileRef: File? = null
         var receivedMode: EpubExportMode? = null
+        var receivedStyle: BilingualStyleConfig? = null
         var receivedChunkCount = -1
+        val customStyle = BilingualStyleConfig(
+            placement = BilingualPlacement.ABOVE,
+            preset = BilingualStylePreset.ITALIC_SUBTLE,
+            translatedColorHex = "#1D4ED8",
+        )
 
         val result = EpubExportPipeline.withTempExport(
             originalFile = originalFile,
@@ -110,10 +119,12 @@ class EpubExportPipelineTest {
             tempFileName = "tmp_export_1.epub",
             chunks = listOf(sampleChunk()),
             mode = EpubExportMode.BILINGUAL,
-            exporter = { orig, out, inputs, mode ->
+            bilingualStyle = customStyle,
+            exporter = { orig, out, inputs, mode, style ->
                 assertEquals(originalFile, orig)
                 receivedChunkCount = inputs.size
                 receivedMode = mode
+                receivedStyle = style
                 out.writeText("epub-bytes")
                 expectedReport
             },
@@ -129,6 +140,7 @@ class EpubExportPipelineTest {
         assertEquals("copied", result)
         assertEquals(1, receivedChunkCount)
         assertEquals(EpubExportMode.BILINGUAL, receivedMode)
+        assertEquals(customStyle, receivedStyle)
         assertFalse("Temp file must be deleted after block returns", stagedFileRef!!.exists())
     }
 
@@ -144,7 +156,7 @@ class EpubExportPipelineTest {
                 exportsDir = exportsDir,
                 tempFileName = expectedTempFile.name,
                 chunks = listOf(sampleChunk()),
-                exporter = { _, out, _, _ ->
+                exporter = { _, out, _, _, _ ->
                     out.writeText("epub-bytes")
                     validReport()
                 },
@@ -176,7 +188,7 @@ class EpubExportPipelineTest {
                 tempFileName = expectedTempFile.name,
                 chunks = listOf(sampleChunk()),
                 onInvalidReport = { callbackReport = it },
-                exporter = { _, out, _, _ ->
+                exporter = { _, out, _, _, _ ->
                     out.writeText("broken-epub")
                     invalid
                 },
@@ -207,7 +219,7 @@ class EpubExportPipelineTest {
                 exportsDir = exportsDir,
                 tempFileName = "tmp.epub",
                 chunks = emptyList(),
-                exporter = { _, _, _, _ -> fail("Exporter should not be called") as Nothing },
+                exporter = { _, _, _, _, _ -> fail("Exporter should not be called") as Nothing },
             ) { _, _ -> }
             fail("Expected missing original file error")
         } catch (e: IllegalStateException) {
@@ -224,17 +236,28 @@ class EpubExportPipelineTest {
 
         val validOut = File(exportsDir, "Dom_Casmurro-pt-BR.epub")
         val valid = validReport()
+        var forwardedStyle: BilingualStyleConfig? = null
+        val customStyle = BilingualStyleConfig(
+            placement = BilingualPlacement.ABOVE,
+            preset = BilingualStylePreset.INDENTED_CARD,
+            originalColorHex = "#1F2937",
+            translatedColorHex = "#047857",
+            customCss = "letter-spacing: 0.02em;",
+        )
         val returnedValid = EpubExportPipeline.exportToFile(
             originalFile = originalFile,
             outputFile = validOut,
             chunks = listOf(sampleChunk()),
             mode = EpubExportMode.MONOLINGUAL,
-            exporter = { _, out, _, _ ->
+            bilingualStyle = customStyle,
+            exporter = { _, out, _, _, style ->
+                forwardedStyle = style
                 out.writeText("valid-epub")
                 valid
             },
         )
         assertSame(valid, returnedValid)
+        assertEquals(customStyle, forwardedStyle)
         assertTrue("Valid exported file must be kept for sharing", validOut.exists())
 
         val invalidOut = File(exportsDir, "Dom_Casmurro-bilingual.epub")
@@ -244,7 +267,7 @@ class EpubExportPipelineTest {
             outputFile = invalidOut,
             chunks = listOf(sampleChunk()),
             mode = EpubExportMode.BILINGUAL,
-            exporter = { _, out, _, _ ->
+            exporter = { _, out, _, _, _ ->
                 out.writeText("invalid-epub")
                 invalid
             },
@@ -263,7 +286,7 @@ class EpubExportPipelineTest {
                 originalFile = missingFile,
                 outputFile = outFile,
                 chunks = emptyList(),
-                exporter = { _, _, _, _ -> fail("Exporter should not be called") as Nothing },
+                exporter = { _, _, _, _, _ -> fail("Exporter should not be called") as Nothing },
             )
             fail("Expected missing original file error")
         } catch (e: IllegalStateException) {
