@@ -12,6 +12,11 @@ enum class ScannedPdfStep {
     EXPORTED,
 }
 
+enum class ScannedTranscriptionPhase {
+    RENDERING,
+    TRANSCRIBING,
+}
+
 @Immutable
 sealed interface ScannedPreviewState {
     data object Idle : ScannedPreviewState
@@ -58,6 +63,9 @@ data class ScannedPdfUiState(
     val previewCompleted: Boolean = false,
     val progressCurrent: Int = 0,
     val progressTotal: Int = 0,
+    val transcriptionPhase: ScannedTranscriptionPhase = ScannedTranscriptionPhase.RENDERING,
+    val currentBatch: Int = 0,
+    val totalBatches: Int = 0,
     val pages: List<ScannedPageUi> = emptyList(),
     val activeReviewPage: Int = 1,
     val partialExportConfirmed: Boolean = false,

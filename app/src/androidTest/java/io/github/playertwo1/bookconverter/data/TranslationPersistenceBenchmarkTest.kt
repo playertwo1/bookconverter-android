@@ -40,7 +40,7 @@ class TranslationPersistenceBenchmarkTest {
                 sourceName = "bench.epub",
                 sizeBytes = 4096L,
                 importedAt = now,
-            )
+            ),
         )
         val payload = "A".repeat(1200)
         val chunks = (0 until chunkCount).map { i ->
@@ -246,7 +246,7 @@ class TranslationPersistenceBenchmarkTest {
             Log.i(
                 TAG,
                 "500-chunk live: legacy=%.2fms, delta=%.2fms | per-chunk 100=%.3fms vs 1000=%.3fms"
-                    .format(legacy500Ms, delta500Ms, perChunk100Ms, perChunk1000Ms)
+                    .format(legacy500Ms, delta500Ms, perChunk100Ms, perChunk1000Ms),
             )
 
             assertEquals(500, dao.jobById(delta500JobId)?.blockDone)

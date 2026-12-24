@@ -16,7 +16,6 @@ import io.github.playertwo1.bookconverter.core.provider.Translation
 import io.github.playertwo1.bookconverter.core.translate.Effort
 import io.github.playertwo1.bookconverter.core.translate.JobOutcome
 import io.github.playertwo1.bookconverter.core.translate.JobProgress
-import io.github.playertwo1.bookconverter.core.translate.JobStatus as CoreJobStatus
 import io.github.playertwo1.bookconverter.core.translate.StoredChunk
 import io.github.playertwo1.bookconverter.core.translate.TranslationEngine
 import io.github.playertwo1.bookconverter.core.translate.TranslationStore
@@ -31,17 +30,16 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import java.io.IOException
 import java.util.concurrent.atomic.AtomicInteger
+import io.github.playertwo1.bookconverter.core.translate.JobStatus as CoreJobStatus
 
 @RunWith(AndroidJUnit4::class)
 class TranslationChaosTest {
 
     private val context = InstrumentationRegistry.getInstrumentation().targetContext
 
-    private fun openDb(name: String): AppDatabase {
-        return Room.databaseBuilder(context, AppDatabase::class.java, name)
-            .addMigrations(AppDatabase.MIGRATION_1_2)
-            .build()
-    }
+    private fun openDb(name: String): AppDatabase = Room.databaseBuilder(context, AppDatabase::class.java, name)
+        .addMigrations(AppDatabase.MIGRATION_1_2)
+        .build()
 
     private fun deleteDb(name: String) {
         context.deleteDatabase(name)
@@ -62,7 +60,7 @@ class TranslationChaosTest {
                 chunkIndex = chunk.chunkIndex,
                 blockCount = chunk.blockCount,
                 sourceText = chunk.sourceText,
-                attemptCount = chunk.attemptCount
+                attemptCount = chunk.attemptCount,
             )
         }
 
@@ -87,7 +85,7 @@ class TranslationChaosTest {
                 translatedText = translatedText,
                 inputTokens = inputTokens,
                 outputTokens = outputTokens,
-                updatedAt = System.currentTimeMillis()
+                updatedAt = System.currentTimeMillis(),
             )
         }
 
@@ -100,7 +98,7 @@ class TranslationChaosTest {
                 chunkId = chunkId,
                 attemptCount = attemptCount,
                 errorMessage = errorMessage,
-                updatedAt = System.currentTimeMillis()
+                updatedAt = System.currentTimeMillis(),
             )
         }
 
@@ -110,7 +108,7 @@ class TranslationChaosTest {
                 JobProgress(
                     done = currentJob.blockDone,
                     total = currentJob.blockTotal,
-                    tokensUsed = currentJob.inputTokens + currentJob.outputTokens
+                    tokensUsed = currentJob.inputTokens + currentJob.outputTokens,
                 )
             } else {
                 JobProgress(0, 0, 0)
@@ -151,34 +149,30 @@ class TranslationChaosTest {
         db: AppDatabase,
         title: String = "Livro de Teste",
         author: String = "Autor de Teste",
-    ): Long {
-        return db.books().insert(
-            Book(
-                title = title,
-                author = author,
-                language = "en",
-                format = "EPUB",
-                sha256 = "sha256_${System.nanoTime()}_${(1..100000).random()}",
-                privatePath = "/data/book_${System.nanoTime()}.epub",
-                sourceName = "book.epub",
-                sizeBytes = 2048L,
-                importedAt = System.currentTimeMillis()
-            )
-        )
-    }
+    ): Long = db.books().insert(
+        Book(
+            title = title,
+            author = author,
+            language = "en",
+            format = "EPUB",
+            sha256 = "sha256_${System.nanoTime()}_${(1..100000).random()}",
+            privatePath = "/data/book_${System.nanoTime()}.epub",
+            sourceName = "book.epub",
+            sizeBytes = 2048L,
+            importedAt = System.currentTimeMillis(),
+        ),
+    )
 
-    private fun makeChunks(count: Int, blockCount: Int = 1): List<TranslationChunk> {
-        return (0 until count).map { i ->
-            TranslationChunk(
-                chunkIndex = i,
-                spineIndex = 0,
-                startBlockIndex = i * blockCount,
-                endBlockIndex = (i + 1) * blockCount - 1,
-                blockCount = blockCount,
-                sourceText = (1..blockCount).joinToString("\n\n") { b -> "⟦$b⟧\nOriginal chunk $i block $b" },
-                updatedAt = System.currentTimeMillis()
-            )
-        }
+    private fun makeChunks(count: Int, blockCount: Int = 1): List<TranslationChunk> = (0 until count).map { i ->
+        TranslationChunk(
+            chunkIndex = i,
+            spineIndex = 0,
+            startBlockIndex = i * blockCount,
+            endBlockIndex = (i + 1) * blockCount - 1,
+            blockCount = blockCount,
+            sourceText = (1..blockCount).joinToString("\n\n") { b -> "⟦$b⟧\nOriginal chunk $i block $b" },
+            updatedAt = System.currentTimeMillis(),
+        )
     }
 
     /**
@@ -201,7 +195,7 @@ class TranslationChaosTest {
                 modelId = "gpt-4o",
                 blockTotal = 200,
                 createdAt = System.currentTimeMillis(),
-                updatedAt = System.currentTimeMillis()
+                updatedAt = System.currentTimeMillis(),
             )
             val jobId = db.translations().createJobWithChunks(job, chunks)
 
@@ -221,7 +215,7 @@ class TranslationChaosTest {
                     if (progress.done == 73) {
                         db.translations().updateJobStatus(jobId, JobStatus.PAUSED, null, System.currentTimeMillis())
                     }
-                }
+                },
             )
 
             assertEquals(JobOutcome.Paused, firstOutcome)
@@ -249,7 +243,7 @@ class TranslationChaosTest {
                 jobId = jobId,
                 client = client,
                 model = "gpt-4o",
-                store = store
+                store = store,
             )
 
             assertEquals(JobOutcome.Completed, secondOutcome)
@@ -294,7 +288,7 @@ class TranslationChaosTest {
                 modelId = "gpt-4o",
                 blockTotal = 5,
                 createdAt = System.currentTimeMillis(),
-                updatedAt = System.currentTimeMillis()
+                updatedAt = System.currentTimeMillis(),
             )
             val jobId = db.translations().createJobWithChunks(job, chunks)
 
@@ -306,7 +300,7 @@ class TranslationChaosTest {
                 translatedText = "⟦1⟧\nTraduzido 0",
                 inputTokens = 10L,
                 outputTokens = 10L,
-                updatedAt = System.currentTimeMillis()
+                updatedAt = System.currentTimeMillis(),
             )
             db.translations().markChunkCompletedAndSyncJob(
                 jobId = jobId,
@@ -314,7 +308,7 @@ class TranslationChaosTest {
                 translatedText = "⟦1⟧\nTraduzido 1",
                 inputTokens = 10L,
                 outputTokens = 10L,
-                updatedAt = System.currentTimeMillis()
+                updatedAt = System.currentTimeMillis(),
             )
 
             // Chunk 2 fica travado em IN_PROGRESS (simulando crash do processo no meio do voo da rede)
@@ -342,7 +336,7 @@ class TranslationChaosTest {
                 jobId = jobId,
                 client = client,
                 model = "gpt-4o",
-                store = store
+                store = store,
             )
 
             assertEquals(JobOutcome.Completed, outcome)
@@ -387,7 +381,7 @@ class TranslationChaosTest {
                 modelId = "gpt-4o",
                 blockTotal = 2,
                 createdAt = System.currentTimeMillis(),
-                updatedAt = System.currentTimeMillis()
+                updatedAt = System.currentTimeMillis(),
             )
             val jobIdNetwork = db.translations().createJobWithChunks(jobNetwork, chunksNetwork)
 
@@ -399,7 +393,7 @@ class TranslationChaosTest {
                 jobId = jobIdNetwork,
                 client = networkFailClient,
                 model = "gpt-4o",
-                store = store
+                store = store,
             )
 
             assertTrue(netOutcome is JobOutcome.WaitingNetwork)
@@ -420,7 +414,7 @@ class TranslationChaosTest {
                 modelId = "gpt-4o",
                 blockTotal = 2,
                 createdAt = System.currentTimeMillis(),
-                updatedAt = System.currentTimeMillis()
+                updatedAt = System.currentTimeMillis(),
             )
             val jobIdRate = db.translations().createJobWithChunks(jobRate, chunksRate)
 
@@ -432,7 +426,7 @@ class TranslationChaosTest {
                 jobId = jobIdRate,
                 client = rateLimitClient,
                 model = "gpt-4o",
-                store = store
+                store = store,
             )
 
             assertTrue(rateOutcome is JobOutcome.WaitingRateLimit)
@@ -454,7 +448,7 @@ class TranslationChaosTest {
                 tokenBudget = 100L,
                 blockTotal = 3,
                 createdAt = System.currentTimeMillis(),
-                updatedAt = System.currentTimeMillis()
+                updatedAt = System.currentTimeMillis(),
             )
             val jobIdBudget = db.translations().createJobWithChunks(jobBudget, chunksBudget)
 
@@ -467,7 +461,7 @@ class TranslationChaosTest {
                 client = budgetClient,
                 model = "gpt-4o",
                 tokenBudget = 100L,
-                store = store
+                store = store,
             )
 
             // Chunks 0 e 1 consumiram 120 tokens >= 100 limit -> PausedBudget antes do chunk 2
@@ -480,7 +474,7 @@ class TranslationChaosTest {
                 jobIdBudget,
                 JobStatus.PAUSED_BUDGET,
                 "Teto de tokens atingido (${pausedBudgetOutcome.tokensUsed} / ${pausedBudgetOutcome.budget})",
-                System.currentTimeMillis()
+                System.currentTimeMillis(),
             )
 
             val dbJobBudget = db.translations().jobById(jobIdBudget)
@@ -501,7 +495,7 @@ class TranslationChaosTest {
                 client = budgetClient,
                 model = "gpt-4o",
                 tokenBudget = null,
-                store = store
+                store = store,
             )
 
             assertEquals(JobOutcome.Completed, budgetOutcome2)
@@ -533,7 +527,7 @@ class TranslationChaosTest {
                 modelId = "gpt-4o",
                 blockTotal = 10,
                 createdAt = 1000L,
-                updatedAt = 1000L
+                updatedAt = 1000L,
             )
             val job2 = TranslationJob(
                 bookId = book2,
@@ -542,7 +536,7 @@ class TranslationChaosTest {
                 modelId = "gpt-4o",
                 blockTotal = 10,
                 createdAt = 2000L,
-                updatedAt = 2000L
+                updatedAt = 2000L,
             )
 
             val id1 = db.translations().insertJob(job1)
@@ -706,9 +700,7 @@ class TranslationChaosTest {
             }
             val syncClient = object : ProviderClient {
                 override fun listModels() = listOf("gpt-4o")
-                override fun translate(model: String, system: String, text: String, effort: String?): Translation {
-                    return Translation("⟦1⟧\nTraduzido sync", model, 10L, 12L)
-                }
+                override fun translate(model: String, system: String, text: String, effort: String?): Translation = Translation("⟦1⟧\nTraduzido sync", model, 10L, 12L)
             }
 
             val result = runRoomQueuePass(db, batchClientFor = { batchClient }, syncClient = syncClient)
@@ -832,8 +824,7 @@ class TranslationChaosTest {
                 batchClientFor = {
                     object : BatchProviderClient {
                         override suspend fun submitBatch(model: String, effort: String?, items: Sequence<BatchRequestItem>) = error("unused")
-                        override suspend fun pollBatch(batchId: String) =
-                            BatchStatus(batchId, BatchJobState.COMPLETED, doneCount = 2, totalCount = 2)
+                        override suspend fun pollBatch(batchId: String) = BatchStatus(batchId, BatchJobState.COMPLETED, doneCount = 2, totalCount = 2)
                         override suspend fun fetchResults(batchId: String, onItem: suspend (BatchItemResult) -> Unit) {
                             for (chunk in job1Chunks) {
                                 onItem(BatchItemResult(chunk.id.toString(), "⟦1⟧\nBatch1 ${chunk.chunkIndex}", 10L, 12L))
@@ -902,8 +893,7 @@ class TranslationChaosTest {
                 batchClientFor = {
                     object : BatchProviderClient {
                         override suspend fun submitBatch(model: String, effort: String?, items: Sequence<BatchRequestItem>) = error("unused")
-                        override suspend fun pollBatch(batchId: String): BatchStatus =
-                            throw ProviderError(null, "Sem conexão", ErrorKind.NETWORK)
+                        override suspend fun pollBatch(batchId: String): BatchStatus = throw ProviderError(null, "Sem conexão", ErrorKind.NETWORK)
                         override suspend fun fetchResults(batchId: String, onItem: suspend (BatchItemResult) -> Unit) = error("unused")
                     }
                 },
@@ -921,8 +911,7 @@ class TranslationChaosTest {
                 batchClientFor = {
                     object : BatchProviderClient {
                         override suspend fun submitBatch(model: String, effort: String?, items: Sequence<BatchRequestItem>) = error("unused")
-                        override suspend fun pollBatch(batchId: String): BatchStatus =
-                            throw ProviderError(429, "Limite atingido", ErrorKind.RATE_LIMIT)
+                        override suspend fun pollBatch(batchId: String): BatchStatus = throw ProviderError(429, "Limite atingido", ErrorKind.RATE_LIMIT)
                         override suspend fun fetchResults(batchId: String, onItem: suspend (BatchItemResult) -> Unit) = error("unused")
                     }
                 },
@@ -957,7 +946,7 @@ class TranslationChaosTest {
                 modelId = "gpt-4o",
                 blockTotal = 10,
                 createdAt = System.currentTimeMillis(),
-                updatedAt = System.currentTimeMillis()
+                updatedAt = System.currentTimeMillis(),
             )
             val jobId = db.translations().createJobWithChunks(job, chunks)
 
@@ -970,7 +959,7 @@ class TranslationChaosTest {
                     translatedText = "⟦1⟧\nTraduzido $i",
                     inputTokens = 10L,
                     outputTokens = 10L,
-                    updatedAt = System.currentTimeMillis()
+                    updatedAt = System.currentTimeMillis(),
                 )
             }
 
@@ -1021,7 +1010,7 @@ class TranslationChaosTest {
                 modelId = "gpt-4o",
                 blockTotal = 200,
                 createdAt = System.currentTimeMillis(),
-                updatedAt = System.currentTimeMillis()
+                updatedAt = System.currentTimeMillis(),
             )
             val jobId = db.translations().createJobWithChunks(job, chunks)
 
@@ -1055,7 +1044,7 @@ class TranslationChaosTest {
                 assertEquals(
                     "Invariante violada: blockDone != countCompletedChunks",
                     currentCompleted,
-                    currentJob?.blockDone
+                    currentJob?.blockDone,
                 )
 
                 if (currentCompleted >= 200) {
@@ -1091,10 +1080,10 @@ class TranslationChaosTest {
                                 jobId,
                                 JobStatus.PAUSED,
                                 null,
-                                System.currentTimeMillis()
+                                System.currentTimeMillis(),
                             )
                         }
-                    }
+                    },
                 )
 
                 when (outcome) {
@@ -1104,14 +1093,14 @@ class TranslationChaosTest {
                         assertEquals(
                             "Invariante em pausa violada",
                             db.translations().countCompletedChunks(jobId),
-                            pausedJob?.blockDone
+                            pausedJob?.blockDone,
                         )
                         // Retoma
                         db.translations().updateJobStatus(
                             jobId,
                             JobStatus.RUNNING,
                             null,
-                            System.currentTimeMillis()
+                            System.currentTimeMillis(),
                         )
                     }
                     is JobOutcome.WaitingNetwork -> {
@@ -1119,7 +1108,7 @@ class TranslationChaosTest {
                             jobId,
                             JobStatus.RUNNING,
                             null,
-                            System.currentTimeMillis()
+                            System.currentTimeMillis(),
                         )
                     }
                     is JobOutcome.WaitingRateLimit -> {
@@ -1127,7 +1116,7 @@ class TranslationChaosTest {
                             jobId,
                             JobStatus.RUNNING,
                             null,
-                            System.currentTimeMillis()
+                            System.currentTimeMillis(),
                         )
                     }
                     is JobOutcome.Completed -> {

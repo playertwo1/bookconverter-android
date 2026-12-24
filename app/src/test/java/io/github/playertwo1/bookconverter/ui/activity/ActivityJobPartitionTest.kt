@@ -164,8 +164,8 @@ class ActivityJobPartitionTest {
             JobStatus.PAUSED to BookTranslationStatus.Paused(1L, 25),
             JobStatus.PAUSED_BUDGET to BookTranslationStatus.Paused(1L, 25),
             JobStatus.COMPLETED to BookTranslationStatus.Translated(1L),
-            JobStatus.FAILED to BookTranslationStatus.NotTranslated,
-            JobStatus.CANCELLED to BookTranslationStatus.NotTranslated,
+            JobStatus.FAILED to BookTranslationStatus.Failed(1L, 25),
+            JobStatus.CANCELLED to BookTranslationStatus.Cancelled(1L, 25),
         )
 
         assertEquals(JobStatus.ALL, expectedLibraryStatuses.keys)
@@ -180,8 +180,8 @@ class ActivityJobPartitionTest {
                         blockDone = 25,
                         blockTotal = 100,
                         updatedAt = 1_000L,
-                    )
-                )
+                    ),
+                ),
             )
             assertEquals("Unexpected Library status for $status", expected, resolved)
         }

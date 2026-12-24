@@ -314,12 +314,12 @@ class BookMetadataApplierTest {
                 sourceTerm = "Arrakis",
                 targetTerm = "Duna (tradução do dono)",
                 updatedAt = 100L,
-            )
+            ),
         )
 
         // Default opt-out (empty lists) produces zero glossary entries
         assertTrue(
-            buildNewGlossaryEntries(1L, existingGlossary, emptyList(), emptyList(), now = 200L).isEmpty()
+            buildNewGlossaryEntries(1L, existingGlossary, emptyList(), emptyList(), now = 200L).isEmpty(),
         )
 
         val entries = buildNewGlossaryEntries(
@@ -331,7 +331,7 @@ class BookMetadataApplierTest {
                     description = "Protagonista",
                     source = MetadataSource.WIKIDATA,
                     fromFreeText = false,
-                )
+                ),
             ),
             locationsForGlossary = listOf(
                 // Already in glossary with different casing/accent -> must NOT overwrite

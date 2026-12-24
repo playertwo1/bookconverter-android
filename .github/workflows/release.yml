@@ -5,6 +5,10 @@ on:
     tags:
       - 'v[0-9]+.[0-9]+.[0-9]+'
 
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
 permissions:
   contents: read
 
@@ -135,6 +139,14 @@ jobs:
           name: release-apk-${{ github.ref_name }}
           path: release-assets
 
+      - name: Verify release asset checksums
+        run: |
+          set -euo pipefail
+          (
+            cd release-assets
+            sha256sum -c SHA256SUMS.txt
+          )
+
       - name: Attest build provenance for APK
         uses: actions/attest-build-provenance@v2
         with:
@@ -149,12 +161,25 @@ jobs:
           APK_FILE="release-assets/bookconverter-${TAG_NAME}.apk"
           SUMS_FILE="release-assets/SHA256SUMS.txt"
           NOTES_FILE="docs/releases/${TAG_NAME}.md"
-          if [ -f "$NOTES_FILE" ]; then
-            gh release create "$TAG_NAME" "$APK_FILE" "$SUMS_FILE" \
-              --title "BookConverter ${TAG_NAME}" \
-              --notes-file "$NOTES_FILE"
+          if gh release view "$TAG_NAME" >/dev/null 2>&1; then
+            echo "Release ${TAG_NAME} already exists; updating assets and metadata."
+            gh release upload "$TAG_NAME" "$APK_FILE" "$SUMS_FILE" --clobber
+            if [ -f "$NOTES_FILE" ]; then
+              gh release edit "$TAG_NAME" \
+                --title "BookConverter ${TAG_NAME}" \
+                --notes-file "$NOTES_FILE"
+            else
+              gh release edit "$TAG_NAME" \
+                --title "BookConverter ${TAG_NAME}"
+            fi
           else
-            gh release create "$TAG_NAME" "$APK_FILE" "$SUMS_FILE" \
-              --title "BookConverter ${TAG_NAME}" \
-              --generate-notes
+            if [ -f "$NOTES_FILE" ]; then
+              gh release create "$TAG_NAME" "$APK_FILE" "$SUMS_FILE" \
+                --title "BookConverter ${TAG_NAME}" \
+                --notes-file "$NOTES_FILE"
+            else
+              gh release create "$TAG_NAME" "$APK_FILE" "$SUMS_FILE" \
+                --title "BookConverter ${TAG_NAME}" \
+                --generate-notes
+            fi
           fi

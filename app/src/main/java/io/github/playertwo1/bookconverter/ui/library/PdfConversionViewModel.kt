@@ -2,7 +2,6 @@ package io.github.playertwo1.bookconverter.ui.library
 
 import android.app.Application
 import android.net.Uri
-import android.provider.OpenableColumns
 import android.os.StatFs
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
@@ -28,10 +27,10 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import kotlin.coroutines.coroutineContext
 import java.io.File
 import java.io.IOException
 import java.util.UUID
+import kotlin.coroutines.coroutineContext
 
 data class PdfPagePreview(val pageNumber: Int, val text: String)
 
@@ -168,131 +167,114 @@ internal object PdfConversionStateTransitions {
         ),
     )
 
-    fun selectPdfError(errorMessage: String?): PdfConversionUiState =
-        PdfConversionUiState(
-            feedback = PdfConversionFeedback.Error(errorMessage ?: "Não foi possível ler este PDF"),
-        )
+    fun selectPdfError(errorMessage: String?): PdfConversionUiState = PdfConversionUiState(
+        feedback = PdfConversionFeedback.Error(errorMessage ?: "Não foi possível ler este PDF"),
+    )
 
-    fun inspectPageInvalid(state: PdfConversionUiState): PdfConversionUiState =
-        state.copy(
-            feedback = PdfConversionFeedback.Error(
-                if (state.pageCount > 0) {
-                    "Informe uma página entre 1 e ${state.pageCount}."
-                } else {
-                    "Selecione um PDF válido antes de conferir uma página."
-                },
-            ),
-        )
-
-    fun inspectPageAlreadyLoaded(state: PdfConversionUiState, pageNumber: Int): PdfConversionUiState =
-        state.copy(
-            feedback = PdfConversionFeedback.Info("A página $pageNumber já está carregada na prévia."),
-        )
-
-    fun inspectPageLoaded(state: PdfConversionUiState, preview: PdfPagePreview): PdfConversionUiState =
-        state.copy(
-            previews = (state.previews + preview).sortedBy { it.pageNumber },
-            busy = false,
-            phase = null,
-            feedback = if (preview.text.isBlank()) {
-                PdfConversionFeedback.Info("A página ${preview.pageNumber} não contém texto extraível.")
+    fun inspectPageInvalid(state: PdfConversionUiState): PdfConversionUiState = state.copy(
+        feedback = PdfConversionFeedback.Error(
+            if (state.pageCount > 0) {
+                "Informe uma página entre 1 e ${state.pageCount}."
             } else {
-                PdfConversionFeedback.Success("Prévia da página ${preview.pageNumber} carregada.")
+                "Selecione um PDF válido antes de conferir uma página."
             },
-        )
+        ),
+    )
 
-    fun inspectPageError(state: PdfConversionUiState, errorMessage: String?): PdfConversionUiState =
-        state.copy(
-            busy = false,
-            phase = null,
-            feedback = PdfConversionFeedback.Error(errorMessage ?: "Não foi possível ler esta página"),
-        )
+    fun inspectPageAlreadyLoaded(state: PdfConversionUiState, pageNumber: Int): PdfConversionUiState = state.copy(
+        feedback = PdfConversionFeedback.Info("A página $pageNumber já está carregada na prévia."),
+    )
 
-    fun analyzeMissingTitle(state: PdfConversionUiState): PdfConversionUiState =
-        state.copy(feedback = PdfConversionFeedback.Error("Informe o título do EPUB."))
+    fun inspectPageLoaded(state: PdfConversionUiState, preview: PdfPagePreview): PdfConversionUiState = state.copy(
+        previews = (state.previews + preview).sortedBy { it.pageNumber },
+        busy = false,
+        phase = null,
+        feedback = if (preview.text.isBlank()) {
+            PdfConversionFeedback.Info("A página ${preview.pageNumber} não contém texto extraível.")
+        } else {
+            PdfConversionFeedback.Success("Prévia da página ${preview.pageNumber} carregada.")
+        },
+    )
 
-    fun analyzeCompleted(state: PdfConversionUiState, missingPages: List<Int>): PdfConversionUiState =
-        state.copy(
-            busy = false,
-            phase = null,
-            incompletePages = missingPages,
-            allowIncomplete = false,
-            analysisComplete = true,
-            scannedPdfDetected = missingPages.isNotEmpty(),
-            feedback = if (missingPages.isEmpty()) {
-                PdfConversionFeedback.Success("Texto extraído em todas as páginas.")
-            } else {
-                PdfConversionFeedback.Info(
-                    "${missingPages.size} página(s) sem texto. A conversão completa foi interrompida; confirme se deseja incluir marcadores para elas.",
-                )
-            },
-        )
+    fun inspectPageError(state: PdfConversionUiState, errorMessage: String?): PdfConversionUiState = state.copy(
+        busy = false,
+        phase = null,
+        feedback = PdfConversionFeedback.Error(errorMessage ?: "Não foi possível ler esta página"),
+    )
+
+    fun analyzeMissingTitle(state: PdfConversionUiState): PdfConversionUiState = state.copy(feedback = PdfConversionFeedback.Error("Informe o título do EPUB."))
+
+    fun analyzeCompleted(state: PdfConversionUiState, missingPages: List<Int>): PdfConversionUiState = state.copy(
+        busy = false,
+        phase = null,
+        incompletePages = missingPages,
+        allowIncomplete = false,
+        analysisComplete = true,
+        scannedPdfDetected = missingPages.isNotEmpty(),
+        feedback = if (missingPages.isEmpty()) {
+            PdfConversionFeedback.Success("Texto extraído em todas as páginas.")
+        } else {
+            PdfConversionFeedback.Info(
+                "${missingPages.size} página(s) sem texto. A conversão completa foi interrompida; confirme se deseja incluir marcadores para elas.",
+            )
+        },
+    )
 
     fun analyzeError(
         state: PdfConversionUiState,
         scannedPdfDetected: Boolean,
         errorMessage: String?,
-    ): PdfConversionUiState =
-        state.copy(
-            busy = false,
-            phase = null,
-            analysisComplete = false,
-            scannedPdfDetected = scannedPdfDetected,
-            feedback = PdfConversionFeedback.Error(errorMessage ?: "Falha ao analisar o PDF"),
-        )
+    ): PdfConversionUiState = state.copy(
+        busy = false,
+        phase = null,
+        analysisComplete = false,
+        scannedPdfDetected = scannedPdfDetected,
+        feedback = PdfConversionFeedback.Error(errorMessage ?: "Falha ao analisar o PDF"),
+    )
 
-    fun convertIncompleteUnconfirmed(state: PdfConversionUiState): PdfConversionUiState =
-        state.copy(
-            feedback = PdfConversionFeedback.Error(
-                "Confirme a exportação textual incompleta ou volte a examinar o documento.",
-            ),
-        )
+    fun convertIncompleteUnconfirmed(state: PdfConversionUiState): PdfConversionUiState = state.copy(
+        feedback = PdfConversionFeedback.Error(
+            "Confirme a exportação textual incompleta ou volte a examinar o documento.",
+        ),
+    )
 
-    fun convertSucceeded(state: PdfConversionUiState, outputFile: File): PdfConversionUiState =
-        state.copy(
-            busy = false,
-            phase = null,
-            outputFile = outputFile,
-            feedback = PdfConversionFeedback.Success("EPUB validado e pronto para salvar ou adicionar à biblioteca."),
-        )
+    fun convertSucceeded(state: PdfConversionUiState, outputFile: File): PdfConversionUiState = state.copy(
+        busy = false,
+        phase = null,
+        outputFile = outputFile,
+        feedback = PdfConversionFeedback.Success("EPUB validado e pronto para salvar ou adicionar à biblioteca."),
+    )
 
-    fun convertError(state: PdfConversionUiState, errorMessage: String?): PdfConversionUiState =
-        state.copy(
-            busy = false,
-            phase = null,
-            feedback = PdfConversionFeedback.Error(errorMessage ?: "Falha ao gerar EPUB"),
-        )
+    fun convertError(state: PdfConversionUiState, errorMessage: String?): PdfConversionUiState = state.copy(
+        busy = false,
+        phase = null,
+        feedback = PdfConversionFeedback.Error(errorMessage ?: "Falha ao gerar EPUB"),
+    )
 
-    fun addToLibrarySucceeded(state: PdfConversionUiState): PdfConversionUiState =
-        state.copy(
-            busy = false,
-            phase = null,
-            feedback = PdfConversionFeedback.Success("EPUB adicionado à biblioteca."),
-        )
+    fun addToLibrarySucceeded(state: PdfConversionUiState): PdfConversionUiState = state.copy(
+        busy = false,
+        phase = null,
+        feedback = PdfConversionFeedback.Success("EPUB adicionado à biblioteca."),
+    )
 
-    fun addToLibraryError(state: PdfConversionUiState, errorMessage: String?): PdfConversionUiState =
-        state.copy(
-            busy = false,
-            phase = null,
-            feedback = PdfConversionFeedback.Error(errorMessage ?: "Não foi possível adicionar o EPUB"),
-        )
+    fun addToLibraryError(state: PdfConversionUiState, errorMessage: String?): PdfConversionUiState = state.copy(
+        busy = false,
+        phase = null,
+        feedback = PdfConversionFeedback.Error(errorMessage ?: "Não foi possível adicionar o EPUB"),
+    )
 
-    fun saveSucceeded(state: PdfConversionUiState): PdfConversionUiState =
-        state.copy(feedback = PdfConversionFeedback.Success("EPUB salvo com sucesso."))
+    fun saveSucceeded(state: PdfConversionUiState): PdfConversionUiState = state.copy(feedback = PdfConversionFeedback.Success("EPUB salvo com sucesso."))
 
-    fun saveError(state: PdfConversionUiState, errorMessage: String?): PdfConversionUiState =
-        state.copy(feedback = PdfConversionFeedback.Error(errorMessage ?: "Não foi possível salvar o EPUB"))
+    fun saveError(state: PdfConversionUiState, errorMessage: String?): PdfConversionUiState = state.copy(feedback = PdfConversionFeedback.Error(errorMessage ?: "Não foi possível salvar o EPUB"))
 
-    fun cancelled(state: PdfConversionUiState): PdfConversionUiState =
-        state.copy(
-            busy = false,
-            phase = null,
-            analysisComplete = false,
-            feedback = PdfConversionFeedback.Info("Operação cancelada; temporários removidos."),
-        )
+    fun cancelled(state: PdfConversionUiState): PdfConversionUiState = state.copy(
+        busy = false,
+        phase = null,
+        analysisComplete = false,
+        feedback = PdfConversionFeedback.Info("Operação cancelada; temporários removidos."),
+    )
 
-    fun dismissFeedback(state: PdfConversionUiState): PdfConversionUiState =
-        state.copy(feedback = null)
+    fun dismissFeedback(state: PdfConversionUiState): PdfConversionUiState = state.copy(feedback = null)
 
     data class TitleChangeResult(
         val state: PdfConversionUiState,
@@ -553,8 +535,12 @@ class PdfConversionViewModel(app: Application) : AndroidViewModel(app) {
             }
         }
     }
-    fun setIncompleteAllowed(value: Boolean) { _state.update { it.copy(allowIncomplete = value) } }
-    fun dismissFeedback() { _state.update(PdfConversionStateTransitions::dismissFeedback) }
+    fun setIncompleteAllowed(value: Boolean) {
+        _state.update { it.copy(allowIncomplete = value) }
+    }
+    fun dismissFeedback() {
+        _state.update(PdfConversionStateTransitions::dismissFeedback)
+    }
     fun setPreviewPageInput(value: String) {
         _state.update { current ->
             val parsed = value.trim().toIntOrNull()?.takeIf { it in 1..current.pageCount }

@@ -28,8 +28,11 @@ class GoogleDriveSettings(
     var tokens: GoogleDriveTokens?
         get() = cipher.decrypt(KEY_TOKENS)?.let { runCatching { GoogleDriveTokens.fromJson(it) }.getOrNull() }
         set(v) {
-            if (v == null) prefs.edit().remove(KEY_TOKENS).commit()
-            else prefs.edit().putString(KEY_TOKENS, cipher.encrypt(v.toJson())).commit()
+            if (v == null) {
+                prefs.edit().remove(KEY_TOKENS).commit()
+            } else {
+                prefs.edit().putString(KEY_TOKENS, cipher.encrypt(v.toJson())).commit()
+            }
         }
 
     var clientId: String

@@ -124,11 +124,9 @@ data class BatchTranslationState(
         return copy(items = next)
     }
 
-    fun removeBook(bookId: Long): BatchTranslationState =
-        copy(items = items.filterNot { it.book.id == bookId })
+    fun removeBook(bookId: Long): BatchTranslationState = copy(items = items.filterNot { it.book.id == bookId })
 
-    fun excludeActiveOrQueuedBooks(): BatchTranslationState =
-        copy(items = items.filterNot { it.hasActiveOrQueuedJob })
+    fun excludeActiveOrQueuedBooks(): BatchTranslationState = copy(items = items.filterNot { it.hasActiveOrQueuedJob })
 
     fun withCustomInstructions(text: String): BatchTranslationState {
         val clamped = text.take(Prompt.MAX_CUSTOM_INSTRUCTIONS_CHARS)

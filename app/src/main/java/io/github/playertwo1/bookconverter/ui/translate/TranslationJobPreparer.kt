@@ -138,13 +138,12 @@ internal object TranslationJobPreparer {
         return findCachedTranslationsBySource(translationDao, cacheContext, encodedSources)
     }
 
-    fun loadAllChunksForBook(book: Book): List<Chunk> =
-        Epub.open(File(book.privatePath)).use { epub ->
-            val spineChunks = chunk(epub.blocks())
-            if (spineChunks.isEmpty()) return@use emptyList()
-            val metadataAndTocChunks = chunk(epub.metadataAndTocBlocks())
-            metadataAndTocChunks + spineChunks
-        }
+    fun loadAllChunksForBook(book: Book): List<Chunk> = Epub.open(File(book.privatePath)).use { epub ->
+        val spineChunks = chunk(epub.blocks())
+        if (spineChunks.isEmpty()) return@use emptyList()
+        val metadataAndTocChunks = chunk(epub.metadataAndTocBlocks())
+        metadataAndTocChunks + spineChunks
+    }
 
     suspend fun prepareAndCreateJob(
         book: Book,

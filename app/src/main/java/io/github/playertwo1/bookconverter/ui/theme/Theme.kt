@@ -26,7 +26,7 @@ import kotlinx.coroutines.flow.asStateFlow
 enum class AppThemeMode(val label: String) {
     AMOLED("AMOLED Escuro"),
     LIGHT("Claro"),
-    SYSTEM("Sistema")
+    SYSTEM("Sistema"),
 }
 
 fun resolveIsDark(themeMode: AppThemeMode, systemInDarkTheme: Boolean): Boolean = when (themeMode) {
@@ -187,7 +187,7 @@ private val AppTypography = Typography(
 @Composable
 fun BookconverterTheme(
     themeMode: AppThemeMode = ThemePreferences.themeMode.collectAsState().value,
-    content: @Composable () -> Unit
+    content: @Composable () -> Unit,
 ) {
     val isDark = resolveIsDark(themeMode, isSystemInDarkTheme())
     val appColors = if (isDark) DarkBookconverterColors else LightBookconverterColors

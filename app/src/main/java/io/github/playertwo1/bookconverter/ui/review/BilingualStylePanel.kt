@@ -474,33 +474,36 @@ private fun BilingualLivePreview(style: BilingualStyleConfig) {
         val borderColor = Color(0xFF888888)
         val accentBorderColor = Color(0xFF666666)
         val blockModifier = when (style.preset) {
-            BilingualStylePreset.CLASSIC_BORDER -> Modifier
-                .fillMaxWidth()
-                .drawBehind {
-                    val strokePx = 2.dp.toPx()
-                    drawLine(
-                        color = borderColor,
-                        start = Offset(strokePx / 2f, 0f),
-                        end = Offset(strokePx / 2f, size.height),
-                        strokeWidth = strokePx,
-                    )
-                }
-                .padding(start = 10.dp)
-            BilingualStylePreset.INDENTED_CARD -> Modifier
-                .fillMaxWidth()
-                .border(1.dp, borderColor.copy(alpha = 0.7f), RoundedCornerShape(4.dp))
-                .drawBehind {
-                    val strokePx = 3.dp.toPx()
-                    drawLine(
-                        color = accentBorderColor,
-                        start = Offset(strokePx / 2f, 0f),
-                        end = Offset(strokePx / 2f, size.height),
-                        strokeWidth = strokePx,
-                    )
-                }
-                .padding(horizontal = 10.dp, vertical = 6.dp)
+            BilingualStylePreset.CLASSIC_BORDER ->
+                Modifier
+                    .fillMaxWidth()
+                    .drawBehind {
+                        val strokePx = 2.dp.toPx()
+                        drawLine(
+                            color = borderColor,
+                            start = Offset(strokePx / 2f, 0f),
+                            end = Offset(strokePx / 2f, size.height),
+                            strokeWidth = strokePx,
+                        )
+                    }
+                    .padding(start = 10.dp)
+            BilingualStylePreset.INDENTED_CARD ->
+                Modifier
+                    .fillMaxWidth()
+                    .border(1.dp, borderColor.copy(alpha = 0.7f), RoundedCornerShape(4.dp))
+                    .drawBehind {
+                        val strokePx = 3.dp.toPx()
+                        drawLine(
+                            color = accentBorderColor,
+                            start = Offset(strokePx / 2f, 0f),
+                            end = Offset(strokePx / 2f, size.height),
+                            strokeWidth = strokePx,
+                        )
+                    }
+                    .padding(horizontal = 10.dp, vertical = 6.dp)
             BilingualStylePreset.ITALIC_SUBTLE,
-            BilingualStylePreset.MINIMAL -> Modifier.fillMaxWidth()
+            BilingualStylePreset.MINIMAL,
+            -> Modifier.fillMaxWidth()
         }
 
         Box(modifier = blockModifier) {

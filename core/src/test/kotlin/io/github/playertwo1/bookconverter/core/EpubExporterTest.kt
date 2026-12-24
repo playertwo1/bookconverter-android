@@ -565,7 +565,9 @@ class EpubExporterTest {
                     entry.compressedSize = bytes.size.toLong()
                     entry.crc = CRC32().apply { update(bytes) }.value
                 }
-                z.putNextEntry(entry); z.write(bytes); z.closeEntry()
+                z.putNextEntry(entry)
+                z.write(bytes)
+                z.closeEntry()
             }
             put("mimetype", "application/epub+zip".toByteArray(), stored = true)
             put("META-INF/container.xml", """<container xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="OEBPS/content.opf"/></rootfiles></container>""".toByteArray())
@@ -667,7 +669,9 @@ class EpubExporterTest {
                     entry.compressedSize = bytes.size.toLong()
                     entry.crc = CRC32().apply { update(bytes) }.value
                 }
-                z.putNextEntry(entry); z.write(bytes); z.closeEntry()
+                z.putNextEntry(entry)
+                z.write(bytes)
+                z.closeEntry()
             }
             put("mimetype", "application/epub+zip".toByteArray(), stored = true)
             put("META-INF/container.xml", """<container xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="OEBPS/content.opf"/></rootfiles></container>""".toByteArray())
@@ -818,7 +822,9 @@ class EpubExporterTest {
 
         ZipOutputStream(original.outputStream().buffered()).use { z ->
             fun put(name: String, text: String) {
-                z.putNextEntry(ZipEntry(name)); z.write(text.toByteArray()); z.closeEntry()
+                z.putNextEntry(ZipEntry(name))
+                z.write(text.toByteArray())
+                z.closeEntry()
             }
             put("mimetype", "application/epub+zip")
             put("META-INF/container.xml", """<container xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="OEBPS/content.opf"/></rootfiles></container>""")
@@ -983,7 +989,9 @@ class EpubExporterTest {
                     entry.compressedSize = bytes.size.toLong()
                     entry.crc = CRC32().apply { update(bytes) }.value
                 }
-                z.putNextEntry(entry); z.write(bytes); z.closeEntry()
+                z.putNextEntry(entry)
+                z.write(bytes)
+                z.closeEntry()
             }
             put("mimetype", "application/epub+zip".toByteArray(), stored = true)
             put("META-INF/container.xml", """<container xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="OEBPS/content.opf"/></rootfiles></container>""".toByteArray())
@@ -1694,7 +1702,9 @@ class EpubExporterTest {
                     entry.compressedSize = bytes.size.toLong()
                     entry.crc = CRC32().apply { update(bytes) }.value
                 }
-                z.putNextEntry(entry); z.write(bytes); z.closeEntry()
+                z.putNextEntry(entry)
+                z.write(bytes)
+                z.closeEntry()
             }
             put("mimetype", "application/epub+zip".toByteArray(), stored = true)
             put("META-INF/container.xml", """<container xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="OEBPS/content.opf"/></rootfiles></container>""".toByteArray())

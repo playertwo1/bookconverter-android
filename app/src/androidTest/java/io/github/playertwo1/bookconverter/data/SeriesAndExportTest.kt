@@ -10,9 +10,8 @@ import io.github.playertwo1.bookconverter.core.translate.Effort
 import io.github.playertwo1.bookconverter.core.translate.Glossary
 import io.github.playertwo1.bookconverter.core.translate.GlossaryTerm
 import io.github.playertwo1.bookconverter.core.translate.JobOutcome
-import io.github.playertwo1.bookconverter.core.translate.Prompt
 import io.github.playertwo1.bookconverter.core.translate.JobProgress
-import io.github.playertwo1.bookconverter.core.translate.JobStatus as CoreJobStatus
+import io.github.playertwo1.bookconverter.core.translate.Prompt
 import io.github.playertwo1.bookconverter.core.translate.StoredChunk
 import io.github.playertwo1.bookconverter.core.translate.TextExporter
 import io.github.playertwo1.bookconverter.core.translate.TranslationEngine
@@ -28,17 +27,16 @@ import org.junit.runner.RunWith
 import java.io.ByteArrayInputStream
 import java.io.File
 import java.util.zip.ZipInputStream
+import io.github.playertwo1.bookconverter.core.translate.JobStatus as CoreJobStatus
 
 @RunWith(AndroidJUnit4::class)
 class SeriesAndExportTest {
 
     private val context = InstrumentationRegistry.getInstrumentation().targetContext
 
-    private fun openDb(name: String): AppDatabase {
-        return Room.databaseBuilder(context, AppDatabase::class.java, name)
-            .addMigrations(AppDatabase.MIGRATION_1_2, AppDatabase.MIGRATION_2_3)
-            .build()
-    }
+    private fun openDb(name: String): AppDatabase = Room.databaseBuilder(context, AppDatabase::class.java, name)
+        .addMigrations(AppDatabase.MIGRATION_1_2, AppDatabase.MIGRATION_2_3)
+        .build()
 
     private fun deleteDb(name: String) {
         context.deleteDatabase(name)
@@ -58,7 +56,7 @@ class SeriesAndExportTest {
                 chunkIndex = chunk.chunkIndex,
                 blockCount = chunk.blockCount,
                 sourceText = chunk.sourceText,
-                attemptCount = chunk.attemptCount
+                attemptCount = chunk.attemptCount,
             )
         }
 
@@ -83,7 +81,7 @@ class SeriesAndExportTest {
                 translatedText = translatedText,
                 inputTokens = inputTokens,
                 outputTokens = outputTokens,
-                updatedAt = System.currentTimeMillis()
+                updatedAt = System.currentTimeMillis(),
             )
         }
 
@@ -96,7 +94,7 @@ class SeriesAndExportTest {
                 chunkId = chunkId,
                 attemptCount = attemptCount,
                 errorMessage = errorMessage,
-                updatedAt = System.currentTimeMillis()
+                updatedAt = System.currentTimeMillis(),
             )
         }
 
@@ -106,7 +104,7 @@ class SeriesAndExportTest {
                 JobProgress(
                     done = currentJob.blockDone,
                     total = currentJob.blockTotal,
-                    tokensUsed = currentJob.inputTokens + currentJob.outputTokens
+                    tokensUsed = currentJob.inputTokens + currentJob.outputTokens,
                 )
             } else {
                 JobProgress(0, 0, 0)
@@ -131,21 +129,19 @@ class SeriesAndExportTest {
         db: AppDatabase,
         title: String = "Livro da Série",
         author: String = "Autor de Teste",
-    ): Long {
-        return db.books().insert(
-            Book(
-                title = title,
-                author = author,
-                language = "en",
-                format = "EPUB",
-                sha256 = "sha256_${System.nanoTime()}_${(1..100000).random()}",
-                privatePath = "/data/book_${System.nanoTime()}.epub",
-                sourceName = "book.epub",
-                sizeBytes = 2048L,
-                importedAt = System.currentTimeMillis()
-            )
-        )
-    }
+    ): Long = db.books().insert(
+        Book(
+            title = title,
+            author = author,
+            language = "en",
+            format = "EPUB",
+            sha256 = "sha256_${System.nanoTime()}_${(1..100000).random()}",
+            privatePath = "/data/book_${System.nanoTime()}.epub",
+            sourceName = "book.epub",
+            sizeBytes = 2048L,
+            importedAt = System.currentTimeMillis(),
+        ),
+    )
 
     /**
      * AC12: 20 termos sintéticos + Room v3 + TranslationEngine.
@@ -183,7 +179,7 @@ class SeriesAndExportTest {
                 GlossaryTerm("Hyperdrive", "Hiperpropulsão"),
                 GlossaryTerm("Star's End", "Fim das Estrelas"),
                 GlossaryTerm("Prime Radiant", "Prime Radiante"),
-                GlossaryTerm("First Speaker", "Primeiro Orador")
+                GlossaryTerm("First Speaker", "Primeiro Orador"),
             )
             assertEquals(20, syntheticTerms.size)
 
@@ -212,8 +208,8 @@ class SeriesAndExportTest {
                     styleNotes = styleNotes,
                     glossaryVersion = 1,
                     createdAt = now,
-                    updatedAt = now
-                )
+                    updatedAt = now,
+                ),
             )
 
             val glossaryEntries = syntheticTerms.map {
@@ -221,7 +217,7 @@ class SeriesAndExportTest {
                     seriesId = seriesId,
                     sourceTerm = it.source,
                     targetTerm = it.target,
-                    updatedAt = now
+                    updatedAt = now,
                 )
             }
             db.series().importGlossaryEntriesAndBump(seriesId, glossaryEntries, now)
@@ -241,7 +237,7 @@ class SeriesAndExportTest {
                 "⟦1⟧\nPsychohistory guided the Galactic Empire on Trantor through the Seldon Plan recorded in the Encyclopedia Galactica.",
                 "⟦1⟧\nHari Seldon traveled to Terminus and built the Time Vault to resolve each Seldon Crisis for the Foundation.",
                 "⟦1⟧\nKalgan opposed The Mule across Anacreon and Korell, supported by Merchant Princes.",
-                "⟦1⟧\nA Spaceship powered by Hyperdrive reached Star's End, deciphered the Prime Radiant by the First Speaker."
+                "⟦1⟧\nA Spaceship powered by Hyperdrive reached Star's End, deciphered the Prime Radiant by the First Speaker.",
             )
 
             val chunks = chunksData.mapIndexed { idx, text ->
@@ -252,7 +248,7 @@ class SeriesAndExportTest {
                     endBlockIndex = idx,
                     blockCount = 1,
                     sourceText = text,
-                    updatedAt = now
+                    updatedAt = now,
                 )
             }
 
@@ -267,7 +263,7 @@ class SeriesAndExportTest {
                 seriesId = seriesId,
                 glossaryVersion = seriesFromDb?.glossaryVersion,
                 glossarySnapshot = snapshot,
-                styleNotesSnapshot = seriesFromDb?.styleNotes
+                styleNotesSnapshot = seriesFromDb?.styleNotes,
             )
             val jobId = db.translations().createJobWithChunks(job, chunks)
 
@@ -303,7 +299,7 @@ class SeriesAndExportTest {
                 model = "gpt-4o",
                 store = store,
                 glossary = glossaryTerms,
-                styleNotes = job.styleNotesSnapshot
+                styleNotes = job.styleNotesSnapshot,
             )
 
             assertEquals(JobOutcome.Completed, outcome)
@@ -362,7 +358,7 @@ class SeriesAndExportTest {
             for (term in syntheticTerms) {
                 assertTrue(
                     "Termo traduzido '${term.target}' deve estar no texto completo",
-                    fullTranslatedText.contains(term.target)
+                    fullTranslatedText.contains(term.target),
                 )
             }
         } finally {
@@ -387,8 +383,8 @@ class SeriesAndExportTest {
                     styleNotes = "Estilo clássico",
                     glossaryVersion = 1,
                     createdAt = 1000L,
-                    updatedAt = 1000L
-                )
+                    updatedAt = 1000L,
+                ),
             )
 
             val book1 = insertBook(db, title = "Além do Planeta Silencioso", author = "C.S. Lewis")
@@ -405,9 +401,9 @@ class SeriesAndExportTest {
                     seriesId = seriesId,
                     sourceTerm = "Oyarsa",
                     targetTerm = "Oyarsa",
-                    updatedAt = 1000L
+                    updatedAt = 1000L,
                 ),
-                now = 1000L
+                now = 1000L,
             )
             assertEquals(1, db.series().glossaryForSeries(seriesId).size)
 

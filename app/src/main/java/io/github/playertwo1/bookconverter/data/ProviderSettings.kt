@@ -13,8 +13,8 @@ import io.github.playertwo1.bookconverter.core.provider.Provider
 import io.github.playertwo1.bookconverter.core.provider.ProviderClient
 import io.github.playertwo1.bookconverter.core.provider.ProviderError
 import io.github.playertwo1.bookconverter.core.provider.providerClient
-import io.github.playertwo1.bookconverter.core.provider.resolveModel as resolveProviderModel
 import java.util.UUID
+import io.github.playertwo1.bookconverter.core.provider.resolveModel as resolveProviderModel
 
 /**
  * Per-provider settings. API keys are AES-GCM encrypted with a non-exportable Android Keystore key and kept
@@ -32,8 +32,11 @@ class ProviderSettings(context: Context) {
 
     fun setKey(p: Provider, key: String?) {
         val k = key?.trim().orEmpty()
-        if (k.isEmpty()) prefs.edit().remove("key.$p").remove("ok.$p").apply()
-        else prefs.edit().putString("key.$p", cipher.encrypt(k)).remove("ok.$p").apply()
+        if (k.isEmpty()) {
+            prefs.edit().remove("key.$p").remove("ok.$p").apply()
+        } else {
+            prefs.edit().putString("key.$p", cipher.encrypt(k)).remove("ok.$p").apply()
+        }
     }
 
     /** Optional personal Hardcover GraphQL API token, AES-GCM encrypted in Android Keystore. */
@@ -43,16 +46,22 @@ class ProviderSettings(context: Context) {
 
     fun setHardcoverToken(token: String?) {
         val clean = token?.trim().orEmpty()
-        if (clean.isEmpty()) prefs.edit().remove(HARDCOVER_TOKEN).apply()
-        else prefs.edit().putString(HARDCOVER_TOKEN, cipher.encrypt(clean)).apply()
+        if (clean.isEmpty()) {
+            prefs.edit().remove(HARDCOVER_TOKEN).apply()
+        } else {
+            prefs.edit().putString(HARDCOVER_TOKEN, cipher.encrypt(clean)).apply()
+        }
     }
 
     fun chatGptTokens(): ChatGptTokens? = cipher.decrypt(OAUTH)?.let { runCatching { ChatGptTokens.fromJson(it) }.getOrNull() }
 
     fun setChatGptTokens(t: ChatGptTokens?) {
         // commit(): a rotated refresh token must reach disk before the old one is forgotten.
-        if (t == null) prefs.edit().remove(OAUTH).remove("ok.${Provider.CHATGPT}").commit()
-        else prefs.edit().putString(OAUTH, cipher.encrypt(t.toJson())).commit()
+        if (t == null) {
+            prefs.edit().remove(OAUTH).remove("ok.${Provider.CHATGPT}").commit()
+        } else {
+            prefs.edit().putString(OAUTH, cipher.encrypt(t.toJson())).commit()
+        }
     }
 
     /** Stable opaque id of this install for ext_agent_host_id (no user data in it). */
@@ -100,8 +109,7 @@ class ProviderSettings(context: Context) {
 
     /** Effort levels this model refused (AC06), so the screen shows them as unavailable instead of sending them again. */
     fun rejectedEfforts(p: Provider, model: String): Set<String> = prefs.getStringSet("noeffort.$p.$model", null).orEmpty()
-    fun rejectEffort(p: Provider, model: String, effort: String) =
-        prefs.edit().putStringSet("noeffort.$p.$model", rejectedEfforts(p, model) + effort).apply()
+    fun rejectEffort(p: Provider, model: String, effort: String) = prefs.edit().putStringSet("noeffort.$p.$model", rejectedEfforts(p, model) + effort).apply()
 
     var lastProvider: Provider?
         get() = prefs.getString("last.provider", null)?.let { runCatching { Provider.valueOf(it) }.getOrNull() }
@@ -142,13 +150,15 @@ class ProviderSettings(context: Context) {
         Provider.OPENAI,
         Provider.ANTHROPIC,
         Provider.GEMINI,
-        Provider.OPENROUTER -> key(p)?.let { providerClient(p, it, baseUrl(p)) }
+        Provider.OPENROUTER,
+        -> key(p)?.let { providerClient(p, it, baseUrl(p)) }
     }
 
     private companion object {
         const val ALIAS = "provider-api-keys"
         const val OAUTH = "oauth.CHATGPT"
         const val HARDCOVER_TOKEN = "token.HARDCOVER"
+
         /** One refresh at a time: the refresh token rotates, a parallel refresh would burn it. */
         val REFRESH_LOCK = Any()
     }
@@ -226,4 +236,3 @@ internal object BilingualStylePreferencesCodec {
         if (config.customCss.isNotBlank()) putString(KEY_CUSTOM_CSS, config.customCss) else remove(KEY_CUSTOM_CSS)
     }
 }
-

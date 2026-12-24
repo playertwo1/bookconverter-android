@@ -59,12 +59,12 @@ class BookContextBuilderTest {
             listOf(
                 MetadataNamedItem("Paul Atreides", "Protagonist", source = MetadataSource.WIKIDATA),
                 MetadataNamedItem("Chani", null, source = MetadataSource.HARDCOVER),
-            )
+            ),
         )
         val bookLocs = serializeNamedItems(
             listOf(
                 MetadataNamedItem("Arrakis", "Desert planet", source = MetadataSource.WIKIDATA),
-            )
+            ),
         )
         val book = sampleBook(
             title = "Dune",
@@ -101,24 +101,24 @@ class BookContextBuilderTest {
         val bookChars = serializeNamedItems(
             listOf(
                 MetadataNamedItem("Paul Atreides", "Young duke", source = MetadataSource.WIKIDATA),
-            )
+            ),
         )
         val seriesChars = serializeNamedItems(
             listOf(
                 MetadataNamedItem("paul atreides", "Duplicate in series", source = MetadataSource.OPEN_LIBRARY),
                 MetadataNamedItem("Lady Jessica", "Bene Gesserit", source = MetadataSource.WIKIDATA),
-            )
+            ),
         )
         val bookLocs = serializeNamedItems(
             listOf(
                 MetadataNamedItem("Arrakis", "Desert planet", source = MetadataSource.WIKIDATA),
-            )
+            ),
         )
         val seriesLocs = serializeNamedItems(
             listOf(
                 MetadataNamedItem("ARRAKIS", "Duplicate place", source = MetadataSource.HARDCOVER),
                 MetadataNamedItem("Caladan", "Ocean planet", source = MetadataSource.WIKIDATA),
-            )
+            ),
         )
 
         val book = sampleBook(

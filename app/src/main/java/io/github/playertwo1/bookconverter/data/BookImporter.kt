@@ -27,8 +27,7 @@ private enum class FileFormat { EPUB, MOBI }
 
 /** Decide by the file's bytes, not its extension or MIME type (the picker lets anything through). */
 private fun sniff(head: ByteArray): FileFormat {
-    fun at(offset: Int, magic: String) =
-        head.size >= offset + magic.length && String(head, offset, magic.length, Charsets.ISO_8859_1) == magic
+    fun at(offset: Int, magic: String) = head.size >= offset + magic.length && String(head, offset, magic.length, Charsets.ISO_8859_1) == magic
     return when {
         at(0, "%PDF") -> throw EpubException("PDF não é suportado: o app lê EPUB, MOBI e AZW3")
         at(60, "BOOKMOBI") -> FileFormat.MOBI
@@ -84,8 +83,7 @@ internal fun defaultConvertMobi(source: File, targetEpub: File): MobiConvertedMe
 
 private val WHITESPACE_RUN = Regex("\\s+")
 
-private fun normalizeAuthor(author: String?): String? =
-    author?.trim()?.replace(WHITESPACE_RUN, " ")?.takeIf { it.isNotEmpty() }?.lowercase(Locale.ROOT)
+private fun normalizeAuthor(author: String?): String? = author?.trim()?.replace(WHITESPACE_RUN, " ")?.takeIf { it.isNotEmpty() }?.lowercase(Locale.ROOT)
 
 /**
  * Picks an existing series from homonymous candidates only when the author match is unambiguous.

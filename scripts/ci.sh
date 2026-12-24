@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# CI 100% local do BookConverter Android (testes JVM + :app:lintDebug + assembleDebug).
+# CI 100% local do BookConverter Android (spotlessCheck + detekt + testes JVM + :app:lintDebug + assembleDebug).
 # Nao exige GitHub Actions, chaves de provedores de IA ou keystore de release.
 # Defina CI_KEEP_PROVIDER_KEYS=1 para manter OPENAI_API_KEY/ANTHROPIC_API_KEY/GEMINI_API_KEY.
 
@@ -29,7 +29,7 @@ if [ -z "${ANDROID_HOME:-}" ] && [ -z "${ANDROID_SDK_ROOT:-}" ]; then
 fi
 
 echo "============================================================"
-echo "[ci] BookConverter Android - CI Local (test + :app:lintDebug + assembleDebug)"
+echo "[ci] BookConverter Android - CI Local (spotlessCheck + detekt + test + :app:lintDebug + assembleDebug)"
 echo "============================================================"
 echo "[ci] Repositorio: $REPO_ROOT"
 if [ -n "${ANDROID_HOME:-}" ]; then
@@ -48,11 +48,11 @@ else
 fi
 
 START_TS="$(date +%s)"
-echo "[ci] Executando: ./gradlew test :app:lintDebug assembleDebug --stacktrace $*"
+echo "[ci] Executando: ./gradlew spotlessCheck detekt test :app:lintDebug assembleDebug --stacktrace $*"
 echo ""
 
 set +e
-"$GRADLEW" test :app:lintDebug assembleDebug --stacktrace "$@"
+"$GRADLEW" spotlessCheck detekt test :app:lintDebug assembleDebug --stacktrace "$@"
 EXIT_CODE=$?
 set -e
 

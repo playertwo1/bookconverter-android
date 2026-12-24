@@ -73,12 +73,10 @@ fun buildBookDeleteDialogCopy(impact: BookDeleteImpact): BookDeleteDialogCopy {
     )
 }
 
-fun formatBookDeletedMessage(bookTitle: String, sizeBytes: Long): String {
-    return if (sizeBytes > 0L) {
-        "“$bookTitle” excluído da biblioteca (${sizeLabel(sizeBytes)} liberados)."
-    } else {
-        "“$bookTitle” excluído da biblioteca."
-    }
+fun formatBookDeletedMessage(bookTitle: String, sizeBytes: Long): String = if (sizeBytes > 0L) {
+    "“$bookTitle” excluído da biblioteca (${sizeLabel(sizeBytes)} liberados)."
+} else {
+    "“$bookTitle” excluído da biblioteca."
 }
 
 @Composable

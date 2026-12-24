@@ -11,14 +11,14 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class GitHubUpdateCheckerTest {
-  @Test
-  fun detectsNewerReleaseAndExtractsApkUrl() {
-    MockWebServer().use { server ->
-      server.enqueue(
-        MockResponse()
-          .setResponseCode(200)
-          .setBody(
-            """
+    @Test
+    fun detectsNewerReleaseAndExtractsApkUrl() {
+        MockWebServer().use { server ->
+            server.enqueue(
+                MockResponse()
+                    .setResponseCode(200)
+                    .setBody(
+                        """
             {
               "tag_name": "v1.0.2",
               "name": "v1.0.2",
@@ -35,36 +35,36 @@ class GitHubUpdateCheckerTest {
                 }
               ]
             }
-            """.trimIndent()
-          )
-      )
-      server.start()
+                        """.trimIndent(),
+                    ),
+            )
+            server.start()
 
-      val checker = GitHubUpdateChecker(apiBaseUrl = server.url("/").toString())
-      val result = checker.checkForUpdate("1.0.1")
+            val checker = GitHubUpdateChecker(apiBaseUrl = server.url("/").toString())
+            val result = checker.checkForUpdate("1.0.1")
 
-      val req = server.takeRequest()
-      assertEquals("/repos/playertwo1/bookconverter-android/releases/latest", req.path)
-      assertTrue(result is UpdateCheckResult.UpdateAvailable)
-      val available = result as UpdateCheckResult.UpdateAvailable
-      assertEquals("v1.0.2", available.release.tagName)
-      assertEquals("Correções e melhorias.", available.release.releaseNotes)
-      assertEquals(
-        "https://github.com/playertwo1/bookconverter-android/releases/download/v1.0.2/bookconverter-v1.0.2.apk",
-        available.release.apkDownloadUrl,
-      )
+            val req = server.takeRequest()
+            assertEquals("/repos/playertwo1/bookconverter-android/releases/latest", req.path)
+            assertTrue(result is UpdateCheckResult.UpdateAvailable)
+            val available = result as UpdateCheckResult.UpdateAvailable
+            assertEquals("v1.0.2", available.release.tagName)
+            assertEquals("Correções e melhorias.", available.release.releaseNotes)
+            assertEquals(
+                "https://github.com/playertwo1/bookconverter-android/releases/download/v1.0.2/bookconverter-v1.0.2.apk",
+                available.release.apkDownloadUrl,
+            )
+        }
     }
-  }
 
-  @Test
-  fun reportsUpToDateWhenVersionMatchesOrIsNewer() {
-    MockWebServer().use { server ->
-      repeat(2) {
-        server.enqueue(
-          MockResponse()
-            .setResponseCode(200)
-            .setBody(
-              """
+    @Test
+    fun reportsUpToDateWhenVersionMatchesOrIsNewer() {
+        MockWebServer().use { server ->
+            repeat(2) {
+                server.enqueue(
+                    MockResponse()
+                        .setResponseCode(200)
+                        .setBody(
+                            """
               {
                 "tag_name": "v1.0.9",
                 "name": "v1.0.9",
@@ -72,58 +72,58 @@ class GitHubUpdateCheckerTest {
                 "html_url": "https://github.com/playertwo1/bookconverter-android/releases/tag/v1.0.9",
                 "assets": []
               }
-              """.trimIndent()
-            )
-        )
-      }
-      server.start()
+                            """.trimIndent(),
+                        ),
+                )
+            }
+            server.start()
 
-      val checker = GitHubUpdateChecker(apiBaseUrl = server.url("/").toString())
-      val same = checker.checkForUpdate("1.0.9")
-      val ahead = checker.checkForUpdate("1.1.0")
+            val checker = GitHubUpdateChecker(apiBaseUrl = server.url("/").toString())
+            val same = checker.checkForUpdate("1.0.9")
+            val ahead = checker.checkForUpdate("1.1.0")
 
-      assertEquals(UpdateCheckResult.UpToDate("1.0.9", "v1.0.9"), same)
-      assertEquals(UpdateCheckResult.UpToDate("1.1.0", "v1.0.9"), ahead)
+            assertEquals(UpdateCheckResult.UpToDate("1.0.9", "v1.0.9"), same)
+            assertEquals(UpdateCheckResult.UpToDate("1.1.0", "v1.0.9"), ahead)
+        }
     }
-  }
 
-  @Test
-  fun semverComparisonHandlesMultiDigitAndPreRelease() {
-    assertTrue(GitHubUpdateChecker.isNewerVersion("v1.0.10", "1.0.2"))
-    assertFalse(GitHubUpdateChecker.isNewerVersion("v1.0.2", "1.0.10"))
-    assertTrue(GitHubUpdateChecker.isNewerVersion("v1.0.2", "1.0.2-beta"))
-    assertFalse(GitHubUpdateChecker.isNewerVersion("v1.0.2-beta", "1.0.2"))
-    assertFalse(GitHubUpdateChecker.isNewerVersion("invalid", "1.0.1"))
-  }
-
-  @Test
-  fun handlesHttp404RateLimitAndBadJson() {
-    MockWebServer().use { server ->
-      server.enqueue(MockResponse().setResponseCode(404))
-      server.enqueue(MockResponse().setResponseCode(403))
-      server.enqueue(MockResponse().setResponseCode(200).setBody("not json"))
-      server.start()
-
-      val checker = GitHubUpdateChecker(apiBaseUrl = server.url("/").toString())
-
-      val r404 = checker.checkForUpdate("1.0.1")
-      val r403 = checker.checkForUpdate("1.0.1")
-      val rBad = checker.checkForUpdate("1.0.1")
-
-      assertTrue(r404 is UpdateCheckResult.Failed && r404.message.isNotBlank())
-      assertTrue(r403 is UpdateCheckResult.Failed && r403.message.isNotBlank())
-      assertTrue(rBad is UpdateCheckResult.Failed && rBad.message.isNotBlank())
+    @Test
+    fun semverComparisonHandlesMultiDigitAndPreRelease() {
+        assertTrue(GitHubUpdateChecker.isNewerVersion("v1.0.10", "1.0.2"))
+        assertFalse(GitHubUpdateChecker.isNewerVersion("v1.0.2", "1.0.10"))
+        assertTrue(GitHubUpdateChecker.isNewerVersion("v1.0.2", "1.0.2-beta"))
+        assertFalse(GitHubUpdateChecker.isNewerVersion("v1.0.2-beta", "1.0.2"))
+        assertFalse(GitHubUpdateChecker.isNewerVersion("invalid", "1.0.1"))
     }
-  }
 
-  @Test
-  fun rejectsNonHttpsApkDownloadUrl() {
-    MockWebServer().use { server ->
-      server.enqueue(
-        MockResponse()
-          .setResponseCode(200)
-          .setBody(
-            """
+    @Test
+    fun handlesHttp404RateLimitAndBadJson() {
+        MockWebServer().use { server ->
+            server.enqueue(MockResponse().setResponseCode(404))
+            server.enqueue(MockResponse().setResponseCode(403))
+            server.enqueue(MockResponse().setResponseCode(200).setBody("not json"))
+            server.start()
+
+            val checker = GitHubUpdateChecker(apiBaseUrl = server.url("/").toString())
+
+            val r404 = checker.checkForUpdate("1.0.1")
+            val r403 = checker.checkForUpdate("1.0.1")
+            val rBad = checker.checkForUpdate("1.0.1")
+
+            assertTrue(r404 is UpdateCheckResult.Failed && r404.message.isNotBlank())
+            assertTrue(r403 is UpdateCheckResult.Failed && r403.message.isNotBlank())
+            assertTrue(rBad is UpdateCheckResult.Failed && rBad.message.isNotBlank())
+        }
+    }
+
+    @Test
+    fun rejectsNonHttpsApkDownloadUrl() {
+        MockWebServer().use { server ->
+            server.enqueue(
+                MockResponse()
+                    .setResponseCode(200)
+                    .setBody(
+                        """
             {
               "tag_name": "v1.0.2",
               "name": "v1.0.2",
@@ -136,16 +136,16 @@ class GitHubUpdateCheckerTest {
                 }
               ]
             }
-            """.trimIndent()
-          )
-      )
-      server.start()
+                        """.trimIndent(),
+                    ),
+            )
+            server.start()
 
-      val checker = GitHubUpdateChecker(apiBaseUrl = server.url("/").toString())
-      val result = checker.checkForUpdate("1.0.1") as UpdateCheckResult.UpdateAvailable
+            val checker = GitHubUpdateChecker(apiBaseUrl = server.url("/").toString())
+            val result = checker.checkForUpdate("1.0.1") as UpdateCheckResult.UpdateAvailable
 
-      assertNull(result.release.apkDownloadUrl)
-      assertEquals("https://github.com/playertwo1/bookconverter-android/releases/latest", result.release.htmlUrl)
+            assertNull(result.release.apkDownloadUrl)
+            assertEquals("https://github.com/playertwo1/bookconverter-android/releases/latest", result.release.htmlUrl)
+        }
     }
-  }
 }

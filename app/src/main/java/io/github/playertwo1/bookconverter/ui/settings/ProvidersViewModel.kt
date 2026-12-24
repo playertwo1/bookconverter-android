@@ -351,8 +351,7 @@ class ProvidersViewModel(private val app: Application) : AndroidViewModel(app) {
             override suspend fun awaitForeground() {
                 ProcessLifecycleOwner.get().lifecycle.withStateAtLeast(Lifecycle.State.STARTED) {}
             }
-            override fun finish(pending: PendingSignIn, callback: Map<String, String>): ChatGptTokens =
-                auth.finish(pending, callback)
+            override fun finish(pending: PendingSignIn, callback: Map<String, String>): ChatGptTokens = auth.finish(pending, callback)
             override fun revoke(tokens: ChatGptTokens) = auth.revoke(tokens)
         },
     )

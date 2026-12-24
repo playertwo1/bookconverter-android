@@ -5,25 +5,24 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import androidx.room.withTransaction
 import io.github.playertwo1.bookconverter.core.metadata.AggregatedBookCandidate
 import io.github.playertwo1.bookconverter.core.metadata.AggregatedSearchResponse
 import io.github.playertwo1.bookconverter.core.metadata.BookMetadataAggregator
 import io.github.playertwo1.bookconverter.core.metadata.BookMetadataQuery
 import io.github.playertwo1.bookconverter.core.metadata.HardcoverMetadataProvider
-import androidx.room.withTransaction
 import io.github.playertwo1.bookconverter.core.metadata.MetadataField
-import io.github.playertwo1.bookconverter.core.metadata.parseMetadataSources
-import io.github.playertwo1.bookconverter.core.metadata.serializeMetadataSources
 import io.github.playertwo1.bookconverter.core.metadata.MetadataSource
 import io.github.playertwo1.bookconverter.core.metadata.OpenLibraryMetadataProvider
-import io.github.playertwo1.bookconverter.core.metadata.SourceSearchResult
 import io.github.playertwo1.bookconverter.core.metadata.WikidataMetadataProvider
+import io.github.playertwo1.bookconverter.core.metadata.parseMetadataSources
+import io.github.playertwo1.bookconverter.core.metadata.serializeMetadataSources
 import io.github.playertwo1.bookconverter.core.provider.Provider
 import io.github.playertwo1.bookconverter.core.provider.ProviderClient
-import io.github.playertwo1.bookconverter.core.translate.Glossary
-import io.github.playertwo1.bookconverter.core.translate.GlossaryTerm
 import io.github.playertwo1.bookconverter.core.translate.ExtractionResult
 import io.github.playertwo1.bookconverter.core.translate.ExtractionStatus
+import io.github.playertwo1.bookconverter.core.translate.Glossary
+import io.github.playertwo1.bookconverter.core.translate.GlossaryTerm
 import io.github.playertwo1.bookconverter.core.translate.SeriesMemoryExtractor
 import io.github.playertwo1.bookconverter.data.AppDatabase
 import io.github.playertwo1.bookconverter.data.Book
@@ -33,7 +32,6 @@ import io.github.playertwo1.bookconverter.data.GlossaryEntry
 import io.github.playertwo1.bookconverter.data.MemoryCategory
 import io.github.playertwo1.bookconverter.data.MemoryStatus
 import io.github.playertwo1.bookconverter.data.ProviderSettings
-import io.github.playertwo1.bookconverter.ui.runSuspendCatching
 import io.github.playertwo1.bookconverter.data.Series
 import io.github.playertwo1.bookconverter.data.SeriesDao
 import io.github.playertwo1.bookconverter.data.SeriesMemoryEntry
@@ -41,8 +39,9 @@ import io.github.playertwo1.bookconverter.data.SeriesSummary
 import io.github.playertwo1.bookconverter.data.applyMetadataToBook
 import io.github.playertwo1.bookconverter.data.applyMetadataToSeries
 import io.github.playertwo1.bookconverter.data.buildNewGlossaryEntries
-import io.github.playertwo1.bookconverter.data.unlinkMetadata
 import io.github.playertwo1.bookconverter.data.label
+import io.github.playertwo1.bookconverter.data.unlinkMetadata
+import io.github.playertwo1.bookconverter.ui.runSuspendCatching
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -96,8 +95,11 @@ internal fun buildMemoryExtractionMessage(result: ExtractionResult, bookTitle: S
                 "(falha do provedor ou resposta inválida). Tente novamente."
         ExtractionStatus.PARTIAL ->
             "Análise parcial de \"$bookTitle\": ${result.chunksFailed} de ${result.chunksTotal} trecho(s) falharam. " +
-                if (saved > 0) "$saved proposta(s) válida(s) salva(s) para revisão$tokenInfo."
-                else "Nenhuma proposta nos trechos analisados."
+                if (saved > 0) {
+                    "$saved proposta(s) válida(s) salva(s) para revisão$tokenInfo."
+                } else {
+                    "Nenhuma proposta nos trechos analisados."
+                }
         ExtractionStatus.EMPTY ->
             "Nenhuma proposta de memória gerada a partir de \"$bookTitle\"."
         ExtractionStatus.SUCCESS ->
@@ -141,7 +143,7 @@ class SeriesViewModel(app: Application) : AndroidViewModel(app) {
                     tokenProvider = { settings.hardcoverToken() },
                     appVersion = appVersion,
                 ),
-            )
+            ),
         )
     }
     private var metadataSearchJob: Job? = null
@@ -299,7 +301,7 @@ class SeriesViewModel(app: Application) : AndroidViewModel(app) {
                         summary = finalSummary,
                         metadataSourcesJson = serializeMetadataSources(sources),
                         updatedAt = now,
-                    )
+                    ),
                 )
                 _message.value = "Alterações salvas."
             }.onFailure { e ->
@@ -507,10 +509,14 @@ class SeriesViewModel(app: Application) : AndroidViewModel(app) {
                 val countMsg = if (result.terms.size == 1) "1 termo importado" else "${result.terms.size} termos importados"
                 val conflictsMsg = if (result.conflicts.isNotEmpty()) {
                     " · ${result.conflicts.size} conflito(s) resolvido(s)"
-                } else ""
+                } else {
+                    ""
+                }
                 val skippedMsg = if (result.skippedLines > 0) {
                     " · ${result.skippedLines} linha(s) ignorada(s)"
-                } else ""
+                } else {
+                    ""
+                }
 
                 _message.value = "$countMsg$conflictsMsg$skippedMsg com sucesso."
             } catch (e: CancellationException) {
@@ -612,7 +618,7 @@ class SeriesViewModel(app: Application) : AndroidViewModel(app) {
                         existingTerms = existingTerms,
                         onProgress = { cur, tot ->
                             _extractionProgress.value = "Analisando trecho $cur de $tot…"
-                        }
+                        },
                     )
                 }
 

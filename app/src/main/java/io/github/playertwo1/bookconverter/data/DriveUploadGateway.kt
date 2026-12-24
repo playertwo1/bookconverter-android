@@ -10,8 +10,7 @@ internal interface DriveUploadGateway {
     suspend fun uploadToConfiguredFolder(fileName: String, mimeType: String, bytes: ByteArray): DriveUploadedFile
 }
 
-internal class DriveNotConnectedException :
-    Exception("Conecte o Google Drive em Ajustes primeiro.")
+internal class DriveNotConnectedException : Exception("Conecte o Google Drive em Ajustes primeiro.")
 
 internal fun GoogleDriveSettings.asUploadGateway(): DriveUploadGateway = object : DriveUploadGateway {
     override val isConnected: Boolean get() = this@asUploadGateway.isConnected

@@ -4,7 +4,6 @@ import android.app.Application
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -25,7 +24,6 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.Surface as M3Surface
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -55,11 +53,13 @@ import io.github.playertwo1.bookconverter.data.defaultBase
 import io.github.playertwo1.bookconverter.data.label
 import io.github.playertwo1.bookconverter.ui.components.AdaptiveControlsDefaults
 import io.github.playertwo1.bookconverter.ui.components.AdaptiveInsetContainer
+import io.github.playertwo1.bookconverter.ui.components.AdaptiveTwoColumnRow
 import io.github.playertwo1.bookconverter.ui.count
 import io.github.playertwo1.bookconverter.ui.theme.BookconverterTheme
 import io.github.playertwo1.bookconverter.ui.theme.DestructiveConfirmDialog
 import io.github.playertwo1.bookconverter.ui.theme.PrimaryButton
 import io.github.playertwo1.bookconverter.ui.theme.bookconverterTextFieldColors
+import androidx.compose.material3.Surface as M3Surface
 
 @Composable
 fun ProvidersScreen(onBack: () -> Unit) {
@@ -79,60 +79,60 @@ fun ProvidersScreen(onBack: () -> Unit) {
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = 24.dp),
         ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Box(
-                Modifier
-                    .size(48.dp)
-                    .clickable(role = Role.Button, onClickLabel = "Voltar", onClick = onBack)
-                    .semantics { contentDescription = "Voltar" },
-                contentAlignment = Alignment.Center,
-            ) {
-                Text("‹", fontSize = 28.sp, color = BookconverterTheme.colors.textPrimary)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(
+                    Modifier
+                        .size(48.dp)
+                        .clickable(role = Role.Button, onClickLabel = "Voltar", onClick = onBack)
+                        .semantics { contentDescription = "Voltar" },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text("‹", fontSize = 28.sp, color = BookconverterTheme.colors.textPrimary)
+                }
+                Text("Provedores de IA", fontSize = 17.sp, color = BookconverterTheme.colors.textPrimary, fontWeight = FontWeight.SemiBold)
             }
-            Text("Provedores de IA", fontSize = 17.sp, color = BookconverterTheme.colors.textPrimary, fontWeight = FontWeight.SemiBold)
-        }
-        Spacer(Modifier.height(16.dp))
-        rows.forEach { row ->
-            val open = expanded == row.provider.name
-            ProviderCard(
-                row = row,
-                open = open,
-                onToggle = { expanded = if (open) null else row.provider.name },
-                vm = vm,
-                onRequestSignOutChatGpt = { confirmChatGptSignOut = true },
-                onRequestRemoveKey = { providerNameToRemoveKey = it.name },
-            )
-        }
-        Card(Modifier.padding(bottom = 8.dp)) {
-            Column {
-                Text("Seleção de esforço", color = BookconverterTheme.colors.textPrimary, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
-                Text(
-                    "Aparece na nova tradução e só fica disponível quando o modelo aceita o controle. " +
-                        "Se o modelo recusar, o app traduz sem ele e marca o nível como indisponível.",
-                    color = BookconverterTheme.colors.textSecondary,
-                    fontSize = 13.sp,
-                    modifier = Modifier.padding(top = 4.dp),
+            Spacer(Modifier.height(16.dp))
+            rows.forEach { row ->
+                val open = expanded == row.provider.name
+                ProviderCard(
+                    row = row,
+                    open = open,
+                    onToggle = { expanded = if (open) null else row.provider.name },
+                    vm = vm,
+                    onRequestSignOutChatGpt = { confirmChatGptSignOut = true },
+                    onRequestRemoveKey = { providerNameToRemoveKey = it.name },
                 )
             }
-        }
-        Card(Modifier.padding(bottom = 8.dp)) {
-            Column {
-                Text(
-                    "Credenciais no armazenamento seguro",
-                    color = BookconverterTheme.colors.textPrimary,
-                    fontSize = 17.sp,
-                    fontWeight = FontWeight.SemiBold,
-                )
-                Text(
-                    "As chaves ficam cifradas pelo Android Keystore neste aparelho. " +
-                        "Não vão para o banco de dados, backups em texto nem logs.",
-                    color = BookconverterTheme.colors.textSecondary,
-                    fontSize = 13.sp,
-                    modifier = Modifier.padding(top = 4.dp),
-                )
+            Card(Modifier.padding(bottom = 8.dp)) {
+                Column {
+                    Text("Seleção de esforço", color = BookconverterTheme.colors.textPrimary, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
+                    Text(
+                        "Aparece na nova tradução e só fica disponível quando o modelo aceita o controle. " +
+                            "Se o modelo recusar, o app traduz sem ele e marca o nível como indisponível.",
+                        color = BookconverterTheme.colors.textSecondary,
+                        fontSize = 13.sp,
+                        modifier = Modifier.padding(top = 4.dp),
+                    )
+                }
             }
-        }
-        Spacer(Modifier.height(24.dp))
+            Card(Modifier.padding(bottom = 8.dp)) {
+                Column {
+                    Text(
+                        "Credenciais no armazenamento seguro",
+                        color = BookconverterTheme.colors.textPrimary,
+                        fontSize = 17.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    Text(
+                        "As chaves ficam cifradas pelo Android Keystore neste aparelho. " +
+                            "Não vão para o banco de dados, backups em texto nem logs.",
+                        color = BookconverterTheme.colors.textSecondary,
+                        fontSize = 13.sp,
+                        modifier = Modifier.padding(top = 4.dp),
+                    )
+                }
+            }
+            Spacer(Modifier.height(24.dp))
         }
     }
 
@@ -248,15 +248,20 @@ private fun ChatGptFields(row: ProviderRow, vm: ProvidersViewModel, onRequestSig
         }
         !row.hasKey -> AppButton("Entrar com ChatGPT", modifier = Modifier.fillMaxWidth()) { vm.signInChatGpt() }
         else -> {
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                AppButton(
-                    "Verificar conexão",
-                    modifier = Modifier.weight(1f),
-                    enabled = row.check !is Check.Running,
-                    secondary = true,
-                ) { vm.verify(Provider.CHATGPT) }
-                AppButton("Entrar de novo", modifier = Modifier.weight(1f), secondary = true) { vm.signInChatGpt() }
-            }
+            AdaptiveTwoColumnRow(
+                spacing = 8.dp,
+                first = { itemModifier ->
+                    AppButton(
+                        "Verificar conexão",
+                        modifier = itemModifier,
+                        enabled = row.check !is Check.Running,
+                        secondary = true,
+                    ) { vm.verify(Provider.CHATGPT) }
+                },
+                second = { itemModifier ->
+                    AppButton("Entrar de novo", modifier = itemModifier, secondary = true) { vm.signInChatGpt() }
+                },
+            )
             TextButton(
                 onClick = onRequestSignOut,
                 modifier = Modifier.defaultMinSize(minHeight = AdaptiveControlsDefaults.MinTouchTargetHeight),
@@ -272,8 +277,9 @@ private fun statusLine(row: ProviderRow): Pair<String, Color> = when {
     // A failed sign-in leaves no session; its message must win over the plain "não conectado".
     row.provider == Provider.CHATGPT && row.check is Check.Failed -> (row.check as Check.Failed).message to BookconverterTheme.colors.danger
     row.provider == Provider.CHATGPT && !row.hasKey -> "Não conectado · entrar com a conta" to BookconverterTheme.colors.textSecondary
-    row.provider == Provider.CHATGPT -> "Conectado como ${row.account}" +
-        ((row.check as? Check.Ok)?.let { " · ${count(it.models)} modelos" } ?: "") to BookconverterTheme.colors.textSecondary
+    row.provider == Provider.CHATGPT ->
+        "Conectado como ${row.account}" +
+            ((row.check as? Check.Ok)?.let { " · ${count(it.models)} modelos" } ?: "") to BookconverterTheme.colors.textSecondary
     !row.hasKey -> "Sem chave" to BookconverterTheme.colors.textSecondary
     else -> when (val c = row.check) {
         Check.Idle -> "Chave salva · verificar conexão" to BookconverterTheme.colors.textSecondary
@@ -320,22 +326,25 @@ private fun ProviderFields(row: ProviderRow, vm: ProvidersViewModel, onRequestRe
         fontSize = 12.sp,
         modifier = Modifier.padding(top = 4.dp),
     )
-    Row(
-        Modifier.fillMaxWidth().padding(top = 12.dp),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        AppButton("Salvar", modifier = Modifier.weight(1f)) {
-            val err = vm.save(p, key, url)
-            error = err
-            if (err == null) key = ""
-        }
-        AppButton(
-            "Verificar conexão",
-            modifier = Modifier.weight(1f),
-            enabled = row.hasKey && row.check !is Check.Running,
-            secondary = true,
-        ) { vm.verify(p) }
-    }
+    AdaptiveTwoColumnRow(
+        modifier = Modifier.padding(top = 12.dp),
+        spacing = 8.dp,
+        first = { itemModifier ->
+            AppButton("Salvar", modifier = itemModifier) {
+                val err = vm.save(p, key, url)
+                error = err
+                if (err == null) key = ""
+            }
+        },
+        second = { itemModifier ->
+            AppButton(
+                "Verificar conexão",
+                modifier = itemModifier,
+                enabled = row.hasKey && row.check !is Check.Running,
+                secondary = true,
+            ) { vm.verify(p) }
+        },
+    )
     error?.let { Text(it, color = BookconverterTheme.colors.danger, fontSize = 13.sp, modifier = Modifier.padding(top = 8.dp)) }
     if (row.hasKey) {
         TextButton(

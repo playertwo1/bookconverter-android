@@ -32,7 +32,6 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.Surface as M3Surface
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -65,6 +64,7 @@ import io.github.playertwo1.bookconverter.ui.theme.BookconverterTheme
 import io.github.playertwo1.bookconverter.ui.theme.DestructiveConfirmDialog
 import io.github.playertwo1.bookconverter.ui.theme.PrimaryButton
 import io.github.playertwo1.bookconverter.ui.theme.bookconverterTextFieldColors
+import androidx.compose.material3.Surface as M3Surface
 
 /**
  * Tela stateless do fluxo "PDF escaneado → PDF editável".
@@ -400,6 +400,7 @@ private fun ConfigureStep(uiState: ScannedPdfUiState, onEvent: (ScannedPdfEvent)
         }
         Spacer(Modifier.height(8.dp))
         BodyText("Selecionadas: $selectedCount de ${uiState.pageCount}")
+        BodyText("Documentos grandes são enviados automaticamente em lotes de até 16 MiB.")
         LazyRow(
             modifier = Modifier
                 .fillMaxWidth()
@@ -489,8 +490,17 @@ private fun TranscribingStep(uiState: ScannedPdfUiState, onEvent: (ScannedPdfEve
         0f
     }
 
+    val phaseTitle = when {
+        uiState.transcriptionPhase == ScannedTranscriptionPhase.RENDERING && uiState.progressCurrent == 0 ->
+            "Renderizando páginas"
+        else -> "Transcrevendo"
+    }
+
     ScannedCard {
-        SectionTitle("Transcrevendo")
+        SectionTitle(phaseTitle)
+        if (uiState.totalBatches > 1 && uiState.currentBatch > 0) {
+            BodyText("Lote ${uiState.currentBatch} de ${uiState.totalBatches}")
+        }
         BodyText(
             if (total > 0) {
                 "Página ${uiState.progressCurrent} de $total"
@@ -498,6 +508,10 @@ private fun TranscribingStep(uiState: ScannedPdfUiState, onEvent: (ScannedPdfEve
                 "Preparando as páginas…"
             },
         )
+        uiState.statusText?.takeIf { it.isNotBlank() }?.let { status ->
+            Spacer(Modifier.height(4.dp))
+            BodyText(status)
+        }
         Spacer(Modifier.height(12.dp))
         LinearProgressIndicator(
             progress = { fraction },
@@ -667,6 +681,23 @@ private fun ReviewStep(
             fontSize = 14.sp,
             modifier = Modifier.padding(top = 8.dp),
         )
+        if (page?.status == ScannedPageStatus.FAILED) {
+            Spacer(Modifier.height(8.dp))
+            Text(
+                text = page.error?.takeIf { it.isNotBlank() }
+                    ?: "Esta página falhou durante a transcrição.",
+                color = colors.danger,
+                fontSize = 13.sp,
+            )
+            Spacer(Modifier.height(8.dp))
+            ScannedButton(
+                label = "Tentar novamente esta página",
+                modifier = Modifier.fillMaxWidth(),
+                enabled = !uiState.isBusy,
+                secondary = true,
+                onClick = { onEvent(ScannedPdfEvent.RedoPage(active)) },
+            )
+        }
     }
     Spacer(Modifier.height(16.dp))
 

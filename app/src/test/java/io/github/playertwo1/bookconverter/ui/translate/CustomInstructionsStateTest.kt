@@ -13,8 +13,7 @@ import org.junit.Test
 
 class CustomInstructionsStateTest {
 
-    private fun sampleChunk(spine: Int = 0, index: Int = 0, text: String = "Hello world."): Chunk =
-        Chunk(listOf(Block(spine, index, text, text, Epub.sha256(text))))
+    private fun sampleChunk(spine: Int = 0, index: Int = 0, text: String = "Hello world."): Chunk = Chunk(listOf(Block(spine, index, text, text, Epub.sha256(text))))
 
     @Test
     fun blankCustomInstructionsNormalizeToNull() {

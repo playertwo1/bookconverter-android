@@ -27,17 +27,16 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Surface as M3Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.setValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -54,14 +53,14 @@ import io.github.playertwo1.bookconverter.core.metadata.AggregatedBookCandidate
 import io.github.playertwo1.bookconverter.core.metadata.FieldProposal
 import io.github.playertwo1.bookconverter.core.metadata.MetadataField
 import io.github.playertwo1.bookconverter.core.metadata.MetadataNamedItem
-import io.github.playertwo1.bookconverter.core.metadata.parseMetadataSources
 import io.github.playertwo1.bookconverter.core.metadata.MetadataSource
+import io.github.playertwo1.bookconverter.core.metadata.parseMetadataSources
 import io.github.playertwo1.bookconverter.data.Book
 import io.github.playertwo1.bookconverter.data.BookMetadataReviewSelection
 import io.github.playertwo1.bookconverter.data.Series
 import io.github.playertwo1.bookconverter.data.defaultAppliedFields
-import io.github.playertwo1.bookconverter.data.removedMetadataFields
 import io.github.playertwo1.bookconverter.data.formatNamedItemOrigin
+import io.github.playertwo1.bookconverter.data.removedMetadataFields
 import io.github.playertwo1.bookconverter.ui.components.AdaptiveCheckboxRow
 import io.github.playertwo1.bookconverter.ui.components.AdaptiveInsetContainer
 import io.github.playertwo1.bookconverter.ui.components.AdaptiveSelectablePill
@@ -70,6 +69,7 @@ import io.github.playertwo1.bookconverter.ui.theme.BookconverterTheme
 import io.github.playertwo1.bookconverter.ui.theme.Serif
 import io.github.playertwo1.bookconverter.ui.theme.bookconverterCheckboxColors
 import io.github.playertwo1.bookconverter.ui.theme.bookconverterTextFieldColors
+import androidx.compose.material3.Surface as M3Surface
 
 internal fun handleBookMetadataLookupDismiss(
     hasPickedCandidate: Boolean,
@@ -136,46 +136,46 @@ internal fun BookMetadataLookupDialog(
     ) {
         AdaptiveInsetContainer {
             Column(modifier = Modifier.fillMaxSize()) {
-            val candidate = pickedCandidate
-            if (candidate == null) {
-                LookupSearchStep(
-                    books = books,
-                    selectedBook = selectedBook,
-                    isbnInput = isbnInput,
-                    titleInput = titleInput,
-                    authorInput = authorInput,
-                    lookupState = lookupState,
-                    onSelectBook = { book ->
-                        selectedBookId = book?.id
-                        if (book != null) {
-                            isbnInput = book.isbn.orEmpty()
-                            titleInput = book.title
-                            authorInput = book.author.orEmpty()
-                        }
-                    },
-                    onIsbnChange = { isbnInput = it },
-                    onTitleChange = { titleInput = it },
-                    onAuthorChange = { authorInput = it },
-                    onSearch = { onSearch(isbnInput, titleInput, authorInput) },
-                    onCancelSearch = onCancelSearch,
-                    onPickCandidate = { pickedCandidate = it },
-                    onClose = {
-                        onCancelSearch()
-                        onDismiss()
-                    },
-                )
-            } else {
-                LookupReviewStep(
-                    candidate = candidate,
-                    existingBook = selectedBook,
-                    existingSeries = existingSeries,
-                    currentSeriesName = currentSeriesName,
-                    currentSeriesAuthor = currentSeriesAuthor,
-                    currentSeriesSummary = currentSeriesSummary,
-                    onBackToResults = { pickedCandidate = null },
-                    onConfirm = { selection -> onConfirm(selectedBook, selection) },
-                )
-            }
+                val candidate = pickedCandidate
+                if (candidate == null) {
+                    LookupSearchStep(
+                        books = books,
+                        selectedBook = selectedBook,
+                        isbnInput = isbnInput,
+                        titleInput = titleInput,
+                        authorInput = authorInput,
+                        lookupState = lookupState,
+                        onSelectBook = { book ->
+                            selectedBookId = book?.id
+                            if (book != null) {
+                                isbnInput = book.isbn.orEmpty()
+                                titleInput = book.title
+                                authorInput = book.author.orEmpty()
+                            }
+                        },
+                        onIsbnChange = { isbnInput = it },
+                        onTitleChange = { titleInput = it },
+                        onAuthorChange = { authorInput = it },
+                        onSearch = { onSearch(isbnInput, titleInput, authorInput) },
+                        onCancelSearch = onCancelSearch,
+                        onPickCandidate = { pickedCandidate = it },
+                        onClose = {
+                            onCancelSearch()
+                            onDismiss()
+                        },
+                    )
+                } else {
+                    LookupReviewStep(
+                        candidate = candidate,
+                        existingBook = selectedBook,
+                        existingSeries = existingSeries,
+                        currentSeriesName = currentSeriesName,
+                        currentSeriesAuthor = currentSeriesAuthor,
+                        currentSeriesSummary = currentSeriesSummary,
+                        onBackToResults = { pickedCandidate = null },
+                        onConfirm = { selection -> onConfirm(selectedBook, selection) },
+                    )
+                }
             }
         }
     }
@@ -591,7 +591,7 @@ private fun LookupReviewStep(
                         fromFreeText = item.fromFreeText,
                         selected = true,
                         addToGlossary = false,
-                    )
+                    ),
                 )
             }
         }
@@ -610,7 +610,7 @@ private fun LookupReviewStep(
                         fromFreeText = item.fromFreeText,
                         selected = true,
                         addToGlossary = false,
-                    )
+                    ),
                 )
             }
         }
@@ -639,8 +639,10 @@ private fun LookupReviewStep(
     val bookRemovals = removedMetadataFields(existingBook?.metadataSourcesJson, fieldValues.keys)
     val seriesRemovals = removedMetadataFields(existingSeries?.metadataSourcesJson, fieldValues.keys)
     val replacesNamedItems = listOf(
-        existingBook?.charactersJson, existingBook?.locationsJson,
-        existingSeries?.charactersJson, existingSeries?.locationsJson,
+        existingBook?.charactersJson,
+        existingBook?.locationsJson,
+        existingSeries?.charactersJson,
+        existingSeries?.locationsJson,
     ).any { !it.isNullOrBlank() }
     val hasRemovals = bookRemovals.isNotEmpty() || seriesRemovals.isNotEmpty() || replacesNamedItems
 
@@ -929,7 +931,7 @@ private fun LookupReviewStep(
                                 charactersForGlossary = glossaryChars,
                                 locationsForGlossary = glossaryLocs,
                                 bookAuthorApplied = existingBook != null && bookAuthorChecked,
-                            )
+                            ),
                         )
                     },
                     enabled = appliedCount > 0 || hasRemovals,
@@ -943,7 +945,13 @@ private fun LookupReviewStep(
                         .defaultMinSize(minHeight = 48.dp),
                 ) {
                     Text(
-                        text = if (appliedCount > 0) "Confirmar e aplicar ($appliedCount)" else if (hasRemovals) "Confirmar remoção" else "Marque ao menos 1 item",
+                        text = if (appliedCount > 0) {
+                            "Confirmar e aplicar ($appliedCount)"
+                        } else if (hasRemovals) {
+                            "Confirmar remoção"
+                        } else {
+                            "Marque ao menos 1 item"
+                        },
                         fontWeight = FontWeight.SemiBold,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,

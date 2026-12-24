@@ -57,22 +57,35 @@ data class TranslationCacheContext(
         )
     }
 
-    fun buildKeyParts(sourceText: String): TranslationCacheKeyParts =
-        TranslationCacheKey.build(sourceText = sourceText, contextFingerprint = contextFingerprint)
+    fun buildKeyParts(sourceText: String): TranslationCacheKeyParts = TranslationCacheKey.build(sourceText = sourceText, contextFingerprint = contextFingerprint)
 
     companion object {
         fun fromJob(
             job: TranslationJob,
             book: Book?,
             series: Series?,
+            provider: String = job.provider,
+            modelId: String = job.modelId,
+        ): TranslationCacheContext = fromJob(
+            job = job,
+            bookContext = BookContextBuilder.build(book, series),
+            provider = provider,
+            modelId = modelId,
+        )
+
+        fun fromJob(
+            job: TranslationJob,
+            bookContext: BookContext?,
+            provider: String = job.provider,
+            modelId: String = job.modelId,
         ): TranslationCacheContext = TranslationCacheContext(
             bookId = job.bookId,
-            provider = job.provider,
-            modelId = job.modelId,
+            provider = provider,
+            modelId = modelId,
             glossarySnapshot = job.glossarySnapshot,
             styleNotesSnapshot = job.styleNotesSnapshot,
             customInstructionsSnapshot = job.customInstructionsSnapshot,
-            bookContext = BookContextBuilder.build(book, series),
+            bookContext = bookContext,
         )
     }
 }

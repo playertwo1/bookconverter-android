@@ -15,25 +15,23 @@ class TranslationDaoObserveJobsForBookTest {
 
     private val context = InstrumentationRegistry.getInstrumentation().targetContext
 
-    private fun openInMemoryDb(): AppDatabase =
-        Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java)
-            .allowMainThreadQueries()
-            .build()
+    private fun openInMemoryDb(): AppDatabase = Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java)
+        .allowMainThreadQueries()
+        .build()
 
-    private suspend fun insertBook(db: AppDatabase, title: String): Long =
-        db.books().insert(
-            Book(
-                title = title,
-                author = "Autor",
-                language = "en",
-                format = "EPUB",
-                sha256 = "sha_${title}_${System.nanoTime()}",
-                privatePath = "/tmp/${title}_${System.nanoTime()}.epub",
-                sourceName = "$title.epub",
-                sizeBytes = 1024L,
-                importedAt = System.currentTimeMillis(),
-            )
-        )
+    private suspend fun insertBook(db: AppDatabase, title: String): Long = db.books().insert(
+        Book(
+            title = title,
+            author = "Autor",
+            language = "en",
+            format = "EPUB",
+            sha256 = "sha_${title}_${System.nanoTime()}",
+            privatePath = "/tmp/${title}_${System.nanoTime()}.epub",
+            sourceName = "$title.epub",
+            sizeBytes = 1024L,
+            importedAt = System.currentTimeMillis(),
+        ),
+    )
 
     @Test
     fun observeJobsForBookReturnsOnlyTargetBookJobsOrderedByUpdatedAtDesc() = runBlocking {
@@ -53,7 +51,7 @@ class TranslationDaoObserveJobsForBookTest {
                     blockDone = 20,
                     createdAt = 1_000L,
                     updatedAt = 2_000L,
-                )
+                ),
             )
             val newerRunning = dao.insertJob(
                 TranslationJob(
@@ -65,7 +63,7 @@ class TranslationDaoObserveJobsForBookTest {
                     blockDone = 5,
                     createdAt = 3_000L,
                     updatedAt = 4_000L,
-                )
+                ),
             )
             dao.insertJob(
                 TranslationJob(
@@ -77,7 +75,7 @@ class TranslationDaoObserveJobsForBookTest {
                     blockDone = 10,
                     createdAt = 5_000L,
                     updatedAt = 6_000L,
-                )
+                ),
             )
 
             val bookAJobs = dao.observeJobsForBook(bookA).first()

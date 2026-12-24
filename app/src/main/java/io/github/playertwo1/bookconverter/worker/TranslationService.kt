@@ -92,11 +92,10 @@ class TranslationService : Service() {
         super.onDestroy()
     }
 
-    private fun notification(text: String): Notification =
-        TranslationRunner(applicationContext).run {
-            createNotificationChannel()
-            buildNotification("Tradução de livros", text, 0, 0, 0L)
-        }
+    private fun notification(text: String): Notification = TranslationRunner(applicationContext).run {
+        createNotificationChannel()
+        buildNotification("Tradução de livros", text, 0, 0, 0L)
+    }
 
     private fun notify(text: String) {
         (getSystemService(NOTIFICATION_SERVICE) as NotificationManager)

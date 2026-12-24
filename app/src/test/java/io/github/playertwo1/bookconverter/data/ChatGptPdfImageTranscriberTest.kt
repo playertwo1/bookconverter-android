@@ -631,20 +631,26 @@ class ChatGptPdfImageTranscriberTest {
     @Test
     fun eightPageSimulatedBatchRunsAtLeastThreeTimesFasterAtConcurrencyFour() = runBlocking {
         val pages = (1..8).map { n -> PdfImagePage("p$n", n, byteArrayOf(n.toByte())) }
-        val perPageLatencyMs = 120L
+        val perPageLatencyMs = 200L
 
-        fun buildTranscriber(concurrency: Int) = ChatGptPdfImageTranscriber(
+        fun buildTranscriber(concurrency: Int, latencyMs: Long = perPageLatencyMs) = ChatGptPdfImageTranscriber(
             isConnected = { true },
             resolveModel = { "gpt-5" },
             callModel = { _, _, prompt, _ ->
                 withContext(Dispatchers.Default) {
-                    delay(perPageLatencyMs)
+                    delay(latencyMs)
                     val pageNum = extractPageNumber(prompt)
                     """{"blocks":[{"order":0,"text":"Página $pageNum"}]}"""
                 }
             },
             maxConcurrency = concurrency,
         )
+
+        // Warm up Dispatchers.Default worker threads before measuring concurrent speedup
+        buildTranscriber(
+            concurrency = ChatGptPdfImageTranscriber.DEFAULT_MAX_CONCURRENCY,
+            latencyMs = 1L,
+        ).transcribePages(pages)
 
         val sequentialMs = measureTimeMillis {
             val result = buildTranscriber(concurrency = 1).transcribePages(pages)
@@ -664,12 +670,64 @@ class ChatGptPdfImageTranscriberTest {
         )
     }
 
+    @Test
+    fun transcribeLazyPagesRendersOnDemandIsolatesPerPageFailuresAndAbortsOnSignedOut() = runBlocking {
+        val renderedPages = Collections.synchronizedList(mutableListOf<Int>())
+        val succeededPages = Collections.synchronizedList(mutableListOf<Int>())
+        val failedPages = Collections.synchronizedList(mutableListOf<Pair<Int, String>>())
+        val transcriber = ChatGptPdfImageTranscriber(
+            isConnected = { true },
+            resolveModel = { "gpt-5" },
+            callModel = { _, _, prompt, _ ->
+                val pageNum = extractPageNumber(prompt)
+                if (pageNum == 2) {
+                    "not-json"
+                } else {
+                    """{"blocks":[{"order":0,"text":"Página $pageNum"}]}"""
+                }
+            },
+            onPageTranscribed = { succeededPages += it.pageNumber },
+            onPageFailed = { _, pageNum, msg -> failedPages += pageNum to msg },
+            maxConcurrency = 2,
+        )
+
+        val descriptors = (1..3).map { PdfPageDescriptor("p$it", it) }
+        val outcomes = transcriber.transcribeLazyPages(descriptors) { desc ->
+            renderedPages += desc.pageNumber
+            byteArrayOf(desc.pageNumber.toByte())
+        }
+
+        assertEquals(setOf(1, 2, 3), renderedPages.toSet())
+        assertEquals(3, outcomes.size)
+        assertTrue(outcomes[0] is PdfPageTranscriptionOutcome.Success)
+        assertTrue(outcomes[1] is PdfPageTranscriptionOutcome.Failure)
+        assertTrue(outcomes[2] is PdfPageTranscriptionOutcome.Success)
+        assertEquals(setOf(1, 3), succeededPages.toSet())
+        assertEquals(1, failedPages.size)
+        assertEquals(2, failedPages.single().first)
+
+        // SIGNED_OUT must abort the batch with ProviderError rather than isolating as Failure
+        val signedOutTranscriber = ChatGptPdfImageTranscriber(
+            isConnected = { true },
+            resolveModel = { "gpt-5" },
+            callModel = { _, _, _, _ ->
+                throw ProviderError(401, "Sessão expirada", ErrorKind.SIGNED_OUT)
+            },
+            maxConcurrency = 2,
+        )
+        try {
+            signedOutTranscriber.transcribeLazyPages(descriptors) { byteArrayOf(1) }
+            org.junit.Assert.fail("SIGNED_OUT deve abortar o lote")
+        } catch (e: ProviderError) {
+            assertEquals(ErrorKind.SIGNED_OUT, e.kind)
+        }
+    }
+
     private fun currentThreadBaseName(): String = Thread.currentThread().name.substringBefore(" @")
 
-    private fun singleThreadDispatcher(threadName: String) =
-        Executors.newSingleThreadExecutor { runnable ->
-            Thread(runnable, threadName).apply { isDaemon = true }
-        }.asCoroutineDispatcher()
+    private fun singleThreadDispatcher(threadName: String) = Executors.newSingleThreadExecutor { runnable ->
+        Thread(runnable, threadName).apply { isDaemon = true }
+    }.asCoroutineDispatcher()
 
     private class CountingDispatcher(
         private val delegate: CoroutineDispatcher,
@@ -682,7 +740,6 @@ class ChatGptPdfImageTranscriberTest {
         }
     }
 
-    private fun extractPageNumber(prompt: String): Int =
-        Regex("página (\\d+)").find(prompt)?.groupValues?.get(1)?.toInt()
-            ?: error("Prompt sem número de página: $prompt")
+    private fun extractPageNumber(prompt: String): Int = Regex("página (\\d+)").find(prompt)?.groupValues?.get(1)?.toInt()
+        ?: error("Prompt sem número de página: $prompt")
 }

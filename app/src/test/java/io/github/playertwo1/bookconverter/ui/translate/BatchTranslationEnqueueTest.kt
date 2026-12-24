@@ -3,14 +3,12 @@ package io.github.playertwo1.bookconverter.ui.translate
 import io.github.playertwo1.bookconverter.core.epub.Block
 import io.github.playertwo1.bookconverter.core.provider.Provider
 import io.github.playertwo1.bookconverter.core.translate.Chunk
-import io.github.playertwo1.bookconverter.core.translate.Prompt
 import io.github.playertwo1.bookconverter.data.BatchChunkMeta
 import io.github.playertwo1.bookconverter.data.Book
 import io.github.playertwo1.bookconverter.data.BookDao
 import io.github.playertwo1.bookconverter.data.BookTranslationSummary
 import io.github.playertwo1.bookconverter.data.CachedBookSummary
 import io.github.playertwo1.bookconverter.data.ChunkProgressSnapshot
-import io.github.playertwo1.bookconverter.data.ChunkStatus
 import io.github.playertwo1.bookconverter.data.GlossaryEntry
 import io.github.playertwo1.bookconverter.data.JobStatus
 import io.github.playertwo1.bookconverter.data.JobWithBook
@@ -27,7 +25,6 @@ import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -48,17 +45,16 @@ class BatchTranslationEnqueueTest {
         seriesId = seriesId,
     )
 
-    private fun sampleChunk(text: String, spineIndex: Int = 0, blockIndex: Int = 0): Chunk =
-        Chunk(
-            listOf(
-                Block(
-                    spineIndex = spineIndex,
-                    index = blockIndex,
-                    html = "<p>$text</p>",
-                    text = text,
-                )
-            )
-        )
+    private fun sampleChunk(text: String, spineIndex: Int = 0, blockIndex: Int = 0): Chunk = Chunk(
+        listOf(
+            Block(
+                spineIndex = spineIndex,
+                index = blockIndex,
+                html = "<p>$text</p>",
+                text = text,
+            ),
+        ),
+    )
 
     private class FakeBookDao(initial: List<Book>) : BookDao {
         val books = initial.associateBy { it.id }.toMutableMap()
@@ -154,8 +150,7 @@ class BatchTranslationEnqueueTest {
         override suspend fun updateChunkEdited(chunkId: Long, translatedText: String?, updatedAt: Long) {}
         override suspend fun updateChunkPartialEdit(chunkId: Long, status: String, translatedText: String?, updatedAt: Long) {}
         override suspend fun upsertCacheEntry(cacheKey: String, bookId: Long, sourceTextHash: String, contextFingerprint: String, translatedText: String, updatedAt: Long) {}
-        override suspend fun findCacheEntriesByKeys(cacheKeys: List<String>): List<TranslationCacheEntry> =
-            cacheKeys.mapNotNull { cacheEntries[it] }
+        override suspend fun findCacheEntriesByKeys(cacheKeys: List<String>): List<TranslationCacheEntry> = cacheKeys.mapNotNull { cacheEntries[it] }
         override fun observeCacheEntryCount(): Flow<Int> = flowOf(0)
         override suspend fun countCacheEntries(): Int = 0
         override fun observeCachedBooks(): Flow<List<CachedBookSummary>> = flowOf(emptyList())
@@ -321,20 +316,20 @@ class BatchTranslationEnqueueTest {
                     BookTranslationSummary(1L, 10L, JobStatus.COMPLETED, 10, 10, 1_000L),
                     BookTranslationSummary(2L, 10L, JobStatus.FAILED, 2, 10, 2_000L),
                     BookTranslationSummary(3L, 10L, JobStatus.CANCELLED, 0, 10, 3_000L),
-                )
-            )
+                ),
+            ),
         )
         assertEquals(
             "Na fila",
-            resolveActiveOrQueuedJobLabel(listOf(BookTranslationSummary(4L, 10L, JobStatus.QUEUED, 0, 10, 4_000L)))
+            resolveActiveOrQueuedJobLabel(listOf(BookTranslationSummary(4L, 10L, JobStatus.QUEUED, 0, 10, 4_000L))),
         )
         assertEquals(
             "Em andamento",
-            resolveActiveOrQueuedJobLabel(listOf(BookTranslationSummary(5L, 10L, JobStatus.RUNNING, 3, 10, 5_000L)))
+            resolveActiveOrQueuedJobLabel(listOf(BookTranslationSummary(5L, 10L, JobStatus.RUNNING, 3, 10, 5_000L))),
         )
         assertEquals(
             "Pausada",
-            resolveActiveOrQueuedJobLabel(listOf(BookTranslationSummary(6L, 10L, JobStatus.PAUSED, 3, 10, 6_000L)))
+            resolveActiveOrQueuedJobLabel(listOf(BookTranslationSummary(6L, 10L, JobStatus.PAUSED, 3, 10, 6_000L))),
         )
     }
 

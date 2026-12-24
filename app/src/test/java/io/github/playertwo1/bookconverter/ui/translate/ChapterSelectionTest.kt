@@ -25,17 +25,16 @@ import org.junit.Test
 
 class ChapterSelectionTest {
 
-    private fun chunkFor(spineIndex: Int, blockIndex: Int, text: String): Chunk =
-        Chunk(
-            listOf(
-                Block(
-                    spineIndex = spineIndex,
-                    index = blockIndex,
-                    html = "<p>$text</p>",
-                    text = text,
-                ),
+    private fun chunkFor(spineIndex: Int, blockIndex: Int, text: String): Chunk = Chunk(
+        listOf(
+            Block(
+                spineIndex = spineIndex,
+                index = blockIndex,
+                html = "<p>$text</p>",
+                text = text,
             ),
-        )
+        ),
+    )
 
     private fun sampleBook() = Book(
         id = 11L,
@@ -53,11 +52,11 @@ class ChapterSelectionTest {
     @Test
     fun buildTranslationChaptersMapsFlatNestedAndMissingTocEntriesAndOmitsEmptySpineDocs() {
         val spine = listOf(
-            "OEBPS/text/cover.xhtml",          // spineIndex 0: empty (no chunks) -> omitted
-            "OEBPS/text/copyright.xhtml",      // spineIndex 1: no TOC entry -> fallback label
-            "OEBPS/text/part1.xhtml",          // spineIndex 2: matched by parent TOC entry (fragmentless preferred)
-            "OEBPS/text/chapter_01.xhtml",     // spineIndex 3: matched by nested TOC child
-            "OEBPS/text/back_matter.xhtml",    // spineIndex 4: no TOC entry -> fallback label
+            "OEBPS/text/cover.xhtml", // spineIndex 0: empty (no chunks) -> omitted
+            "OEBPS/text/copyright.xhtml", // spineIndex 1: no TOC entry -> fallback label
+            "OEBPS/text/part1.xhtml", // spineIndex 2: matched by parent TOC entry (fragmentless preferred)
+            "OEBPS/text/chapter_01.xhtml", // spineIndex 3: matched by nested TOC child
+            "OEBPS/text/back_matter.xhtml", // spineIndex 4: no TOC entry -> fallback label
         )
         val toc = listOf(
             TocEntry(

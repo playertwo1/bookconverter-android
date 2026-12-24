@@ -3,7 +3,6 @@ package io.github.playertwo1.bookconverter.data
 import android.content.Context
 import androidx.room.Dao
 import androidx.room.Database
-import androidx.room.Transaction
 import androidx.room.Entity
 import androidx.room.Index
 import androidx.room.Insert
@@ -11,6 +10,7 @@ import androidx.room.PrimaryKey
 import androidx.room.Query
 import androidx.room.Room
 import androidx.room.RoomDatabase
+import androidx.room.Transaction
 import androidx.room.Update
 import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
@@ -95,7 +95,7 @@ interface BookDao {
         TranslationCacheEntry::class,
     ],
     version = 9,
-    exportSchema = true
+    exportSchema = true,
 )
 abstract class AppDatabase : RoomDatabase() {
     abstract fun books(): BookDao
@@ -126,7 +126,7 @@ abstract class AppDatabase : RoomDatabase() {
                         `updatedAt` INTEGER NOT NULL,
                         FOREIGN KEY(`bookId`) REFERENCES `Book`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE
                     )
-                    """.trimIndent()
+                    """.trimIndent(),
                 )
                 db.execSQL("CREATE INDEX IF NOT EXISTS `index_TranslationJob_bookId` ON `TranslationJob` (`bookId`)")
                 db.execSQL("CREATE INDEX IF NOT EXISTS `index_TranslationJob_status` ON `TranslationJob` (`status`)")
@@ -151,7 +151,7 @@ abstract class AppDatabase : RoomDatabase() {
                         `updatedAt` INTEGER NOT NULL,
                         FOREIGN KEY(`jobId`) REFERENCES `TranslationJob`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE
                     )
-                    """.trimIndent()
+                    """.trimIndent(),
                 )
                 db.execSQL("CREATE UNIQUE INDEX IF NOT EXISTS `index_TranslationChunk_jobId_chunkIndex` ON `TranslationChunk` (`jobId`, `chunkIndex`)")
                 db.execSQL("CREATE INDEX IF NOT EXISTS `index_TranslationChunk_jobId_status` ON `TranslationChunk` (`jobId`, `status`)")
@@ -170,7 +170,7 @@ abstract class AppDatabase : RoomDatabase() {
                         `createdAt` INTEGER NOT NULL,
                         `updatedAt` INTEGER NOT NULL
                     )
-                    """.trimIndent()
+                    """.trimIndent(),
                 )
 
                 db.execSQL(
@@ -184,7 +184,7 @@ abstract class AppDatabase : RoomDatabase() {
                         `updatedAt` INTEGER NOT NULL,
                         FOREIGN KEY(`seriesId`) REFERENCES `Series`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE
                     )
-                    """.trimIndent()
+                    """.trimIndent(),
                 )
                 db.execSQL("CREATE INDEX IF NOT EXISTS `index_GlossaryEntry_seriesId` ON `GlossaryEntry` (`seriesId`)")
                 db.execSQL("CREATE UNIQUE INDEX IF NOT EXISTS `index_GlossaryEntry_seriesId_sourceTerm` ON `GlossaryEntry` (`seriesId`, `sourceTerm`)")
@@ -217,7 +217,7 @@ abstract class AppDatabase : RoomDatabase() {
                         `updatedAt` INTEGER NOT NULL,
                         FOREIGN KEY(`seriesId`) REFERENCES `Series`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE
                     )
-                    """.trimIndent()
+                    """.trimIndent(),
                 )
                 db.execSQL("CREATE INDEX IF NOT EXISTS `index_SeriesMemoryEntry_seriesId` ON `SeriesMemoryEntry` (`seriesId`)")
                 db.execSQL("CREATE INDEX IF NOT EXISTS `index_SeriesMemoryEntry_seriesId_status` ON `SeriesMemoryEntry` (`seriesId`, `status`)")
@@ -281,7 +281,7 @@ abstract class AppDatabase : RoomDatabase() {
                         `updatedAt` INTEGER NOT NULL,
                         FOREIGN KEY(`bookId`) REFERENCES `Book`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE
                     )
-                    """.trimIndent()
+                    """.trimIndent(),
                 )
                 db.execSQL("CREATE UNIQUE INDEX IF NOT EXISTS `index_TranslationCacheEntry_cacheKey` ON `TranslationCacheEntry` (`cacheKey`)")
                 db.execSQL("CREATE INDEX IF NOT EXISTS `index_TranslationCacheEntry_bookId` ON `TranslationCacheEntry` (`bookId`)")

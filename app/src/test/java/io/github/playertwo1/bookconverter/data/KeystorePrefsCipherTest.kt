@@ -163,24 +163,18 @@ class KeystorePrefsCipherTest {
 
         override fun getAll(): MutableMap<String, *> = HashMap(data)
 
-        override fun getString(key: String?, defValue: String?): String? =
-            (if (key != null) data[key] as? String else null) ?: defValue
+        override fun getString(key: String?, defValue: String?): String? = (if (key != null) data[key] as? String else null) ?: defValue
 
         @Suppress("UNCHECKED_CAST")
-        override fun getStringSet(key: String?, defValues: MutableSet<String>?): MutableSet<String>? =
-            (if (key != null) data[key] as? MutableSet<String> else null) ?: defValues
+        override fun getStringSet(key: String?, defValues: MutableSet<String>?): MutableSet<String>? = (if (key != null) data[key] as? MutableSet<String> else null) ?: defValues
 
-        override fun getInt(key: String?, defValue: Int): Int =
-            (if (key != null) data[key] as? Int else null) ?: defValue
+        override fun getInt(key: String?, defValue: Int): Int = (if (key != null) data[key] as? Int else null) ?: defValue
 
-        override fun getLong(key: String?, defValue: Long): Long =
-            (if (key != null) data[key] as? Long else null) ?: defValue
+        override fun getLong(key: String?, defValue: Long): Long = (if (key != null) data[key] as? Long else null) ?: defValue
 
-        override fun getFloat(key: String?, defValue: Float): Float =
-            (if (key != null) data[key] as? Float else null) ?: defValue
+        override fun getFloat(key: String?, defValue: Float): Float = (if (key != null) data[key] as? Float else null) ?: defValue
 
-        override fun getBoolean(key: String?, defValue: Boolean): Boolean =
-            (if (key != null) data[key] as? Boolean else null) ?: defValue
+        override fun getBoolean(key: String?, defValue: Boolean): Boolean = (if (key != null) data[key] as? Boolean else null) ?: defValue
 
         override fun contains(key: String?): Boolean = key != null && data.containsKey(key)
 

@@ -51,11 +51,10 @@ class TranslationServiceTest {
         instrumentation.uiAutomation.executeShellCommand("input keyevent KEYCODE_WAKEUP").close()
     }
 
-    private fun activeUniqueWork(): List<WorkInfo> =
-        WorkManager.getInstance(context)
-            .getWorkInfosForUniqueWork(QueueManager.UNIQUE_WORK_NAME)
-            .get()
-            .filter { it.state == WorkInfo.State.ENQUEUED || it.state == WorkInfo.State.RUNNING }
+    private fun activeUniqueWork(): List<WorkInfo> = WorkManager.getInstance(context)
+        .getWorkInfosForUniqueWork(QueueManager.UNIQUE_WORK_NAME)
+        .get()
+        .filter { it.state == WorkInfo.State.ENQUEUED || it.state == WorkInfo.State.RUNNING }
 
     private suspend fun insertJob(blockCount: Int): Long {
         val db = AppDatabase.get(context)
@@ -66,26 +65,35 @@ class TranslationServiceTest {
                 title = "Livro fictício", author = null, language = "en", format = "EPUB",
                 sha256 = "test-$now-${System.nanoTime()}", privatePath = "/none", sourceName = "ficticio.epub",
                 sizeBytes = 1, importedAt = now,
-            )
+            ),
         )
         return dao.createJobWithChunks(
             TranslationJob(
-                bookId = bookId, status = JobStatus.QUEUED, provider = "OPENAI", modelId = "fake",
-                blockTotal = blockCount, createdAt = now, updatedAt = now,
+                bookId = bookId,
+                status = JobStatus.QUEUED,
+                provider = "OPENAI",
+                modelId = "fake",
+                blockTotal = blockCount,
+                createdAt = now,
+                updatedAt = now,
             ),
             List(blockCount) {
                 TranslationChunk(
-                    chunkIndex = it, spineIndex = 0, startBlockIndex = it, endBlockIndex = it,
-                    blockCount = 1, sourceText = "⟦1⟧\nblock $it", updatedAt = now,
+                    chunkIndex = it,
+                    spineIndex = 0,
+                    startBlockIndex = it,
+                    endBlockIndex = it,
+                    blockCount = 1,
+                    sourceText = "⟦1⟧\nblock $it",
+                    updatedAt = now,
                 )
             },
         )
     }
 
-    private suspend fun until(timeoutMs: Long = 60_000, condition: suspend () -> Boolean) =
-        withTimeout(timeoutMs) {
-            while (!condition()) delay(150)
-        }
+    private suspend fun until(timeoutMs: Long = 60_000, condition: suspend () -> Boolean) = withTimeout(timeoutMs) {
+        while (!condition()) delay(150)
+    }
 
     @Test
     fun translatesWithScreenLockedAndResumesWithoutResendingBlocks() = runBlocking {

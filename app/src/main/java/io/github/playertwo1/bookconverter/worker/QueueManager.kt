@@ -96,16 +96,15 @@ object QueueManager {
         WorkManager.getInstance(context.applicationContext).enqueueUniqueWork(UNIQUE_WORK_NAME, policy, request)
     }
 
-    internal fun buildWorkRequest(delaySeconds: Long): OneTimeWorkRequest =
-        OneTimeWorkRequestBuilder<TranslationWorker>()
-            .setConstraints(
-                Constraints.Builder()
-                    .setRequiredNetworkType(NetworkType.CONNECTED)
-                    .build()
-            )
-            .setInitialDelay(delaySeconds, TimeUnit.SECONDS)
-            .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 30L, TimeUnit.SECONDS)
-            .build()
+    internal fun buildWorkRequest(delaySeconds: Long): OneTimeWorkRequest = OneTimeWorkRequestBuilder<TranslationWorker>()
+        .setConstraints(
+            Constraints.Builder()
+                .setRequiredNetworkType(NetworkType.CONNECTED)
+                .build(),
+        )
+        .setInitialDelay(delaySeconds, TimeUnit.SECONDS)
+        .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 30L, TimeUnit.SECONDS)
+        .build()
 
     fun cancelWork(context: Context) {
         WorkManager.getInstance(context.applicationContext).cancelUniqueWork(UNIQUE_WORK_NAME)
@@ -156,8 +155,7 @@ object QueueManager {
         cancelWorkIfIdle(context, dao)
     }
 
-    suspend fun deleteBook(context: Context, bookId: Long): BookDeleteResult =
-        BookDeleter.deleteBook(context, bookId)
+    suspend fun deleteBook(context: Context, bookId: Long): BookDeleteResult = BookDeleter.deleteBook(context, bookId)
 
     private suspend fun cancelWorkIfIdle(context: Context, dao: TranslationDao) {
         cancelWorkIfIdle(

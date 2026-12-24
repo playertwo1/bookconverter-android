@@ -34,22 +34,22 @@ private const val MAX_JSON_SNIPPET_CHARS = 160
  * are closed and mapped via [classifyError] (defaulting to [classify]).
  */
 internal fun executeRaw(
-  client: OkHttpClient,
-  request: Request,
-  classifyError: (Int, String) -> ErrorKind = ::classify,
+    client: OkHttpClient,
+    request: Request,
+    classifyError: (Int, String) -> ErrorKind = ::classify,
 ): Response {
-  val response = try {
-    client.newCall(request).execute()
-  } catch (e: IOException) {
-    throw ProviderError(null, "Falha de rede: ${e.message}", ErrorKind.NETWORK)
-  }
-  if (!response.isSuccessful) {
-    response.use { res ->
-      val body = readErrorBodySafely(res, MAX_ERROR_CLASSIFY_CHARS)
-      throw ProviderError(res.code, body.take(MAX_ERROR_BODY_CHARS), classifyError(res.code, body))
+    val response = try {
+        client.newCall(request).execute()
+    } catch (e: IOException) {
+        throw ProviderError(null, "Falha de rede: ${e.message}", ErrorKind.NETWORK)
     }
-  }
-  return response
+    if (!response.isSuccessful) {
+        response.use { res ->
+            val body = readErrorBodySafely(res, MAX_ERROR_CLASSIFY_CHARS)
+            throw ProviderError(res.code, body.take(MAX_ERROR_BODY_CHARS), classifyError(res.code, body))
+        }
+    }
+    return response
 }
 
 /**
@@ -58,18 +58,18 @@ internal fun executeRaw(
  * completes or throws. Mid-stream [IOException]s are mapped to [ProviderError] with [ErrorKind.NETWORK].
  */
 internal inline fun <T> executeSource(
-  client: OkHttpClient,
-  request: Request,
-  noinline classifyError: (Int, String) -> ErrorKind = ::classify,
-  block: (source: BufferedSource, status: Int) -> T,
+    client: OkHttpClient,
+    request: Request,
+    noinline classifyError: (Int, String) -> ErrorKind = ::classify,
+    block: (source: BufferedSource, status: Int) -> T,
 ): T = executeRaw(client, request, classifyError).use { res ->
-  val body = res.body
-    ?: throw ProviderError(res.code, "Resposta vazia", ErrorKind.BAD_OUTPUT)
-  try {
-    block(body.source(), res.code)
-  } catch (e: IOException) {
-    throw ProviderError(null, "Falha de rede: ${e.message}", ErrorKind.NETWORK)
-  }
+    val body = res.body
+        ?: throw ProviderError(res.code, "Resposta vazia", ErrorKind.BAD_OUTPUT)
+    try {
+        block(body.source(), res.code)
+    } catch (e: IOException) {
+        throw ProviderError(null, "Falha de rede: ${e.message}", ErrorKind.NETWORK)
+    }
 }
 
 /**
@@ -78,13 +78,13 @@ internal inline fun <T> executeSource(
  * otherwise it throws [ProviderError] with [ErrorKind.BAD_OUTPUT].
  */
 internal fun executeJson(
-  client: OkHttpClient,
-  request: Request,
-  allowBlank: Boolean = true,
-  classifyError: (Int, String) -> ErrorKind = ::classify,
+    client: OkHttpClient,
+    request: Request,
+    allowBlank: Boolean = true,
+    classifyError: (Int, String) -> ErrorKind = ::classify,
 ): JsonObject = executeRaw(client, request, classifyError).use { res ->
-  val body = readBodySafely(res)
-  parseJsonObject(body, status = res.code, allowBlank = allowBlank)
+    val body = readBodySafely(res)
+    parseJsonObject(body, status = res.code, allowBlank = allowBlank)
 }
 
 /**
@@ -92,45 +92,45 @@ internal fun executeJson(
  * and non-object JSON roots into [ProviderError] with [ErrorKind.BAD_OUTPUT].
  */
 internal fun parseJsonObject(
-  raw: String,
-  status: Int? = 200,
-  allowBlank: Boolean = false,
+    raw: String,
+    status: Int? = 200,
+    allowBlank: Boolean = false,
 ): JsonObject {
-  if (raw.isBlank()) {
-    if (allowBlank) return JsonObject(emptyMap())
-    throw ProviderError(status, "Resposta JSON vazia", ErrorKind.BAD_OUTPUT)
-  }
-  val element = try {
-    json.parseToJsonElement(raw)
-  } catch (e: SerializationException) {
-    throw ProviderError(status, "JSON inválido: ${raw.take(MAX_JSON_SNIPPET_CHARS)}", ErrorKind.BAD_OUTPUT)
-  } catch (e: IllegalArgumentException) {
-    throw ProviderError(status, "JSON inválido: ${raw.take(MAX_JSON_SNIPPET_CHARS)}", ErrorKind.BAD_OUTPUT)
-  }
-  return element as? JsonObject
-    ?: throw ProviderError(status, "JSON não é um objeto: ${raw.take(MAX_JSON_SNIPPET_CHARS)}", ErrorKind.BAD_OUTPUT)
+    if (raw.isBlank()) {
+        if (allowBlank) return JsonObject(emptyMap())
+        throw ProviderError(status, "Resposta JSON vazia", ErrorKind.BAD_OUTPUT)
+    }
+    val element = try {
+        json.parseToJsonElement(raw)
+    } catch (e: SerializationException) {
+        throw ProviderError(status, "JSON inválido: ${raw.take(MAX_JSON_SNIPPET_CHARS)}", ErrorKind.BAD_OUTPUT)
+    } catch (e: IllegalArgumentException) {
+        throw ProviderError(status, "JSON inválido: ${raw.take(MAX_JSON_SNIPPET_CHARS)}", ErrorKind.BAD_OUTPUT)
+    }
+    return element as? JsonObject
+        ?: throw ProviderError(status, "JSON não é um objeto: ${raw.take(MAX_JSON_SNIPPET_CHARS)}", ErrorKind.BAD_OUTPUT)
 }
 
 private fun readErrorBodySafely(response: Response, maxChars: Int = MAX_ERROR_BODY_CHARS): String = try {
-  val body = response.body ?: return ""
-  body.charStream().use { reader ->
-    val buffer = CharArray(maxChars)
-    var total = 0
-    while (total < maxChars) {
-      val read = reader.read(buffer, total, maxChars - total)
-      if (read == -1) break
-      total += read
+    val body = response.body ?: return ""
+    body.charStream().use { reader ->
+        val buffer = CharArray(maxChars)
+        var total = 0
+        while (total < maxChars) {
+            val read = reader.read(buffer, total, maxChars - total)
+            if (read == -1) break
+            total += read
+        }
+        String(buffer, 0, total)
     }
-    String(buffer, 0, total)
-  }
 } catch (e: IOException) {
-  throw ProviderError(null, "Falha de rede: ${e.message}", ErrorKind.NETWORK)
+    throw ProviderError(null, "Falha de rede: ${e.message}", ErrorKind.NETWORK)
 }
 
 private fun readBodySafely(response: Response): String = try {
-  response.body?.string().orEmpty()
+    response.body?.string().orEmpty()
 } catch (e: IOException) {
-  throw ProviderError(null, "Falha de rede: ${e.message}", ErrorKind.NETWORK)
+    throw ProviderError(null, "Falha de rede: ${e.message}", ErrorKind.NETWORK)
 }
 
 internal fun JsonElement?.asJsonObjectOrNull(): JsonObject? = this as? JsonObject

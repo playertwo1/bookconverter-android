@@ -35,7 +35,10 @@ class BookImporterTest {
         override fun observeById(id: Long): Flow<Book?> = flowOf(rows.firstOrNull { it.id == id })
         override suspend fun byId(id: Long) = rows.firstOrNull { it.id == id }
         override suspend fun bySha(sha256: String) = rows.firstOrNull { it.sha256 == sha256 }
-        override suspend fun insert(book: Book): Long { rows += book.copy(id = rows.size + 1L); return rows.size.toLong() }
+        override suspend fun insert(book: Book): Long {
+            rows += book.copy(id = rows.size + 1L)
+            return rows.size.toLong()
+        }
         override suspend fun updateBook(book: Book): Int {
             val index = rows.indexOfFirst { it.id == book.id }
             if (index < 0) return 0
@@ -60,11 +63,9 @@ class BookImporterTest {
         override fun observeAll(): Flow<List<Series>> = flowOf(rows)
         override fun observeById(seriesId: Long): Flow<Series?> = flowOf(rows.firstOrNull { it.id == seriesId })
         override suspend fun byId(seriesId: Long): Series? = rows.firstOrNull { it.id == seriesId }
-        override suspend fun findByNameIgnoreCase(name: String): Series? =
-            rows.firstOrNull { it.name.trim().equals(name.trim(), ignoreCase = true) }
+        override suspend fun findByNameIgnoreCase(name: String): Series? = rows.firstOrNull { it.name.trim().equals(name.trim(), ignoreCase = true) }
 
-        override suspend fun findAllByNameIgnoreCase(name: String): List<Series> =
-            rows.filter { it.name.trim().equals(name.trim(), ignoreCase = true) }.sortedBy { it.id }
+        override suspend fun findAllByNameIgnoreCase(name: String): List<Series> = rows.filter { it.name.trim().equals(name.trim(), ignoreCase = true) }.sortedBy { it.id }
 
         override suspend fun insertSeries(series: Series): Long {
             val id = nextId++
@@ -79,7 +80,9 @@ class BookImporterTest {
 
         override suspend fun bumpGlossaryVersion(seriesId: Long, updatedAt: Long) {}
         override suspend fun unlinkBooksFromSeries(seriesId: Long) {}
-        override suspend fun deleteSeriesById(seriesId: Long) { rows.removeAll { it.id == seriesId } }
+        override suspend fun deleteSeriesById(seriesId: Long) {
+            rows.removeAll { it.id == seriesId }
+        }
         override fun observeGlossary(seriesId: Long): Flow<List<GlossaryEntry>> = flowOf(emptyList())
         override suspend fun glossaryForSeries(seriesId: Long): List<GlossaryEntry> = emptyList()
         override suspend fun upsertGlossaryEntry(entry: GlossaryEntry): Long = 0L
@@ -262,9 +265,9 @@ class BookImporterTest {
                     format = "MOBI",
                     title = "Livro MOBI Teste",
                     author = "Autor MOBI",
-                    language = "pt"
+                    language = "pt",
                 )
-            }
+            },
         )
 
         assertFalse(r.alreadyInLibrary)
@@ -302,9 +305,9 @@ class BookImporterTest {
                     format = "AZW3",
                     title = null, // Should fall back to epub title
                     author = null, // Should fall back to epub author
-                    language = null // Should fall back to epub language
+                    language = null, // Should fall back to epub language
                 )
-            }
+            },
         )
 
         assertFalse(r.alreadyInLibrary)
@@ -358,7 +361,7 @@ class BookImporterTest {
                     // Create an empty or zero-block epub
                     writeEmptyEpub(target)
                     MobiConvertedMeta("MOBI", "Sem Texto", null, null)
-                }
+                },
             )
             fail("expected EpubException")
         } catch (e: EpubException) {
@@ -405,7 +408,7 @@ class BookImporterTest {
                 author = null,
                 createdAt = 100L,
                 updatedAt = 100L,
-            )
+            ),
         )
         val epubBytes = createSyntheticEpub(
             title = "The Well of Ascension",
@@ -535,10 +538,10 @@ class BookImporterTest {
         val bookDao = FakeDao()
         val seriesDao = FakeSeriesDao()
         val aliceId = seriesDao.insertSeries(
-            Series(name = "The Shattered Realm", author = "Alice Vance", createdAt = 100L, updatedAt = 100L)
+            Series(name = "The Shattered Realm", author = "Alice Vance", createdAt = 100L, updatedAt = 100L),
         )
         val bobId = seriesDao.insertSeries(
-            Series(name = "The Shattered Realm", author = "Bob Mercer", createdAt = 200L, updatedAt = 200L)
+            Series(name = "The Shattered Realm", author = "Bob Mercer", createdAt = 200L, updatedAt = 200L),
         )
 
         val bobBook = createSyntheticEpub(
@@ -612,10 +615,10 @@ class BookImporterTest {
     @Test fun blankAuthorReusesSingleAuthorlessHomonymousSeriesInsteadOfDuplicating() = runBlocking {
         val seriesDao = FakeSeriesDao()
         val aliceId = seriesDao.insertSeries(
-            Series(name = "Chronicles", author = "Alice Vance", createdAt = 1L, updatedAt = 1L)
+            Series(name = "Chronicles", author = "Alice Vance", createdAt = 1L, updatedAt = 1L),
         )
         val blankId = seriesDao.insertSeries(
-            Series(name = "Chronicles", author = null, createdAt = 2L, updatedAt = 2L)
+            Series(name = "Chronicles", author = null, createdAt = 2L, updatedAt = 2L),
         )
 
         val matched = matchExistingSeriesForAuthor(
@@ -631,7 +634,7 @@ class BookImporterTest {
 
         // Com duas séries sem autor ([Alice, N1, N2]), continua ambíguo (null)
         seriesDao.insertSeries(
-            Series(name = "Chronicles", author = null, createdAt = 4L, updatedAt = 4L)
+            Series(name = "Chronicles", author = null, createdAt = 4L, updatedAt = 4L),
         )
         val ambiguous = matchExistingSeriesForAuthor(
             matches = seriesDao.findAllByNameIgnoreCase("Chronicles"),
@@ -684,7 +687,9 @@ internal fun drmCopyOf(epub: File): ByteArray {
         ZipInputStream(epub.inputStream()).use { src ->
             while (true) {
                 val e = src.nextEntry ?: break
-                zip.putNextEntry(ZipEntry(e.name)); src.copyTo(zip); zip.closeEntry()
+                zip.putNextEntry(ZipEntry(e.name))
+                src.copyTo(zip)
+                zip.closeEntry()
             }
         }
         zip.putNextEntry(ZipEntry("META-INF/encryption.xml"))

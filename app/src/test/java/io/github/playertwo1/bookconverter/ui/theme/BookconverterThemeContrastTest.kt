@@ -227,6 +227,5 @@ class BookconverterThemeContrastTest {
         return 0.2126 * r + 0.7152 * g + 0.0722 * b
     }
 
-    private fun linearize(channel: Double): Double =
-        if (channel <= 0.03928) channel / 12.92 else ((channel + 0.055) / 1.055).pow(2.4)
+    private fun linearize(channel: Double): Double = if (channel <= 0.03928) channel / 12.92 else ((channel + 0.055) / 1.055).pow(2.4)
 }
