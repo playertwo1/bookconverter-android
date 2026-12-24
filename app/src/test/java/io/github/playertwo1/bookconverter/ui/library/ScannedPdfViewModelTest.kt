@@ -14,6 +14,7 @@ import io.github.playertwo1.bookconverter.data.StagedScannedPdf
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.async
@@ -35,6 +36,7 @@ import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import java.io.File
 import java.io.IOException
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
@@ -1937,6 +1939,367 @@ class ScannedPdfViewModelTest {
         assertEquals("JSON inválido na página 2", uiState.value.pages[1].error)
         assertEquals(1, persistCount.get())
         assertTrue(2 in applied)
+    }
+
+    @Test
+    fun canStartScannedPdfExportBlocksOverlappingExportsWhenBusyOrJobActive() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val activeJob = scope.launch { delay(10_000L) }
+        val completedJob = Job().apply { complete() }
+        try {
+            assertFalse(canStartScannedPdfExport(ScannedPdfUiState(isBusy = true), exportJob = null))
+            assertFalse(canStartScannedPdfExport(ScannedPdfUiState(isBusy = false), exportJob = activeJob))
+            assertTrue(canStartScannedPdfExport(ScannedPdfUiState(isBusy = false), exportJob = completedJob))
+            assertTrue(canStartScannedPdfExport(ScannedPdfUiState(isBusy = false), exportJob = null))
+        } finally {
+            activeJob.cancel()
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun cleanupScannedPdfExportsDirRecursivelyDeletesStaleSubdirsWhilePreservingActiveDir() {
+        val cacheDir = tempFolder.newFolder("cleanup-subdirs-cache")
+        val exportsDir = ExportCacheDirs.scannedPdf(cacheDir).apply { mkdirs() }
+
+        val activeDir = File(exportsDir, "saf-active").apply { mkdirs() }
+        val activePdf = File(activeDir, "editable.pdf").apply { writeText("active-pdf") }
+        val staleSubdir = File(exportsDir, "share-stale").apply { mkdirs() }
+        val staleNested = File(staleSubdir, "livro.pdf").apply { writeText("stale-pdf") }
+        val flatLegacy = File(exportsDir, "legacy.pdf").apply { writeText("legacy") }
+
+        cleanupScannedPdfExportsDir(exportsDir, activeDirNames = setOf(activeDir.name))
+
+        assertTrue("Active export subdir must be preserved", activeDir.isDirectory)
+        assertTrue("Active export PDF must be preserved", activePdf.exists())
+        assertEquals("active-pdf", activePdf.readText())
+        assertFalse("Stale nested PDF must be deleted", staleNested.exists())
+        assertFalse("Stale subdirectory must be deleted recursively", staleSubdir.exists())
+        assertFalse("Legacy flat file must be deleted", flatLegacy.exists())
+    }
+
+    @Test
+    fun safExportWritesToIsolatedSubdirProtectsDuringConcurrentCleanupAndDeletesOnlyOwnDir() = runBlocking {
+        val cacheDir = tempFolder.newFolder("saf-isolation-cache")
+        val exportsDir = ExportCacheDirs.scannedPdf(cacheDir).apply { mkdirs() }
+        val siblingShareDir = File(exportsDir, "share-existing").apply { mkdirs() }
+        val siblingSharePdf = File(siblingShareDir, "existing.pdf").apply { writeText("keep-me") }
+
+        val activeGeneration = AtomicLong(1L)
+        val uiState = MutableStateFlow(
+            ScannedPdfUiState(
+                step = ScannedPdfStep.REVIEW,
+                isBusy = true,
+                title = "Livro Teste",
+                pageCount = 2,
+            ),
+        )
+        val activeExportDirs = ConcurrentHashMap.newKeySet<String>()
+        val capturedTempPdf = AtomicReference<File?>(null)
+        val existedAfterConcurrentCleanup = AtomicBoolean(false)
+
+        performScannedPdfSafExport(
+            context = ScannedPdfExportContext(
+                generation = 1L,
+                activeGeneration = activeGeneration,
+                uiState = uiState,
+                exportsDir = exportsDir,
+                activeExportDirs = activeExportDirs,
+                ioDispatcher = Dispatchers.IO,
+            ),
+            flushPendingSave = {},
+            writeAndCopy = { tempPdf ->
+                capturedTempPdf.set(tempPdf)
+                tempPdf.writeText("saf-content")
+                assertEquals(exportsDir, tempPdf.parentFile?.parentFile)
+                assertTrue(tempPdf.parentFile!!.name in activeExportDirs)
+
+                // Simulate a concurrent cleanup while SAF export is still reading/copying tempPdf
+                cleanupScannedPdfExportsDir(exportsDir, activeDirNames = activeExportDirs.toSet())
+                existedAfterConcurrentCleanup.set(tempPdf.exists())
+                EditablePdfReport(tempPdf, pages = 2, textBytes = 11L, extractedTextVerified = true)
+            },
+        )
+
+        val tempPdf = capturedTempPdf.get()
+        assertNotNull(tempPdf)
+        assertTrue("Active SAF temp PDF must survive concurrent cleanup", existedAfterConcurrentCleanup.get())
+        assertFalse("SAF temp subdir must be deleted in finally", tempPdf!!.parentFile!!.exists())
+        assertTrue("activeExportDirs must be empty after SAF export finishes", activeExportDirs.isEmpty())
+        assertEquals(ScannedPdfStep.EXPORTED, uiState.value.step)
+        assertFalse(uiState.value.isBusy)
+        assertTrue(uiState.value.canShareOrSave)
+        assertNull(uiState.value.errorMessage)
+        // Sibling share dir was removed by the explicit cleanup call above, not by SAF's finally
+        assertFalse(siblingSharePdf.exists())
+    }
+
+    @Test
+    fun shareExportIsolatesOutputDirRemovesInactiveStaleDirsAndPreservesActiveExportDir() = runBlocking {
+        val cacheDir = tempFolder.newFolder("share-isolation-cache")
+        val exportsDir = ExportCacheDirs.scannedPdf(cacheDir).apply { mkdirs() }
+        val staleShareDir = File(exportsDir, "share-old").apply { mkdirs() }
+        val staleShareFile = File(staleShareDir, "old.pdf").apply { writeText("old") }
+        val activeSafDir = File(exportsDir, "saf-in-flight").apply { mkdirs() }
+        val activeSafFile = File(activeSafDir, "editable.pdf").apply { writeText("in-flight") }
+
+        val activeGeneration = AtomicLong(2L)
+        val uiState = MutableStateFlow(
+            ScannedPdfUiState(
+                step = ScannedPdfStep.REVIEW,
+                isBusy = true,
+                title = "Livro Compartilhado",
+                pageCount = 1,
+            ),
+        )
+        val activeExportDirs = ConcurrentHashMap.newKeySet<String>().apply { add(activeSafDir.name) }
+        val deliveredFile = AtomicReference<File?>(null)
+
+        performScannedPdfShareExport(
+            context = ScannedPdfExportContext(
+                generation = 2L,
+                activeGeneration = activeGeneration,
+                uiState = uiState,
+                exportsDir = exportsDir,
+                activeExportDirs = activeExportDirs,
+                ioDispatcher = Dispatchers.IO,
+            ),
+            safeFileName = "Livro_Compartilhado",
+            flushPendingSave = {},
+            writePdf = { out ->
+                out.writeText("share-pdf")
+                EditablePdfReport(out, pages = 1, textBytes = 9L, extractedTextVerified = true)
+            },
+            buildSharePayload = { file -> file },
+            onReady = { file -> deliveredFile.set(file) },
+        )
+
+        val shared = deliveredFile.get()
+        assertNotNull("onReady must be invoked for active generation", shared)
+        assertEquals("Livro_Compartilhado.pdf", shared!!.name)
+        assertEquals(exportsDir, shared.parentFile?.parentFile)
+        assertTrue("Shared PDF must remain on disk for FileProvider consumers", shared.exists())
+        assertFalse("Inactive stale share dir must be removed", staleShareDir.exists())
+        assertFalse("Inactive stale share file must be removed", staleShareFile.exists())
+        assertTrue("Active SAF export dir must remain untouched", activeSafFile.exists())
+        assertEquals(setOf(activeSafDir.name), activeExportDirs.toSet())
+        assertEquals(ScannedPdfStep.EXPORTED, uiState.value.step)
+        assertFalse(uiState.value.isBusy)
+        assertNull(uiState.value.errorMessage)
+    }
+
+    @Test
+    fun discardDuringShareExportCancelsCleanlyCleansSubdirAndNeverInvokesOnReady() = runBlocking {
+        val cacheDir = tempFolder.newFolder("discard-during-share-cache")
+        val exportsDir = ExportCacheDirs.scannedPdf(cacheDir).apply { mkdirs() }
+        val activeGeneration = AtomicLong(1L)
+        val uiState = MutableStateFlow(
+            ScannedPdfUiState(
+                step = ScannedPdfStep.REVIEW,
+                isBusy = true,
+                title = "Sessão Antiga",
+                pageCount = 1,
+            ),
+        )
+        val activeExportDirs = ConcurrentHashMap.newKeySet<String>()
+        val writeStarted = CountDownLatch(1)
+        val releaseWrite = CountDownLatch(1)
+        val onReadyCalled = AtomicBoolean(false)
+        val capturedOutFile = AtomicReference<File?>(null)
+
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        try {
+            val exportJob = scope.launch {
+                performScannedPdfShareExport(
+                    context = ScannedPdfExportContext(
+                        generation = 1L,
+                        activeGeneration = activeGeneration,
+                        uiState = uiState,
+                        exportsDir = exportsDir,
+                        activeExportDirs = activeExportDirs,
+                        ioDispatcher = Dispatchers.IO,
+                    ),
+                    safeFileName = "Sessao_Antiga",
+                    flushPendingSave = {},
+                    writePdf = { out ->
+                        capturedOutFile.set(out)
+                        out.writeText("partial-share")
+                        writeStarted.countDown()
+                        releaseWrite.await(5, TimeUnit.SECONDS)
+                        EditablePdfReport(out, pages = 1, textBytes = 13L, extractedTextVerified = true)
+                    },
+                    buildSharePayload = { file -> file },
+                    onReady = { onReadyCalled.set(true) },
+                )
+            }
+
+            assertTrue(writeStarted.await(5, TimeUnit.SECONDS))
+
+            // Simulate discardSession() while export is in-flight
+            activeGeneration.incrementAndGet()
+            exportJob.cancel()
+            uiState.value = ScannedPdfUiState(step = ScannedPdfStep.SELECT_PDF, isBusy = false)
+            cleanupScannedPdfExportsDir(exportsDir, activeDirNames = activeExportDirs.toSet())
+            assertTrue(
+                "Discard cleanup must not delete an in-flight export file before it unwinds",
+                capturedOutFile.get()!!.exists(),
+            )
+
+            releaseWrite.countDown()
+            exportJob.join()
+
+            assertFalse("Cancelled share export must never invoke onReady", onReadyCalled.get())
+            assertEquals(ScannedPdfStep.SELECT_PDF, uiState.value.step)
+            assertFalse(uiState.value.isBusy)
+            assertNull("Cancelled export must not show an error banner", uiState.value.errorMessage)
+            assertFalse("Cancelled share subdir must be deleted in finally", capturedOutFile.get()!!.parentFile!!.exists())
+            assertTrue(activeExportDirs.isEmpty())
+        } finally {
+            releaseWrite.countDown()
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun importDuringActiveExportCancelsAndJoinsExportBeforeCommittingNewSession() = runBlocking {
+        val workDir = tempFolder.newFolder("import-during-export-work")
+        val exportsDir = ExportCacheDirs.scannedPdf(tempFolder.newFolder("import-during-export-cache")).apply { mkdirs() }
+        val activeGeneration = AtomicLong(1L)
+        val currentHash = AtomicReference<String?>("docOld")
+        val uiState = MutableStateFlow(ScannedPdfUiState(step = ScannedPdfStep.REVIEW, isBusy = true, title = "Doc Antigo", pageCount = 1))
+        val activeExportDirs = ConcurrentHashMap.newKeySet<String>()
+        val events = CopyOnWriteArrayList<String>()
+        val exportStarted = CountDownLatch(1)
+        val releaseExport = CountDownLatch(1)
+        val onReadyCalled = AtomicBoolean(false)
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+
+        try {
+            val exportContext = ScannedPdfExportContext(1L, activeGeneration, uiState, exportsDir, activeExportDirs, Dispatchers.IO)
+            val exportJob = scope.launch {
+                try {
+                    performScannedPdfShareExport(
+                        context = exportContext,
+                        safeFileName = "Doc_Antigo",
+                        flushPendingSave = {},
+                        writePdf = { out ->
+                            out.writeText("old-export")
+                            exportStarted.countDown()
+                            releaseExport.await(5, TimeUnit.SECONDS)
+                            EditablePdfReport(out, pages = 1, textBytes = 10L, extractedTextVerified = true)
+                        },
+                        buildSharePayload = { it },
+                        onReady = { onReadyCalled.set(true) },
+                    )
+                } finally {
+                    events += "export-ended"
+                }
+            }
+            assertTrue(exportStarted.await(5, TimeUnit.SECONDS))
+
+            val gen2 = activeGeneration.incrementAndGet()
+            exportJob.cancel()
+            val importJob = scope.launch(start = CoroutineStart.UNDISPATCHED) {
+                performScannedPdfImport(
+                    generation = gen2,
+                    activeGeneration = activeGeneration,
+                    previousJobs = ScannedPdfPreviousJobs(exportJob = exportJob),
+                    callbacks = ScannedPdfImportCallbacks(
+                        flushPendingSave = {},
+                        stageAndInspect = {
+                            events += "import-stage"
+                            val f = File(workDir, "docNew.pdf").apply { writeText("new-pdf") }
+                            StagedScannedPdf("docNew", "new.pdf", 2, 7L, f)
+                        },
+                        loadOrCreateSession = { sampleSession(docHash = it.docHash, title = "Doc Novo") },
+                        currentDocHash = { currentHash.get() },
+                        cleanupStaged = { hash -> if (hash != null) File(workDir, "$hash.pdf").delete() },
+                        onCommit = { staged, session ->
+                            events += "import-commit"
+                            currentHash.set(staged.docHash)
+                            uiState.value = ScannedPdfUiState(step = ScannedPdfStep.CONFIGURE, isBusy = false, title = session.title, pageCount = session.pageCount)
+                        },
+                        onFailure = { throw AssertionError("New import should succeed", it) },
+                    ),
+                )
+            }
+
+            releaseExport.countDown()
+            importJob.join()
+
+            assertFalse("Stale share export must never invoke onReady", onReadyCalled.get())
+            assertEquals("docNew", currentHash.get())
+            assertEquals(ScannedPdfStep.CONFIGURE, uiState.value.step)
+            assertEquals("Doc Novo", uiState.value.title)
+            assertNull(uiState.value.errorMessage)
+            assertTrue(activeExportDirs.isEmpty())
+            assertTrue("previousExportJob must finish before new import stages (events=$events)", events.indexOf("export-ended") in 0 until events.indexOf("import-stage"))
+        } finally {
+            releaseExport.countDown()
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun safExportCancelledOrStaleDoesNotOverwriteStateOrShowErrorAndCleansTempDir() = runBlocking {
+        val cacheDir = tempFolder.newFolder("saf-cancelled-cache")
+        val exportsDir = ExportCacheDirs.scannedPdf(cacheDir).apply { mkdirs() }
+        val activeGeneration = AtomicLong(1L)
+        val uiState = MutableStateFlow(
+            ScannedPdfUiState(
+                step = ScannedPdfStep.REVIEW,
+                isBusy = true,
+                title = "Sessão Antiga",
+                pageCount = 1,
+            ),
+        )
+        val activeExportDirs = ConcurrentHashMap.newKeySet<String>()
+        val writeStarted = CountDownLatch(1)
+        val releaseWrite = CountDownLatch(1)
+        val capturedTempPdf = AtomicReference<File?>(null)
+
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        try {
+            val exportJob = scope.launch {
+                performScannedPdfSafExport(
+                    context = ScannedPdfExportContext(
+                        generation = 1L,
+                        activeGeneration = activeGeneration,
+                        uiState = uiState,
+                        exportsDir = exportsDir,
+                        activeExportDirs = activeExportDirs,
+                        ioDispatcher = Dispatchers.IO,
+                    ),
+                    flushPendingSave = {},
+                    writeAndCopy = { tempPdf ->
+                        capturedTempPdf.set(tempPdf)
+                        tempPdf.writeText("saf-in-progress")
+                        writeStarted.countDown()
+                        releaseWrite.await(5, TimeUnit.SECONDS)
+                        throw IOException("falha tardia de sessão obsoleta")
+                    },
+                )
+            }
+
+            assertTrue(writeStarted.await(5, TimeUnit.SECONDS))
+
+            // Advance generation and reset state as if user discarded session
+            activeGeneration.incrementAndGet()
+            exportJob.cancel()
+            uiState.value = ScannedPdfUiState(step = ScannedPdfStep.SELECT_PDF, isBusy = false)
+
+            releaseWrite.countDown()
+            exportJob.join()
+
+            assertEquals(ScannedPdfStep.SELECT_PDF, uiState.value.step)
+            assertFalse(uiState.value.isBusy)
+            assertNull("Stale or cancelled SAF export must not set errorMessage", uiState.value.errorMessage)
+            assertFalse("Temp SAF subdir must be cleaned up in finally", capturedTempPdf.get()!!.parentFile!!.exists())
+            assertTrue(activeExportDirs.isEmpty())
+        } finally {
+            releaseWrite.countDown()
+            scope.cancel()
+        }
     }
 
     private suspend fun awaitCondition(timeoutMs: Long = 3_000L, predicate: () -> Boolean) {

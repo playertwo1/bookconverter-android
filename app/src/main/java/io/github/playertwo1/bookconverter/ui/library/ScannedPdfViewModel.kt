@@ -40,7 +40,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
@@ -56,9 +55,9 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.IOException
 import java.util.Collections
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
-import java.util.concurrent.atomic.AtomicReference
 
 class ScannedPdfViewModel(app: Application) : AndroidViewModel(app) {
 
@@ -84,6 +83,8 @@ class ScannedPdfViewModel(app: Application) : AndroidViewModel(app) {
     private var importJob: Job? = null
     private var processingJob: Job? = null
     private var bitmapJob: Job? = null
+    private var exportJob: Job? = null
+    private val activeExportDirs: MutableSet<String> = ConcurrentHashMap.newKeySet()
     private val activeImportGeneration = AtomicLong(0L)
 
     private val persistence = SessionPersistenceController(
@@ -139,89 +140,97 @@ class ScannedPdfViewModel(app: Application) : AndroidViewModel(app) {
         processingJob = null
         val previousBitmapJob = bitmapJob
         bitmapJob = null
+        val previousExportJob = exportJob
+        exportJob = null
         previousImportJob?.cancel()
         previousProcessingJob?.cancel()
         previousBitmapJob?.cancel()
+        previousExportJob?.cancel()
         _previewState.value = ScannedPreviewState.Idle
         _uiState.update { it.copy(isBusy = true, errorMessage = null, pageRangeError = null, statusText = "Validando PDF…") }
         importJob = viewModelScope.launch(start = CoroutineStart.UNDISPATCHED) {
             performScannedPdfImport(
                 generation = generation,
                 activeGeneration = activeImportGeneration,
-                previousImportJob = previousImportJob,
-                previousProcessingJob = previousProcessingJob,
-                previousBitmapJob = previousBitmapJob,
-                flushPendingSave = { persistence.flushPendingSave() },
-                stageAndInspect = { repository.stageAndInspect(uri) },
-                loadOrCreateSession = { staged ->
-                    val existing = sessionStore.load(staged.docHash)
-                    if (existing != null && existing.pageCount == staged.pageCount) {
-                        existing
-                    } else {
-                        val baseTitle = staged.displayName.removeSuffix(".pdf").removeSuffix(".PDF").ifBlank { "PDF editável" }
-                        ScannedPdfSession(
-                            docHash = staged.docHash,
-                            displayName = staged.displayName,
-                            title = baseTitle,
-                            pageCount = staged.pageCount,
-                            selectedPages = (1..staged.pageCount).toList(),
-                            pages = (1..staged.pageCount).map { num ->
-                                SavedScannedPage(pageNumber = num, stableId = "${staged.docHash.take(12)}-p$num")
-                            },
-                        ).also { sessionStore.save(it) }
-                    }
-                },
-                currentDocHash = { currentDocHash },
-                cleanupStaged = repository::cleanupStaged,
-                onCommit = { staged, session ->
-                    stagedFile = staged.stagedFile
-                    currentDocHash = staged.docHash
+                previousJobs = ScannedPdfPreviousJobs(
+                    importJob = previousImportJob,
+                    processingJob = previousProcessingJob,
+                    bitmapJob = previousBitmapJob,
+                    exportJob = previousExportJob,
+                ),
+                callbacks = ScannedPdfImportCallbacks(
+                    flushPendingSave = { persistence.flushPendingSave() },
+                    stageAndInspect = { repository.stageAndInspect(uri) },
+                    loadOrCreateSession = { staged ->
+                        val existing = sessionStore.load(staged.docHash)
+                        if (existing != null && existing.pageCount == staged.pageCount) {
+                            existing
+                        } else {
+                            val baseTitle = staged.displayName.removeSuffix(".pdf").removeSuffix(".PDF").ifBlank { "PDF editável" }
+                            ScannedPdfSession(
+                                docHash = staged.docHash,
+                                displayName = staged.displayName,
+                                title = baseTitle,
+                                pageCount = staged.pageCount,
+                                selectedPages = (1..staged.pageCount).toList(),
+                                pages = (1..staged.pageCount).map { num ->
+                                    SavedScannedPage(pageNumber = num, stableId = "${staged.docHash.take(12)}-p$num")
+                                },
+                            ).also { sessionStore.save(it) }
+                        }
+                    },
+                    currentDocHash = { currentDocHash },
+                    cleanupStaged = repository::cleanupStaged,
+                    onCommit = { staged, session ->
+                        stagedFile = staged.stagedFile
+                        currentDocHash = staged.docHash
 
-                    val selectedSet = session.selectedPages.toSet()
-                    val uiPages = session.pages.map { p ->
-                        ScannedPageUi(
-                            pageNumber = p.pageNumber,
-                            stableId = p.stableId,
-                            selected = p.pageNumber in selectedSet,
-                            status = p.status,
-                            text = p.text,
-                            unreadableMarker = p.unreadableMarker.orEmpty(),
-                            error = p.error,
-                        )
-                    }
-                    val completedCount = uiPages.count { it.status == ScannedPageStatus.TRANSCRIBED || it.status == ScannedPageStatus.APPROVED }
-                    val nextStep = if (completedCount > 0) ScannedPdfStep.REVIEW else ScannedPdfStep.CONFIGURE
-                    val firstReview = uiPages.firstOrNull { it.status == ScannedPageStatus.TRANSCRIBED || it.status == ScannedPageStatus.APPROVED }?.pageNumber ?: 1
+                        val selectedSet = session.selectedPages.toSet()
+                        val uiPages = session.pages.map { p ->
+                            ScannedPageUi(
+                                pageNumber = p.pageNumber,
+                                stableId = p.stableId,
+                                selected = p.pageNumber in selectedSet,
+                                status = p.status,
+                                text = p.text,
+                                unreadableMarker = p.unreadableMarker.orEmpty(),
+                                error = p.error,
+                            )
+                        }
+                        val completedCount = uiPages.count { it.status == ScannedPageStatus.TRANSCRIBED || it.status == ScannedPageStatus.APPROVED }
+                        val nextStep = if (completedCount > 0) ScannedPdfStep.REVIEW else ScannedPdfStep.CONFIGURE
+                        val firstReview = uiPages.firstOrNull { it.status == ScannedPageStatus.TRANSCRIBED || it.status == ScannedPageStatus.APPROVED }?.pageNumber ?: 1
 
-                    _uiState.update { state ->
-                        state.copy(
-                            step = nextStep,
-                            isBusy = false,
-                            statusText = if (completedCount > 0) "Sessão retomada: $completedCount página(s) já concluídas serão preservadas." else null,
-                            displayName = session.displayName,
-                            title = session.title,
-                            pageCount = session.pageCount,
-                            previewCompleted = session.previewCompleted,
-                            selectedModel = session.selectedModel ?: state.selectedModel,
-                            pages = uiPages,
-                            activeReviewPage = firstReview,
-                            canShareOrSave = false,
-                            exportedReportSummary = null,
-                        )
-                    }
-                    if (nextStep == ScannedPdfStep.REVIEW) {
-                        loadPreviewBitmap(firstReview)
-                    }
-                },
-                onFailure = { e ->
-                    _uiState.update {
-                        it.copy(
-                            isBusy = false,
-                            statusText = null,
-                            errorMessage = e.message ?: "Não foi possível abrir o PDF selecionado.",
-                        )
-                    }
-                },
+                        _uiState.update { state ->
+                            state.copy(
+                                step = nextStep,
+                                isBusy = false,
+                                statusText = if (completedCount > 0) "Sessão retomada: $completedCount página(s) já concluídas serão preservadas." else null,
+                                displayName = session.displayName,
+                                title = session.title,
+                                pageCount = session.pageCount,
+                                previewCompleted = session.previewCompleted,
+                                selectedModel = session.selectedModel ?: state.selectedModel,
+                                pages = uiPages,
+                                activeReviewPage = firstReview,
+                                canShareOrSave = false,
+                                exportedReportSummary = null,
+                            )
+                        }
+                        if (nextStep == ScannedPdfStep.REVIEW) {
+                            loadPreviewBitmap(firstReview)
+                        }
+                    },
+                    onFailure = { e ->
+                        _uiState.update {
+                            it.copy(
+                                isBusy = false,
+                                statusText = null,
+                                errorMessage = e.message ?: "Não foi possível abrir o PDF selecionado.",
+                            )
+                        }
+                    },
+                ),
             )
         }
     }
@@ -634,10 +643,13 @@ class ScannedPdfViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun exportToSaf(destinationUri: Uri) {
-        persistence.flushPendingSaveAsync()
         val state = _uiState.value
+        if (!canStartScannedPdfExport(state, exportJob)) return
+        persistence.flushPendingSaveAsync()
         val reviewed = buildReviewedPagesOrReportError(state) ?: return
+        val generation = activeImportGeneration.get()
         _uiState.update {
+            if (activeImportGeneration.get() != generation) return@update it
             it.copy(
                 isBusy = true,
                 errorMessage = null,
@@ -648,98 +660,78 @@ class ScannedPdfViewModel(app: Application) : AndroidViewModel(app) {
                 },
             )
         }
-        viewModelScope.launch {
-            var tempPdf: File? = null
-            try {
-                runSuspendCatching {
-                    persistence.flushPendingSave()
-                    val report = withContext(Dispatchers.IO) {
-                        if (!exportsDir.exists()) exportsDir.mkdirs()
-                        tempPdf = File(exportsDir, "editable-${System.currentTimeMillis()}.pdf")
-                        val res = PdfEditableExporter.write(
-                            sourcePageCount = state.pageCount,
-                            pages = reviewed,
-                            title = state.title.ifBlank { "PDF editável" },
-                            output = tempPdf!!,
-                        )
-                        val out = getApplication<Application>().contentResolver.openOutputStream(destinationUri)
-                            ?: throw IOException("Não foi possível salvar no local escolhido")
-                        out.use { stream ->
-                            tempPdf!!.inputStream().use { input -> input.copyTo(stream) }
-                        }
-                        res
+        val exportContext = ScannedPdfExportContext(
+            generation = generation,
+            activeGeneration = activeImportGeneration,
+            uiState = _uiState,
+            exportsDir = exportsDir,
+            activeExportDirs = activeExportDirs,
+        )
+        exportJob = viewModelScope.launch {
+            performScannedPdfSafExport(
+                context = exportContext,
+                flushPendingSave = { persistence.flushPendingSave() },
+                writeAndCopy = { tempPdf ->
+                    val res = PdfEditableExporter.write(
+                        sourcePageCount = state.pageCount,
+                        pages = reviewed,
+                        title = state.title.ifBlank { "PDF editável" },
+                        output = tempPdf,
+                    )
+                    val out = getApplication<Application>().contentResolver.openOutputStream(destinationUri)
+                        ?: throw IOException("Não foi possível salvar no local escolhido")
+                    out.use { stream ->
+                        tempPdf.inputStream().use { input -> input.copyTo(stream) }
                     }
-                    _uiState.update {
-                        it.copy(
-                            step = ScannedPdfStep.EXPORTED,
-                            isBusy = false,
-                            statusText = null,
-                            canShareOrSave = true,
-                            exportedReportSummary = formatExportedPdfSummary(report, isShare = false),
-                        )
-                    }
-                }.onFailure { e ->
-                    _uiState.update {
-                        it.copy(
-                            isBusy = false,
-                            statusText = null,
-                            errorMessage = e.message ?: "Falha ao salvar PDF editável",
-                        )
-                    }
-                }
-            } finally {
-                tempPdf?.delete()
-            }
+                    res
+                },
+            )
         }
     }
 
     fun prepareShareIntent(onReady: (Intent) -> Unit) {
-        persistence.flushPendingSaveAsync()
         val state = _uiState.value
+        if (!canStartScannedPdfExport(state, exportJob)) return
+        persistence.flushPendingSaveAsync()
         val reviewed = buildReviewedPagesOrReportError(state) ?: return
-        _uiState.update { it.copy(isBusy = true, errorMessage = null, statusText = "Preparando PDF para compartilhamento…") }
-        viewModelScope.launch {
-            runSuspendCatching {
-                persistence.flushPendingSave()
-                val (sharedFile, report) = withContext(Dispatchers.IO) {
-                    cleanupExportsDir()
-                    if (!exportsDir.exists()) exportsDir.mkdirs()
-                    val safeName = state.title.trim().replace(Regex("[^a-zA-Z0-9._-]"), "_").ifBlank { "pdf_editavel" }
-                    val out = File(exportsDir, "$safeName.pdf")
-                    val res = PdfEditableExporter.write(
+        val generation = activeImportGeneration.get()
+        _uiState.update {
+            if (activeImportGeneration.get() != generation) return@update it
+            it.copy(isBusy = true, errorMessage = null, statusText = "Preparando PDF para compartilhamento…")
+        }
+        val safeName = state.title.trim().replace(Regex("[^a-zA-Z0-9._-]"), "_").ifBlank { "pdf_editavel" }
+        val exportContext = ScannedPdfExportContext(
+            generation = generation,
+            activeGeneration = activeImportGeneration,
+            uiState = _uiState,
+            exportsDir = exportsDir,
+            activeExportDirs = activeExportDirs,
+        )
+        exportJob = viewModelScope.launch {
+            performScannedPdfShareExport(
+                context = exportContext,
+                safeFileName = safeName,
+                flushPendingSave = { persistence.flushPendingSave() },
+                writePdf = { out ->
+                    PdfEditableExporter.write(
                         sourcePageCount = state.pageCount,
                         pages = reviewed,
                         title = state.title.ifBlank { "PDF editável" },
                         output = out,
                     )
-                    out to res
-                }
-                val app = getApplication<Application>()
-                val uri = FileProvider.getUriForFile(app, "${app.packageName}.fileprovider", sharedFile)
-                val intent = Intent(Intent.ACTION_SEND).apply {
-                    type = "application/pdf"
-                    putExtra(Intent.EXTRA_STREAM, uri)
-                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                }
-                _uiState.update {
-                    it.copy(
-                        step = ScannedPdfStep.EXPORTED,
-                        isBusy = false,
-                        statusText = null,
-                        canShareOrSave = true,
-                        exportedReportSummary = formatExportedPdfSummary(report, isShare = true),
-                    )
-                }
-                onReady(Intent.createChooser(intent, "Compartilhar PDF editável"))
-            }.onFailure { e ->
-                _uiState.update {
-                    it.copy(
-                        isBusy = false,
-                        statusText = null,
-                        errorMessage = e.message ?: "Falha ao preparar compartilhamento",
-                    )
-                }
-            }
+                },
+                buildSharePayload = { sharedFile ->
+                    val app = getApplication<Application>()
+                    val uri = FileProvider.getUriForFile(app, "${app.packageName}.fileprovider", sharedFile)
+                    val intent = Intent(Intent.ACTION_SEND).apply {
+                        type = "application/pdf"
+                        putExtra(Intent.EXTRA_STREAM, uri)
+                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    }
+                    Intent.createChooser(intent, "Compartilhar PDF editável")
+                },
+                onReady = onReady,
+            )
         }
     }
 
@@ -830,6 +822,8 @@ class ScannedPdfViewModel(app: Application) : AndroidViewModel(app) {
         cancelProcessing()
         bitmapJob?.cancel()
         bitmapJob = null
+        exportJob?.cancel()
+        exportJob = null
         _previewState.value = ScannedPreviewState.Idle
         val hash = currentDocHash
         stagedFile = null
@@ -851,7 +845,7 @@ class ScannedPdfViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private fun cleanupExportsDir() {
-        cleanupScannedPdfExportsDir(exportsDir)
+        cleanupScannedPdfExportsDir(exportsDir, activeDirNames = activeExportDirs.toSet())
     }
 
     override fun onCleared() {
@@ -862,6 +856,8 @@ class ScannedPdfViewModel(app: Application) : AndroidViewModel(app) {
         modelsController.cancel()
         bitmapJob?.cancel()
         bitmapJob = null
+        exportJob?.cancel()
+        exportJob = null
         _previewState.value = ScannedPreviewState.Idle
         val docHash = currentDocHash
         stagedFile = null
@@ -995,10 +991,16 @@ internal class ScannedPdfModelsController(
     }
 }
 
-internal fun cleanupScannedPdfExportsDir(exportsDir: File) {
+internal fun cleanupScannedPdfExportsDir(
+    exportsDir: File,
+    activeDirNames: Set<String> = emptySet(),
+) {
     exportsDir.listFiles()?.forEach { entry ->
-        if (entry.isFile) {
-            entry.delete()
+        when {
+            entry.isDirectory -> if (entry.name !in activeDirNames) {
+                entry.deleteRecursively()
+            }
+            entry.isFile -> entry.delete()
         }
     }
 }
@@ -1022,65 +1024,25 @@ internal suspend fun performScannedPdfImport(
     onFailure: (Exception) -> Unit,
     ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
 ) {
-    val stagedForCleanup = AtomicReference<String?>(null)
-    suspend fun cleanupOrphanIfNeeded() {
-        val orphan = stagedForCleanup.getAndSet(null) ?: return
-        if (orphan != currentDocHash()) {
-            withContext(NonCancellable + ioDispatcher) {
-                runCatching { cleanupStaged(orphan) }
-            }
-        }
-    }
-
-    try {
-        withContext(NonCancellable) {
-            previousImportJob?.cancelAndJoin()
-            previousProcessingJob?.cancelAndJoin()
-            previousBitmapJob?.cancelAndJoin()
-        }
-        currentCoroutineContext().ensureActive()
-        if (activeGeneration.get() != generation) return
-
-        flushPendingSave()
-        currentCoroutineContext().ensureActive()
-        if (activeGeneration.get() != generation) return
-
-        val staged = withContext(ioDispatcher) {
-            val result = stageAndInspect()
-            stagedForCleanup.set(result.docHash)
-            result
-        }
-        currentCoroutineContext().ensureActive()
-        if (activeGeneration.get() != generation) {
-            cleanupOrphanIfNeeded()
-            return
-        }
-
-        val session = withContext(ioDispatcher) { loadOrCreateSession(staged) }
-        currentCoroutineContext().ensureActive()
-        if (activeGeneration.get() != generation) {
-            cleanupOrphanIfNeeded()
-            return
-        }
-
-        val replacedDocHash = currentDocHash()
-        stagedForCleanup.set(null)
-        onCommit(staged, session)
-
-        if (replacedDocHash != null && replacedDocHash != staged.docHash) {
-            withContext(NonCancellable + ioDispatcher) {
-                runCatching { cleanupStaged(replacedDocHash) }
-            }
-        }
-    } catch (cancel: CancellationException) {
-        cleanupOrphanIfNeeded()
-        throw cancel
-    } catch (e: Exception) {
-        cleanupOrphanIfNeeded()
-        if (activeGeneration.get() == generation) {
-            onFailure(e)
-        }
-    }
+    performScannedPdfImport(
+        generation = generation,
+        activeGeneration = activeGeneration,
+        previousJobs = ScannedPdfPreviousJobs(
+            importJob = previousImportJob,
+            processingJob = previousProcessingJob,
+            bitmapJob = previousBitmapJob,
+        ),
+        callbacks = ScannedPdfImportCallbacks(
+            flushPendingSave = flushPendingSave,
+            stageAndInspect = stageAndInspect,
+            loadOrCreateSession = loadOrCreateSession,
+            currentDocHash = currentDocHash,
+            cleanupStaged = cleanupStaged,
+            onCommit = onCommit,
+            onFailure = onFailure,
+        ),
+        ioDispatcher = ioDispatcher,
+    )
 }
 
 internal fun applyProcessingCancellation(
