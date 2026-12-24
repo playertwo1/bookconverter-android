@@ -98,6 +98,10 @@ class NewTranslationLoadRetryTest {
             assertNull(state.value.loadError)
             assertEquals(book, state.value.book)
             assertEquals(chunks, state.value.chunks)
+            assertEquals(
+                chunks.map(io.github.playertwo1.bookconverter.core.translate.Prompt::encode),
+                state.value.encodedChunks,
+            )
             assertEquals(3L, state.value.selectedSeriesId)
             assertEquals(1, metadataTriggered.get())
             assertEquals(2, attempts.get())

@@ -31,15 +31,13 @@ class ScreenStoreRegistryTest {
         }
     }
 
-    private fun ViewModelStoreOwner.trackingVm(key: String): TrackingViewModel =
-        ViewModelProvider(
-            this,
-            object : ViewModelProvider.Factory {
-                @Suppress("UNCHECKED_CAST")
-                override fun <T : ViewModel> create(modelClass: Class<T>): T =
-                    TrackingViewModel() as T
-            },
-        )[key, TrackingViewModel::class.java]
+    private fun ViewModelStoreOwner.trackingVm(key: String): TrackingViewModel = ViewModelProvider(
+        this,
+        object : ViewModelProvider.Factory {
+            @Suppress("UNCHECKED_CAST")
+            override fun <T : ViewModel> create(modelClass: Class<T>): T = TrackingViewModel() as T
+        },
+    )[key, TrackingViewModel::class.java]
 
     @Test
     fun syncActiveKeys_clearsRemovedDetailStoreAndCancelsScope() {

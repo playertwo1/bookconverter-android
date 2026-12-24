@@ -51,14 +51,11 @@ class ScannedPdfScreenTest {
     @get:Rule
     val composeRule = createComposeRule()
 
-    private fun hasRole(role: Role): SemanticsMatcher =
-        SemanticsMatcher.expectValue(SemanticsProperties.Role, role)
+    private fun hasRole(role: Role): SemanticsMatcher = SemanticsMatcher.expectValue(SemanticsProperties.Role, role)
 
-    private fun hasStateDescription(expected: String): SemanticsMatcher =
-        SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, expected)
+    private fun hasStateDescription(expected: String): SemanticsMatcher = SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, expected)
 
-    private fun isSelectableGroup(): SemanticsMatcher =
-        SemanticsMatcher.keyIsDefined(SemanticsProperties.SelectableGroup)
+    private fun isSelectableGroup(): SemanticsMatcher = SemanticsMatcher.keyIsDefined(SemanticsProperties.SelectableGroup)
 
     private fun samplePages(count: Int): List<ScannedPageUi> = (1..count).map { pageNum ->
         val status = when {
@@ -523,5 +520,65 @@ class ScannedPdfScreenTest {
         step = ScannedPdfStep.EXPORTED
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("android14_exported_verification_notice").assertIsDisplayed()
+    }
+
+    @Test
+    fun transcribingAndReviewSteps_showBatchProgressAndFailedPageRetry() {
+        val events = mutableListOf<ScannedPdfEvent>()
+        var step by mutableStateOf(ScannedPdfStep.CONFIGURE)
+
+        composeRule.setContent {
+            BookconverterTheme(themeMode = AppThemeMode.AMOLED) {
+                ScannedPdfScreen(
+                    uiState = ScannedPdfUiState(
+                        step = step,
+                        displayName = "livro.pdf",
+                        title = "Livro Escaneado",
+                        pageCount = 12,
+                        codexConnected = true,
+                        selectedModel = "gpt-5",
+                        activeReviewPage = 3,
+                        progressCurrent = 4,
+                        progressTotal = 12,
+                        transcriptionPhase = ScannedTranscriptionPhase.TRANSCRIBING,
+                        currentBatch = 2,
+                        totalBatches = 3,
+                        statusText = "Transcrevendo lote 2 de 3…",
+                        pages = samplePages(12).map { page ->
+                            if (page.pageNumber == 3) {
+                                page.copy(
+                                    status = ScannedPageStatus.FAILED,
+                                    error = "Tempo limite excedido na página 3",
+                                )
+                            } else {
+                                page
+                            }
+                        },
+                    ),
+                    previewState = ScannedPreviewState.Idle,
+                    onBack = {},
+                    onPickPdf = {},
+                    onExportToSaf = {},
+                    onSharePdf = {},
+                    onEvent = { events += it },
+                )
+            }
+        }
+
+        composeRule.onNodeWithText("Documentos grandes são enviados automaticamente em lotes de até 16 MiB.")
+            .performScrollTo()
+            .assertIsDisplayed()
+
+        step = ScannedPdfStep.TRANSCRIBING
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Lote 2 de 3").assertIsDisplayed()
+        composeRule.onNodeWithText("Página 4 de 12").assertIsDisplayed()
+        composeRule.onNodeWithText("Transcrevendo lote 2 de 3…").assertIsDisplayed()
+
+        step = ScannedPdfStep.REVIEW
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Tempo limite excedido na página 3").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithText("Tentar novamente esta página").performScrollTo().performClick()
+        assertTrue(events.contains(ScannedPdfEvent.RedoPage(3)))
     }
 }

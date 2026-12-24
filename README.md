@@ -4,12 +4,12 @@
 
 **Traduza livros inteiros do inglês para o português brasileiro diretamente no Android — com contexto literário automático, memória de série, revisão bilíngue e exportação em EPUB, DOCX ou PDF.**
 
-[![Release](https://img.shields.io/badge/release-v1.5.0-6366F1?style=for-the-badge&logo=android&logoColor=white)](https://github.com/playertwo1/bookconverter-android/releases/latest)
+[![Release](https://img.shields.io/badge/release-v1.6.0-6366F1?style=for-the-badge&logo=android&logoColor=white)](https://github.com/playertwo1/bookconverter-android/releases/latest)
 [![Android](https://img.shields.io/badge/Android-14%2B%20(API%2034)-35B77B?style=for-the-badge&logo=android&logoColor=white)](#instalacao)
 [![Kotlin](https://img.shields.io/badge/Kotlin-Jetpack%20Compose-7F52FF?style=for-the-badge&logo=kotlin&logoColor=white)](#arquitetura)
 [![Arquitetura](https://img.shields.io/badge/ABIs-arm64--v8a%20%7C%20x86__64-1E293B?style=for-the-badge)](#desenvolvimento)
 
-[⬇️ Baixar APK v1.5.0](https://github.com/playertwo1/bookconverter-android/releases/latest) · [✨ Novidades](#novidades-da-v150) · [📸 Telas](#-tour-visual) · [📊 Fluxos e Arquitetura](#-como-funciona) · [💡 Exemplos](#-exemplos-práticos) · [🛠️ Desenvolvimento](#-desenvolvimento)
+[⬇️ Baixar APK v1.6.0](https://github.com/playertwo1/bookconverter-android/releases/latest) · [✨ Novidades](#novidades-da-v160) · [📸 Telas](#-tour-visual) · [📊 Fluxos e Arquitetura](#-como-funciona) · [💡 Exemplos](#-exemplos-práticos) · [🛠️ Desenvolvimento](#-desenvolvimento)
 
 <br/>
 
@@ -21,22 +21,13 @@
 
 ---
 
-## Novidades da v1.5.0
+## Novidades da v1.6.0
 
-- Exportação EPUB bilíngue intercalada e estimativa de tokens por capítulo na configuração da tradução.
-- Melhorias de recuperação de erros, edição de blocos e transcrição de PDF escaneado.
-- Ajustes de acessibilidade, layout e desempenho em várias telas.
+- Cache de tradução, busca e substituição na revisão e retradução em lote com progresso e cancelamento.
+- PDF escaneado com novo fluxo e exportação editável também no Android 14.
+- Título, descrição e sumário do EPUB traduzidos; exclusão de livros na Biblioteca.
 
-[Baixe o APK assinado v1.5.0](https://github.com/playertwo1/bookconverter-android/releases/tag/v1.5.0) para Android 14 ou mais recente.
-
-## Mudanças na branch principal após a v1.5.0 (ainda sem APK)
-
-- Configuração, verificação e revisão: seleção de provedor/modelo, navegação até o fluxo de tradução, filtro por capítulo e busca por palavra.
-- PDF escaneado: avisos com ações, validação de páginas e recuperação de tarefas; instruções de tradução podem ser definidas por tarefa.
-- Exportação: opções bilíngue e em português mais claras, com melhorias de desempenho na exportação EPUB e no processamento em lote.
-- Telas estreitas: botões da seleção de capítulos e ações de tarefas pausadas quebram linha sem apertar os rótulos. O seletor de intervalo informa ao leitor de tela se está expandido ou recolhido.
-
-Essas mudanças já estão no código da branch principal, mas não no APK v1.5.0.
+[Baixe o APK assinado v1.6.0](https://github.com/playertwo1/bookconverter-android/releases/tag/v1.6.0) para Android 14 ou mais recente.
 
 ## ✨ Novidades da v1.2.1
 

@@ -144,13 +144,11 @@ class SettingsViewModelTest {
         },
     ) : DriveOAuthGateway {
         override fun listen(): ServerSocket = listenBlock()
-        override fun start(port: Int, clientId: String, clientSecret: String?): PendingGoogleSignIn =
-            startBlock(port, clientId, clientSecret)
+        override fun start(port: Int, clientId: String, clientSecret: String?): PendingGoogleSignIn = startBlock(port, clientId, clientSecret)
         override fun openBrowser(url: String) = openBrowserBlock(url)
         override fun awaitCallback(server: ServerSocket): Map<String, String> = awaitCallbackBlock(server)
         override suspend fun awaitForeground() = awaitForegroundBlock()
-        override fun finish(pending: PendingGoogleSignIn, callback: Map<String, String>): GoogleDriveTokens =
-            finishBlock(pending, callback)
+        override fun finish(pending: PendingGoogleSignIn, callback: Map<String, String>): GoogleDriveTokens = finishBlock(pending, callback)
     }
 
     private class FakeBackupGateway(
@@ -741,6 +739,88 @@ class SettingsViewModelTest {
             assertEquals(1, receivedEvents.size)
 
             collectorJob.cancel()
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun confirmSelectedFolderIgnoresCallWhileLoadingCreatingOrOnError() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        try {
+            val listEntered = CountDownLatch(1)
+            val listRelease = CountDownLatch(1)
+            val createEntered = CountDownLatch(1)
+            val createRelease = CountDownLatch(1)
+            var shouldFailList = false
+            val driveStore = FakeDriveStore(
+                isConnected = true,
+                selectedFolderId = DRIVE_ROOT_FOLDER_ID,
+                selectedFolderName = DRIVE_ROOT_FOLDER_NAME,
+                listFoldersBlock = { parentId ->
+                    if (shouldFailList) {
+                        throw IllegalStateException("Falha de rede")
+                    }
+                    if (parentId == "sub-1") {
+                        listEntered.countDown()
+                        kotlinx.coroutines.withContext(Dispatchers.IO) {
+                            listRelease.await(3, TimeUnit.SECONDS)
+                        }
+                    }
+                    listOf(DriveFolder("sub-1", "Livros"))
+                },
+                createFolderBlock = { name, _ ->
+                    createEntered.countDown()
+                    kotlinx.coroutines.withContext(Dispatchers.IO) {
+                        createRelease.await(3, TimeUnit.SECONDS)
+                    }
+                    DriveFolder("created-1", name)
+                },
+            )
+            val controller = createController(scope, driveStore = driveStore)
+            waitUntil { controller.uiState.value.isDriveConnected }
+
+            controller.openFolderPicker()
+            waitUntil { controller.uiState.value.showFolderDialog && !controller.uiState.value.isFoldersLoading }
+
+            // Navigate into sub-1 while load is blocked -> confirmSelectedFolder must be ignored.
+            controller.navigateToFolder(DriveFolder("sub-1", "Livros"))
+            assertTrue(listEntered.await(3, TimeUnit.SECONDS))
+            assertTrue(controller.uiState.value.isFoldersLoading)
+            controller.confirmSelectedFolder()
+            assertTrue("Dialog must remain open while loading", controller.uiState.value.showFolderDialog)
+            assertEquals(DRIVE_ROOT_FOLDER_ID, driveStore.selectedFolderId)
+
+            listRelease.countDown()
+            waitUntil { !controller.uiState.value.isFoldersLoading }
+
+            // While creating a folder -> confirmSelectedFolder must be ignored.
+            controller.createDriveFolder("Nova")
+            assertTrue(createEntered.await(3, TimeUnit.SECONDS))
+            assertTrue(controller.uiState.value.isCreatingFolder)
+            controller.confirmSelectedFolder()
+            assertTrue("Dialog must remain open while creating folder", controller.uiState.value.showFolderDialog)
+            assertEquals(DRIVE_ROOT_FOLDER_ID, driveStore.selectedFolderId)
+
+            createRelease.countDown()
+            waitUntil { !controller.uiState.value.isCreatingFolder && !controller.uiState.value.showFolderDialog }
+            assertEquals("created-1", driveStore.selectedFolderId)
+
+            // Re-open with failing listFolders -> confirmSelectedFolder must be ignored on error.
+            shouldFailList = true
+            controller.openFolderPicker()
+            waitUntil { !controller.uiState.value.isFoldersLoading && controller.uiState.value.foldersError != null }
+            controller.confirmSelectedFolder()
+            assertTrue("Dialog must remain open on error", controller.uiState.value.showFolderDialog)
+            assertEquals("created-1", driveStore.selectedFolderId)
+
+            // Retry succeeds -> confirmSelectedFolder persists and closes.
+            shouldFailList = false
+            controller.retryLoadFolders()
+            waitUntil { !controller.uiState.value.isFoldersLoading && controller.uiState.value.foldersError == null }
+            controller.confirmSelectedFolder()
+            assertFalse(controller.uiState.value.showFolderDialog)
+            assertEquals(DRIVE_ROOT_FOLDER_ID, driveStore.selectedFolderId)
         } finally {
             scope.cancel()
         }

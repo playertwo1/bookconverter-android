@@ -112,24 +112,17 @@ class ScannedPdfRepository(context: Context) {
 
         val metadata = resolveSourceMetadata(uri)
         val displayName = metadata.displayName ?: "documento.pdf"
-        validateUpfrontStagingLimits(
+        val (tempStage, copied) = stageStreamWithLimits(
+            workDir = workDir,
             reportedSizeBytes = metadata.sizeBytes,
-            usableSpaceBytes = workDir.usableSpace,
+            usableSpaceProvider = { workDir.usableSpace },
+            openInput = {
+                appContext.contentResolver.openInputStream(uri)
+                    ?: throw IOException("Não foi possível abrir o PDF selecionado")
+            },
         )
 
-        val tempStage = File.createTempFile("stage-", ".pdf", workDir)
-
         try {
-            val input = appContext.contentResolver.openInputStream(uri)
-                ?: throw IOException("Não foi possível abrir o PDF selecionado")
-            val copied = input.use { stream ->
-                copyStreamToStage(
-                    input = stream,
-                    tempStage = tempStage,
-                    usableSpaceProvider = { workDir.usableSpace },
-                )
-            }
-
             val pageCount = inspectPageCount(tempStage)
             val finalStage = File(workDir, "${copied.docHash}.pdf")
             commitTempStageToFinal(tempStage = tempStage, finalStage = finalStage)
@@ -249,8 +242,7 @@ private class AndroidPdfRenderBackend(
     override val pageCount: Int
         get() = renderer.pageCount
 
-    override fun renderPage(pageNumber: Int, maxDimensionPx: Int): Bitmap =
-        renderPageFromRenderer(renderer, pageNumber, maxDimensionPx)
+    override fun renderPage(pageNumber: Int, maxDimensionPx: Int): Bitmap = renderPageFromRenderer(renderer, pageNumber, maxDimensionPx)
 
     override fun close() {
         try {

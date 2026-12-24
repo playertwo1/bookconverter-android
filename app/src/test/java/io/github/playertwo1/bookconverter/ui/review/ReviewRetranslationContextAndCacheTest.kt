@@ -8,7 +8,6 @@ import io.github.playertwo1.bookconverter.core.provider.ProviderClient
 import io.github.playertwo1.bookconverter.core.provider.Translation
 import io.github.playertwo1.bookconverter.core.translate.Effort
 import io.github.playertwo1.bookconverter.core.translate.JobProgress
-import io.github.playertwo1.bookconverter.core.translate.JobStatus as CoreJobStatus
 import io.github.playertwo1.bookconverter.core.translate.StoredChunk
 import io.github.playertwo1.bookconverter.core.translate.TranslationEngine
 import io.github.playertwo1.bookconverter.core.translate.TranslationStore
@@ -32,6 +31,7 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import io.github.playertwo1.bookconverter.core.translate.JobStatus as CoreJobStatus
 
 class ReviewRetranslationContextAndCacheTest {
 
@@ -141,13 +141,12 @@ class ReviewRetranslationContextAndCacheTest {
         SeriesMemoryEntry(16L, 10L, MemoryCategory.PAIR, "brass astrolabe dial", "mostrador do astrolábio de latão", null, "", "Dune", null, MemoryStatus.APPROVED, 1L, 1L),
     )
 
-    private suspend fun loadSampleJobContext(): LoadedTranslationJobContext =
-        TranslationJobContextLoader.load(
-            job = sampleJob(),
-            loadBook = { sampleBook() },
-            loadSeries = { sampleSeries() },
-            loadApprovedMemory = { sampleMemory() },
-        )
+    private suspend fun loadSampleJobContext(): LoadedTranslationJobContext = TranslationJobContextLoader.load(
+        job = sampleJob(),
+        loadBook = { sampleBook() },
+        loadSeries = { sampleSeries() },
+        loadApprovedMemory = { sampleMemory() },
+    )
 
     @Test
     fun syncWorkerBatchWorkerAndReviewRetranslationProduceIdenticalSystemPrompts() = runBlocking {

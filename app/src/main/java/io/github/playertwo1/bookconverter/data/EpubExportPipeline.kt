@@ -26,16 +26,15 @@ internal object EpubExportPipeline {
         EpubExportMode.BILINGUAL -> "$safeTitle-bilingual.epub"
     }
 
-    fun toChunkInputs(chunks: List<TranslationChunk>): List<ChunkTranslationInput> =
-        chunks.map { chunk ->
-            ChunkTranslationInput(
-                spineIndex = chunk.spineIndex,
-                startBlockIndex = chunk.startBlockIndex,
-                endBlockIndex = chunk.endBlockIndex,
-                blockCount = chunk.blockCount,
-                translatedText = chunk.translatedText,
-            )
-        }
+    fun toChunkInputs(chunks: List<TranslationChunk>): List<ChunkTranslationInput> = chunks.map { chunk ->
+        ChunkTranslationInput(
+            spineIndex = chunk.spineIndex,
+            startBlockIndex = chunk.startBlockIndex,
+            endBlockIndex = chunk.endBlockIndex,
+            blockCount = chunk.blockCount,
+            translatedText = chunk.translatedText,
+        )
+    }
 
     inline fun <T> withTempExport(
         originalFile: File,

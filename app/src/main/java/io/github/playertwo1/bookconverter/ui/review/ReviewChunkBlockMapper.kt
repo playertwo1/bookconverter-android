@@ -124,7 +124,7 @@ internal class ReviewChunkBlockMapper(
                             originalText = original,
                             translatedText = translated,
                             status = blockStatus,
-                        )
+                        ),
                     )
                 }
 

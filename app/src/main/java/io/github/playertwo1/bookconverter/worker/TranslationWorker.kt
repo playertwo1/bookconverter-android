@@ -28,7 +28,6 @@ import io.github.playertwo1.bookconverter.core.translate.Effort
 import io.github.playertwo1.bookconverter.core.translate.GlossaryTerm
 import io.github.playertwo1.bookconverter.core.translate.JobOutcome
 import io.github.playertwo1.bookconverter.core.translate.JobProgress
-import io.github.playertwo1.bookconverter.core.translate.JobStatus as CoreJobStatus
 import io.github.playertwo1.bookconverter.core.translate.Prompt
 import io.github.playertwo1.bookconverter.core.translate.StoredChunk
 import io.github.playertwo1.bookconverter.core.translate.TranslationEngine
@@ -59,6 +58,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.concurrent.atomic.AtomicInteger
+import io.github.playertwo1.bookconverter.core.translate.JobStatus as CoreJobStatus
 
 enum class RunResult { DONE, BUSY, WAIT_NETWORK, WAIT_BATCH }
 
@@ -84,27 +84,25 @@ class TranslationRunner(private val applicationContext: Context) {
 
     suspend fun run(): RunResult = runExclusive()
 
-    internal suspend fun runExclusive(onLockAcquired: (suspend () -> Unit)? = null): RunResult {
-        return runWithLock(onLockAcquired = onLockAcquired) {
-            // Keeps the CPU awake with the screen off. The timeout is renewed per block, so a hung run cannot hold it.
-            val wakeLock = (applicationContext.getSystemService(Context.POWER_SERVICE) as PowerManager)
-                .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "bookconverter:translation")
-                .apply { setReferenceCounted(false) }
-            var currentJobId: Long? = null
-            try {
-                runQueue(wakeLock) { currentJobId = it }
-            } catch (ce: CancellationException) {
-                // Stopped by the system: show the job as waiting instead of RUNNING without an executor.
-                withContext(NonCancellable) {
-                    currentJobId?.let {
-                        AppDatabase.get(applicationContext).translations()
-                            .updateStatusIfRunning(it, JobStatus.QUEUED, INTERRUPTED_REASON, System.currentTimeMillis())
-                    }
+    internal suspend fun runExclusive(onLockAcquired: (suspend () -> Unit)? = null): RunResult = runWithLock(onLockAcquired = onLockAcquired) {
+        // Keeps the CPU awake with the screen off. The timeout is renewed per block, so a hung run cannot hold it.
+        val wakeLock = (applicationContext.getSystemService(Context.POWER_SERVICE) as PowerManager)
+            .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "bookconverter:translation")
+            .apply { setReferenceCounted(false) }
+        var currentJobId: Long? = null
+        try {
+            runQueue(wakeLock) { currentJobId = it }
+        } catch (ce: CancellationException) {
+            // Stopped by the system: show the job as waiting instead of RUNNING without an executor.
+            withContext(NonCancellable) {
+                currentJobId?.let {
+                    AppDatabase.get(applicationContext).translations()
+                        .updateStatusIfRunning(it, JobStatus.QUEUED, INTERRUPTED_REASON, System.currentTimeMillis())
                 }
-                throw ce
-            } finally {
-                if (wakeLock.isHeld) wakeLock.release()
             }
+            throw ce
+        } finally {
+            if (wakeLock.isHeld) wakeLock.release()
         }
     }
 
@@ -204,7 +202,7 @@ class TranslationRunner(private val applicationContext: Context) {
                                 chunkIndex = chunk.chunkIndex,
                                 blockCount = chunk.blockCount,
                                 sourceText = chunk.sourceText,
-                                attemptCount = chunk.attemptCount
+                                attemptCount = chunk.attemptCount,
                             )
                         }
 
@@ -254,7 +252,7 @@ class TranslationRunner(private val applicationContext: Context) {
                                 JobProgress(
                                     done = currentJob.blockDone,
                                     total = currentJob.blockTotal,
-                                    tokensUsed = currentJob.inputTokens + currentJob.outputTokens
+                                    tokensUsed = currentJob.inputTokens + currentJob.outputTokens,
                                 )
                             } else {
                                 JobProgress(0, 0, 0)
@@ -270,13 +268,11 @@ class TranslationRunner(private val applicationContext: Context) {
                                 chunkId = chunkId,
                                 attemptCount = attemptCount,
                                 errorMessage = errorMessage,
-                                updatedAt = System.currentTimeMillis()
+                                updatedAt = System.currentTimeMillis(),
                             )
                         }
 
-                        override suspend fun failedChunkCount(jobId: Long): Int {
-                            return dao.countChunksByStatus(jobId, ChunkStatus.FAILED)
-                        }
+                        override suspend fun failedChunkCount(jobId: Long): Int = dao.countChunksByStatus(jobId, ChunkStatus.FAILED)
 
                         override suspend fun currentProgress(jobId: Long): JobProgress {
                             val currentJob = dao.jobById(jobId)
@@ -284,7 +280,7 @@ class TranslationRunner(private val applicationContext: Context) {
                                 JobProgress(
                                     done = currentJob.blockDone,
                                     total = currentJob.blockTotal,
-                                    tokensUsed = currentJob.inputTokens + currentJob.outputTokens
+                                    tokensUsed = currentJob.inputTokens + currentJob.outputTokens,
                                 )
                             } else {
                                 JobProgress(0, 0, 0)
@@ -373,7 +369,7 @@ class TranslationRunner(private val applicationContext: Context) {
                                 job.id,
                                 JobStatus.PAUSED_BUDGET,
                                 "Teto de tokens atingido (${outcome.tokensUsed} / ${outcome.budget})",
-                                outcomeTime
+                                outcomeTime,
                             )
                             null
                         }
@@ -430,7 +426,7 @@ class TranslationRunner(private val applicationContext: Context) {
                 job.id,
                 JobStatus.FAILED,
                 "O plano ChatGPT não suporta modo Batch. Use OpenAI com API Key.",
-                now
+                now,
             )
             return BatchRunResult.DONE
         }
@@ -440,7 +436,7 @@ class TranslationRunner(private val applicationContext: Context) {
                 job.id,
                 JobStatus.FAILED,
                 "OpenRouter / Genérico não suporta modo Batch.",
-                now
+                now,
             )
             return BatchRunResult.DONE
         }
@@ -451,7 +447,7 @@ class TranslationRunner(private val applicationContext: Context) {
                 job.id,
                 JobStatus.FAILED,
                 "Credencial ausente ou expirada para ${provider.name}. Configure em Ajustes.",
-                now
+                now,
             )
             return BatchRunResult.DONE
         }
@@ -541,7 +537,7 @@ class TranslationRunner(private val applicationContext: Context) {
         val channel = NotificationChannel(
             CHANNEL_ID,
             "Tradução de Livros",
-            NotificationManager.IMPORTANCE_LOW
+            NotificationManager.IMPORTANCE_LOW,
         ).apply {
             description = "Progresso de tradução de livros em segundo plano"
         }
@@ -567,7 +563,7 @@ class TranslationRunner(private val applicationContext: Context) {
             applicationContext,
             jobId.toInt(),
             pauseIntent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
 
         return NotificationCompat.Builder(applicationContext, CHANNEL_ID)
@@ -606,7 +602,7 @@ class TranslationRunner(private val applicationContext: Context) {
         return ForegroundInfo(
             NOTIFICATION_ID,
             notification,
-            ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
+            ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC,
         )
     }
 
@@ -661,10 +657,8 @@ class TranslationRunner(private val applicationContext: Context) {
          * close and replace [AppDatabase]. Waits for any active run to finish and blocks new runs
          * until [block] completes.
          */
-        internal suspend fun <T> withMaintenanceLock(block: suspend () -> T): T {
-            return lock.withLock {
-                block()
-            }
+        internal suspend fun <T> withMaintenanceLock(block: suspend () -> T): T = lock.withLock {
+            block()
         }
 
         internal suspend fun runWithLock(
@@ -776,24 +770,22 @@ class TranslationRunner(private val applicationContext: Context) {
             error: ProviderError,
             updateJobStatus: suspend (String, String?, Long) -> Unit,
             now: Long = System.currentTimeMillis(),
-        ): BatchRunResult {
-            return when (error.kind) {
-                ErrorKind.NETWORK -> {
-                    updateJobStatus(JobStatus.WAITING_NETWORK, error.userMessage, now)
-                    BatchRunResult.WAIT_NETWORK
-                }
-                ErrorKind.RATE_LIMIT -> {
-                    updateJobStatus(JobStatus.WAITING_RATE_LIMIT, error.userMessage, now)
-                    BatchRunResult.WAIT_NETWORK
-                }
-                ErrorKind.INVALID_KEY -> {
-                    updateJobStatus(JobStatus.FAILED, error.userMessage, now)
-                    BatchRunResult.DONE
-                }
-                else -> {
-                    updateJobStatus(JobStatus.FAILED, error.userMessage, now)
-                    BatchRunResult.DONE
-                }
+        ): BatchRunResult = when (error.kind) {
+            ErrorKind.NETWORK -> {
+                updateJobStatus(JobStatus.WAITING_NETWORK, error.userMessage, now)
+                BatchRunResult.WAIT_NETWORK
+            }
+            ErrorKind.RATE_LIMIT -> {
+                updateJobStatus(JobStatus.WAITING_RATE_LIMIT, error.userMessage, now)
+                BatchRunResult.WAIT_NETWORK
+            }
+            ErrorKind.INVALID_KEY -> {
+                updateJobStatus(JobStatus.FAILED, error.userMessage, now)
+                BatchRunResult.DONE
+            }
+            else -> {
+                updateJobStatus(JobStatus.FAILED, error.userMessage, now)
+                BatchRunResult.DONE
             }
         }
 
@@ -884,7 +876,8 @@ class TranslationRunner(private val applicationContext: Context) {
 
                 when (status.state) {
                     BatchJobState.SUBMITTED,
-                    BatchJobState.IN_PROGRESS -> {
+                    BatchJobState.IN_PROGRESS,
+                    -> {
                         if (job.status != JobStatus.WAITING_BATCH) {
                             updateJobStatus(JobStatus.WAITING_BATCH, null, nowProvider())
                         }
@@ -946,7 +939,8 @@ class TranslationRunner(private val applicationContext: Context) {
 
                     BatchJobState.FAILED,
                     BatchJobState.EXPIRED,
-                    BatchJobState.CANCELLED -> {
+                    BatchJobState.CANCELLED,
+                    -> {
                         val finishTime = nowProvider()
                         val errorMsg = status.errorMessage
                             ?: when (status.state) {
@@ -1151,7 +1145,6 @@ class TranslationWorker(
         }
 
         /** A new Batch (no remote id yet) with a positive ceiling would send the whole book unchecked. */
-        fun batchCeilingBlocks(job: TranslationJob): Boolean =
-            job.remoteBatchId == null && (job.tokenBudget ?: 0L) > 0L
+        fun batchCeilingBlocks(job: TranslationJob): Boolean = job.remoteBatchId == null && (job.tokenBudget ?: 0L) > 0L
     }
 }

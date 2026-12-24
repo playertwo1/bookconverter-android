@@ -3,6 +3,7 @@ plugins {
   alias(libs.plugins.kotlin.compose)
   alias(libs.plugins.ksp)
   alias(libs.plugins.androidx.room)
+  alias(libs.plugins.detekt)
 }
 
 android {
@@ -14,8 +15,8 @@ android {
     applicationId = "io.github.playertwo1.bookconverter"
     minSdk = 34
     targetSdk = 36
-    versionCode = 15
-    versionName = "1.5.0"
+    versionCode = 16
+    versionName = "1.6.0"
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     ndk {
       abiFilters += listOf("arm64-v8a", "x86_64")
@@ -43,14 +44,14 @@ android {
       throw org.gradle.api.GradleException(
         "Release build requires signing credentials. Missing environment variable(s): " +
           "${missingSigningVars.joinToString(", ")}. " +
-          "Set all signing variables or pass -PallowUnsignedRelease=true for local unsigned verification."
+          "Set all signing variables or pass -PallowUnsignedRelease=true for local unsigned verification.",
       )
     }
     val ksFile = file(releaseKsPath)
     if (!ksFile.isFile) {
       throw org.gradle.api.GradleException(
         "Release build requires a valid keystore file, but KEYSTORE_PATH does not point to an existing file: $releaseKsPath. " +
-          "Provide a valid keystore or pass -PallowUnsignedRelease=true for local unsigned verification."
+          "Provide a valid keystore or pass -PallowUnsignedRelease=true for local unsigned verification.",
       )
     }
   }
@@ -135,4 +136,21 @@ dependencies {
   androidTestImplementation(libs.androidx.test.runner)
 
   debugImplementation(libs.androidx.compose.ui.test.manifest)
+}
+
+detekt {
+  buildUponDefaultConfig = true
+  allRules = false
+  parallel = true
+  config.setFrom(rootProject.file("config/detekt/detekt.yml"))
+  baseline = file("detekt-baseline.xml")
+}
+
+tasks.withType<io.gitlab.arturbosch.detekt.Detekt>().configureEach {
+  jvmTarget = "17"
+  reports {
+    html.required.set(true)
+    xml.required.set(true)
+    sarif.required.set(true)
+  }
 }

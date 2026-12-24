@@ -24,8 +24,7 @@ import java.util.zip.ZipOutputStream
 
 class BackupManagerRestoreTest {
 
-    private fun validSqliteBytes(payload: String = "restored-db"): ByteArray =
-        "SQLite format 3\u0000".toByteArray(Charsets.US_ASCII) + payload.toByteArray(Charsets.UTF_8)
+    private fun validSqliteBytes(payload: String = "restored-db"): ByteArray = "SQLite format 3\u0000".toByteArray(Charsets.US_ASCII) + payload.toByteArray(Charsets.UTF_8)
 
     private fun buildZipBytes(entries: Map<String, ByteArray>): ByteArray {
         val baos = ByteArrayOutputStream()

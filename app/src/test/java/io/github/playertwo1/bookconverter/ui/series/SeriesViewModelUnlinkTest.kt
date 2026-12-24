@@ -68,11 +68,9 @@ class SeriesViewModelUnlinkTest {
         override fun observeAll(): Flow<List<Series>> = flowOf(rows)
         override fun observeById(seriesId: Long): Flow<Series?> = flowOf(rows.firstOrNull { it.id == seriesId })
         override suspend fun byId(seriesId: Long): Series? = rows.firstOrNull { it.id == seriesId }
-        override suspend fun findByNameIgnoreCase(name: String): Series? =
-            rows.firstOrNull { it.name.trim().equals(name.trim(), ignoreCase = true) }
+        override suspend fun findByNameIgnoreCase(name: String): Series? = rows.firstOrNull { it.name.trim().equals(name.trim(), ignoreCase = true) }
 
-        override suspend fun findAllByNameIgnoreCase(name: String): List<Series> =
-            rows.filter { it.name.trim().equals(name.trim(), ignoreCase = true) }.sortedBy { it.id }
+        override suspend fun findAllByNameIgnoreCase(name: String): List<Series> = rows.filter { it.name.trim().equals(name.trim(), ignoreCase = true) }.sortedBy { it.id }
 
         override suspend fun insertSeries(series: Series): Long {
             val id = if (series.id != 0L) series.id else nextId++
@@ -86,7 +84,9 @@ class SeriesViewModelUnlinkTest {
 
         override suspend fun bumpGlossaryVersion(seriesId: Long, updatedAt: Long) {}
         override suspend fun unlinkBooksFromSeries(seriesId: Long) {}
-        override suspend fun deleteSeriesById(seriesId: Long) { rows.removeAll { it.id == seriesId } }
+        override suspend fun deleteSeriesById(seriesId: Long) {
+            rows.removeAll { it.id == seriesId }
+        }
         override fun observeGlossary(seriesId: Long): Flow<List<GlossaryEntry>> = flowOf(emptyList())
         override suspend fun glossaryForSeries(seriesId: Long): List<GlossaryEntry> = emptyList()
         override suspend fun upsertGlossaryEntry(entry: GlossaryEntry): Long = 0L

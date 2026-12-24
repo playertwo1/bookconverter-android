@@ -101,4 +101,60 @@ class HtmlTextReplacerTest {
         assertEquals(0, result.matchCount)
         assertEquals(html, result.updatedHtml)
     }
+
+    @Test
+    fun invalidRegexGroupReferenceFallsBackToLiteralReplacement() {
+        val html = "<p>Item 1 e Item 2</p>"
+        val compiled = HtmlTextReplacer.compilePattern("""Item (\d+)""", TextReplaceOptions(useRegex = true))
+            as PatternValidationResult.Valid
+
+        val result = HtmlTextReplacer.replaceInHtml(
+            html = html,
+            regex = compiled.regex,
+            replacement = "Grupo $9",
+            useRegexReplacement = true,
+        )
+
+        assertEquals(2, result.matchCount)
+        assertEquals("Grupo $9 e Grupo $9", result.afterPlainText)
+        assertEquals("<p>Grupo $9 e Grupo $9</p>", result.updatedHtml)
+    }
+
+    @Test
+    fun plainTextFastPathEscapesSpecialHtmlCharactersAndMatchesJsoupSemantics() {
+        val plain = "Alfa   beta   alfa"
+        val compiled = HtmlTextReplacer.compilePattern("alfa", TextReplaceOptions(matchCase = false))
+            as PatternValidationResult.Valid
+
+        val result = HtmlTextReplacer.replaceInHtml(
+            html = plain,
+            regex = compiled.regex,
+            replacement = "<A & B>",
+            useRegexReplacement = false,
+            includeUpdatedHtml = true,
+        )
+
+        assertEquals(2, result.matchCount)
+        assertEquals("Alfa beta alfa", result.beforePlainText)
+        assertEquals("<A & B> beta <A & B>", result.afterPlainText)
+        assertEquals("&lt;A &amp; B&gt;   beta   &lt;A &amp; B&gt;", result.updatedHtml)
+    }
+
+    @Test
+    fun includeUpdatedHtmlFalseSkipsHtmlSerializationWhilePreservingCountsAndSnippets() {
+        val html = "<p>Um <b>teste</b> e outro teste</p>"
+        val compiled = HtmlTextReplacer.compilePattern("teste") as PatternValidationResult.Valid
+
+        val result = HtmlTextReplacer.replaceInHtml(
+            html = html,
+            regex = compiled.regex,
+            replacement = "ensaio",
+            includeUpdatedHtml = false,
+        )
+
+        assertEquals(2, result.matchCount)
+        assertEquals("", result.updatedHtml)
+        assertEquals("Um teste e outro teste", result.beforePlainText)
+        assertEquals("Um ensaio e outro ensaio", result.afterPlainText)
+    }
 }

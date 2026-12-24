@@ -1,10 +1,10 @@
 #!/usr/bin/env pwsh
 <#
 .SYNOPSIS
-    Executa o CI 100% local do BookConverter Android (testes JVM + :app:lintDebug + assembleDebug).
+    Executa o CI 100% local do BookConverter Android (spotlessCheck + detekt + testes JVM + :app:lintDebug + assembleDebug).
 
 .DESCRIPTION
-    Roda `./gradlew test :app:lintDebug assembleDebug --stacktrace` sem depender de GitHub Actions,
+    Roda `./gradlew spotlessCheck detekt test :app:lintDebug assembleDebug --stacktrace` sem depender de GitHub Actions,
     chaves de provedores de IA ou keystore de release.
     Detecta automaticamente o Android SDK local quando ANDROID_HOME / ANDROID_SDK_ROOT
     e local.properties nao estao configurados.
@@ -116,7 +116,7 @@ try {
     Push-Location $workRoot
     try {
         Write-Host '============================================================' -ForegroundColor Cyan
-        Write-Host '[ci] BookConverter Android - CI Local (test + :app:lintDebug + assembleDebug)' -ForegroundColor Cyan
+        Write-Host '[ci] BookConverter Android - CI Local (spotlessCheck + detekt + test + :app:lintDebug + assembleDebug)' -ForegroundColor Cyan
         Write-Host '============================================================' -ForegroundColor Cyan
         Write-Host "[ci] Repositorio: $repoRoot"
         if ($tempDrive) {
@@ -151,7 +151,7 @@ try {
             Write-Host '[ci] Chaves de provedor: mantidas conforme -KeepProviderKeys'
         }
 
-        $tasks = @('test', ':app:lintDebug', 'assembleDebug', '--stacktrace') + $GradleArgs
+        $tasks = @('spotlessCheck', 'detekt', 'test', ':app:lintDebug', 'assembleDebug', '--stacktrace') + $GradleArgs
         Write-Host "[ci] Executando: $gradlew $($tasks -join ' ')"
         Write-Host ''
 

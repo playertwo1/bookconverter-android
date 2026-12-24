@@ -10,9 +10,11 @@ import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.cancelChildren
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.supervisorScope
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
@@ -24,10 +26,10 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.floatOrNull
 import kotlinx.serialization.json.intOrNull
-import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import java.util.Base64
+import java.util.concurrent.atomic.AtomicReference
 
 /**
  * Multimodal adapter for [PdfAgentId.CODEX] backed by the user's connected
@@ -38,6 +40,7 @@ class ChatGptPdfImageTranscriber(
     private val resolveModel: suspend () -> String?,
     private val callModel: suspend (model: String, system: String, prompt: String, imageBase64Jpeg: String) -> String,
     private val onPageTranscribed: (suspend (PdfPageTranscript) -> Unit)? = null,
+    private val onPageFailed: (suspend (pageId: String, pageNumber: Int, message: String) -> Unit)? = null,
     maxConcurrency: Int = DEFAULT_MAX_CONCURRENCY,
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
     private val defaultDispatcher: CoroutineDispatcher = Dispatchers.Default,
@@ -88,6 +91,92 @@ class ChatGptPdfImageTranscriber(
         }
     }
 
+    override suspend fun transcribeLazyPages(
+        pages: List<PdfPageDescriptor>,
+        renderPage: suspend (PdfPageDescriptor) -> ByteArray,
+    ): List<PdfPageTranscriptionOutcome> {
+        if (!isAvailable()) {
+            throw ProviderError(401, "ChatGPT/Codex não conectado", ErrorKind.SIGNED_OUT)
+        }
+        val model = withContext(ioDispatcher) { resolveModel() }?.takeIf { it.isNotBlank() }
+            ?: throw IllegalStateException("Nenhum modelo do ChatGPT/Codex disponível para transcrição")
+
+        val fatalAuthError = AtomicReference<ProviderError?>(null)
+        val outcomes = supervisorScope {
+            val scopeJob = currentCoroutineContext()[kotlinx.coroutines.Job]
+            val semaphore = Semaphore(maxConcurrency)
+            val callbackMutex = Mutex()
+            pages.map { descriptor ->
+                async {
+                    semaphore.withPermit {
+                        currentCoroutineContext().ensureActive()
+                        fatalAuthError.get()?.let { throw it }
+                        try {
+                            val base64 = renderAndEncode(descriptor, renderPage)
+                            val prompt = buildPagePrompt(descriptor.pageNumber)
+                            val raw = withContext(ioDispatcher) {
+                                callModel(model, SYSTEM_PROMPT, prompt, base64)
+                            }
+                            val placeholder = PdfImagePage(descriptor.stableId, descriptor.pageNumber, ByteArray(0))
+                            val transcript = withContext(defaultDispatcher) {
+                                parsePage(placeholder, raw)
+                            }
+                            onPageTranscribed?.let { callback ->
+                                callbackMutex.withLock {
+                                    callback(transcript)
+                                }
+                            }
+                            PdfPageTranscriptionOutcome.Success(transcript)
+                        } catch (ce: CancellationException) {
+                            throw ce
+                        } catch (e: ProviderError) {
+                            if (e.kind == ErrorKind.SIGNED_OUT) {
+                                fatalAuthError.compareAndSet(null, e)
+                                scopeJob?.cancelChildren()
+                                throw e
+                            }
+                            val msg = e.userMessage
+                            onPageFailed?.let { callback ->
+                                callbackMutex.withLock {
+                                    callback(descriptor.stableId, descriptor.pageNumber, msg)
+                                }
+                            }
+                            PdfPageTranscriptionOutcome.Failure(descriptor.stableId, descriptor.pageNumber, msg)
+                        } catch (e: Exception) {
+                            val msg = e.message?.takeIf { it.isNotBlank() }
+                                ?: "Falha ao transcrever página ${descriptor.pageNumber}"
+                            onPageFailed?.let { callback ->
+                                callbackMutex.withLock {
+                                    callback(descriptor.stableId, descriptor.pageNumber, msg)
+                                }
+                            }
+                            PdfPageTranscriptionOutcome.Failure(descriptor.stableId, descriptor.pageNumber, msg)
+                        }
+                    }
+                }
+            }.map { deferred ->
+                try {
+                    deferred.await()
+                } catch (ce: CancellationException) {
+                    fatalAuthError.get()?.let { throw it }
+                    throw ce
+                }
+            }
+        }
+        fatalAuthError.get()?.let { throw it }
+        return outcomes
+    }
+
+    private suspend fun renderAndEncode(
+        descriptor: PdfPageDescriptor,
+        renderPage: suspend (PdfPageDescriptor) -> ByteArray,
+    ): String {
+        val jpegBytes = renderPage(descriptor)
+        return withContext(defaultDispatcher) {
+            encodeBase64(jpegBytes)
+        }
+    }
+
     companion object {
         const val DEFAULT_MAX_CONCURRENCY = 4
         private val json = Json { ignoreUnknownKeys = true }
@@ -101,13 +190,13 @@ Regras obrigatórias:
 5. Retorne SOMENTE um objeto JSON válido neste formato exato:
 {"blocks":[{"order":0,"role":"heading","text":"...","top":0.1,"left":0.1}],"unreadableMarker":null}"""
 
-        fun buildPagePrompt(pageNumber: Int): String =
-            "Transcreva a página $pageNumber da imagem anexada seguindo estritamente o esquema JSON solicitado."
+        fun buildPagePrompt(pageNumber: Int): String = "Transcreva a página $pageNumber da imagem anexada seguindo estritamente o esquema JSON solicitado."
 
         fun create(
             settings: ProviderSettings,
             selectedModel: String? = null,
             onPageTranscribed: (suspend (PdfPageTranscript) -> Unit)? = null,
+            onPageFailed: (suspend (pageId: String, pageNumber: Int, message: String) -> Unit)? = null,
             maxConcurrency: Int = DEFAULT_MAX_CONCURRENCY,
             ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
             defaultDispatcher: CoroutineDispatcher = Dispatchers.Default,
@@ -128,6 +217,7 @@ Regras obrigatórias:
                     ).text
                 },
                 onPageTranscribed = onPageTranscribed,
+                onPageFailed = onPageFailed,
                 maxConcurrency = maxConcurrency,
                 ioDispatcher = ioDispatcher,
                 defaultDispatcher = defaultDispatcher,
@@ -142,6 +232,7 @@ Regras obrigatórias:
             listModels: () -> List<String>,
             transcribeImage: (model: String, system: String, prompt: String, imageBase64Jpeg: String) -> String,
             onPageTranscribed: (suspend (PdfPageTranscript) -> Unit)? = null,
+            onPageFailed: (suspend (pageId: String, pageNumber: Int, message: String) -> Unit)? = null,
             maxConcurrency: Int = DEFAULT_MAX_CONCURRENCY,
             ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
             defaultDispatcher: CoroutineDispatcher = Dispatchers.Default,
@@ -167,6 +258,7 @@ Regras obrigatórias:
                 }
             },
             onPageTranscribed = onPageTranscribed,
+            onPageFailed = onPageFailed,
             maxConcurrency = maxConcurrency,
             ioDispatcher = ioDispatcher,
             defaultDispatcher = defaultDispatcher,

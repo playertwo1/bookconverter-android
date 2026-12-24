@@ -44,14 +44,11 @@ class AdaptiveControlsSemanticsTest {
     @get:Rule
     val composeRule = createComposeRule()
 
-    private fun hasRole(role: Role): SemanticsMatcher =
-        SemanticsMatcher.expectValue(SemanticsProperties.Role, role)
+    private fun hasRole(role: Role): SemanticsMatcher = SemanticsMatcher.expectValue(SemanticsProperties.Role, role)
 
-    private fun hasStateDescription(expected: String): SemanticsMatcher =
-        SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, expected)
+    private fun hasStateDescription(expected: String): SemanticsMatcher = SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, expected)
 
-    private fun isSelectableGroup(): SemanticsMatcher =
-        SemanticsMatcher.keyIsDefined(SemanticsProperties.SelectableGroup)
+    private fun isSelectableGroup(): SemanticsMatcher = SemanticsMatcher.keyIsDefined(SemanticsProperties.SelectableGroup)
 
     @Test
     fun adaptiveFilterPill_exposesTabRoleSelectedStateAndSelectableGroup() {

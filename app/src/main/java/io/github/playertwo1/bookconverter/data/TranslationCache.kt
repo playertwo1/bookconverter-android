@@ -57,8 +57,7 @@ data class TranslationCacheContext(
         )
     }
 
-    fun buildKeyParts(sourceText: String): TranslationCacheKeyParts =
-        TranslationCacheKey.build(sourceText = sourceText, contextFingerprint = contextFingerprint)
+    fun buildKeyParts(sourceText: String): TranslationCacheKeyParts = TranslationCacheKey.build(sourceText = sourceText, contextFingerprint = contextFingerprint)
 
     companion object {
         fun fromJob(

@@ -37,7 +37,6 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Surface as M3Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -83,6 +82,7 @@ import io.github.playertwo1.bookconverter.ui.theme.PrimaryButton
 import io.github.playertwo1.bookconverter.ui.theme.Serif
 import io.github.playertwo1.bookconverter.ui.theme.WarningBanner
 import io.github.playertwo1.bookconverter.ui.theme.bookconverterTextFieldColors
+import androidx.compose.material3.Surface as M3Surface
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
@@ -400,7 +400,11 @@ fun BatchTranslationScreen(
                         } else {
                             BatchCard(
                                 modifier = Modifier.padding(top = 8.dp),
-                                onClick = if (!state.starting) { { showModelSheet = true } } else null,
+                                onClick = if (!state.starting) {
+                                    { showModelSheet = true }
+                                } else {
+                                    null
+                                },
                             ) {
                                 Text(
                                     state.model ?: "Selecionar modelo compatível",

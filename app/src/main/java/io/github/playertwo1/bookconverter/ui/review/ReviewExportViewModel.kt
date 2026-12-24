@@ -10,8 +10,8 @@ import io.github.playertwo1.bookconverter.core.epub.BilingualStyleConfig
 import io.github.playertwo1.bookconverter.core.epub.BilingualStylePreset
 import io.github.playertwo1.bookconverter.core.epub.Epub
 import io.github.playertwo1.bookconverter.core.epub.EpubExportMode
-import io.github.playertwo1.bookconverter.core.epub.ExportValidationReport
 import io.github.playertwo1.bookconverter.core.epub.EpubExporter
+import io.github.playertwo1.bookconverter.core.epub.ExportValidationReport
 import io.github.playertwo1.bookconverter.core.epub.HtmlTextReplacer
 import io.github.playertwo1.bookconverter.core.epub.PatternValidationResult
 import io.github.playertwo1.bookconverter.core.epub.TextReplaceOptions
@@ -55,7 +55,6 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
-import kotlinx.coroutines.isActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -70,6 +69,7 @@ import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.mapLatest
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -191,6 +191,8 @@ internal data class FindReplacePreviewResult(
     val previewItems: List<FindReplacePreviewItem> = emptyList(),
 )
 
+internal const val FIND_REPLACE_MAX_PREVIEW_ITEMS = 30
+
 internal fun computeFindReplacePreview(
     blocks: List<ReviewBlockItem>,
     findQuery: String,
@@ -198,28 +200,34 @@ internal fun computeFindReplacePreview(
     options: TextReplaceOptions,
     scope: FindReplaceScope,
     selectedSpineIndex: Int?,
+    maxPreviewItems: Int = Int.MAX_VALUE,
+    includeUpdatedHtml: Boolean = maxPreviewItems == Int.MAX_VALUE,
     checkCancelled: () -> Unit = {},
-): FindReplacePreviewResult {
-    return when (val compiled = HtmlTextReplacer.compilePattern(findQuery, options)) {
-        PatternValidationResult.Empty -> FindReplacePreviewResult()
-        is PatternValidationResult.Invalid -> FindReplacePreviewResult(patternError = compiled.errorMessage)
-        is PatternValidationResult.Valid -> {
-            val previewItems = mutableListOf<FindReplacePreviewItem>()
-            var totalMatches = 0
-            for (block in blocks) {
-                checkCancelled()
-                if (scope == FindReplaceScope.CURRENT_CHAPTER && selectedSpineIndex != null && block.spineIndex != selectedSpineIndex) {
-                    continue
-                }
-                val translated = block.translatedText?.takeIf { it.isNotBlank() } ?: continue
-                val replaced = HtmlTextReplacer.replaceInHtml(
-                    html = translated,
-                    regex = compiled.regex,
-                    replacement = replaceText,
-                    useRegexReplacement = options.useRegex,
-                )
-                if (replaced.matchCount > 0) {
-                    totalMatches += replaced.matchCount
+): FindReplacePreviewResult = when (val compiled = HtmlTextReplacer.compilePattern(findQuery, options)) {
+    PatternValidationResult.Empty -> FindReplacePreviewResult()
+    is PatternValidationResult.Invalid -> FindReplacePreviewResult(patternError = compiled.errorMessage)
+    is PatternValidationResult.Valid -> {
+        val previewItems = mutableListOf<FindReplacePreviewItem>()
+        var totalMatches = 0
+        var affectedBlockCount = 0
+        for (block in blocks) {
+            checkCancelled()
+            if (scope == FindReplaceScope.CURRENT_CHAPTER && selectedSpineIndex != null && block.spineIndex != selectedSpineIndex) {
+                continue
+            }
+            val translated = block.translatedText?.takeIf { it.isNotBlank() } ?: continue
+            val capturePreview = previewItems.size < maxPreviewItems
+            val replaced = HtmlTextReplacer.replaceInHtml(
+                html = translated,
+                regex = compiled.regex,
+                replacement = replaceText,
+                useRegexReplacement = options.useRegex,
+                includeUpdatedHtml = includeUpdatedHtml && capturePreview,
+            )
+            if (replaced.matchCount > 0) {
+                totalMatches += replaced.matchCount
+                affectedBlockCount++
+                if (capturePreview) {
                     previewItems.add(
                         FindReplacePreviewItem(
                             chunkId = block.chunkId,
@@ -234,13 +242,13 @@ internal fun computeFindReplacePreview(
                     )
                 }
             }
-            FindReplacePreviewResult(
-                patternError = null,
-                totalMatches = totalMatches,
-                affectedBlockCount = previewItems.size,
-                previewItems = previewItems,
-            )
         }
+        FindReplacePreviewResult(
+            patternError = null,
+            totalMatches = totalMatches,
+            affectedBlockCount = affectedBlockCount,
+            previewItems = previewItems,
+        )
     }
 }
 
@@ -248,6 +256,8 @@ internal fun recomputeFindReplaceState(
     state: FindReplaceState,
     blocks: List<ReviewBlockItem>,
     selectedSpineIndex: Int?,
+    maxPreviewItems: Int = Int.MAX_VALUE,
+    includeUpdatedHtml: Boolean = maxPreviewItems == Int.MAX_VALUE,
     checkCancelled: () -> Unit = {},
 ): FindReplaceState {
     val effectiveScope = if (state.scope == FindReplaceScope.CURRENT_CHAPTER && selectedSpineIndex == null) {
@@ -266,6 +276,8 @@ internal fun recomputeFindReplaceState(
         ),
         scope = effectiveScope,
         selectedSpineIndex = selectedSpineIndex,
+        maxPreviewItems = maxPreviewItems,
+        includeUpdatedHtml = includeUpdatedHtml,
         checkCancelled = checkCancelled,
     )
     return state.copy(
@@ -301,8 +313,7 @@ internal class ReviewFindReplaceController(
     private val runGeneration = AtomicLong(0L)
     private val previewGeneration = AtomicLong(0L)
 
-    private fun isStillCurrent(generation: Long, expectedJobId: Long): Boolean =
-        runGeneration.get() == generation && currentJobId() == expectedJobId
+    private fun isStillCurrent(generation: Long, expectedJobId: Long): Boolean = runGeneration.get() == generation && currentJobId() == expectedJobId
 
     private inline fun updateStateIfCurrent(
         generation: Long,
@@ -356,6 +367,8 @@ internal class ReviewFindReplaceController(
                 state = snapshotState,
                 blocks = blocks,
                 selectedSpineIndex = selectedSpineIndex,
+                maxPreviewItems = FIND_REPLACE_MAX_PREVIEW_ITEMS,
+                includeUpdatedHtml = false,
                 checkCancelled = {
                     context.ensureActive()
                     onPreviewBlockVisited()
@@ -564,13 +577,23 @@ internal class ReviewFindReplaceController(
                     if (!isStillCurrent(generation, targetJobId)) return@runSuspendCatching
                     if (freshState.patternError != null || freshState.previewItems.isEmpty()) {
                         updateStateIfCurrent(generation, targetJobId) {
-                            it.copy(findReplace = freshState.copy(isApplying = false))
+                            it.copy(
+                                findReplace = freshState.copy(
+                                    isApplying = false,
+                                    previewItems = freshState.previewItems.take(FIND_REPLACE_MAX_PREVIEW_ITEMS),
+                                ),
+                            )
                         }
                         return@runSuspendCatching
                     }
 
                     updateStateIfCurrent(generation, targetJobId) {
-                        it.copy(findReplace = freshState.copy(isApplying = true))
+                        it.copy(
+                            findReplace = freshState.copy(
+                                isApplying = true,
+                                previewItems = freshState.previewItems.take(FIND_REPLACE_MAX_PREVIEW_ITEMS),
+                            ),
+                        )
                     }
 
                     val (updates, snapshots) = withContext(ioDispatcher) {
@@ -846,8 +869,7 @@ internal data class RetranslationTarget(
     val provider: Provider,
     val model: String,
 ) {
-    fun matchesJob(job: TranslationJob): Boolean =
-        provider.name == job.provider.trim() && model.trim() == job.modelId.trim()
+    fun matchesJob(job: TranslationJob): Boolean = provider.name == job.provider.trim() && model.trim() == job.modelId.trim()
 }
 
 /**
@@ -907,7 +929,7 @@ internal suspend fun executeSingleBlockRetranslation(
     chunkId: Long,
     blockInChunkIndex: Int,
     ctx: ResolvedRetranslationContext,
-    provenanceTracker: ChunkRetranslationProvenanceTracker,
+    provenanceTracker: ChunkRetranslationProvenanceTracker = ChunkRetranslationProvenanceTracker(),
     loadChunk: suspend (Long) -> TranslationChunk?,
     rejectedEffortsFor: (Provider, String) -> Set<String>,
     onRejectEffort: (Provider, String, String) -> Unit,
@@ -1118,12 +1140,11 @@ internal fun filterReviewBlocks(
     }
 }
 
-internal fun buildFullBookText(blocks: List<ReviewBlockItem>): String =
-    blocks
-        .filter { it.spineIndex >= 0 }
-        .joinToString("\n\n") { item ->
-            (item.translatedText?.takeIf { it.isNotBlank() } ?: item.originalText).trim()
-        }
+internal fun buildFullBookText(blocks: List<ReviewBlockItem>): String = blocks
+    .filter { it.spineIndex >= 0 }
+    .joinToString("\n\n") { item ->
+        (item.translatedText?.takeIf { it.isNotBlank() } ?: item.originalText).trim()
+    }
 
 @OptIn(FlowPreview::class)
 internal class ReviewFilterController(
@@ -1159,24 +1180,23 @@ internal class ReviewFilterController(
     fun filteredSnapshotFlow(
         dataFlow: Flow<DecodedChunksSnapshot>,
         onFilterEvaluated: () -> Unit = {},
-    ): Flow<FilteredReviewSnapshot> =
-        combine(
-            dataFlow,
-            debouncedSearchQueryFlow,
-            filterFlow,
-            selectedSpineIndexFlow,
-        ) { data, debouncedQuery, filter, selectedSpine ->
-            onFilterEvaluated()
-            FilteredReviewSnapshot(
-                data = data,
-                filteredBlocks = filterReviewBlocks(
-                    blocks = data.blocks,
-                    filter = filter,
-                    selectedSpineIndex = selectedSpine,
-                    searchQuery = debouncedQuery,
-                ),
-            )
-        }.flowOn(filterDispatcher)
+    ): Flow<FilteredReviewSnapshot> = combine(
+        dataFlow,
+        debouncedSearchQueryFlow,
+        filterFlow,
+        selectedSpineIndexFlow,
+    ) { data, debouncedQuery, filter, selectedSpine ->
+        onFilterEvaluated()
+        FilteredReviewSnapshot(
+            data = data,
+            filteredBlocks = filterReviewBlocks(
+                blocks = data.blocks,
+                filter = filter,
+                selectedSpineIndex = selectedSpine,
+                searchQuery = debouncedQuery,
+            ),
+        )
+    }.flowOn(filterDispatcher)
 }
 
 internal data class ReviewActionState(
@@ -1198,9 +1218,10 @@ internal class MissingCredentialException(message: String) : Exception(message)
 
 internal fun isFatalCredentialError(error: Throwable): Boolean = when (error) {
     is MissingCredentialException -> true
-    is ProviderError -> error.kind == ErrorKind.INVALID_KEY ||
-        error.kind == ErrorKind.SIGNED_OUT ||
-        error.kind == ErrorKind.PLAN_UNAVAILABLE
+    is ProviderError ->
+        error.kind == ErrorKind.INVALID_KEY ||
+            error.kind == ErrorKind.SIGNED_OUT ||
+            error.kind == ErrorKind.PLAN_UNAVAILABLE
     else -> false
 }
 
@@ -1263,6 +1284,7 @@ internal class ReviewBatchRetranslationRunner(
 ) {
     private var batchJob: Job? = null
     private val runGeneration = AtomicLong(0L)
+
     @Volatile
     private var activeCancelFlag: AtomicBoolean? = null
 
@@ -1439,8 +1461,7 @@ internal class ReviewBatchRetranslationRunner(
     }
 }
 
-internal fun isChunkOwnedByJob(chunkJobId: Long, expectedJobId: Long): Boolean =
-    chunkJobId == expectedJobId
+internal fun isChunkOwnedByJob(chunkJobId: Long, expectedJobId: Long): Boolean = chunkJobId == expectedJobId
 
 internal class ReviewSingleBlockRetranslationRunner(
     private val scope: CoroutineScope,
@@ -1531,8 +1552,7 @@ internal class ReviewSingleBlockRetranslationRunner(
 }
 
 internal object ReviewEpubExportNaming {
-    fun fileName(safeTitle: String, mode: EpubExportMode): String =
-        EpubExportPipeline.epubFileName(safeTitle, mode)
+    fun fileName(safeTitle: String, mode: EpubExportMode): String = EpubExportPipeline.epubFileName(safeTitle, mode)
 
     fun badgeLabel(mode: EpubExportMode): String = when (mode) {
         EpubExportMode.MONOLINGUAL -> "pt-BR"
@@ -1595,8 +1615,7 @@ internal object ReviewExportProgressLabels {
     const val EXPORT_DOCX = "Exportando DOCX…"
     const val EXPORT_PDF = "Exportando PDF…"
 
-    fun uploadToDrive(format: String): String =
-        "Enviando ${format.uppercase()} ao Drive…"
+    fun uploadToDrive(format: String): String = "Enviando ${format.uppercase()} ao Drive…"
 }
 
 internal class ReviewExportActionRunner(

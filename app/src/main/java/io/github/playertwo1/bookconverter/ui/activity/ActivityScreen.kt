@@ -30,7 +30,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.Surface as M3Surface
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -49,7 +48,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
-import io.github.playertwo1.bookconverter.worker.TranslationWorker
 import io.github.playertwo1.bookconverter.data.JobStatus
 import io.github.playertwo1.bookconverter.data.JobWithBook
 import io.github.playertwo1.bookconverter.ui.components.AdaptiveControlsDefaults
@@ -62,6 +60,8 @@ import io.github.playertwo1.bookconverter.ui.theme.DangerButton
 import io.github.playertwo1.bookconverter.ui.theme.PrimaryButton
 import io.github.playertwo1.bookconverter.ui.theme.Serif
 import io.github.playertwo1.bookconverter.ui.theme.WarningBanner
+import io.github.playertwo1.bookconverter.worker.TranslationWorker
+import androidx.compose.material3.Surface as M3Surface
 
 @Composable
 fun ActivityScreen(
@@ -79,76 +79,76 @@ fun ActivityScreen(
             modifier = Modifier.fillMaxSize(),
             contentPadding = PaddingValues(start = 24.dp, end = 24.dp, top = 24.dp, bottom = 96.dp),
         ) {
-        item {
-            Text("Atividade", style = MaterialTheme.typography.displaySmall, color = BookconverterTheme.colors.textPrimary)
-            Spacer(Modifier.height(20.dp))
-        }
-
-        if (uiState.isEmpty) {
             item {
-                EmptyActivityView()
-            }
-        } else {
-            // 1. Active / In Progress Section
-            if (uiState.activeJobs.isNotEmpty()) {
-                item {
-                    SectionHeader("Em andamento")
-                }
-                items(uiState.activeJobs, key = { it.id }) { job ->
-                    ActiveJobCard(
-                        job = job,
-                        onPause = { vm.pauseJob(job.id) },
-                        onResume = { clearBudget -> vm.resumeJob(job.id, clearBudget) },
-                        onCancel = {
-                            pendingJobId = job.id
-                            pendingActionType = "cancel"
-                            pendingBookTitle = job.bookTitle
-                        },
-                        onReviewExport = { onReviewExport(job.id) },
-                    )
-                    Spacer(Modifier.height(16.dp))
-                }
+                Text("Atividade", style = MaterialTheme.typography.displaySmall, color = BookconverterTheme.colors.textPrimary)
+                Spacer(Modifier.height(20.dp))
             }
 
-            // 2. Queue Section
-            if (uiState.queuedJobs.isNotEmpty()) {
+            if (uiState.isEmpty) {
                 item {
-                    SectionHeader("Fila de espera (${uiState.queuedJobs.size})")
+                    EmptyActivityView()
                 }
-                itemsIndexed(uiState.queuedJobs, key = { _, job -> job.id }) { index, job ->
-                    QueuedJobCard(
-                        position = index + 1,
-                        job = job,
-                        onCancel = {
-                            pendingJobId = job.id
-                            pendingActionType = "cancel"
-                            pendingBookTitle = job.bookTitle
-                        },
-                    )
-                    Spacer(Modifier.height(12.dp))
+            } else {
+                // 1. Active / In Progress Section
+                if (uiState.activeJobs.isNotEmpty()) {
+                    item {
+                        SectionHeader("Em andamento")
+                    }
+                    items(uiState.activeJobs, key = { it.id }) { job ->
+                        ActiveJobCard(
+                            job = job,
+                            onPause = { vm.pauseJob(job.id) },
+                            onResume = { clearBudget -> vm.resumeJob(job.id, clearBudget) },
+                            onCancel = {
+                                pendingJobId = job.id
+                                pendingActionType = "cancel"
+                                pendingBookTitle = job.bookTitle
+                            },
+                            onReviewExport = { onReviewExport(job.id) },
+                        )
+                        Spacer(Modifier.height(16.dp))
+                    }
                 }
-            }
 
-            // 3. History Section
-            if (uiState.historyJobs.isNotEmpty()) {
-                item {
-                    SectionHeader("Histórico")
+                // 2. Queue Section
+                if (uiState.queuedJobs.isNotEmpty()) {
+                    item {
+                        SectionHeader("Fila de espera (${uiState.queuedJobs.size})")
+                    }
+                    itemsIndexed(uiState.queuedJobs, key = { _, job -> job.id }) { index, job ->
+                        QueuedJobCard(
+                            position = index + 1,
+                            job = job,
+                            onCancel = {
+                                pendingJobId = job.id
+                                pendingActionType = "cancel"
+                                pendingBookTitle = job.bookTitle
+                            },
+                        )
+                        Spacer(Modifier.height(12.dp))
+                    }
                 }
-                items(uiState.historyJobs, key = { it.id }) { job ->
-                    HistoryJobCard(
-                        job = job,
-                        onResume = { vm.resumeJob(job.id) },
-                        onDelete = {
-                            pendingJobId = job.id
-                            pendingActionType = "delete"
-                            pendingBookTitle = job.bookTitle
-                        },
-                        onReviewExport = { onReviewExport(job.id) },
-                    )
-                    Spacer(Modifier.height(12.dp))
+
+                // 3. History Section
+                if (uiState.historyJobs.isNotEmpty()) {
+                    item {
+                        SectionHeader("Histórico")
+                    }
+                    items(uiState.historyJobs, key = { it.id }) { job ->
+                        HistoryJobCard(
+                            job = job,
+                            onResume = { vm.resumeJob(job.id) },
+                            onDelete = {
+                                pendingJobId = job.id
+                                pendingActionType = "delete"
+                                pendingBookTitle = job.bookTitle
+                            },
+                            onReviewExport = { onReviewExport(job.id) },
+                        )
+                        Spacer(Modifier.height(12.dp))
+                    }
                 }
             }
-        }
         }
     }
 
@@ -326,7 +326,8 @@ private fun ActiveJobCard(
                 JobStatus.RUNNING,
                 JobStatus.WAITING_BATCH,
                 JobStatus.WAITING_NETWORK,
-                JobStatus.WAITING_RATE_LIMIT -> {
+                JobStatus.WAITING_RATE_LIMIT,
+                -> {
                     Row(
                         Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -714,17 +715,21 @@ private fun ConfirmActionDialog(
         textContentColor = BookconverterTheme.colors.textSecondary,
         title = {
             Text(
-                if (isDelete) "Excluir registro de tradução?"
-                else "Cancelar tradução?"
+                if (isDelete) {
+                    "Excluir registro de tradução?"
+                } else {
+                    "Cancelar tradução?"
+                },
             )
         },
         text = {
             Column {
                 Text(
-                    if (isDelete)
+                    if (isDelete) {
                         "Deseja realmente excluir o registro da tradução de \"$bookTitle\"?"
-                    else
-                        "Deseja realmente cancelar a tradução de \"$bookTitle\"?",
+                    } else {
+                        "Deseja realmente cancelar a tradução de \"$bookTitle\"?"
+                    },
                     fontSize = 14.sp,
                     color = BookconverterTheme.colors.textPrimary,
                 )

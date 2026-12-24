@@ -10,34 +10,33 @@ import java.util.concurrent.TimeUnit
  * every networking flow shares one [okhttp3.ConnectionPool] and [okhttp3.Dispatcher].
  */
 object SharedHttpClient {
-  private val root: OkHttpClient by lazy { OkHttpClient() }
+    private val root: OkHttpClient by lazy { OkHttpClient() }
 
-  /** Long-timeout profile for LLM provider, batch API, and Google Drive calls (10m read, 15m call). */
-  val longTimeout: OkHttpClient by lazy {
-    root.newBuilder()
-      .readTimeout(10, TimeUnit.MINUTES)
-      .callTimeout(15, TimeUnit.MINUTES)
-      .build()
-  }
+    /** Long-timeout profile for LLM provider, batch API, and Google Drive calls (10m read, 15m call). */
+    val longTimeout: OkHttpClient by lazy {
+        root.newBuilder()
+            .readTimeout(10, TimeUnit.MINUTES)
+            .callTimeout(15, TimeUnit.MINUTES)
+            .build()
+    }
 
-  /** Short-timeout profile for metadata lookups and GitHub update checks (15s connect/read/write). */
-  val shortTimeout: OkHttpClient by lazy {
-    root.newBuilder()
-      .connectTimeout(15, TimeUnit.SECONDS)
-      .readTimeout(15, TimeUnit.SECONDS)
-      .writeTimeout(15, TimeUnit.SECONDS)
-      .build()
-  }
+    /** Short-timeout profile for metadata lookups and GitHub update checks (15s connect/read/write). */
+    val shortTimeout: OkHttpClient by lazy {
+        root.newBuilder()
+            .connectTimeout(15, TimeUnit.SECONDS)
+            .readTimeout(15, TimeUnit.SECONDS)
+            .writeTimeout(15, TimeUnit.SECONDS)
+            .build()
+    }
 
-  /** Returns a client derived from the shared root with custom connect/read/write timeouts. */
-  fun withTimeoutSeconds(timeoutSeconds: Long): OkHttpClient =
-    if (timeoutSeconds == 15L) {
-      shortTimeout
+    /** Returns a client derived from the shared root with custom connect/read/write timeouts. */
+    fun withTimeoutSeconds(timeoutSeconds: Long): OkHttpClient = if (timeoutSeconds == 15L) {
+        shortTimeout
     } else {
-      root.newBuilder()
-        .connectTimeout(timeoutSeconds, TimeUnit.SECONDS)
-        .readTimeout(timeoutSeconds, TimeUnit.SECONDS)
-        .writeTimeout(timeoutSeconds, TimeUnit.SECONDS)
-        .build()
+        root.newBuilder()
+            .connectTimeout(timeoutSeconds, TimeUnit.SECONDS)
+            .readTimeout(timeoutSeconds, TimeUnit.SECONDS)
+            .writeTimeout(timeoutSeconds, TimeUnit.SECONDS)
+            .build()
     }
 }

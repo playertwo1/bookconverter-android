@@ -1,0 +1,193 @@
+<?xml version="1.0" ?>
+<SmellBaseline>
+  <ManuallySuppressedIssues/>
+  <CurrentIssues>
+    <ID>ComplexCondition:BackupManager.kt$BackupManager$name.contains("..") || name.startsWith("/") || name.startsWith("\\") || name.contains("\\")</ID>
+    <ID>ComplexCondition:BookMetadataLookupDialog.kt$lookupState.hasSearched &amp;&amp; !lookupState.isLoading &amp;&amp; lookupState.candidates.isEmpty() &amp;&amp; lookupState.error == null</ID>
+    <ID>ComplexCondition:LibraryViewModel.kt$importedCount &gt; 0 &amp;&amp; summary.linkedSeriesNames.distinct().size == 1 &amp;&amp; failureCount == 0 &amp;&amp; duplicateCount == 0</ID>
+    <ID>ComplexCondition:NewTranslationScreen.kt$from == null || to == null || from &lt; 1 || to &lt; 1 || from &gt; chapters.size || to &gt; chapters.size</ID>
+    <ID>ComplexCondition:NewTranslationViewModel.kt$NewTranslationViewModel$!sig.useCache || sig.book == null || sig.provider == null || sig.model == null || sig.chunks.isNullOrEmpty()</ID>
+    <ID>ComplexCondition:PdfConversionScreen.kt$state.analysisComplete &amp;&amp; state.outputFile == null &amp;&amp; (state.incompletePages.isEmpty() || state.allowIncomplete)</ID>
+    <ID>ComplexCondition:PdfTextSource.kt$codePoint == 0x9 || codePoint == 0xA || codePoint == 0xD || codePoint in 0x20..0xD7FF || codePoint in 0xE000..0xFFFD || codePoint in 0x10000..0x10FFFF</ID>
+    <ID>ComplexCondition:ReviewExportViewModel.kt$ReviewFindReplaceController$currentAction.isExporting || currentAction.batchRetranslate.isRunning || currentAction.retranslatingBlockKey != null || currentAction.findReplace.isApplying || activeOperationJob?.isActive == true</ID>
+    <ID>ComplexCondition:SeriesScreen.kt$!series.summary.isNullOrBlank() || seriesCharacters.isNotEmpty() || seriesLocations.isNotEmpty() || seriesAttribution != null</ID>
+    <ID>ComplexCondition:UiCopyContractTest.kt$UiCopyContractTest$src[i] == '"' &amp;&amp; i + 2 &lt; len &amp;&amp; src[i + 1] == '"' &amp;&amp; src[i + 2] == '"'</ID>
+    <ID>ComplexCondition:ViewModelCancellationContractTest.kt$ViewModelCancellationContractTest$src[i] == '"' &amp;&amp; i + 2 &lt; len &amp;&amp; src[i + 1] == '"' &amp;&amp; src[i + 2] == '"'</ID>
+    <ID>CyclomaticComplexMethod:BackupManager.kt$BackupManager$internal suspend fun restoreBackupInternal( openInputStream: () -&gt; InputStream, cacheDir: File, liveDbFile: File, liveBooksDir: File, quiesceAndLock: suspend (suspend () -&gt; RestoreResult) -&gt; RestoreResult, closeDatabase: () -&gt; Unit, reopenAndReconcile: suspend (Long) -&gt; Unit, validateDatabase: (File) -&gt; Unit = {}, ): RestoreResult</ID>
+    <ID>CyclomaticComplexMethod:BilingualStylePanel.kt$internal fun parseCustomCssPreviewCues(rawCss: String): CustomCssPreviewCues</ID>
+    <ID>CyclomaticComplexMethod:BookImporter.kt$suspend fun importEpub( input: InputStream, sourceName: String, booksDir: File, dao: BookDao, now: Long = System.currentTimeMillis(), mobiToEpub: (source: File, targetEpub: File) -&gt; MobiConvertedMeta = ::defaultConvertMobi, seriesDao: SeriesDao? = null, ): ImportResult</ID>
+    <ID>CyclomaticComplexMethod:NewTranslationViewModel.kt$NewTranslationViewModel$private fun runPreview()</ID>
+    <ID>CyclomaticComplexMethod:PdfConversionViewModel.kt$PdfConversionViewModel$fun convert()</ID>
+    <ID>CyclomaticComplexMethod:PdfConversionViewModelTest.kt$PdfConversionViewModelTest$@Test fun sweepStalePdfConversionCacheDeletesExpiredEntriesAndPreservesFreshAndSiblingExports()</ID>
+    <ID>CyclomaticComplexMethod:QuickTranslateViewModel.kt$QuickTranslateController$fun translate()</ID>
+    <ID>CyclomaticComplexMethod:QuickTranslateViewModel.kt$QuickTranslateViewModel.Companion$fun splitIntoBlocks(text: String, maxChars: Int = 3000): List&lt;String&gt;</ID>
+    <ID>CyclomaticComplexMethod:ReviewExportViewModel.kt$ReviewBatchRetranslationRunner$fun start( targets: List&lt;ReviewBlockKey&gt;, precheck: suspend () -&gt; Unit = {}, retranslateSingle: suspend (ReviewBlockKey) -&gt; Boolean, ): Boolean</ID>
+    <ID>CyclomaticComplexMethod:ScannedPdfViewModel.kt$ScannedPdfModelsController$fun refresh(forceReload: Boolean = false)</ID>
+    <ID>CyclomaticComplexMethod:ScannedPdfViewModel.kt$ScannedPdfViewModel$fun onEvent(event: ScannedPdfEvent)</ID>
+    <ID>CyclomaticComplexMethod:ScannedPdfViewModel.kt$ScannedPdfViewModel$private fun startTranscription(previewOnly: Boolean, explicitPages: List&lt;Int&gt;? = null)</ID>
+    <ID>CyclomaticComplexMethod:TranslationWorker.kt$TranslationRunner$private suspend fun runQueue(wakeLock: PowerManager.WakeLock, onJob: (Long) -&gt; Unit): RunResult</ID>
+    <ID>CyclomaticComplexMethod:TranslationWorker.kt$TranslationRunner.Companion$internal suspend fun executeBatchJobStep( job: TranslationJob, batchClient: BatchProviderClient, pendingChunksPage: suspend (afterChunkIndex: Int, limit: Int) -&gt; List&lt;TranslationChunk&gt;, failedChunkCount: suspend () -&gt; Int, totalChunkCount: suspend () -&gt; Int, buildRequestItem: (TranslationChunk) -&gt; BatchRequestItem, batchChunkMeta: suspend () -&gt; Map&lt;Long, BatchChunkMeta&gt;, applyBatchResults: suspend (List&lt;BatchChunkCompletion&gt;, List&lt;BatchChunkFailure&gt;, Long) -&gt; Unit, loadBatchSummary: suspend () -&gt; BatchApplySummary, updateJobStatus: suspend (String, String?, Long) -&gt; Unit, updateJobBatchId: suspend (String?, String, Long) -&gt; Unit, clearJobBatchIdAndUpdateStatus: suspend (String, String?, Long) -&gt; Unit, onBatchSubmitted: (Int) -&gt; Unit = {}, onBatchProgress: (Int, Int) -&gt; Unit = { _, _ -&gt; }, onBatchCompleted: suspend (Int) -&gt; Unit = {}, onAutoUpload: suspend () -&gt; Unit = {}, nowProvider: () -&gt; Long = { System.currentTimeMillis() }, pageSize: Int = DEFAULT_BATCH_PAGE_SIZE, commitWindowSize: Int = DEFAULT_BATCH_COMMIT_WINDOW, ): BatchRunResult</ID>
+    <ID>CyclomaticComplexMethod:UiCopyContractTest.kt$UiCopyContractTest$private fun extractKotlinStringLiterals(src: String): List&lt;StringLiteral&gt;</ID>
+    <ID>CyclomaticComplexMethod:ViewModelCancellationContractTest.kt$ViewModelCancellationContractTest$private fun findCancellationViolations(src: String): List&lt;Violation&gt;</ID>
+    <ID>CyclomaticComplexMethod:ViewModelCancellationContractTest.kt$ViewModelCancellationContractTest$private fun parseCatchClauses(tokens: List&lt;Token&gt;, startIndex: Int): List&lt;CatchClause&gt;</ID>
+    <ID>CyclomaticComplexMethod:ViewModelCancellationContractTest.kt$ViewModelCancellationContractTest$private fun tokenizeKotlin(src: String): List&lt;Token&gt;</ID>
+    <ID>DestructuringDeclarationWithTooManyEntries:NewTranslationViewModel.kt$BookLoadRunner$val (book, chunks, chapters, metadataAndTocChunks, encodedChunks, encodedMetadataAndTocChunks) = content</ID>
+    <ID>EmptyFunctionBlock:BatchTranslationEnqueueTest.kt$BatchTranslationEnqueueTest.FakeSeriesDao${}</ID>
+    <ID>EmptyFunctionBlock:BatchTranslationEnqueueTest.kt$BatchTranslationEnqueueTest.FakeTranslationDao${}</ID>
+    <ID>EmptyFunctionBlock:BookImporterTest.kt$BookImporterTest.FakeSeriesDao${}</ID>
+    <ID>EmptyFunctionBlock:SeriesViewModelUnlinkTest.kt$SeriesViewModelUnlinkTest.InMemorySeriesDao${}</ID>
+    <ID>InstanceOfCheckForException:BookImporter.kt$e is DrmProtected</ID>
+    <ID>InstanceOfCheckForException:BookImporter.kt$e is EpubException</ID>
+    <ID>InstanceOfCheckForException:BookImporter.kt$e is NoClassDefFoundError</ID>
+    <ID>InstanceOfCheckForException:BookImporter.kt$e is UnsatisfiedLinkError</ID>
+    <ID>InstanceOfCheckForException:PdfConversionViewModel.kt$PdfConversionViewModel$error is ScannedPdfUnavailableException</ID>
+    <ID>InstanceOfCheckForException:PdfTextSource.kt$PdfTextSourceFactory$error is IOException</ID>
+    <ID>LargeClass:ChatGptPdfImageTranscriberTest.kt$ChatGptPdfImageTranscriberTest</ID>
+    <ID>LargeClass:NewTranslationViewModel.kt$NewTranslationViewModel : AndroidViewModel</ID>
+    <ID>LargeClass:QueueCoordinationTest.kt$QueueCoordinationTest</ID>
+    <ID>LargeClass:ReviewExportViewModel.kt$ReviewExportViewModel : AndroidViewModel</ID>
+    <ID>LargeClass:ScannedPdfViewModel.kt$ScannedPdfViewModel : AndroidViewModel</ID>
+    <ID>LargeClass:ScannedPdfViewModelTest.kt$ScannedPdfViewModelTest</ID>
+    <ID>LongMethod:BackupManager.kt$BackupManager$internal suspend fun restoreBackupInternal( openInputStream: () -&gt; InputStream, cacheDir: File, liveDbFile: File, liveBooksDir: File, quiesceAndLock: suspend (suspend () -&gt; RestoreResult) -&gt; RestoreResult, closeDatabase: () -&gt; Unit, reopenAndReconcile: suspend (Long) -&gt; Unit, validateDatabase: (File) -&gt; Unit = {}, ): RestoreResult</ID>
+    <ID>LongMethod:BackupManagerRestoreTest.kt$BackupManagerRestoreTest$@Test fun restoreBackupQuiescesWorkersAndWaitsForRunnerLockBeforeClosingDatabase()</ID>
+    <ID>LongMethod:BookDeleterTest.kt$BookDeleterTest$@Test fun deleteBookInternalCancelsActiveJobsQuiescesWorkersAndResumesRemainingQueue()</ID>
+    <ID>LongMethod:BookImporter.kt$suspend fun importEpub( input: InputStream, sourceName: String, booksDir: File, dao: BookDao, now: Long = System.currentTimeMillis(), mobiToEpub: (source: File, targetEpub: File) -&gt; MobiConvertedMeta = ::defaultConvertMobi, seriesDao: SeriesDao? = null, ): ImportResult</ID>
+    <ID>LongMethod:BookMetadataApplierTest.kt$BookMetadataApplierTest$@Test fun unlinkPreservesLookupTitleAndSeriesNameWhileClearingOtherLookupFields()</ID>
+    <ID>LongMethod:BookconverterThemeContrastTest.kt$BookconverterThemeContrastTest$private fun assertPaletteMeetsWcagAa(name: String, colors: BookconverterColors)</ID>
+    <ID>LongMethod:LibraryViewModel.kt$fun resolveBookTranslationStatus( jobs: List&lt;BookTranslationSummary&gt;, ): BookTranslationResolution</ID>
+    <ID>LongMethod:NewTranslationViewModel.kt$BookLoadRunner$fun loadBook()</ID>
+    <ID>LongMethod:NewTranslationViewModel.kt$NewTranslationViewModel$private fun autoFetchBookMetadata(book: Book)</ID>
+    <ID>LongMethod:NewTranslationViewModel.kt$NewTranslationViewModel$private fun runPreview()</ID>
+    <ID>LongMethod:PdfConversionViewModel.kt$PdfConversionViewModel$fun analyzeDocument()</ID>
+    <ID>LongMethod:PdfConversionViewModel.kt$PdfConversionViewModel$fun convert()</ID>
+    <ID>LongMethod:PdfConversionViewModelTest.kt$PdfConversionViewModelTest$@Test fun sweepStalePdfConversionCacheDeletesExpiredEntriesAndPreservesFreshAndSiblingExports()</ID>
+    <ID>LongMethod:PdfExporter.kt$PdfExporter$fun writeTo(text: String, outputStream: OutputStream, title: String? = null)</ID>
+    <ID>LongMethod:QueueCoordinationTest.kt$QueueCoordinationTest.InMemoryQueueHarness$suspend fun runPass( batchClientFor: (TranslationJob) -&gt; BatchProviderClient, runSync: suspend (TranslationJob) -&gt; RunResult? = { job -&gt; events += "sync:${job.id}" jobs[job.id] = jobs.getValue(job.id).copy(status = JobStatus.COMPLETED, blockDone = job.blockTotal) null }, onBeforeWaitBatchExit: () -&gt; Unit = {}, ): RunResult</ID>
+    <ID>LongMethod:QuickTranslateControllerTest.kt$QuickTranslateControllerTest$@Test fun titleAndTranslatedTextIgnoreUpdatesWhileExportingOrUploadingToDrive()</ID>
+    <ID>LongMethod:QuickTranslateViewModel.kt$QuickTranslateController$fun translate()</ID>
+    <ID>LongMethod:ReviewChunkBlockMapper.kt$ReviewChunkBlockMapper$fun map( chunks: List&lt;TranslationChunk&gt;, checkActive: () -&gt; Unit = {}, ): ReviewBlocksSnapshot</ID>
+    <ID>LongMethod:ReviewChunkBlockMapperTest.kt$ReviewChunkBlockMapperTest$@Test fun benchmarkIncrementalCacheVsLegacyFullDecode()</ID>
+    <ID>LongMethod:ReviewExportViewModel.kt$ReviewBatchRetranslationRunner$fun start( targets: List&lt;ReviewBlockKey&gt;, precheck: suspend () -&gt; Unit = {}, retranslateSingle: suspend (ReviewBlockKey) -&gt; Boolean, ): Boolean</ID>
+    <ID>LongMethod:ReviewExportViewModel.kt$ReviewFindReplaceController$fun apply( targetJobId: Long, blocks: List&lt;ReviewBlockItem&gt;, selectedSpineIndex: Int?, loadChunksById: suspend (Long) -&gt; Map&lt;Long, TranslationChunk&gt;, persistUpdates: suspend (jobId: Long, updates: List&lt;BulkChunkUpdate&gt;, updatedAt: Long) -&gt; Unit, ): Boolean</ID>
+    <ID>LongMethod:ScannedPdfViewModel.kt$ScannedPdfModelsController$fun refresh(forceReload: Boolean = false)</ID>
+    <ID>LongMethod:ScannedPdfViewModel.kt$ScannedPdfViewModel$fun importPdf(uri: Uri)</ID>
+    <ID>LongMethod:ScannedPdfViewModel.kt$ScannedPdfViewModel$fun onEvent(event: ScannedPdfEvent)</ID>
+    <ID>LongMethod:ScannedPdfViewModel.kt$ScannedPdfViewModel$private fun startTranscription(previewOnly: Boolean, explicitPages: List&lt;Int&gt;? = null)</ID>
+    <ID>LongMethod:ScannedPdfViewModelTest.kt$ScannedPdfViewModelTest$@Test fun concurrentOnPageTranscribedUpdatesProgressMonotonicallyAndPersistsAllPages()</ID>
+    <ID>LongMethod:ScannedPdfViewModelTest.kt$ScannedPdfViewModelTest$@Test fun hundredPageTranscriptionReducesWriteCountAndSerializedBytesByOrderOfMagnitude()</ID>
+    <ID>LongMethod:ScannedPdfViewModelTest.kt$ScannedPdfViewModelTest$@Test fun overlappingImportCancelsPriorJobsAndSerializesBeforeStagingReplacement()</ID>
+    <ID>LongMethod:ScannedPdfViewModelTest.kt$ScannedPdfViewModelTest$@Test fun singlePostBatchPersistenceAppliesMissingTranscriptsWithoutDuplicateWrites()</ID>
+    <ID>LongMethod:ScannedPdfViewModelTest.kt$ScannedPdfViewModelTest$@Test fun staleCallbacksAndProcessingCancellationAreRejectedAfterGenerationAdvances()</ID>
+    <ID>LongMethod:SeriesViewModel.kt$SeriesViewModel$fun extractMemoryFromBook(seriesId: Long, book: Book)</ID>
+    <ID>LongMethod:SeriesViewModelUnlinkTest.kt$SeriesViewModelUnlinkTest$@Test fun unlinkMetadataInStorageKeepsBookTitleAndSeriesNameRecognizableAndPreservesManualData()</ID>
+    <ID>LongMethod:SettingsViewModel.kt$SettingsController$fun connectGoogleDrive(typedClientSecret: String)</ID>
+    <ID>LongMethod:TranslationDao.kt$TranslationDao$@Transaction suspend fun applyBatchResultsWindowAndSyncJob( jobId: Long, completed: List&lt;BatchChunkCompletion&gt;, failed: List&lt;BatchChunkFailure&gt;, updatedAt: Long, cacheContext: TranslationCacheContext? = null, )</ID>
+    <ID>LongMethod:TranslationWorker.kt$TranslationRunner$private suspend fun runBatchJob( job: TranslationJob, settings: ProviderSettings, dao: TranslationDao, bookTitle: String = "Livro", db: AppDatabase = AppDatabase.get(applicationContext), onDeferredNotification: (Notification) -&gt; Unit = {}, onNonDeferredNotification: () -&gt; Unit = {}, ): BatchRunResult</ID>
+    <ID>LongMethod:TranslationWorker.kt$TranslationRunner$private suspend fun runQueue(wakeLock: PowerManager.WakeLock, onJob: (Long) -&gt; Unit): RunResult</ID>
+    <ID>LongMethod:TranslationWorker.kt$TranslationRunner.Companion$internal suspend fun executeBatchJobStep( job: TranslationJob, batchClient: BatchProviderClient, pendingChunksPage: suspend (afterChunkIndex: Int, limit: Int) -&gt; List&lt;TranslationChunk&gt;, failedChunkCount: suspend () -&gt; Int, totalChunkCount: suspend () -&gt; Int, buildRequestItem: (TranslationChunk) -&gt; BatchRequestItem, batchChunkMeta: suspend () -&gt; Map&lt;Long, BatchChunkMeta&gt;, applyBatchResults: suspend (List&lt;BatchChunkCompletion&gt;, List&lt;BatchChunkFailure&gt;, Long) -&gt; Unit, loadBatchSummary: suspend () -&gt; BatchApplySummary, updateJobStatus: suspend (String, String?, Long) -&gt; Unit, updateJobBatchId: suspend (String?, String, Long) -&gt; Unit, clearJobBatchIdAndUpdateStatus: suspend (String, String?, Long) -&gt; Unit, onBatchSubmitted: (Int) -&gt; Unit = {}, onBatchProgress: (Int, Int) -&gt; Unit = { _, _ -&gt; }, onBatchCompleted: suspend (Int) -&gt; Unit = {}, onAutoUpload: suspend () -&gt; Unit = {}, nowProvider: () -&gt; Long = { System.currentTimeMillis() }, pageSize: Int = DEFAULT_BATCH_PAGE_SIZE, commitWindowSize: Int = DEFAULT_BATCH_COMMIT_WINDOW, ): BatchRunResult</ID>
+    <ID>LongMethod:UiCopyContractTest.kt$UiCopyContractTest$fun scanExpressionInsideTemplate()</ID>
+    <ID>LongMethod:UiCopyContractTest.kt$UiCopyContractTest$private fun extractKotlinStringLiterals(src: String): List&lt;StringLiteral&gt;</ID>
+    <ID>LongMethod:ViewModelCancellationContractTest.kt$ViewModelCancellationContractTest$private fun tokenizeKotlin(src: String): List&lt;Token&gt;</ID>
+    <ID>LongParameterList:ScannedPdfScreen.kt$( codexConnected: Boolean, hasSelectedReadyModel: Boolean, externalConsentChecked: Boolean, quotaConsentChecked: Boolean, pageCount: Int, selectedCount: Int, requireSelectedPages: Boolean, isBusy: Boolean, )</ID>
+    <ID>LongParameterList:ScannedPdfViewModel.kt$( generation: Long, activeGeneration: AtomicLong, previousImportJob: Job?, previousProcessingJob: Job?, previousBitmapJob: Job?, flushPendingSave: suspend () -&gt; Unit, stageAndInspect: () -&gt; StagedScannedPdf, loadOrCreateSession: (StagedScannedPdf) -&gt; ScannedPdfSession, currentDocHash: () -&gt; String?, cleanupStaged: (String?) -&gt; Unit, onCommit: (StagedScannedPdf, ScannedPdfSession) -&gt; Unit, onFailure: (Exception) -&gt; Unit, ioDispatcher: CoroutineDispatcher = Dispatchers.IO, )</ID>
+    <ID>LongParameterList:TranslationJobPreparer.kt$TranslationJobPreparer$( book: Book, seriesId: Long?, provider: Provider, model: String, customInstructions: String?, encodedSources: List&lt;String&gt;, seriesDao: SeriesDao, translationDao: TranslationDao, )</ID>
+    <ID>LongParameterList:TranslationWorker.kt$TranslationRunner.Companion$( job: TranslationJob, batchClient: BatchProviderClient, pendingChunksPage: suspend (afterChunkIndex: Int, limit: Int) -&gt; List&lt;TranslationChunk&gt;, failedChunkCount: suspend () -&gt; Int, totalChunkCount: suspend () -&gt; Int, buildRequestItem: (TranslationChunk) -&gt; BatchRequestItem, batchChunkMeta: suspend () -&gt; Map&lt;Long, BatchChunkMeta&gt;, applyBatchResults: suspend (List&lt;BatchChunkCompletion&gt;, List&lt;BatchChunkFailure&gt;, Long) -&gt; Unit, loadBatchSummary: suspend () -&gt; BatchApplySummary, updateJobStatus: suspend (String, String?, Long) -&gt; Unit, updateJobBatchId: suspend (String?, String, Long) -&gt; Unit, clearJobBatchIdAndUpdateStatus: suspend (String, String?, Long) -&gt; Unit, onBatchSubmitted: (Int) -&gt; Unit = {}, onBatchProgress: (Int, Int) -&gt; Unit = { _, _ -&gt; }, onBatchCompleted: suspend (Int) -&gt; Unit = {}, onAutoUpload: suspend () -&gt; Unit = {}, nowProvider: () -&gt; Long = { System.currentTimeMillis() }, pageSize: Int = DEFAULT_BATCH_PAGE_SIZE, commitWindowSize: Int = DEFAULT_BATCH_COMMIT_WINDOW, )</ID>
+    <ID>LoopWithTooManyJumpStatements:ReviewExportViewModel.kt$ReviewBatchRetranslationRunner$for</ID>
+    <ID>LoopWithTooManyJumpStatements:ReviewExportViewModel.kt$for</ID>
+    <ID>LoopWithTooManyJumpStatements:ScannedPdfViewModel.kt$SessionPersistenceController$for</ID>
+    <ID>LoopWithTooManyJumpStatements:TranslationService.kt$TranslationService.Companion$while</ID>
+    <ID>LoopWithTooManyJumpStatements:TranslationWorker.kt$TranslationRunner.Companion$while</ID>
+    <ID>LoopWithTooManyJumpStatements:ViewModelCancellationContractTest.kt$ViewModelCancellationContractTest$while</ID>
+    <ID>MatchingDeclarationName:AdaptiveControls.kt$AdaptiveControlsDefaults</ID>
+    <ID>MatchingDeclarationName:AppScaffold.kt$Tab</ID>
+    <ID>MatchingDeclarationName:BookMetadataApplier.kt$BookMetadataReviewSelection</ID>
+    <ID>MatchingDeclarationName:ChapterSelection.kt$TranslationChapter</ID>
+    <ID>MatchingDeclarationName:JobStatusBadge.kt$JobStatusBadgeStyle</ID>
+    <ID>NestedBlockDepth:BackupManager.kt$BackupManager$private fun readSnapshotMetadataFromFile(snapshotFile: File): SnapshotMetadata</ID>
+    <ID>NestedBlockDepth:PdfTextSource.kt$PdfTextSourceFactory$fun stage(resolver: ContentResolver, uri: Uri, cacheDir: File): File</ID>
+    <ID>NestedBlockDepth:QuickTranslateViewModel.kt$QuickTranslateViewModel.Companion$fun splitIntoBlocks(text: String, maxChars: Int = 3000): List&lt;String&gt;</ID>
+    <ID>NestedBlockDepth:UiCopyContractTest.kt$UiCopyContractTest$private fun extractKotlinStringLiterals(src: String): List&lt;StringLiteral&gt;</ID>
+    <ID>NestedBlockDepth:ViewModelCancellationContractTest.kt$ViewModelCancellationContractTest$private fun findCancellationViolations(src: String): List&lt;Violation&gt;</ID>
+    <ID>NestedBlockDepth:ViewModelCancellationContractTest.kt$ViewModelCancellationContractTest$private fun tokenizeKotlin(src: String): List&lt;Token&gt;</ID>
+    <ID>RethrowCaughtException:SettingsViewModelTest.kt$SettingsViewModelTest$throw e</ID>
+    <ID>ReturnCount:BookImporter.kt$internal suspend fun matchExistingSeriesForAuthor( matches: List&lt;Series&gt;, cleanAuthor: String?, seriesDao: SeriesDao, now: Long, ): Series?</ID>
+    <ID>ReturnCount:LibraryViewModel.kt$fun resolveBookTranslationStatus( jobs: List&lt;BookTranslationSummary&gt;, ): BookTranslationResolution</ID>
+    <ID>ReturnCount:ReviewExportViewModel.kt$ReviewFindReplaceController$fun undo( currentUiJobId: Long?, persistRestore: suspend (jobId: Long, updates: List&lt;BulkChunkUpdate&gt;, updatedAt: Long) -&gt; Unit, ): Boolean</ID>
+    <ID>ReturnCount:ScannedPdfViewModel.kt$ScannedPdfViewModel$private fun startTranscription(previewOnly: Boolean, explicitPages: List&lt;Int&gt;? = null)</ID>
+    <ID>ReturnCount:ScannedPdfViewModel.kt$internal fun parsePageRangeInput(input: String, pageCount: Int): PageRangeParseResult</ID>
+    <ID>ReturnCount:TranslationWorker.kt$TranslationRunner$private suspend fun runBatchJob( job: TranslationJob, settings: ProviderSettings, dao: TranslationDao, bookTitle: String = "Livro", db: AppDatabase = AppDatabase.get(applicationContext), onDeferredNotification: (Notification) -&gt; Unit = {}, onNonDeferredNotification: () -&gt; Unit = {}, ): BatchRunResult</ID>
+    <ID>ReturnCount:TranslationWorker.kt$TranslationRunner.Companion$internal suspend fun executeBatchJobStep( job: TranslationJob, batchClient: BatchProviderClient, pendingChunksPage: suspend (afterChunkIndex: Int, limit: Int) -&gt; List&lt;TranslationChunk&gt;, failedChunkCount: suspend () -&gt; Int, totalChunkCount: suspend () -&gt; Int, buildRequestItem: (TranslationChunk) -&gt; BatchRequestItem, batchChunkMeta: suspend () -&gt; Map&lt;Long, BatchChunkMeta&gt;, applyBatchResults: suspend (List&lt;BatchChunkCompletion&gt;, List&lt;BatchChunkFailure&gt;, Long) -&gt; Unit, loadBatchSummary: suspend () -&gt; BatchApplySummary, updateJobStatus: suspend (String, String?, Long) -&gt; Unit, updateJobBatchId: suspend (String?, String, Long) -&gt; Unit, clearJobBatchIdAndUpdateStatus: suspend (String, String?, Long) -&gt; Unit, onBatchSubmitted: (Int) -&gt; Unit = {}, onBatchProgress: (Int, Int) -&gt; Unit = { _, _ -&gt; }, onBatchCompleted: suspend (Int) -&gt; Unit = {}, onAutoUpload: suspend () -&gt; Unit = {}, nowProvider: () -&gt; Long = { System.currentTimeMillis() }, pageSize: Int = DEFAULT_BATCH_PAGE_SIZE, commitWindowSize: Int = DEFAULT_BATCH_COMMIT_WINDOW, ): BatchRunResult</ID>
+    <ID>SwallowedException:ReviewExportViewModel.kt$ReviewBatchRetranslationRunner$ce: CancellationException</ID>
+    <ID>SwallowedException:TranslationWorker.kt$TranslationRunner$e: Exception</ID>
+    <ID>SwallowedException:TranslationWorker.kt$TranslationRunner$e: IllegalArgumentException</ID>
+    <ID>ThrowsCount:BackupManager.kt$BackupManager$internal fun validateSqliteIntegrity(dbFile: File)</ID>
+    <ID>ThrowsCount:BookImporter.kt$internal fun defaultConvertMobi(source: File, targetEpub: File): MobiConvertedMeta</ID>
+    <ID>ThrowsCount:ChatGptPdfImageTranscriber.kt$ChatGptPdfImageTranscriber.Companion$internal fun parsePageResponse(page: PdfImagePage, rawText: String): PdfPageTranscript</ID>
+    <ID>ThrowsCount:PdfConversionViewModel.kt$PdfConversionViewModel$fun analyzeDocument()</ID>
+    <ID>ThrowsCount:PdfConversionViewModel.kt$PdfConversionViewModel$fun convert()</ID>
+    <ID>ThrowsCount:PdfEditableExporter.kt$PdfEditableExporter$internal fun writeInternal( sourcePageCount: Int, pages: List&lt;ReviewedPdfPage&gt;, title: String, output: File, textLayerVerificationSupported: Boolean = isTextLayerVerificationSupported(), pdfWriter: (text: String, out: OutputStream, title: String?) -&gt; Unit = PdfExporter::writeTo, textLayerVerifier: (file: File, expectedTexts: List&lt;String&gt;) -&gt; Unit = { file, expected -&gt; if (Build.VERSION.SDK_INT &gt;= Build.VERSION_CODES.VANILLA_ICE_CREAM &amp;&amp; SdkExtensions.getExtensionVersion(Build.VERSION_CODES.S) &gt;= REQUIRED_S_EXTENSION_VERSION ) { verifyTextLayer(file, expected) } else { throw IOException("Verificação automática da camada de texto requer Android 15 (API 35)") } }, structuralValidator: (file: File) -&gt; Unit = ::validatePdfStructure, ): EditablePdfReport</ID>
+    <ID>ThrowsCount:PdfTextSource.kt$PdfTextSourceFactory$fun openPrivateCopy(privateCopy: File, deleteWhenClosed: Boolean = false): PdfTextSource</ID>
+    <ID>ThrowsCount:PdfTextSource.kt$PdfTextSourceFactory$fun stage(resolver: ContentResolver, uri: Uri, cacheDir: File): File</ID>
+    <ID>ThrowsCount:QuickTranslateViewModel.kt$QuickTranslateController$fun translate()</ID>
+    <ID>ThrowsCount:ScannedPdfRepository.kt$ScannedPdfRepository$fun stageAndInspect(uri: Uri): StagedScannedPdf</ID>
+    <ID>ThrowsCount:ScannedPdfRepository.kt$ScannedPdfRepository$private fun inspectPageCount(file: File): Int</ID>
+    <ID>ThrowsCount:ScannedPdfRepository.kt$internal fun copyStreamToStage( input: InputStream, tempStage: File, usableSpaceProvider: () -&gt; Long, maxSourceBytes: Long = ScannedPdfRepository.MAX_SOURCE_PDF_BYTES, minFreeBytes: Long = ScannedPdfRepository.MIN_FREE_BYTES, spaceCheckIntervalBytes: Long = ScannedPdfRepository.DISK_SPACE_CHECK_INTERVAL_BYTES, ): StagedCopyResult</ID>
+    <ID>ThrowsCount:SettingsViewModel.kt$SettingsController$fun connectGoogleDrive(typedClientSecret: String)</ID>
+    <ID>ThrowsCount:TranslationWorker.kt$TranslationRunner.Companion$internal suspend fun executeBatchJobStep( job: TranslationJob, batchClient: BatchProviderClient, pendingChunksPage: suspend (afterChunkIndex: Int, limit: Int) -&gt; List&lt;TranslationChunk&gt;, failedChunkCount: suspend () -&gt; Int, totalChunkCount: suspend () -&gt; Int, buildRequestItem: (TranslationChunk) -&gt; BatchRequestItem, batchChunkMeta: suspend () -&gt; Map&lt;Long, BatchChunkMeta&gt;, applyBatchResults: suspend (List&lt;BatchChunkCompletion&gt;, List&lt;BatchChunkFailure&gt;, Long) -&gt; Unit, loadBatchSummary: suspend () -&gt; BatchApplySummary, updateJobStatus: suspend (String, String?, Long) -&gt; Unit, updateJobBatchId: suspend (String?, String, Long) -&gt; Unit, clearJobBatchIdAndUpdateStatus: suspend (String, String?, Long) -&gt; Unit, onBatchSubmitted: (Int) -&gt; Unit = {}, onBatchProgress: (Int, Int) -&gt; Unit = { _, _ -&gt; }, onBatchCompleted: suspend (Int) -&gt; Unit = {}, onAutoUpload: suspend () -&gt; Unit = {}, nowProvider: () -&gt; Long = { System.currentTimeMillis() }, pageSize: Int = DEFAULT_BATCH_PAGE_SIZE, commitWindowSize: Int = DEFAULT_BATCH_COMMIT_WINDOW, ): BatchRunResult</ID>
+    <ID>TooGenericExceptionCaught:BackupManager.kt$BackupManager$e: Exception</ID>
+    <ID>TooGenericExceptionCaught:BatchTranslationViewModel.kt$BatchTranslationViewModel$e: Exception</ID>
+    <ID>TooGenericExceptionCaught:BookImporter.kt$e: Throwable</ID>
+    <ID>TooGenericExceptionCaught:ChatGptPdfImageTranscriber.kt$ChatGptPdfImageTranscriber$e: Exception</ID>
+    <ID>TooGenericExceptionCaught:ChatGptPdfImageTranscriber.kt$ChatGptPdfImageTranscriber.Companion$e: Exception</ID>
+    <ID>TooGenericExceptionCaught:LibraryViewModel.kt$LibraryDeleteController$e: Exception</ID>
+    <ID>TooGenericExceptionCaught:LibraryViewModel.kt$LibraryViewModel$e: Exception</ID>
+    <ID>TooGenericExceptionCaught:LibraryViewModel.kt$e: Exception</ID>
+    <ID>TooGenericExceptionCaught:NewTranslationViewModel.kt$BookLoadRunner$e: Exception</ID>
+    <ID>TooGenericExceptionCaught:NewTranslationViewModel.kt$NewTranslationViewModel$e: Exception</ID>
+    <ID>TooGenericExceptionCaught:PdfConversionViewModel.kt$PdfConversionViewModel$error: Exception</ID>
+    <ID>TooGenericExceptionCaught:PdfConversionViewModel.kt$error: Exception</ID>
+    <ID>TooGenericExceptionCaught:PdfEditableExporter.kt$PdfEditableExporter$error: Throwable</ID>
+    <ID>TooGenericExceptionCaught:PdfTextSource.kt$PdfTextSourceFactory$error: Exception</ID>
+    <ID>TooGenericExceptionCaught:PdfTextSource.kt$PdfTextSourceFactory$error: Throwable</ID>
+    <ID>TooGenericExceptionCaught:ProvidersViewModel.kt$ProvidersController$e: Exception</ID>
+    <ID>TooGenericExceptionCaught:QueueManager.kt$QueueManager$e: RuntimeException</ID>
+    <ID>TooGenericExceptionCaught:QuickTranslateViewModel.kt$QuickTranslateController$e: Exception</ID>
+    <ID>TooGenericExceptionCaught:QuickTranslateViewModel.kt$QuickTranslateExportCoordinator$e: Exception</ID>
+    <ID>TooGenericExceptionCaught:ReviewExportViewModel.kt$ReviewBatchRetranslationRunner$e: Exception</ID>
+    <ID>TooGenericExceptionCaught:ReviewExportViewModel.kt$ReviewExportActionRunner$e: Exception</ID>
+    <ID>TooGenericExceptionCaught:ScannedPdfRepository.kt$ScannedPdfRepository$error: Throwable</ID>
+    <ID>TooGenericExceptionCaught:ScannedPdfRepository.kt$ScannedPdfRepository$other: Exception</ID>
+    <ID>TooGenericExceptionCaught:ScannedPdfRepository.kt$error: Throwable</ID>
+    <ID>TooGenericExceptionCaught:ScannedPdfViewModel.kt$ScannedPdfModelsController$e: Exception</ID>
+    <ID>TooGenericExceptionCaught:ScannedPdfViewModel.kt$ScannedPdfViewModel$e: Exception</ID>
+    <ID>TooGenericExceptionCaught:ScannedPdfViewModel.kt$e: Exception</ID>
+    <ID>TooGenericExceptionCaught:SeriesViewModel.kt$SeriesViewModel$e: Exception</ID>
+    <ID>TooGenericExceptionCaught:SettingsViewModel.kt$SettingsController$e: Exception</ID>
+    <ID>TooGenericExceptionCaught:SuspendCatching.kt$e: Exception</ID>
+    <ID>TooGenericExceptionCaught:TranslationJobPreparer.kt$TranslationJobPreparer$e: Exception</ID>
+    <ID>TooGenericExceptionCaught:TranslationService.kt$TranslationService$e: RuntimeException</ID>
+    <ID>TooGenericExceptionCaught:TranslationService.kt$TranslationService.Companion$e: Exception</ID>
+    <ID>TooGenericExceptionCaught:TranslationWorker.kt$TranslationRunner$e: Exception</ID>
+    <ID>TooGenericExceptionCaught:TranslationWorker.kt$TranslationRunner.Companion$e: Exception</ID>
+    <ID>TooGenericExceptionCaught:TranslationWorker.kt$TranslationRunner.Companion.BatchResultWindowAccumulator$e: Exception</ID>
+    <ID>TooGenericExceptionCaught:TranslationWorker.kt$TranslationWorker$e: Exception</ID>
+    <ID>TooGenericExceptionCaught:VerificationViewModel.kt$VerificationRunner$e: Exception</ID>
+    <ID>TooGenericExceptionThrown:ChatGptPdfImageTranscriberTest.kt$ChatGptPdfImageTranscriberTest$throw RuntimeException("falha de rede")</ID>
+    <ID>TooGenericExceptionThrown:NewTranslationViewModel.kt$NewTranslationViewModel$throw Exception("Livro não encontrado")</ID>
+    <ID>TooGenericExceptionThrown:QuickTranslateControllerTest.kt$QuickTranslateControllerTest$throw RuntimeException("offline")</ID>
+    <ID>TooManyFunctions:NewTranslationViewModel.kt$NewTranslationViewModel : AndroidViewModel</ID>
+    <ID>TooManyFunctions:ReviewExportViewModel.kt$ReviewExportViewModel : AndroidViewModel</ID>
+    <ID>TooManyFunctions:SeriesEntities.kt$SeriesDao</ID>
+    <ID>TooManyFunctions:SettingsViewModel.kt$SettingsController</ID>
+    <ID>TooManyFunctions:SettingsViewModel.kt$SettingsViewModel : AndroidViewModel</ID>
+    <ID>TooManyFunctions:TranslationDao.kt$TranslationDao</ID>
+    <ID>UnusedPrivateProperty:ScannedPdfViewModel.kt$SessionPersistenceController$signal</ID>
+    <ID>UseCheckOrError:ChatGptPdfImageTranscriber.kt$ChatGptPdfImageTranscriber$throw IllegalStateException("Nenhum modelo do ChatGPT/Codex disponível para transcrição")</ID>
+    <ID>UseCheckOrError:EpubExportPipelineTest.kt$EpubExportPipelineTest$throw IllegalStateException("upload failed")</ID>
+    <ID>UseCheckOrError:PdfAgentWorkflow.kt$PdfTranscriptionWorkflow$throw IllegalStateException("Agente multimodal indisponível")</ID>
+    <ID>UseCheckOrError:PdfExporterTest.kt$PdfExporterTest$throw IllegalStateException("upload boom")</ID>
+    <ID>UseCheckOrError:QueueCoordinationTest.kt$QueueCoordinationTest$throw IllegalStateException("boom")</ID>
+    <ID>UseCheckOrError:SettingsViewModelTest.kt$SettingsViewModelTest$throw IllegalStateException("Falha de rede")</ID>
+    <ID>UseRequire:ChatGptPdfImageTranscriber.kt$ChatGptPdfImageTranscriber.Companion$throw IllegalArgumentException("Página ${page.pageNumber} retornou sem texto nem indicação de trecho ilegível")</ID>
+  </CurrentIssues>
+</SmellBaseline>

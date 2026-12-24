@@ -36,7 +36,9 @@ data class BookMetadataReviewSelection(
     fun appliedValue(field: MetadataField, book: Boolean = false): String? {
         if (field == MetadataField.AUTHOR && book) {
             if (!bookAuthorApplied) return null
-        } else if (field !in appliedFields) return null
+        } else if (field !in appliedFields) {
+            return null
+        }
         val raw = values[field]?.trim()?.takeIf { it.isNotEmpty() } ?: return null
         return when (field) {
             MetadataField.ISBN -> normalizeIsbn(raw) ?: raw
@@ -97,17 +99,13 @@ fun removedMetadataFields(
     candidateFields: Set<MetadataField>,
 ): Set<MetadataField> = parseMetadataSources(json).keys - candidateFields
 
-fun Book.hasLinkedMetadata(): Boolean =
-    listOf(metadataSourcesJson, openLibraryKey, wikidataQid, hardcoverId, charactersJson, locationsJson).any { it != null }
+fun Book.hasLinkedMetadata(): Boolean = listOf(metadataSourcesJson, openLibraryKey, wikidataQid, hardcoverId, charactersJson, locationsJson).any { it != null }
 
-fun Series.hasLinkedMetadata(): Boolean =
-    listOf(metadataSourcesJson, openLibraryKey, wikidataQid, hardcoverId, charactersJson, locationsJson).any { it != null }
+fun Series.hasLinkedMetadata(): Boolean = listOf(metadataSourcesJson, openLibraryKey, wikidataQid, hardcoverId, charactersJson, locationsJson).any { it != null }
 
-fun Book.unlinkMetadata(): Book =
-    applyMetadataToBook(this, emptyMetadataSelection).copy(title = title)
+fun Book.unlinkMetadata(): Book = applyMetadataToBook(this, emptyMetadataSelection).copy(title = title)
 
-fun Series.unlinkMetadata(now: Long): Series =
-    applyMetadataToSeries(this, emptyMetadataSelection, now).copy(name = name)
+fun Series.unlinkMetadata(now: Long): Series = applyMetadataToSeries(this, emptyMetadataSelection, now).copy(name = name)
 
 private val emptyMetadataSelection = BookMetadataReviewSelection(emptyMap(), emptyMap(), emptySet())
 
@@ -118,8 +116,7 @@ fun applyMetadataToBook(
 ): Book {
     val removed = removedMetadataFields(existing.metadataSourcesJson, selection.values.keys)
     val sources = (parseMetadataSources(existing.metadataSourcesJson) - removed).toMutableMap()
-    fun value(field: MetadataField, current: String?): String? =
-        selection.resolveValue(field, current, removed, sources, book = true)
+    fun value(field: MetadataField, current: String?): String? = selection.resolveValue(field, current, removed, sources, book = true)
 
     return existing.copy(
         title = value(MetadataField.TITLE, existing.title)
@@ -148,8 +145,7 @@ fun applyMetadataToSeries(
 ): Series {
     val removed = removedMetadataFields(existing.metadataSourcesJson, selection.values.keys)
     val sources = (parseMetadataSources(existing.metadataSourcesJson) - removed).toMutableMap()
-    fun value(field: MetadataField, current: String?): String? =
-        selection.resolveValue(field, current, removed, sources, book = false)
+    fun value(field: MetadataField, current: String?): String? = selection.resolveValue(field, current, removed, sources, book = false)
 
     return existing.copy(
         name = value(MetadataField.SERIES_NAME, existing.name) ?: "Série sem nome",

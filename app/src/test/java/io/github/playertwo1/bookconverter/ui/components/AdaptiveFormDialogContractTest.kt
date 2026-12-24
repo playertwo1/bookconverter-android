@@ -60,6 +60,20 @@ class AdaptiveFormDialogContractTest {
             3,
             Regex("""AdaptiveFormDialog\s*\(""").findAll(reviewSrc).count(),
         )
+        assertTrue(
+            "ReviewExportScreen must not nest verticalScroll inside AdaptiveFormDialog",
+            !reviewSrc.contains(".verticalScroll("),
+        )
+        val reviewBlockCardSection = reviewSrc.substringAfter("private fun ReviewBlockCard(").substringBefore("private fun FindAndReplaceDialog(")
+        assertTrue(
+            "ReviewBlockCard must use AdaptiveTwoColumnRow for Editar and Retraduzir actions",
+            reviewBlockCardSection.contains("AdaptiveTwoColumnRow("),
+        )
+        val findReplaceSection = reviewSrc.substringAfter("private fun FindAndReplaceDialog(")
+        assertTrue(
+            "FindAndReplaceDialog must use AdaptiveToggleChip for independent match options",
+            findReplaceSection.contains("AdaptiveToggleChip("),
+        )
 
         val translateSrc = resolveSource("io/github/playertwo1/bookconverter/ui/translate/NewTranslationScreen.kt")
         assertEquals(

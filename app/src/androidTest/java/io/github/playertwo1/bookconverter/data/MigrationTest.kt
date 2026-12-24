@@ -26,7 +26,7 @@ class MigrationTest {
         helper.createDatabase("migration-test-v1", 1).apply {
             execSQL(
                 "INSERT INTO Book (title, author, language, format, sha256, privatePath, sourceName, sizeBytes, importedAt) " +
-                    "VALUES ('t', NULL, 'en', 'EPUB', 'abc', '/x', 'x.epub', 1, 0)"
+                    "VALUES ('t', NULL, 'en', 'EPUB', 'abc', '/x', 'x.epub', 1, 0)",
             )
             close()
         }
@@ -56,7 +56,7 @@ class MigrationTest {
         helper.createDatabase(dbName, 1).apply {
             execSQL(
                 "INSERT INTO Book (id, title, author, language, format, sha256, privatePath, sourceName, sizeBytes, importedAt) " +
-                    "VALUES (1, 'Dom Casmurro', 'Machado de Assis', 'pt', 'EPUB', 'sha_casmurro', '/data/casmurro.epub', 'casmurro.epub', 1024, 1000)"
+                    "VALUES (1, 'Dom Casmurro', 'Machado de Assis', 'pt', 'EPUB', 'sha_casmurro', '/data/casmurro.epub', 'casmurro.epub', 1024, 1000)",
             )
             close()
         }
@@ -121,7 +121,7 @@ class MigrationTest {
                     blockCount = 2,
                     sourceText = "⟦1⟧Capítulo 2⟦2⟧Texto",
                     updatedAt = 1000L,
-                )
+                ),
             )
 
             val jobId = db.translations().createJobWithChunks(job, chunks)
@@ -181,11 +181,11 @@ class MigrationTest {
         helper.createDatabase(dbName, 2).apply {
             execSQL(
                 "INSERT INTO Book (id, title, author, language, format, sha256, privatePath, sourceName, sizeBytes, importedAt) " +
-                    "VALUES (1, 'Memórias Póstumas', 'Machado de Assis', 'pt', 'EPUB', 'sha_memorias', '/data/memorias.epub', 'memorias.epub', 2048, 1000)"
+                    "VALUES (1, 'Memórias Póstumas', 'Machado de Assis', 'pt', 'EPUB', 'sha_memorias', '/data/memorias.epub', 'memorias.epub', 2048, 1000)",
             )
             execSQL(
                 "INSERT INTO TranslationJob (id, bookId, status, provider, modelId, effort, tokenBudget, blockTotal, blockDone, inputTokens, outputTokens, failureReason, createdAt, updatedAt) " +
-                    "VALUES (1, 1, 'QUEUED', 'OPENAI', 'gpt-4o', NULL, NULL, 5, 0, 0, 0, NULL, 1000, 1000)"
+                    "VALUES (1, 1, 'QUEUED', 'OPENAI', 'gpt-4o', NULL, NULL, 5, 0, 0, 0, NULL, 1000, 1000)",
             )
             close()
         }
@@ -237,7 +237,7 @@ class MigrationTest {
                     glossaryVersion = 1,
                     createdAt = 1000L,
                     updatedAt = 1000L,
-                )
+                ),
             )
             assertEquals(1L, seriesId)
 
@@ -259,7 +259,7 @@ class MigrationTest {
                     notes = "Conceito filosófico de Quincas Borba",
                     updatedAt = 2000L,
                 ),
-                now = 2000L
+                now = 2000L,
             )
             val glossary = db.series().glossaryForSeries(seriesId)
             assertEquals(1, glossary.size)
@@ -296,7 +296,7 @@ class MigrationTest {
         helper.createDatabase(dbName, 1).apply {
             execSQL(
                 "INSERT INTO Book (id, title, author, language, format, sha256, privatePath, sourceName, sizeBytes, importedAt) " +
-                    "VALUES (1, 'Quincas Borba', 'Machado de Assis', 'pt', 'EPUB', 'sha_borba', '/data/borba.epub', 'borba.epub', 1024, 1000)"
+                    "VALUES (1, 'Quincas Borba', 'Machado de Assis', 'pt', 'EPUB', 'sha_borba', '/data/borba.epub', 'borba.epub', 1024, 1000)",
             )
             close()
         }
@@ -338,19 +338,19 @@ class MigrationTest {
         helper.createDatabase(dbName, 3).apply {
             execSQL(
                 "INSERT INTO Book (id, title, author, language, format, sha256, privatePath, sourceName, sizeBytes, importedAt, seriesId) " +
-                    "VALUES (1, 'Esaú e Jacó', 'Machado de Assis', 'pt', 'EPUB', 'sha_esau', '/data/esau.epub', 'esau.epub', 1024, 1000, 1)"
+                    "VALUES (1, 'Esaú e Jacó', 'Machado de Assis', 'pt', 'EPUB', 'sha_esau', '/data/esau.epub', 'esau.epub', 1024, 1000, 1)",
             )
             execSQL(
                 "INSERT INTO Series (id, name, styleNotes, glossaryVersion, createdAt, updatedAt) " +
-                    "VALUES (1, 'Fase Madura', 'Estilo realista', 1, 1000, 1000)"
+                    "VALUES (1, 'Fase Madura', 'Estilo realista', 1, 1000, 1000)",
             )
             execSQL(
                 "INSERT INTO GlossaryEntry (id, seriesId, sourceTerm, targetTerm, notes, updatedAt) " +
-                    "VALUES (1, 1, 'Natividade', 'Natividade', 'Mãe dos gêmeos', 1000)"
+                    "VALUES (1, 1, 'Natividade', 'Natividade', 'Mãe dos gêmeos', 1000)",
             )
             execSQL(
                 "INSERT INTO TranslationJob (id, bookId, status, provider, modelId, effort, tokenBudget, blockTotal, blockDone, inputTokens, outputTokens, failureReason, createdAt, updatedAt, seriesId, glossaryVersion, glossarySnapshot, styleNotesSnapshot) " +
-                    "VALUES (1, 1, 'QUEUED', 'OPENAI', 'gpt-4o', NULL, NULL, 5, 0, 0, 0, NULL, 1000, 1000, 1, 1, NULL, NULL)"
+                    "VALUES (1, 1, 'QUEUED', 'OPENAI', 'gpt-4o', NULL, NULL, 5, 0, 0, 0, NULL, 1000, 1000, 1, 1, NULL, NULL)",
             )
             close()
         }
@@ -435,7 +435,7 @@ class MigrationTest {
                     status = MemoryStatus.PENDING,
                     createdAt = 2000L,
                     updatedAt = 2000L,
-                )
+                ),
             )
             db.series().insertMemoryEntries(entries)
 
@@ -507,7 +507,7 @@ class MigrationTest {
         helper.createDatabase(dbName, 1).apply {
             execSQL(
                 "INSERT INTO Book (id, title, author, language, format, sha256, privatePath, sourceName, sizeBytes, importedAt) " +
-                    "VALUES (1, 'Memorial de Aires', 'Machado de Assis', 'pt', 'EPUB', 'sha_aires', '/data/aires.epub', 'aires.epub', 1024, 1000)"
+                    "VALUES (1, 'Memorial de Aires', 'Machado de Assis', 'pt', 'EPUB', 'sha_aires', '/data/aires.epub', 'aires.epub', 1024, 1000)",
             )
             close()
         }
@@ -546,7 +546,7 @@ class MigrationTest {
                     glossaryVersion = 1,
                     createdAt = 1000L,
                     updatedAt = 1000L,
-                )
+                ),
             )
             db.series().insertMemoryEntries(
                 listOf(
@@ -561,8 +561,8 @@ class MigrationTest {
                         status = MemoryStatus.PENDING,
                         createdAt = 1000L,
                         updatedAt = 1000L,
-                    )
-                )
+                    ),
+                ),
             )
             val entries = db.series().observeMemoryEntries(seriesId).first()
             assertEquals(1, entries.size)
@@ -577,15 +577,15 @@ class MigrationTest {
         helper.createDatabase(dbName, 4).apply {
             execSQL(
                 "INSERT INTO Book (id, title, author, language, format, sha256, privatePath, sourceName, sizeBytes, importedAt, seriesId) " +
-                    "VALUES (1, 'Dom Casmurro', 'Machado de Assis', 'pt', 'EPUB', 'sha_casmurro', '/data/casmurro.epub', 'casmurro.epub', 1024, 1000, NULL)"
+                    "VALUES (1, 'Dom Casmurro', 'Machado de Assis', 'pt', 'EPUB', 'sha_casmurro', '/data/casmurro.epub', 'casmurro.epub', 1024, 1000, NULL)",
             )
             execSQL(
                 "INSERT INTO TranslationJob (id, bookId, status, provider, modelId, effort, tokenBudget, blockTotal, blockDone, inputTokens, outputTokens, failureReason, createdAt, updatedAt, seriesId, glossaryVersion, glossarySnapshot, styleNotesSnapshot) " +
-                    "VALUES (1, 1, 'QUEUED', 'OPENAI', 'gpt-4o', NULL, NULL, 2, 0, 0, 0, NULL, 1000, 1000, NULL, NULL, NULL, NULL)"
+                    "VALUES (1, 1, 'QUEUED', 'OPENAI', 'gpt-4o', NULL, NULL, 2, 0, 0, 0, NULL, 1000, 1000, NULL, NULL, NULL, NULL)",
             )
             execSQL(
                 "INSERT INTO TranslationChunk (id, jobId, chunkIndex, spineIndex, startBlockIndex, endBlockIndex, blockCount, sourceText, translatedText, status, attemptCount, inputTokens, outputTokens, errorMessage, updatedAt) " +
-                    "VALUES (1, 1, 0, 0, 0, 1, 2, '⟦1⟧Capítulo 1⟦2⟧Texto', NULL, 'PENDING', 0, 0, 0, NULL, 1000)"
+                    "VALUES (1, 1, 0, 0, 0, 1, 2, '⟦1⟧Capítulo 1⟦2⟧Texto', NULL, 'PENDING', 0, 0, 0, NULL, 1000)",
             )
             close()
         }
@@ -647,7 +647,7 @@ class MigrationTest {
                         inputTokens = 120L,
                         outputTokens = 250L,
                         updatedAt = 3000L,
-                    )
+                    ),
                 ),
                 failed = emptyList(),
                 updatedAt = 3000L,
@@ -672,7 +672,7 @@ class MigrationTest {
         helper.createDatabase(dbName, 1).apply {
             execSQL(
                 "INSERT INTO Book (id, title, author, language, format, sha256, privatePath, sourceName, sizeBytes, importedAt) " +
-                    "VALUES (1, 'Helena', 'Machado de Assis', 'pt', 'EPUB', 'sha_helena', '/data/helena.epub', 'helena.epub', 1024, 1000)"
+                    "VALUES (1, 'Helena', 'Machado de Assis', 'pt', 'EPUB', 'sha_helena', '/data/helena.epub', 'helena.epub', 1024, 1000)",
             )
             close()
         }
@@ -752,7 +752,7 @@ class MigrationTest {
         helper.createDatabase(dbName, 5).apply {
             execSQL(
                 "INSERT INTO Series (id, name, styleNotes, glossaryVersion, createdAt, updatedAt) " +
-                    "VALUES (1, 'Ciclo de Fundação', 'Tom clássico', 2, 1000, 1000)"
+                    "VALUES (1, 'Ciclo de Fundação', 'Tom clássico', 2, 1000, 1000)",
             )
             close()
         }
@@ -788,7 +788,7 @@ class MigrationTest {
                     author = "Brandon Sanderson",
                     createdAt = 2000L,
                     updatedAt = 2000L,
-                )
+                ),
             )
             val created = db.series().byId(newId)
             assertEquals("Brandon Sanderson", created?.author)
@@ -806,19 +806,19 @@ class MigrationTest {
         helper.createDatabase(dbName, 6).apply {
             execSQL(
                 "INSERT INTO Series (id, name, author, styleNotes, glossaryVersion, createdAt, updatedAt) " +
-                    "VALUES (1, 'Duna', 'Frank Herbert', 'Tom solene', 3, 1000, 1000)"
+                    "VALUES (1, 'Duna', 'Frank Herbert', 'Tom solene', 3, 1000, 1000)",
             )
             execSQL(
                 "INSERT INTO Book (id, title, author, language, format, sha256, privatePath, sourceName, sizeBytes, importedAt, seriesId) " +
-                    "VALUES (1, 'Dune', 'Frank Herbert', 'en', 'EPUB', 'sha_dune_v6', '/data/dune.epub', 'dune.epub', 4096, 1000, 1)"
+                    "VALUES (1, 'Dune', 'Frank Herbert', 'en', 'EPUB', 'sha_dune_v6', '/data/dune.epub', 'dune.epub', 4096, 1000, 1)",
             )
             execSQL(
                 "INSERT INTO GlossaryEntry (id, seriesId, sourceTerm, targetTerm, notes, updatedAt) " +
-                    "VALUES (1, 1, 'Spice', 'Especiaria', 'Melange', 1000)"
+                    "VALUES (1, 1, 'Spice', 'Especiaria', 'Melange', 1000)",
             )
             execSQL(
                 "INSERT INTO TranslationJob (id, bookId, status, provider, modelId, blockTotal, blockDone, inputTokens, outputTokens, createdAt, updatedAt, seriesId, glossaryVersion, glossarySnapshot, styleNotesSnapshot, executionMode) " +
-                    "VALUES (1, 1, 'QUEUED', 'OPENAI', 'gpt-4o', 10, 0, 0, 0, 1000, 1000, 1, 3, '[]', 'Tom solene', 'SYNC')"
+                    "VALUES (1, 1, 'QUEUED', 'OPENAI', 'gpt-4o', 10, 0, 0, 0, 1000, 1000, 1, 3, '[]', 'Tom solene', 'SYNC')",
             )
             close()
         }
@@ -890,7 +890,7 @@ class MigrationTest {
                     metadataSourcesJson = """{"isbn":"OPEN_LIBRARY","seriesPosition":"WIKIDATA"}""",
                     charactersJson = sampleCharsJson,
                     locationsJson = sampleLocsJson,
-                )
+                ),
             )
             db.series().updateSeries(
                 existingSeries!!.copy(
@@ -900,7 +900,7 @@ class MigrationTest {
                     metadataSourcesJson = """{"summary":"WIKIDATA"}""",
                     charactersJson = sampleCharsJson,
                     locationsJson = sampleLocsJson,
-                )
+                ),
             )
 
             val updatedBook = db.books().byId(1)
@@ -930,11 +930,11 @@ class MigrationTest {
         helper.createDatabase(dbName, 7).apply {
             execSQL(
                 "INSERT INTO Book (id, title, author, language, format, sha256, privatePath, sourceName, sizeBytes, importedAt) " +
-                    "VALUES (1, 'Clean Code', 'Robert C. Martin', 'en', 'EPUB', 'sha_cleancode_v7', '/data/cleancode.epub', 'cleancode.epub', 4096, 1000)"
+                    "VALUES (1, 'Clean Code', 'Robert C. Martin', 'en', 'EPUB', 'sha_cleancode_v7', '/data/cleancode.epub', 'cleancode.epub', 4096, 1000)",
             )
             execSQL(
                 "INSERT INTO TranslationJob (id, bookId, status, provider, modelId, blockTotal, blockDone, inputTokens, outputTokens, createdAt, updatedAt, styleNotesSnapshot, executionMode) " +
-                    "VALUES (1, 1, 'QUEUED', 'OPENAI', 'gpt-4o', 10, 0, 0, 0, 1000, 1000, 'Tom claro', 'SYNC')"
+                    "VALUES (1, 1, 'QUEUED', 'OPENAI', 'gpt-4o', 10, 0, 0, 0, 1000, 1000, 'Tom claro', 'SYNC')",
             )
             close()
         }
@@ -972,7 +972,7 @@ class MigrationTest {
                     createdAt = 2000L,
                     updatedAt = 2000L,
                     customInstructionsSnapshot = "Mantenha termos de programação em inglês.",
-                )
+                ),
             )
             val insertedJob = db.translations().jobById(newJobId)
             assertNotNull(insertedJob)
@@ -987,15 +987,15 @@ class MigrationTest {
         helper.createDatabase(dbName, 8).apply {
             execSQL(
                 "INSERT INTO Book (id, title, author, language, format, sha256, privatePath, sourceName, sizeBytes, importedAt) " +
-                    "VALUES (1, 'Dune', 'Frank Herbert', 'en', 'EPUB', 'sha_dune_v8', '/data/dune.epub', 'dune.epub', 4096, 1000)"
+                    "VALUES (1, 'Dune', 'Frank Herbert', 'en', 'EPUB', 'sha_dune_v8', '/data/dune.epub', 'dune.epub', 4096, 1000)",
             )
             execSQL(
                 "INSERT INTO TranslationJob (id, bookId, status, provider, modelId, blockTotal, blockDone, inputTokens, outputTokens, createdAt, updatedAt, executionMode) " +
-                    "VALUES (1, 1, 'QUEUED', 'OPENAI', 'gpt-4o', 1, 0, 0, 0, 1000, 1000, 'SYNC')"
+                    "VALUES (1, 1, 'QUEUED', 'OPENAI', 'gpt-4o', 1, 0, 0, 0, 1000, 1000, 'SYNC')",
             )
             execSQL(
                 "INSERT INTO TranslationChunk (id, jobId, chunkIndex, spineIndex, startBlockIndex, endBlockIndex, blockCount, sourceText, translatedText, status, attemptCount, inputTokens, outputTokens, errorMessage, updatedAt) " +
-                    "VALUES (1, 1, 0, 0, 0, 0, 1, '⟦1⟧Hello Arrakis', NULL, 'PENDING', 0, 0, 0, NULL, 1000)"
+                    "VALUES (1, 1, 0, 0, 0, 0, 1, '⟦1⟧Hello Arrakis', NULL, 'PENDING', 0, 0, 0, NULL, 1000)",
             )
             close()
         }

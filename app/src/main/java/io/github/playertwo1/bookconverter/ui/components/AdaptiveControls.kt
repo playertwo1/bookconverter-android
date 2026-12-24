@@ -31,7 +31,6 @@ import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CheckboxColors
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.Surface as M3Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchColors
 import androidx.compose.material3.SwitchDefaults
@@ -57,6 +56,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.playertwo1.bookconverter.ui.theme.BookconverterTheme
 import io.github.playertwo1.bookconverter.ui.theme.bookconverterCheckboxColors
+import androidx.compose.material3.Surface as M3Surface
 
 object AdaptiveControlsDefaults {
     val MinTouchTargetHeight: Dp = 48.dp
@@ -358,6 +358,7 @@ fun AdaptiveToggleChip(
     role: Role = Role.Checkbox,
     statusDotColor: Color? = null,
     statusDescription: String? = null,
+    singleLine: Boolean = true,
 ) {
     val themeColors = BookconverterTheme.colors
     val shape = RoundedCornerShape(12.dp)
@@ -394,6 +395,7 @@ fun AdaptiveToggleChip(
             label = label,
             active = checked,
             statusDotColor = statusDotColor,
+            singleLine = singleLine,
         )
     }
 }
@@ -403,6 +405,7 @@ private fun AdaptiveChipContent(
     label: String,
     active: Boolean,
     statusDotColor: Color?,
+    singleLine: Boolean = true,
 ) {
     val themeColors = BookconverterTheme.colors
     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -415,9 +418,9 @@ private fun AdaptiveChipContent(
             color = if (active) themeColors.textPrimary else themeColors.textSecondary,
             fontSize = 15.sp,
             fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
-            softWrap = false,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
+            softWrap = !singleLine,
+            maxLines = if (singleLine) 1 else Int.MAX_VALUE,
+            overflow = if (singleLine) TextOverflow.Ellipsis else TextOverflow.Clip,
         )
     }
 }

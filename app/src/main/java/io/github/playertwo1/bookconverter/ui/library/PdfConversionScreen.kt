@@ -3,8 +3,8 @@ package io.github.playertwo1.bookconverter.ui.library
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
-import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
@@ -28,7 +28,6 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Surface as M3Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -65,6 +64,7 @@ import io.github.playertwo1.bookconverter.ui.theme.PrimaryButton
 import io.github.playertwo1.bookconverter.ui.theme.bookconverterTextFieldColors
 import kotlinx.coroutines.launch
 import java.io.File
+import androidx.compose.material3.Surface as M3Surface
 
 private const val PREVIEW_COLLAPSED_MAX_LINES = 6
 
@@ -107,7 +107,12 @@ fun PdfConversionScreen(
         onCancelCurrent = vm::cancelCurrent,
         onDismissFeedback = vm::dismissFeedback,
         onConvert = vm::convert,
-        onAddToLibrary = { vm.addToLibrary { id -> vm.reset(); onOpenBook(id) } },
+        onAddToLibrary = {
+            vm.addToLibrary { id ->
+                vm.reset()
+                onOpenBook(id)
+            }
+        },
         onSaveEpub = { suggestedName -> epubPicker.launch(suggestedName) },
         onShareEpub = { file ->
             val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)

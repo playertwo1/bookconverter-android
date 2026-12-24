@@ -4,7 +4,6 @@ import android.app.Application
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.core.net.toUri
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -21,7 +20,10 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
@@ -35,12 +37,6 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import io.github.playertwo1.bookconverter.ui.theme.bookconverterTextFieldColors
-import io.github.playertwo1.bookconverter.ui.theme.bookconverterSwitchColors
-import io.github.playertwo1.bookconverter.ui.components.AdaptiveControlsDefaults
-import io.github.playertwo1.bookconverter.ui.components.AdaptiveSelectableOptionRow
-import io.github.playertwo1.bookconverter.ui.components.AdaptiveSwitchRow
-import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -54,24 +50,33 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.net.toUri
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import io.github.playertwo1.bookconverter.core.provider.DriveFolder
 import io.github.playertwo1.bookconverter.core.update.UpdateCheckResult
 import io.github.playertwo1.bookconverter.data.CachedBookSummary
+import io.github.playertwo1.bookconverter.ui.components.AdaptiveControlsDefaults
 import io.github.playertwo1.bookconverter.ui.components.AdaptiveInsetContainer
+import io.github.playertwo1.bookconverter.ui.components.AdaptiveSelectableOptionRow
+import io.github.playertwo1.bookconverter.ui.components.AdaptiveSwitchRow
+import io.github.playertwo1.bookconverter.ui.components.AdaptiveTwoColumnRow
 import io.github.playertwo1.bookconverter.ui.theme.AppThemeMode
 import io.github.playertwo1.bookconverter.ui.theme.BookconverterTheme
 import io.github.playertwo1.bookconverter.ui.theme.DangerButton
 import io.github.playertwo1.bookconverter.ui.theme.DestructiveConfirmDialog
 import io.github.playertwo1.bookconverter.ui.theme.PrimaryButton
 import io.github.playertwo1.bookconverter.ui.theme.ThemePreferences
+import io.github.playertwo1.bookconverter.ui.theme.bookconverterSwitchColors
+import io.github.playertwo1.bookconverter.ui.theme.bookconverterTextFieldColors
 
 @Composable
 fun SettingsScreen(
@@ -94,6 +99,7 @@ fun SettingsScreen(
     var showRemoveHardcoverTokenDialog by rememberSaveable { mutableStateOf(false) }
     var showDisconnectDriveDialog by rememberSaveable { mutableStateOf(false) }
     var showClearAllCacheDialog by rememberSaveable { mutableStateOf(false) }
+    var bookCacheToClearId by rememberSaveable { mutableStateOf<Long?>(null) }
 
     val exportLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("application/zip"),
@@ -156,7 +162,7 @@ fun SettingsScreen(
                 isClearing = state.isClearingCache,
                 statusMessage = state.cacheStatusMessage,
                 onToggleDefault = vm::setUseTranslationCacheByDefault,
-                onClearBook = vm::clearTranslationCacheForBook,
+                onRequestClearBook = { bookCacheToClearId = it },
                 onRequestClearAll = { showClearAllCacheDialog = true },
             )
 
@@ -237,6 +243,23 @@ fun SettingsScreen(
                 vm.clearAllTranslationCache()
             },
             onDismiss = { showClearAllCacheDialog = false },
+        )
+    }
+
+    val pendingClearBook = bookCacheToClearId?.let { id ->
+        state.cachedBooks.firstOrNull { it.bookId == id }
+    }
+    if (pendingClearBook != null) {
+        DestructiveConfirmDialog(
+            title = "Limpar cache do livro?",
+            message = "Isso removerá ${pendingClearBook.entryCount} bloco(s) em cache de \"${pendingClearBook.bookTitle}\".",
+            secondaryMessage = "As traduções já concluídas na biblioteca não serão removidas, mas novas traduções deste livro precisarão chamar a IA novamente.",
+            confirmLabel = "Limpar",
+            onConfirm = {
+                bookCacheToClearId = null
+                vm.clearTranslationCacheForBook(pendingClearBook.bookId, pendingClearBook.bookTitle)
+            },
+            onDismiss = { bookCacheToClearId = null },
         )
     }
 
@@ -362,10 +385,37 @@ private fun HardcoverSettingsCard(
                 .defaultMinSize(minHeight = 48.dp),
         )
         Spacer(Modifier.height(10.dp))
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
+        if (hasHardcoverToken) {
+            AdaptiveTwoColumnRow(
+                spacing = 8.dp,
+                first = { itemModifier ->
+                    PrimaryButton(
+                        onClick = {
+                            if (onSaveToken(hardcoverTokenInput)) {
+                                hardcoverTokenInput = ""
+                            }
+                        },
+                        enabled = hardcoverTokenInput.isNotBlank(),
+                        modifier = itemModifier,
+                    ) {
+                        Text("Salvar token", fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                    }
+                },
+                second = { itemModifier ->
+                    Button(
+                        onClick = onRequestRemoveToken,
+                        modifier = itemModifier.defaultMinSize(minHeight = 48.dp),
+                        shape = RoundedCornerShape(12.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = BookconverterTheme.colors.field,
+                            contentColor = BookconverterTheme.colors.danger,
+                        ),
+                    ) {
+                        Text("Remover", fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                    }
+                },
+            )
+        } else {
             PrimaryButton(
                 onClick = {
                     if (onSaveToken(hardcoverTokenInput)) {
@@ -373,24 +423,9 @@ private fun HardcoverSettingsCard(
                     }
                 },
                 enabled = hardcoverTokenInput.isNotBlank(),
-                modifier = Modifier.weight(1f),
+                modifier = Modifier.fillMaxWidth(),
             ) {
                 Text("Salvar token", fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
-            }
-            if (hasHardcoverToken) {
-                Button(
-                    onClick = onRequestRemoveToken,
-                    modifier = Modifier
-                        .weight(1f)
-                        .defaultMinSize(minHeight = 48.dp),
-                    shape = RoundedCornerShape(12.dp),
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = BookconverterTheme.colors.field,
-                        contentColor = BookconverterTheme.colors.danger,
-                    ),
-                ) {
-                    Text("Remover", fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
-                }
             }
         }
         statusMessage?.let { msg ->
@@ -625,31 +660,30 @@ private fun GoogleDriveSettingsCard(
                     }
                 }
 
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    PrimaryButton(
-                        onClick = onOpenFolderPicker,
-                        modifier = Modifier.weight(1f),
-                    ) {
-                        Text("Escolher pasta", fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
-                    }
-
-                    Button(
-                        onClick = onRequestDisconnect,
-                        modifier = Modifier
-                            .weight(1f)
-                            .defaultMinSize(minHeight = 48.dp),
-                        shape = RoundedCornerShape(12.dp),
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = BookconverterTheme.colors.field,
-                            contentColor = BookconverterTheme.colors.danger,
-                        ),
-                    ) {
-                        Text("Desconectar", fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
-                    }
-                }
+                AdaptiveTwoColumnRow(
+                    spacing = 8.dp,
+                    first = { itemModifier ->
+                        PrimaryButton(
+                            onClick = onOpenFolderPicker,
+                            modifier = itemModifier,
+                        ) {
+                            Text("Escolher pasta", fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                        }
+                    },
+                    second = { itemModifier ->
+                        Button(
+                            onClick = onRequestDisconnect,
+                            modifier = itemModifier.defaultMinSize(minHeight = 48.dp),
+                            shape = RoundedCornerShape(12.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = BookconverterTheme.colors.field,
+                                contentColor = BookconverterTheme.colors.danger,
+                            ),
+                        ) {
+                            Text("Desconectar", fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                        }
+                    },
+                )
 
                 AdaptiveSwitchRow(
                     checked = state.driveAutoUpload,
@@ -691,6 +725,8 @@ private fun GoogleDriveSettingsCard(
     }
 }
 
+private const val CACHED_BOOKS_PREVIEW_LIMIT = 5
+
 @Composable
 private fun TranslationCacheSettingsCard(
     useByDefault: Boolean,
@@ -699,9 +735,10 @@ private fun TranslationCacheSettingsCard(
     isClearing: Boolean,
     statusMessage: String?,
     onToggleDefault: (Boolean) -> Unit,
-    onClearBook: (Long, String) -> Unit,
+    onRequestClearBook: (Long) -> Unit,
     onRequestClearAll: () -> Unit,
 ) {
+    var showAllCachedBooks by rememberSaveable { mutableStateOf(false) }
     Column(
         Modifier
             .padding(top = 16.dp)
@@ -778,11 +815,16 @@ private fun TranslationCacheSettingsCard(
 
         if (cachedBooks.isNotEmpty()) {
             Spacer(Modifier.height(10.dp))
+            val visibleBooks = if (showAllCachedBooks || cachedBooks.size <= CACHED_BOOKS_PREVIEW_LIMIT) {
+                cachedBooks
+            } else {
+                cachedBooks.take(CACHED_BOOKS_PREVIEW_LIMIT)
+            }
             Column(
                 modifier = Modifier.fillMaxWidth(),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                cachedBooks.forEach { item ->
+                visibleBooks.forEach { item ->
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -807,9 +849,13 @@ private fun TranslationCacheSettingsCard(
                             )
                         }
                         TextButton(
-                            onClick = { onClearBook(item.bookId, item.bookTitle) },
+                            onClick = { onRequestClearBook(item.bookId) },
                             enabled = !isClearing,
-                            modifier = Modifier.defaultMinSize(minHeight = 48.dp),
+                            modifier = Modifier
+                                .defaultMinSize(minHeight = AdaptiveControlsDefaults.MinTouchTargetHeight)
+                                .semantics {
+                                    contentDescription = "Limpar cache de ${item.bookTitle}"
+                                },
                         ) {
                             Text(
                                 "Limpar",
@@ -818,6 +864,25 @@ private fun TranslationCacheSettingsCard(
                                 fontWeight = FontWeight.SemiBold,
                             )
                         }
+                    }
+                }
+                if (cachedBooks.size > CACHED_BOOKS_PREVIEW_LIMIT) {
+                    TextButton(
+                        onClick = { showAllCachedBooks = !showAllCachedBooks },
+                        modifier = Modifier
+                            .align(Alignment.End)
+                            .defaultMinSize(minHeight = AdaptiveControlsDefaults.MinTouchTargetHeight),
+                    ) {
+                        Text(
+                            text = if (showAllCachedBooks) {
+                                "Mostrar menos"
+                            } else {
+                                "Ver todos os ${cachedBooks.size} livros"
+                            },
+                            color = BookconverterTheme.colors.accentText,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold,
+                        )
                     }
                 }
             }
@@ -1166,48 +1231,45 @@ private fun DriveFolderPickerDialog(
         },
         text = {
             Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(max = 380.dp)
-                    .verticalScroll(rememberScrollState()),
+                modifier = Modifier.fillMaxWidth(),
             ) {
                 if (currentBrowseId != DRIVE_ROOT_FOLDER_ID) {
-                    Row(
+                    AdaptiveTwoColumnRow(
                         modifier = Modifier
-                            .fillMaxWidth()
                             .clip(RoundedCornerShape(8.dp))
                             .background(BookconverterTheme.colors.field)
                             .padding(horizontal = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                    ) {
-                        Row(
-                            modifier = Modifier
-                                .weight(1f)
-                                .defaultMinSize(minHeight = AdaptiveControlsDefaults.MinTouchTargetHeight)
-                                .clip(RoundedCornerShape(8.dp))
-                                .clickable(
-                                    role = Role.Button,
-                                    onClickLabel = "Voltar para a pasta anterior",
-                                    onClick = onNavigateBack,
+                        spacing = 8.dp,
+                        first = { itemModifier ->
+                            Row(
+                                modifier = itemModifier
+                                    .defaultMinSize(minHeight = AdaptiveControlsDefaults.MinTouchTargetHeight)
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .clickable(
+                                        role = Role.Button,
+                                        onClickLabel = "Voltar para a pasta anterior",
+                                        onClick = onNavigateBack,
+                                    )
+                                    .padding(horizontal = 8.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    "← Voltar",
+                                    color = BookconverterTheme.colors.accentText,
+                                    fontSize = 14.sp,
+                                    fontWeight = FontWeight.SemiBold,
                                 )
-                                .padding(horizontal = 8.dp, vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Text(
-                                "← Voltar",
-                                color = BookconverterTheme.colors.accentText,
-                                fontSize = 14.sp,
-                                fontWeight = FontWeight.SemiBold,
-                            )
-                        }
-                        TextButton(
-                            onClick = onNavigateRoot,
-                            modifier = Modifier.defaultMinSize(minHeight = AdaptiveControlsDefaults.MinTouchTargetHeight),
-                        ) {
-                            Text("Ir para raiz", color = BookconverterTheme.colors.textTertiary, fontSize = 12.sp)
-                        }
-                    }
+                            }
+                        },
+                        second = { itemModifier ->
+                            TextButton(
+                                onClick = onNavigateRoot,
+                                modifier = itemModifier.defaultMinSize(minHeight = AdaptiveControlsDefaults.MinTouchTargetHeight),
+                            ) {
+                                Text("Ir para raiz", color = BookconverterTheme.colors.textTertiary, fontSize = 12.sp)
+                            }
+                        },
+                    )
                     Spacer(Modifier.height(10.dp))
                 }
 
@@ -1258,11 +1320,13 @@ private fun DriveFolderPickerDialog(
                         fontSize = 12.sp,
                         modifier = Modifier.padding(bottom = 6.dp),
                     )
-                    Column(
-                        modifier = Modifier.fillMaxWidth(),
+                    LazyColumn(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 220.dp),
                         verticalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
-                        foldersList.forEach { folder ->
+                        items(foldersList, key = { it.id }) { folder ->
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -1342,7 +1406,10 @@ private fun DriveFolderPickerDialog(
             }
         },
         confirmButton = {
-            PrimaryButton(onClick = onConfirmFolder) {
+            PrimaryButton(
+                onClick = onConfirmFolder,
+                enabled = !isFoldersLoading && !isCreatingFolder && foldersError == null,
+            ) {
                 Text("Selecionar esta pasta", fontWeight = FontWeight.SemiBold)
             }
         },

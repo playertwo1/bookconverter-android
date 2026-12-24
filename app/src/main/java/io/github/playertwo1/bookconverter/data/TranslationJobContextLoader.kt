@@ -19,19 +19,17 @@ data class LoadedTranslationJobContext(
     val styleNotes: String? get() = job.styleNotesSnapshot
     val customInstructions: String? get() = job.customInstructionsSnapshot
 
-    fun toPromptContext(basePrompt: String = Prompt.SYSTEM): TranslationPromptContext =
-        TranslationPromptContext(
-            glossary = glossary,
-            characters = characters,
-            examplePairs = examplePairs,
-            styleNotes = styleNotes,
-            bookContext = bookContext,
-            customInstructions = customInstructions,
-            basePrompt = basePrompt,
-        )
+    fun toPromptContext(basePrompt: String = Prompt.SYSTEM): TranslationPromptContext = TranslationPromptContext(
+        glossary = glossary,
+        characters = characters,
+        examplePairs = examplePairs,
+        styleNotes = styleNotes,
+        bookContext = bookContext,
+        customInstructions = customInstructions,
+        basePrompt = basePrompt,
+    )
 
-    fun createPromptAssembler(basePrompt: String = Prompt.SYSTEM): TranslationPromptAssembler =
-        TranslationPromptAssembler(toPromptContext(basePrompt))
+    fun createPromptAssembler(basePrompt: String = Prompt.SYSTEM): TranslationPromptAssembler = TranslationPromptAssembler(toPromptContext(basePrompt))
 
     fun toCacheContext(
         provider: String = job.provider,
