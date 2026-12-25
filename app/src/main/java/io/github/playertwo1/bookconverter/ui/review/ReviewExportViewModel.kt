@@ -881,6 +881,7 @@ data class ReviewExportUiState(
     val blockFeedback: ReviewBlockFeedback? = null,
     val findReplace: FindReplaceState = FindReplaceState(),
     val isSavingEdit: Boolean = false,
+    val isDriveConnected: Boolean = false,
 ) {
     val hasActiveFilters: Boolean
         get() = filter != ReviewFilter.TODOS || selectedSpineIndex != null || searchQuery.isNotBlank()
@@ -1262,6 +1263,7 @@ internal data class ReviewActionState(
     val blockFeedback: ReviewBlockFeedback? = null,
     val findReplace: FindReplaceState = FindReplaceState(),
     val isSavingEdit: Boolean = false,
+    val isDriveConnected: Boolean = false,
 ) {
     val isBusy: Boolean
         get() = when {
@@ -1865,6 +1867,10 @@ internal class ReviewExportActionRunner(
         state.update { it.copy(bilingualStyle = style) }
     }
 
+    fun setDriveConnected(connected: Boolean) {
+        state.update { it.copy(isDriveConnected = connected) }
+    }
+
     fun recordExportReport(
         report: ExportValidationReport,
         mode: EpubExportMode,
@@ -1926,6 +1932,18 @@ internal class ReviewDriveUploadController(
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
     private val createDriveGateway: () -> DriveUploadGateway,
 ) {
+    private var refreshJob: Job? = null
+
+    fun refreshConnectionStatus(): Job {
+        refreshJob?.cancel()
+        return scope.launch {
+            val connected = withContext(ioDispatcher) {
+                runSuspendCatching { createDriveGateway().isConnected }.getOrDefault(false)
+            }
+            actionRunner.setDriveConnected(connected)
+        }.also { refreshJob = it }
+    }
+
     fun uploadToDrive(
         format: String,
         performUpload: suspend (DriveUploadGateway) -> DriveUploadedFile,
@@ -1944,7 +1962,9 @@ internal class ReviewDriveUploadController(
             ) {
                 withContext(ioDispatcher) {
                     val driveSettings = createDriveGateway()
-                    if (!driveSettings.isConnected) {
+                    val connected = driveSettings.isConnected
+                    actionRunner.setDriveConnected(connected)
+                    if (!connected) {
                         throw DriveNotConnectedException()
                     }
                     val uploaded = performUpload(driveSettings)
@@ -2114,12 +2134,21 @@ class ReviewExportViewModel(private val app: Application) : AndroidViewModel(app
             blockFeedback = action.blockFeedback,
             findReplace = action.findReplace,
             isSavingEdit = action.isSavingEdit,
+            isDriveConnected = action.isDriveConnected,
         )
     }.stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5_000),
         initialValue = ReviewExportUiState(),
     )
+
+    init {
+        refreshDriveConnectionStatus()
+    }
+
+    fun refreshDriveConnectionStatus() {
+        driveUploadController.refreshConnectionStatus()
+    }
 
     fun setExportMode(mode: EpubExportMode) {
         actionRunner.setExportMode(mode)
@@ -2174,6 +2203,7 @@ class ReviewExportViewModel(private val app: Application) : AndroidViewModel(app
     }
 
     fun load(jobId: Long) {
+        refreshDriveConnectionStatus()
         if (jobIdFlow.value == jobId) return
         batchRunner.reset()
         singleBlockRunner.reset()
