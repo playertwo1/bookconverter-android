@@ -119,6 +119,7 @@ fun NewTranslationScreen(
     var showSheet by remember { mutableStateOf(false) }
     var showSeriesSheet by remember { mutableStateOf(false) }
     var showChaptersSheet by remember { mutableStateOf(false) }
+    var showContentFilterSheet by remember { mutableStateOf(false) }
     val uriHandler = LocalUriHandler.current
 
     val context = LocalContext.current
@@ -284,6 +285,14 @@ fun NewTranslationScreen(
                         Text("›", color = BookconverterTheme.colors.textSecondary, fontSize = 17.sp)
                     }
                 }
+
+                SectionTitle("Filtros de conteúdo")
+                ContentFilterCard(
+                    rules = state.contentFilterRules,
+                    stats = state.contentFilterStats,
+                    reloading = state.contentFilterReloading,
+                    onClick = { showContentFilterSheet = true },
+                )
 
                 BookMetadataCard(
                     book = book,
@@ -836,6 +845,17 @@ fun NewTranslationScreen(
             onClearAll = vm::clearAllChapters,
             onSelectRange = vm::selectChapterRange,
             onDismiss = { showChaptersSheet = false },
+        )
+    }
+
+    if (showContentFilterSheet) {
+        ContentFilterSheet(
+            rules = state.contentFilterRules,
+            stats = state.contentFilterStats,
+            onApply = { rules, saveAsDefault ->
+                vm.applyContentFilterRules(rules, saveAsDefault = saveAsDefault)
+            },
+            onDismiss = { showContentFilterSheet = false },
         )
     }
 

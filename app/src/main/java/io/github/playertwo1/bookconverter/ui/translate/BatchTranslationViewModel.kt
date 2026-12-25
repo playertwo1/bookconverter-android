@@ -386,6 +386,7 @@ class BatchTranslationViewModel internal constructor(
                     useBatchMode = s.batchMode,
                     useTranslationCache = s.useTranslationCache,
                 )
+                val defaultFilterRules = settings.contentFilterRules
                 withContext(Dispatchers.IO) {
                     TranslationJobPreparer.enqueueBooksSequentially(
                         books = books,
@@ -393,6 +394,9 @@ class BatchTranslationViewModel internal constructor(
                         seriesDao = db.series(),
                         bookDao = db.books(),
                         translationDao = db.translations(),
+                        loadChunksForBook = { book ->
+                            TranslationJobPreparer.loadAllChunksForBook(book, defaultFilterRules)
+                        },
                         onBookProgress = { index, total, book ->
                             _state.update {
                                 it.copy(enqueueProgress = BatchEnqueueProgress(index + 1, total, book.title))

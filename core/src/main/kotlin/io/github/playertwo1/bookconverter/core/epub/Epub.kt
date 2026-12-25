@@ -283,7 +283,48 @@ class Epub private constructor(
     }
 
     /** Block IDs are stable: "spine:index" plus the text hash, derived only from the file's bytes. */
-    fun blocks(): List<Block> = spine.indices.flatMap { i -> blocksOf(i, parse(spine[i])).map { it.first } }
+    fun blocks(filterRules: ContentFilterRules = ContentFilterRules.NONE): List<Block> = extractBlocks(filterRules).blocks
+
+    /**
+     * Extracts translatable leaf blocks filtered by [filterRules], preserving each retained
+     * block's original unfiltered spine leaf index and returning exclusion statistics.
+     */
+    fun extractBlocks(filterRules: ContentFilterRules = ContentFilterRules.DEFAULT): BlockExtractionResult {
+        val evaluator = ContentFilterEvaluator.compile(filterRules)
+        val retained = ArrayList<Block>()
+        var totalBlocks = 0
+        var excludedBlocks = 0
+        var retainedChars = 0
+        var excludedChars = 0
+        for (i in spine.indices) {
+            val spineBlocks = blocksOf(
+                spineIndex = i,
+                doc = parse(spine[i]),
+                evaluator = evaluator,
+                onExcluded = { el, _ ->
+                    totalBlocks++
+                    excludedBlocks++
+                    excludedChars += el.html().length
+                },
+            )
+            for ((block, _) in spineBlocks) {
+                totalBlocks++
+                retainedChars += block.html.length
+                retained.add(block)
+            }
+        }
+        return BlockExtractionResult(
+            blocks = retained,
+            stats = ContentFilterStats(
+                totalBlocks = totalBlocks,
+                retainedBlocks = retained.size,
+                excludedBlocks = excludedBlocks,
+                totalChars = retainedChars + excludedChars,
+                retainedChars = retainedChars,
+                excludedChars = excludedChars,
+            ),
+        )
+    }
 
     /**
      * Extracts translatable OPF metadata fields (`dc:title` and `dc:description`) in document order
@@ -1565,12 +1606,22 @@ class Epub private constructor(
             }
         }
 
-        private fun blocksOf(spineIndex: Int, doc: Document): List<Pair<Block, Element>> {
+        private fun blocksOf(
+            spineIndex: Int,
+            doc: Document,
+            evaluator: ContentFilterEvaluator? = null,
+            onExcluded: ((Element, String) -> Unit)? = null,
+        ): List<Pair<Block, Element>> {
             val body = bodyOf(doc) ?: return emptyList()
             val result = ArrayList<Pair<Block, Element>>()
             var index = 0
             forEachLeafBlock(body) { el, text ->
-                result.add(Block(spineIndex, index++, el.html(), text) to el)
+                val blockIdx = index++
+                if (evaluator != null && evaluator.shouldExclude(el, text)) {
+                    onExcluded?.invoke(el, text)
+                } else {
+                    result.add(Block(spineIndex, blockIdx, el.html(), text) to el)
+                }
             }
             return result
         }

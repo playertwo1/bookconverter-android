@@ -5,6 +5,9 @@ import android.content.pm.PackageManager
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import androidx.room.withTransaction
+import io.github.playertwo1.bookconverter.core.epub.ContentFilterEvaluator
+import io.github.playertwo1.bookconverter.core.epub.ContentFilterRules
+import io.github.playertwo1.bookconverter.core.epub.ContentFilterStats
 import io.github.playertwo1.bookconverter.core.epub.Epub
 import io.github.playertwo1.bookconverter.core.metadata.AggregatedSearchResponse
 import io.github.playertwo1.bookconverter.core.metadata.BookMetadataAggregator
@@ -133,6 +136,9 @@ data class NewTranslationState(
     val metadataFetch: BookMetadataFetchState = BookMetadataFetchState.Idle,
     val showMetadataLookup: Boolean = false,
     val metadataLookup: BookMetadataLookupUiState = BookMetadataLookupUiState(),
+    val contentFilterRules: ContentFilterRules = ContentFilterRules.DEFAULT,
+    val contentFilterStats: ContentFilterStats = ContentFilterStats(),
+    val contentFilterReloading: Boolean = false,
 ) {
     val supportsBatch: Boolean
         get() = when (provider) {
@@ -265,6 +271,7 @@ internal data class LoadedBookContent(
     val metadataAndTocChunks: List<Chunk> = emptyList(),
     val encodedChunks: List<String> = emptyList(),
     val encodedMetadataAndTocChunks: List<String> = emptyList(),
+    val contentFilterStats: ContentFilterStats = ContentFilterStats(),
 )
 
 internal const val CACHE_INSTRUCTIONS_DEBOUNCE_MS = 300L
@@ -399,22 +406,24 @@ internal class BookLoadRunner(
                 }
             }
             loaded.onSuccess { content ->
-                val (book, chunks, chapters, metadataAndTocChunks, encodedChunks, encodedMetadataAndTocChunks) = content
                 if (state.value.loadError != null) return@onSuccess
+                val book = content.book
                 val alreadyEnriched = book.hasEnrichedMetadata()
-                val defaultSelection = chapters.mapTo(linkedSetOf()) { it.spineIndex }
+                val defaultSelection = content.chapters.mapTo(linkedSetOf()) { it.spineIndex }
                 state.update { st ->
                     val selectedId = if (!st.seriesSelectionInitialized) book.seriesId else st.selectedSeriesId
                     st.copy(
                         book = book,
-                        chunks = chunks,
-                        encodedChunks = encodedChunks,
-                        metadataAndTocChunks = metadataAndTocChunks,
-                        encodedMetadataAndTocChunks = encodedMetadataAndTocChunks,
-                        chapters = chapters,
+                        chunks = content.chunks,
+                        encodedChunks = content.encodedChunks,
+                        metadataAndTocChunks = content.metadataAndTocChunks,
+                        encodedMetadataAndTocChunks = content.encodedMetadataAndTocChunks,
+                        chapters = content.chapters,
                         selectedSpineIndices = defaultSelection,
                         selectedSeriesId = selectedId,
                         seriesSelectionInitialized = true,
+                        contentFilterStats = content.contentFilterStats,
+                        contentFilterReloading = false,
                         metadataFetch = if (alreadyEnriched) {
                             BookMetadataFetchState.Ready(autoApplied = false)
                         } else {
@@ -494,6 +503,7 @@ class NewTranslationViewModel internal constructor(
         initialValue = NewTranslationState(),
     )
     private var modelsJob: Job? = null
+    private var filterReloadJob: Job? = null
     private var autoMetadataJob: Job? = null
     private var manualMetadataJob: Job? = null
     private var metadataReviewBook: Book? = null
@@ -503,9 +513,10 @@ class NewTranslationViewModel internal constructor(
         onLoadedNeedingMetadata = ::autoFetchBookMetadata,
         loadContentAction = {
             val book = db.books().byId(bookId) ?: throw Exception("Livro não encontrado")
+            val filterRules = _state.value.contentFilterRules
             Epub.open(File(book.privatePath)).use { epub ->
-                val blocks = epub.blocks()
-                val chunks = chunk(blocks)
+                val extracted = epub.extractBlocks(filterRules)
+                val chunks = chunk(extracted.blocks)
                 val metadataAndTocChunks = chunk(epub.metadataAndTocBlocks())
                 val chapters = buildTranslationChapters(
                     spine = epub.spine,
@@ -517,17 +528,24 @@ class NewTranslationViewModel internal constructor(
                     chunks = chunks,
                     chapters = chapters,
                     metadataAndTocChunks = metadataAndTocChunks,
+                    contentFilterStats = extracted.stats,
                 )
             }
         },
     )
 
     init {
-        loadBook()
-
         val available = Provider.entries.filter(settings::hasKey)
         val defaultUseCache = settings.useTranslationCacheByDefault
-        _state.update { it.copy(available = available, useTranslationCache = defaultUseCache) }
+        val defaultFilterRules = settings.contentFilterRules
+        _state.update {
+            it.copy(
+                available = available,
+                useTranslationCache = defaultUseCache,
+                contentFilterRules = defaultFilterRules,
+            )
+        }
+        loadBook()
         (settings.lastProvider?.takeIf { it in available } ?: available.firstOrNull())?.let(::selectProvider)
 
         viewModelScope.launch {
@@ -674,6 +692,72 @@ class NewTranslationViewModel internal constructor(
 
     fun setCustomInstructions(text: String) {
         _state.update { it.withCustomInstructions(text) }
+    }
+
+    fun applyContentFilterRules(rules: ContentFilterRules, saveAsDefault: Boolean = false) {
+        val normalized = rules.normalized()
+        if (!ContentFilterEvaluator.validate(normalized).isValid) return
+        if (saveAsDefault) {
+            settings.contentFilterRules = normalized
+        }
+        val currentBook = _state.value.book
+        val rulesChanged = _state.value.contentFilterRules != normalized
+        if (!rulesChanged) return
+        _state.update {
+            it.copy(
+                contentFilterRules = normalized,
+                preview = PreviewState.Idle,
+                contentFilterReloading = currentBook != null,
+            )
+        }
+        if (currentBook == null) {
+            loadBook()
+            return
+        }
+        reloadFilteredBookContent(currentBook, normalized)
+    }
+
+    private fun reloadFilteredBookContent(book: Book, filterRules: ContentFilterRules) {
+        filterReloadJob?.cancel()
+        filterReloadJob = viewModelScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                runSuspendCatching {
+                    Epub.open(File(book.privatePath)).use { epub ->
+                        val extracted = epub.extractBlocks(filterRules)
+                        val chunks = chunk(extracted.blocks)
+                        val encodedChunks = chunks.map(Prompt::encode)
+                        val chapters = buildTranslationChapters(
+                            spine = epub.spine,
+                            toc = epub.toc,
+                            chunks = chunks,
+                        )
+                        Triple(chunks, encodedChunks, chapters to extracted.stats)
+                    }
+                }
+            }
+            if (_state.value.contentFilterRules != filterRules) return@launch
+            result.onSuccess { (chunks, encodedChunks, chaptersAndStats) ->
+                val (chapters, stats) = chaptersAndStats
+                _state.update { st ->
+                    val availableIndices = chapters.mapTo(linkedSetOf()) { it.spineIndex }
+                    val nextSelection = when {
+                        st.selectedSpineIndices == null || st.allChaptersSelected -> availableIndices
+                        else -> st.selectedSpineIndices.filterTo(linkedSetOf()) { it in availableIndices }
+                    }
+                    st.copy(
+                        chunks = chunks,
+                        encodedChunks = encodedChunks,
+                        chapters = chapters,
+                        selectedSpineIndices = nextSelection,
+                        contentFilterStats = stats,
+                        contentFilterReloading = false,
+                        preview = PreviewState.Idle,
+                    )
+                }
+            }.onFailure {
+                _state.update { it.copy(contentFilterReloading = false) }
+            }
+        }
     }
 
     fun toggleChapter(spineIndex: Int) {
