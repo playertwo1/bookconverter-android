@@ -156,7 +156,6 @@ fun AppScaffold(
                 }
             }
             translatingBatch.isNotEmpty() -> {
-                BackHandler { translateBookIds = emptyList() }
                 CompositionLocalProvider(
                     LocalViewModelStoreOwner provides screenStores.ownerFor(ScreenStoreKeys.batchTranslate(translatingBatch)),
                 ) {

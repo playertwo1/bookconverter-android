@@ -878,6 +878,7 @@ internal fun CustomInstructionsCard(
     value: String,
     onValueChange: (String) -> Unit,
     modifier: Modifier = Modifier,
+    enabled: Boolean = true,
     fieldLabel: String = "Instruções para este livro",
     helperText: String = "Aplicado na prévia e em todos os blocos.",
 ) {
@@ -950,6 +951,7 @@ internal fun CustomInstructionsCard(
                     OutlinedTextField(
                         value = value,
                         onValueChange = onValueChange,
+                        enabled = enabled,
                         label = { Text(fieldLabel) },
                         placeholder = {
                             Text("Ex.: Português técnico claro; mantenha termos de programação em inglês.")
@@ -991,11 +993,16 @@ internal fun CustomInstructionsCard(
                         ) {
                             TextButton(
                                 onClick = { onValueChange("") },
+                                enabled = enabled,
                                 modifier = Modifier.defaultMinSize(minHeight = AdaptiveControlsDefaults.MinTouchTargetHeight),
                             ) {
                                 Text(
                                     text = "Limpar instruções",
-                                    color = BookconverterTheme.colors.textSecondary,
+                                    color = if (enabled) {
+                                        BookconverterTheme.colors.textSecondary
+                                    } else {
+                                        BookconverterTheme.colors.textTertiary
+                                    },
                                     fontSize = 13.sp,
                                 )
                             }
