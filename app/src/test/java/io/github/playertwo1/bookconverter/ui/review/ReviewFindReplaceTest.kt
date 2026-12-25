@@ -621,7 +621,13 @@ class ReviewFindReplaceTest {
             assertTrue(
                 controller.apply(1L, sampleBlocks, 0, { mapOf(10L to sampleChunk10()) }, { _, _, _ -> }),
             )
-            withTimeout(2_000L) { actionRunner.state.first { !it.findReplace.isApplying && it.findReplace.canUndoLastApply } }
+            withTimeout(2_000L) {
+                actionRunner.state.first {
+                    !it.findReplace.isApplying &&
+                        it.findReplace.canUndoLastApply &&
+                        it.blockFeedback?.retryAction == ReviewBlockRetryAction.UndoFindAndReplace
+                }
+            }
             assertEquals(ReviewBlockRetryAction.UndoFindAndReplace, actionRunner.state.value.blockFeedback?.retryAction)
 
             controller.invalidateUndoCheckpoint(expectedJobId = 99L)
