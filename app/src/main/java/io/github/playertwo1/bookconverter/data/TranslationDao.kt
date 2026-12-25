@@ -51,6 +51,13 @@ data class ChunkProgressSnapshot(
     val outputTokens: Long,
 )
 
+data class ChunkReplaceSnapshot(
+    val id: Long,
+    val blockCount: Int,
+    val translatedText: String?,
+    val status: String,
+)
+
 data class BulkChunkUpdate(
     val chunkId: Long,
     val translatedText: String?,
@@ -58,6 +65,22 @@ data class BulkChunkUpdate(
 )
 
 private const val SNAPSHOT_BATCH_QUERY_SIZE = 500
+
+private suspend fun loadChunkReplaceSnapshotsByIds(
+    dao: TranslationDao,
+    jobId: Long,
+    chunkIds: Collection<Long>,
+): Map<Long, ChunkReplaceSnapshot> {
+    if (chunkIds.isEmpty()) return emptyMap()
+    val distinctIds = chunkIds.distinct()
+    val snapshotsById = HashMap<Long, ChunkReplaceSnapshot>(distinctIds.size)
+    for (slice in distinctIds.chunked(SNAPSHOT_BATCH_QUERY_SIZE)) {
+        for (snapshot in dao.chunkReplaceSnapshots(jobId, slice)) {
+            snapshotsById[snapshot.id] = snapshot
+        }
+    }
+    return snapshotsById
+}
 
 internal fun mergePreservingEditedBlocks(
     existingTranslatedText: String?,
@@ -383,6 +406,13 @@ interface TranslationDao {
         updateJobStatus(jobId, JobStatus.QUEUED, null, updatedAt)
     }
 
+    @Transaction
+    suspend fun resumeJobWithBudget(jobId: Long, newBudget: Long, updatedAt: Long) {
+        resetFailedChunksToPending(jobId, updatedAt)
+        updateJobBudget(jobId, newBudget, updatedAt)
+        updateJobStatus(jobId, JobStatus.QUEUED, null, updatedAt)
+    }
+
     @Query(
         """
         UPDATE TranslationChunk 
@@ -408,6 +438,14 @@ interface TranslationDao {
 
     @Query("SELECT id, jobId, status, blockCount, sourceText, translatedText, inputTokens, outputTokens FROM TranslationChunk WHERE id IN (:chunkIds)")
     suspend fun chunkProgressSnapshots(chunkIds: List<Long>): List<ChunkProgressSnapshot>
+
+    @Query("SELECT id, blockCount, translatedText, status FROM TranslationChunk WHERE jobId = :jobId AND id IN (:chunkIds)")
+    suspend fun chunkReplaceSnapshots(jobId: Long, chunkIds: List<Long>): List<ChunkReplaceSnapshot>
+
+    suspend fun chunkReplaceSnapshotsByIds(
+        jobId: Long,
+        chunkIds: Collection<Long>,
+    ): Map<Long, ChunkReplaceSnapshot> = loadChunkReplaceSnapshotsByIds(this, jobId, chunkIds)
 
     @Query(
         """

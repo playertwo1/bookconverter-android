@@ -7,6 +7,7 @@ import io.github.playertwo1.bookconverter.core.epub.ChunkTranslationInput
 import io.github.playertwo1.bookconverter.core.epub.Epub
 import io.github.playertwo1.bookconverter.core.epub.EpubExportMode
 import io.github.playertwo1.bookconverter.core.epub.EpubExporter
+import io.github.playertwo1.bookconverter.core.epub.EpubZipCompressionPolicy
 import org.jsoup.Jsoup
 import org.jsoup.nodes.Comment
 import org.jsoup.nodes.Document
@@ -14,16 +15,21 @@ import org.jsoup.nodes.Element
 import org.jsoup.nodes.TextNode
 import org.jsoup.parser.Parser
 import org.jsoup.parser.Tag
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import java.io.File
+import java.util.Random
 import java.util.zip.CRC32
 import java.util.zip.ZipEntry
+import java.util.zip.ZipFile
+import java.util.zip.ZipInputStream
 import java.util.zip.ZipOutputStream
 
 class EpubPerformanceAndStreamingExportTest {
@@ -131,10 +137,8 @@ class EpubPerformanceAndStreamingExportTest {
             """.trimIndent()
         }
         val original = buildSyntheticEpub(tmp.newFile("parse_budget_orig.epub"), chapters)
-        val outFromChunks = tmp.newFile("parse_budget_chunks.epub")
-        val outFromMap = tmp.newFile("parse_budget_map.epub")
 
-        // Modify only chapters 1 and 4; leave 0, 2, 3, 5 unmodified.
+        // Modify chapters 1 and 4; leave 0, 2, 3, 5 unmodified.
         val chunks = listOf(
             ChunkTranslationInput(
                 spineIndex = 1,
@@ -153,47 +157,45 @@ class EpubPerformanceAndStreamingExportTest {
                 translatedText = "Primeiro parágrafo 4.",
             ),
         )
-        val modifiedPaths = setOf("OEBPS/text/ch1.xhtml", "OEBPS/text/ch4.xhtml")
+        val mapTranslations = mapOf("1:0" to "Capítulo 1", "4:1" to "Primeiro parágrafo 4.")
 
         val parseCounts = mutableMapOf<String, Int>()
         Epub.spineParseHook = { path -> parseCounts[path] = (parseCounts[path] ?: 0) + 1 }
         try {
-            // 1. exportPtBrFromChunks
-            val chunkReport = EpubExporter.exportPtBrFromChunks(original, outFromChunks, chunks)
-            assertTrue("Exportação deve ser válida: ${chunkReport.issues}", chunkReport.valid)
-            assertEquals(18, chunkReport.totalBlocks)
-            assertEquals(4, chunkReport.translatedBlocks)
-            assertEquals(14, chunkReport.untranslatedBlocks)
+            for (mode in listOf(EpubExportMode.MONOLINGUAL, EpubExportMode.BILINGUAL)) {
+                val tag = mode.name.lowercase()
 
-            for ((relPath, _) in chapters) {
-                val fullPath = "OEBPS/$relPath"
-                val count = parseCounts[fullPath] ?: 0
-                if (fullPath in modifiedPaths) {
-                    assertTrue("Modified chapter $fullPath parsed $count times (max 2)", count in 1..2)
-                } else {
-                    assertEquals("Unmodified chapter $fullPath must be parsed exactly once", 1, count)
-                }
-            }
+                // 1. exportPtBrFromChunks
+                parseCounts.clear()
+                val outFromChunks = tmp.newFile("parse_budget_chunks_$tag.epub")
+                val chunkReport = EpubExporter.exportPtBrFromChunks(original, outFromChunks, chunks, mode = mode)
+                assertTrue("Exportação ($mode) deve ser válida: ${chunkReport.issues}", chunkReport.valid)
+                assertEquals(18, chunkReport.totalBlocks)
+                assertEquals(4, chunkReport.translatedBlocks)
+                assertEquals(14, chunkReport.untranslatedBlocks)
+                assertEachChapterParsedOnce(chapters, parseCounts, "exportPtBrFromChunks/$mode")
 
-            // 2. exportPtBr (map overload)
-            parseCounts.clear()
-            val mapReport = EpubExporter.exportPtBr(
-                original,
-                outFromMap,
-                mapOf("1:0" to "Capítulo 1", "4:1" to "Primeiro parágrafo 4."),
-            )
-            assertTrue("Exportação por mapa deve ser válida: ${mapReport.issues}", mapReport.valid)
-            for ((relPath, _) in chapters) {
-                val fullPath = "OEBPS/$relPath"
-                val count = parseCounts[fullPath] ?: 0
-                if (fullPath in modifiedPaths) {
-                    assertTrue("Modified chapter $fullPath parsed $count times (max 2)", count in 1..2)
-                } else {
-                    assertEquals("Unmodified chapter $fullPath must be parsed exactly once", 1, count)
-                }
+                // 2. exportPtBr (map overload)
+                parseCounts.clear()
+                val outFromMap = tmp.newFile("parse_budget_map_$tag.epub")
+                val mapReport = EpubExporter.exportPtBr(original, outFromMap, mapTranslations, mode = mode)
+                assertTrue("Exportação por mapa ($mode) deve ser válida: ${mapReport.issues}", mapReport.valid)
+                assertEachChapterParsedOnce(chapters, parseCounts, "exportPtBr/$mode")
             }
         } finally {
             Epub.spineParseHook = null
+        }
+    }
+
+    private fun assertEachChapterParsedOnce(
+        chapters: List<Pair<String, String>>,
+        parseCounts: Map<String, Int>,
+        label: String,
+    ) {
+        for ((relPath, _) in chapters) {
+            val fullPath = "OEBPS/$relPath"
+            val count = parseCounts[fullPath] ?: 0
+            assertEquals("[$label] Chapter $fullPath must be parsed exactly once", 1, count)
         }
     }
 
@@ -709,6 +711,587 @@ class EpubPerformanceAndStreamingExportTest {
             assertWrappedBilingualOutput(original, outFile, ch0Translated, ch1Translated, placement, wrappedCount, blockTags)
         }
     }
+
+    @Test fun compressionPolicyMatchesPrecompressedFormatsAndExcludesTextAndVectors() = verifyCompressionPolicyExtensions()
+
+    @Test fun exportStoresUnmodifiedPrecompressedMediaAndDeflatesTextAndOverrides() = verifyExportStoresPrecompressedMedia(tmp)
+
+    @Test fun benchmarkExportWithTwentyMiBIncompressibleMediaIsSignificantlyFaster() = runTwentyMiBMediaExportBenchmark(tmp)
+
+    @Test
+    fun benchmarkFullBookSinglePassDomValidationVsTwoPassReopen() {
+        runFullBookSinglePassBenchmark(tmp)
+    }
+}
+
+private fun verifyCompressionPolicyExtensions() {
+    val shouldStore = listOf(
+        "OEBPS/images/cover.jpg",
+        "OEBPS/images/COVER.JPEG",
+        "OEBPS/images/plate.png",
+        "OEBPS/images/anim.gif",
+        "OEBPS/images/hero.webp",
+        "OEBPS/images/photo.avif",
+        "OEBPS/fonts/body.woff",
+        "OEBPS/fonts/BODY.WOFF2",
+        "OEBPS/audio/ch1.mp3",
+        "OEBPS/audio/ch2.m4a",
+        "OEBPS/audio/ch3.aac",
+        "OEBPS/audio/ch4.ogg",
+        "OEBPS/audio/ch5.opus",
+        "OEBPS/video/clip.mp4",
+        "OEBPS/video/clip.webm",
+        "OEBPS/audio/lossless.flac",
+    )
+    for (path in shouldStore) {
+        assertTrue("Expected STORED policy for $path", EpubZipCompressionPolicy.shouldStoreUncompressed(path))
+    }
+
+    val shouldDeflate = listOf(
+        "OEBPS/text/ch0.xhtml",
+        "OEBPS/text/ch0.html",
+        "META-INF/container.xml",
+        "OEBPS/content.opf",
+        "OEBPS/toc.ncx",
+        "OEBPS/styles/main.css",
+        "OEBPS/images/diagram.svg",
+        "OEBPS/fonts/serif.ttf",
+        "OEBPS/fonts/sans.otf",
+        "OEBPS/dir.jpg/readme",
+        "OEBPS/images/.jpg",
+        "OEBPS/images/trailing.",
+    )
+    for (path in shouldDeflate) {
+        assertFalse("Expected DEFLATED policy for $path", EpubZipCompressionPolicy.shouldStoreUncompressed(path))
+    }
+}
+
+private fun verifyExportStoresPrecompressedMedia(tmp: TemporaryFolder) {
+    val rng = Random(42L)
+    val mediaAssets = linkedMapOf(
+        "images/cover.jpg" to ByteArray(8_192).also(rng::nextBytes),
+        "images/figure.png" to ByteArray(6_144).also(rng::nextBytes),
+        "images/banner.webp" to ByteArray(4_096).also(rng::nextBytes),
+        "fonts/book.woff2" to ByteArray(4_096).also(rng::nextBytes),
+    )
+    val cssBytes = "body { margin: 1em; font-family: serif; }".toByteArray(Charsets.UTF_8)
+    val storedNoteBytes = "Pre-stored note payload".toByteArray(Charsets.UTF_8)
+
+    val original = buildSyntheticMediaEpub(
+        file = tmp.newFile("media_policy_orig.epub"),
+        chapters = listOf(
+            "text/ch0.xhtml" to """<html xmlns="http://www.w3.org/1999/xhtml"><body><h1>Chapter 1</h1><p>Original text.</p></body></html>""",
+            "text/ch1.xhtml" to """<html xmlns="http://www.w3.org/1999/xhtml"><body><h1>Chapter 2</h1><p>Untouched chapter.</p></body></html>""",
+        ),
+        extraEntries = buildList {
+            for ((relPath, bytes) in mediaAssets) {
+                add(Triple(relPath, bytes, false))
+            }
+            add(Triple("styles/main.css", cssBytes, false))
+            add(Triple("meta/note.txt", storedNoteBytes, true))
+        },
+    )
+
+    val outFile = tmp.newFile("media_policy_out.epub")
+    val report = EpubExporter.exportPtBrFromChunks(
+        originalFile = original,
+        outputFile = outFile,
+        chunkTranslations = listOf(
+            ChunkTranslationInput(0, 0, 1, 2, EpubExporter.encodeEditedBlocks(listOf("Capítulo 1", "Texto traduzido."))),
+        ),
+    )
+    assertTrue("Export should validate cleanly: ${report.issues}", report.valid)
+    assertExportedMediaCompression(outFile, mediaAssets, cssBytes, storedNoteBytes)
+
+    val memOutFile = tmp.newFile("media_policy_memory_out.epub")
+    Epub.read(original.readBytes()).use { memBook ->
+        memBook.rewriteToFileWithStats(memOutFile) { spineIndex, blockIndex ->
+            if (spineIndex == 0 && blockIndex == 1) "Texto traduzido em memória." else null
+        }
+    }
+    ZipFile(memOutFile).use { zip ->
+        for ((relPath, expectedBytes) in mediaAssets) {
+            val entry = zip.getEntry("OEBPS/$relPath")
+            assertNotNull("Missing media entry OEBPS/$relPath", entry)
+            assertEquals("Memory archive export should store OEBPS/$relPath uncompressed", ZipEntry.STORED, entry!!.method)
+            assertArrayEquals(expectedBytes, zip.getInputStream(entry).use { it.readBytes() })
+        }
+        assertEquals(ZipEntry.DEFLATED, zip.getEntry("OEBPS/text/ch0.xhtml")!!.method)
+        assertEquals(ZipEntry.DEFLATED, zip.getEntry("OEBPS/styles/main.css")!!.method)
+    }
+}
+
+private fun runTwentyMiBMediaExportBenchmark(tmp: TemporaryFolder) {
+    val rng = Random(20261225L)
+    val oneMiB = 1024 * 1024
+    val mediaEntries = buildList {
+        repeat(10) { i ->
+            add(Triple("images/photo_$i.jpg", ByteArray(oneMiB).also(rng::nextBytes), false))
+        }
+        repeat(10) { i ->
+            add(Triple("images/plate_$i.png", ByteArray(oneMiB).also(rng::nextBytes), false))
+        }
+    }
+    val chapters = (0 until 5).map { i ->
+        "text/ch$i.xhtml" to
+            """<html xmlns="http://www.w3.org/1999/xhtml"><body><h1>Chapter ${i + 1}</h1><p>Paragraph A of chapter $i.</p><p>Paragraph B of chapter $i.</p></body></html>"""
+    }
+    val original = buildSyntheticMediaEpub(tmp.newFile("bench_20mib_orig.epub"), chapters, mediaEntries)
+    val chunkTranslations = (0 until 5).map { i ->
+        ChunkTranslationInput(
+            spineIndex = i,
+            startBlockIndex = 0,
+            endBlockIndex = 2,
+            blockCount = 3,
+            translatedText = EpubExporter.encodeEditedBlocks(
+                listOf("Capítulo ${i + 1}", "Parágrafo A do capítulo $i.", "Parágrafo B do capítulo $i."),
+            ),
+        )
+    }
+
+    // Warmup passes (2) so JIT C2 compilation settles before timing.
+    repeat(2) { w ->
+        writeDeflatedBaselineEpub(original, tmp.newFile("bench_20mib_warmup_before_$w.epub"))
+        val report = EpubExporter.exportPtBrFromChunks(
+            originalFile = original,
+            outputFile = tmp.newFile("bench_20mib_warmup_after_$w.epub"),
+            chunkTranslations = chunkTranslations,
+        )
+        assertTrue("Warmup export should validate: ${report.issues}", report.valid)
+    }
+
+    val runs = 5
+    val beforeSamples = LongArray(runs)
+    val afterSamples = LongArray(runs)
+    for (r in 0 until runs) {
+        val beforeOut = tmp.newFile("bench_20mib_before_$r.epub")
+        val t0 = System.nanoTime()
+        writeDeflatedBaselineEpub(original, beforeOut)
+        beforeSamples[r] = System.nanoTime() - t0
+
+        val afterOut = tmp.newFile("bench_20mib_after_$r.epub")
+        val t1 = System.nanoTime()
+        val report = EpubExporter.exportPtBrFromChunks(
+            originalFile = original,
+            outputFile = afterOut,
+            chunkTranslations = chunkTranslations,
+        )
+        afterSamples[r] = System.nanoTime() - t1
+        assertTrue("Timed export should validate: ${report.issues}", report.valid)
+    }
+
+    val beforeMs = beforeSamples.sorted()[runs / 2] / 1_000_000.0
+    val afterMs = afterSamples.sorted()[runs / 2] / 1_000_000.0
+    val speedup = beforeMs / afterMs
+
+    println(
+        "BENCHMARK export 20 MiB incompressible media: " +
+            "beforeMs=${"%.1f".format(beforeMs)}, afterMs=${"%.1f".format(afterMs)}, " +
+            "speedup=${"%.2f".format(speedup)}x",
+    )
+
+    assertTrue(
+        "Expected STORED media export speedup > 1.5x over DEFLATED baseline " +
+            "(beforeMs=${"%.1f".format(beforeMs)}, afterMs=${"%.1f".format(afterMs)}, speedup=${"%.2f".format(speedup)}x)",
+        speedup > 1.5,
+    )
+}
+
+private fun buildSyntheticMediaEpub(
+    file: File,
+    chapters: List<Pair<String, String>>,
+    extraEntries: List<Triple<String, ByteArray, Boolean>>,
+): File {
+    val chapterManifest = chapters.mapIndexed { i, (relPath, _) ->
+        """<item id="c$i" href="$relPath" media-type="application/xhtml+xml"/>"""
+    }
+    val extraManifest = extraEntries.mapIndexed { i, (relPath, _, _) ->
+        val mediaType = when (relPath.substringAfterLast('.', "").lowercase()) {
+            "jpg", "jpeg" -> "image/jpeg"
+            "png" -> "image/png"
+            "webp" -> "image/webp"
+            "woff2" -> "font/woff2"
+            "css" -> "text/css"
+            else -> "application/octet-stream"
+        }
+        """<item id="r$i" href="$relPath" media-type="$mediaType"/>"""
+    }
+    val spineRefs = chapters.indices.joinToString("\n") { i -> """<itemref idref="c$i"/>""" }
+    val navItems = chapters.mapIndexed { i, (relPath, _) -> """<li><a href="$relPath">Chapter ${i + 1}</a></li>""" }.joinToString("\n")
+
+    val opf = """
+        <package xmlns="http://www.idpf.org/2007/opf" version="3.0">
+            <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+                <dc:title>Synthetic Media Book</dc:title>
+                <dc:language>en</dc:language>
+            </metadata>
+            <manifest>
+                <item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>
+                ${(chapterManifest + extraManifest).joinToString("\n")}
+            </manifest>
+            <spine>
+                $spineRefs
+            </spine>
+        </package>
+    """.trimIndent()
+
+    val nav = """
+        <html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops">
+            <body><nav epub:type="toc"><ol>$navItems</ol></nav></body>
+        </html>
+    """.trimIndent()
+
+    ZipOutputStream(file.outputStream().buffered()).use { z ->
+        fun put(name: String, bytes: ByteArray, stored: Boolean = false) {
+            val entry = ZipEntry(name)
+            if (stored) {
+                entry.method = ZipEntry.STORED
+                entry.size = bytes.size.toLong()
+                entry.compressedSize = bytes.size.toLong()
+                entry.crc = CRC32().apply { update(bytes) }.value
+            }
+            z.putNextEntry(entry)
+            z.write(bytes)
+            z.closeEntry()
+        }
+        put("mimetype", "application/epub+zip".toByteArray(Charsets.US_ASCII), stored = true)
+        put(
+            "META-INF/container.xml",
+            """<container xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="OEBPS/content.opf"/></rootfiles></container>""".toByteArray(),
+        )
+        put("OEBPS/content.opf", opf.toByteArray())
+        put("OEBPS/nav.xhtml", nav.toByteArray())
+        for ((relPath, html) in chapters) {
+            put("OEBPS/$relPath", html.toByteArray())
+        }
+        for ((relPath, bytes, stored) in extraEntries) {
+            put("OEBPS/$relPath", bytes, stored = stored)
+        }
+    }
+    return file
+}
+
+private fun assertExportedMediaCompression(
+    outFile: File,
+    mediaAssets: Map<String, ByteArray>,
+    cssBytes: ByteArray,
+    storedNoteBytes: ByteArray,
+) {
+    ZipInputStream(outFile.inputStream().buffered()).use { zis ->
+        val first = zis.nextEntry
+        assertNotNull("First ZIP entry must not be null", first)
+        assertEquals("mimetype", first!!.name)
+        assertEquals(ZipEntry.STORED, first.method)
+    }
+
+    ZipFile(outFile).use { zip ->
+        for ((relPath, expectedBytes) in mediaAssets) {
+            val path = "OEBPS/$relPath"
+            val entry = zip.getEntry(path)
+            assertNotNull("Missing exported entry $path", entry)
+            assertEquals("Expected $path to be ZipEntry.STORED", ZipEntry.STORED, entry!!.method)
+            assertEquals(expectedBytes.size.toLong(), entry.size)
+            assertEquals(CRC32().apply { update(expectedBytes) }.value, entry.crc)
+            assertArrayEquals(expectedBytes, zip.getInputStream(entry).use { it.readBytes() })
+        }
+
+        val storedNoteEntry = zip.getEntry("OEBPS/meta/note.txt")!!
+        assertEquals("Pre-existing STORED entry should stay STORED", ZipEntry.STORED, storedNoteEntry.method)
+        assertArrayEquals(storedNoteBytes, zip.getInputStream(storedNoteEntry).use { it.readBytes() })
+
+        for (deflatedPath in listOf("OEBPS/text/ch0.xhtml", "OEBPS/text/ch1.xhtml", "OEBPS/styles/main.css", "OEBPS/content.opf")) {
+            val entry = zip.getEntry(deflatedPath)
+            assertNotNull("Missing exported entry $deflatedPath", entry)
+            assertEquals("Expected $deflatedPath to be ZipEntry.DEFLATED", ZipEntry.DEFLATED, entry!!.method)
+        }
+        assertArrayEquals(cssBytes, zip.getInputStream(zip.getEntry("OEBPS/styles/main.css")!!).use { it.readBytes() })
+    }
+}
+
+private fun writeDeflatedBaselineEpub(source: File, target: File) {
+    ZipFile(source).use { zipIn ->
+        ZipOutputStream(target.outputStream().buffered()).use { zipOut ->
+            writeBaselineMimetype(zipIn, zipOut)
+            val entries = zipIn.entries()
+            while (entries.hasMoreElements()) {
+                val entry = entries.nextElement()
+                if (entry.isDirectory || entry.name == "mimetype") continue
+                zipOut.putNextEntry(ZipEntry(entry.name))
+                zipIn.getInputStream(entry).use { input -> input.copyTo(zipOut, bufferSize = 64 * 1024) }
+                zipOut.closeEntry()
+            }
+        }
+    }
+}
+
+private fun writeBaselineMimetype(zipIn: ZipFile, zipOut: ZipOutputStream) {
+    val mimetypeEntry = zipIn.getEntry("mimetype") ?: return
+    val data = zipIn.getInputStream(mimetypeEntry).use { it.readBytes() }
+    val crc = CRC32().apply { update(data) }.value
+    val stored = ZipEntry("mimetype").apply {
+        method = ZipEntry.STORED
+        size = data.size.toLong()
+        compressedSize = data.size.toLong()
+        this.crc = crc
+    }
+    zipOut.putNextEntry(stored)
+    zipOut.write(data)
+    zipOut.closeEntry()
+}
+
+private fun runFullBookSinglePassBenchmark(tmp: TemporaryFolder) {
+    val chapterCount = 20
+    val sectionsPerChapter = 5
+    val paragraphsPerSection = 16
+    val blocksPerChapter = 1 + sectionsPerChapter * (1 + paragraphsPerSection)
+    val original = buildAnchoredSyntheticEpub(
+        file = tmp.newFile("bench_full_book_orig.epub"),
+        chapterCount = chapterCount,
+        sectionsPerChapter = sectionsPerChapter,
+        paragraphsPerSection = paragraphsPerSection,
+    )
+    val chunks = buildFullBookChunks(chapterCount, blocksPerChapter)
+    val decodedBySpine = decodeChunksBySpine(chunks)
+
+    for (mode in listOf(EpubExportMode.MONOLINGUAL, EpubExportMode.BILINGUAL)) {
+        val tag = mode.name.lowercase()
+        assertSinglePassEliminatesPass2Reparses(
+            original = original,
+            tmp = tmp,
+            tag = tag,
+            mode = mode,
+            chapterCount = chapterCount,
+            chunks = chunks,
+            decodedBySpine = decodedBySpine,
+        )
+
+        repeat(2) { w ->
+            val warmBase = tmp.newFile("bench_2pass_warm_${tag}_$w.epub")
+            val warmNew = tmp.newFile("bench_1pass_warm_${tag}_$w.epub")
+            runTwoPassBaselineExport(original, warmBase, mode, decodedBySpine)
+            assertTrue(EpubExporter.exportPtBrFromChunks(original, warmNew, chunks, mode = mode).valid)
+        }
+
+        val runs = 5
+        val baselineSamples = LongArray(runs)
+        val singlePassSamples = LongArray(runs)
+        for (r in 0 until runs) {
+            val outBase = tmp.newFile("bench_2pass_${tag}_$r.epub")
+            val t0 = System.nanoTime()
+            val baseTotal = runTwoPassBaselineExport(original, outBase, mode, decodedBySpine)
+            baselineSamples[r] = System.nanoTime() - t0
+
+            val outNew = tmp.newFile("bench_1pass_${tag}_$r.epub")
+            val t1 = System.nanoTime()
+            val report = EpubExporter.exportPtBrFromChunks(original, outNew, chunks, mode = mode)
+            singlePassSamples[r] = System.nanoTime() - t1
+
+            assertTrue("Single-pass ($mode) must validate cleanly: ${report.issues}", report.valid)
+            assertEquals(baseTotal, report.totalBlocks)
+        }
+
+        val beforeMs = baselineSamples.sorted()[runs / 2] / 1_000_000.0
+        val afterMs = singlePassSamples.sorted()[runs / 2] / 1_000_000.0
+        val speedup = beforeMs / afterMs
+
+        // Keep wall-clock timings as diagnostic output; shared CI runners have ~10-20ms jitter
+        // over ~40ms runs, while the deterministic parse-count assertions above guard PR #143.
+        println(
+            "BENCHMARK full-book export ($mode, ${chapterCount}ch x $blocksPerChapter blocks + TOC fragments): " +
+                "before=${"%.1f".format(beforeMs)}ms, after=${"%.1f".format(afterMs)}ms, " +
+                "speedup=${"%.2f".format(speedup)}x",
+        )
+    }
+}
+
+private fun assertSinglePassEliminatesPass2Reparses(
+    original: File,
+    tmp: TemporaryFolder,
+    tag: String,
+    mode: EpubExportMode,
+    chapterCount: Int,
+    chunks: List<ChunkTranslationInput>,
+    decodedBySpine: Map<Int, Map<Int, String>>,
+) {
+    var spineParses = 0
+    var anchorParses = 0
+    Epub.spineParseHook = { spineParses++ }
+    Epub.anchorParseHook = { anchorParses++ }
+    try {
+        val baseOut = tmp.newFile("bench_2pass_contract_$tag.epub")
+        val baseTotal = runTwoPassBaselineExport(original, baseOut, mode, decodedBySpine)
+        val baselineSpineParses = spineParses
+        val baselineAnchorParses = anchorParses
+
+        spineParses = 0
+        anchorParses = 0
+        val singleOut = tmp.newFile("bench_1pass_contract_$tag.epub")
+        val report = EpubExporter.exportPtBrFromChunks(original, singleOut, chunks, mode = mode)
+        val singlePassSpineParses = spineParses
+        val singlePassAnchorParses = anchorParses
+
+        assertTrue("Single-pass ($mode) must validate cleanly: ${report.issues}", report.valid)
+        assertEquals(baseTotal, report.totalBlocks)
+        assertEquals(baseTotal, report.translatedBlocks)
+        assertEquals(0, report.untranslatedBlocks)
+        assertEquals(
+            "Two-pass baseline ($mode) should parse every modified chapter twice (rewrite + reopen)",
+            chapterCount * 2,
+            baselineSpineParses,
+        )
+        assertEquals(
+            "Two-pass baseline ($mode) should parse TOC chapter anchors three times " +
+                "(original open + exported reopen + fresh anchorCache validation)",
+            chapterCount * 3,
+            baselineAnchorParses,
+        )
+        assertEquals(
+            "Single-pass ($mode) must validate mutated DOM in pass 1 and avoid pass-2 spine reparses",
+            chapterCount,
+            singlePassSpineParses,
+        )
+        assertEquals(
+            "Single-pass ($mode) must reuse pass-1 anchor cache in pass 2 without reparsing chapters",
+            chapterCount,
+            singlePassAnchorParses,
+        )
+    } finally {
+        Epub.spineParseHook = null
+        Epub.anchorParseHook = null
+    }
+}
+
+private fun buildAnchoredSyntheticEpub(
+    file: File,
+    chapterCount: Int,
+    sectionsPerChapter: Int,
+    paragraphsPerSection: Int,
+): File {
+    val chapters = (0 until chapterCount).map { ch ->
+        val html = buildString {
+            append("""<html xmlns="http://www.w3.org/1999/xhtml"><head><title>Chapter ${ch + 1}</title></head><body>""")
+            append("<h1 id=\"ch$ch\">Chapter ${ch + 1}</h1>")
+            for (s in 0 until sectionsPerChapter) {
+                append("<h2 id=\"s$s\">Section ${s + 1} of Chapter ${ch + 1}</h2>")
+                for (p in 0 until paragraphsPerSection) {
+                    append("<p>Chapter $ch section $s paragraph $p with <em>inline</em> prose for realistic XML parsing load.</p>")
+                }
+            }
+            append("</body></html>")
+        }
+        "text/ch$ch.xhtml" to html
+    }
+    val manifestItems = chapters.mapIndexed { i, (relPath, _) ->
+        """<item id="c$i" href="$relPath" media-type="application/xhtml+xml"/>"""
+    }.joinToString("\n")
+    val spineRefs = chapters.indices.joinToString("\n") { i -> """<itemref idref="c$i"/>""" }
+    val navItems = (0 until chapterCount).joinToString("\n") { ch ->
+        val subItems = (0 until sectionsPerChapter).joinToString("") { s ->
+            """<li><a href="text/ch$ch.xhtml#s$s">Section ${s + 1}</a></li>"""
+        }
+        """<li><a href="text/ch$ch.xhtml#ch$ch">Chapter ${ch + 1}</a><ol>$subItems</ol></li>"""
+    }
+    val opf = """
+        <package xmlns="http://www.idpf.org/2007/opf" version="3.0">
+            <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+                <dc:title>Full Book Benchmark</dc:title>
+                <dc:language>en</dc:language>
+            </metadata>
+            <manifest>
+                <item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>
+                $manifestItems
+            </manifest>
+            <spine>$spineRefs</spine>
+        </package>
+    """.trimIndent()
+    val nav = """
+        <html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops">
+            <body><nav epub:type="toc"><ol>$navItems</ol></nav></body>
+        </html>
+    """.trimIndent()
+    ZipOutputStream(file.outputStream()).use { z ->
+        fun put(name: String, bytes: ByteArray, stored: Boolean = false) {
+            val entry = ZipEntry(name)
+            if (stored) {
+                entry.method = ZipEntry.STORED
+                entry.size = bytes.size.toLong()
+                entry.compressedSize = bytes.size.toLong()
+                entry.crc = CRC32().apply { update(bytes) }.value
+            }
+            z.putNextEntry(entry)
+            z.write(bytes)
+            z.closeEntry()
+        }
+        put("mimetype", "application/epub+zip".toByteArray(), stored = true)
+        put(
+            "META-INF/container.xml",
+            """<container xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="OEBPS/content.opf"/></rootfiles></container>""".toByteArray(),
+        )
+        put("OEBPS/content.opf", opf.toByteArray())
+        put("OEBPS/nav.xhtml", nav.toByteArray())
+        for ((relPath, html) in chapters) {
+            put("OEBPS/$relPath", html.toByteArray())
+        }
+    }
+    return file
+}
+
+private fun buildFullBookChunks(chapterCount: Int, blocksPerChapter: Int): List<ChunkTranslationInput> = (0 until chapterCount).map { ch ->
+    val translated = (0 until blocksPerChapter).map { idx ->
+        "Capítulo ${ch + 1} bloco traduzido $idx com <em>ênfase</em> em português."
+    }
+    ChunkTranslationInput(
+        spineIndex = ch,
+        startBlockIndex = 0,
+        endBlockIndex = blocksPerChapter - 1,
+        blockCount = blocksPerChapter,
+        translatedText = EpubExporter.encodeEditedBlocks(translated),
+    )
+}
+
+private fun decodeChunksBySpine(chunks: List<ChunkTranslationInput>): Map<Int, Map<Int, String>> {
+    val decodedBySpine = HashMap<Int, HashMap<Int, String>>()
+    for (chunk in chunks) {
+        val blocks = EpubExporter.decodeChunkBlocks(chunk.translatedText, chunk.blockCount) ?: continue
+        val spineMap = decodedBySpine.getOrPut(chunk.spineIndex) { HashMap() }
+        for (offset in 0 until chunk.blockCount) {
+            spineMap[chunk.startBlockIndex + offset] = blocks[offset]
+        }
+    }
+    return decodedBySpine
+}
+
+/** Reproduces the pre-optimization 0bf30d3 two-pass reopen flow (Epub.open(staged) + countBlocksInSpine + fresh anchorCache). */
+private fun runTwoPassBaselineExport(
+    originalFile: File,
+    outputFile: File,
+    mode: EpubExportMode,
+    decodedBySpine: Map<Int, Map<Int, String>>,
+): Int {
+    val stats = Epub.open(originalFile).use { orig ->
+        orig.rewriteToFileWithStats(outputFile, mode) { spineIdx, blockIdx ->
+            decodedBySpine[spineIdx]?.get(blockIdx)?.takeIf { it.isNotBlank() }
+        }
+    }
+    Epub.open(outputFile).use { exported ->
+        fun tocTargets(items: List<io.github.playertwo1.bookconverter.core.epub.TocEntry>): List<io.github.playertwo1.bookconverter.core.epub.TocEntry> = items.flatMap { listOf(it) + tocTargets(it.children) }
+        val anchorCache = HashMap<String, Set<String>>()
+        for (entry in tocTargets(exported.toc)) {
+            assertTrue(exported.hasEntry(entry.path))
+            if (entry.fragment != null) {
+                assertTrue(exported.hasAnchor(entry.path, entry.fragment!!, anchorCache))
+            }
+        }
+        for (i in exported.spine.indices) {
+            val count = if (stats.modifiedSpineIndices[i]) {
+                exported.countBlocksInSpine(i)
+            } else {
+                stats.blockCountsBySpine[i]
+            }
+            assertEquals(stats.expectedExportedBlockCountsBySpine[i], count)
+        }
+    }
+    return stats.totalBlocks
 }
 
 private const val INLINE_ONLY_CHAPTER_HTML = """<html xmlns="http://www.w3.org/1999/xhtml"><head><title>Inline</title></head><body>

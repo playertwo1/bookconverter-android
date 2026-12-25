@@ -44,10 +44,12 @@ import io.github.playertwo1.bookconverter.data.ExportCacheDirs
 import io.github.playertwo1.bookconverter.data.GoogleDriveSettings
 import io.github.playertwo1.bookconverter.data.JobStatus
 import io.github.playertwo1.bookconverter.data.ProviderSettings
+import io.github.playertwo1.bookconverter.data.ProviderTuning
 import io.github.playertwo1.bookconverter.data.TranslationChunk
 import io.github.playertwo1.bookconverter.data.TranslationDao
 import io.github.playertwo1.bookconverter.data.TranslationJob
 import io.github.playertwo1.bookconverter.data.TranslationJobContextLoader
+import io.github.playertwo1.bookconverter.data.tuning
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.currentCoroutineContext
@@ -306,6 +308,7 @@ class TranslationRunner(private val applicationContext: Context) {
 
                     val progressMutex = Mutex()
                     var maxDoneNotified = job.blockDone
+                    val executionTuning = resolveSyncExecutionTuning(provider?.let(providerSettings::tuning))
 
                     val outcome = try {
                         engine.runJob(
@@ -332,6 +335,8 @@ class TranslationRunner(private val applicationContext: Context) {
                                 }
                             },
                             bookContext = jobContext.bookContext,
+                            maxConcurrency = executionTuning.maxConcurrency,
+                            requestIntervalMs = executionTuning.requestIntervalMs,
                             customInstructions = jobContext.customInstructions,
                         )
                     } catch (ce: CancellationException) {
@@ -686,6 +691,8 @@ class TranslationRunner(private val applicationContext: Context) {
                 lock.unlock()
             }
         }
+
+        internal fun resolveSyncExecutionTuning(tuning: ProviderTuning?): ProviderTuning = (tuning ?: ProviderTuning()).clamped()
 
         internal fun createBatchRequestItemBuilder(
             promptAssembler: TranslationPromptAssembler,

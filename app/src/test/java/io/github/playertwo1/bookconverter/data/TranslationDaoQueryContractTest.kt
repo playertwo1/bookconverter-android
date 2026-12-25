@@ -111,4 +111,33 @@ class TranslationDaoQueryContractTest {
                 backupSrc.contains("execSQL(\"VACUUM\")"),
         )
     }
+
+    @Test
+    fun chunkReplaceSnapshotsFiltersByJobIdAndChunkIdsAndOmitsSourceText() {
+        val src = resolveDaoSource()
+        val pattern = Regex(
+            """@Query\s*\(\s*"([^"]+)"\s*\)\s*suspend\s+fun\s+chunkReplaceSnapshots\s*\(\s*jobId\s*:\s*Long\s*,\s*chunkIds\s*:\s*List<\s*Long\s*>\s*\)\s*:\s*List<\s*ChunkReplaceSnapshot\s*>""",
+            setOf(RegexOption.DOT_MATCHES_ALL),
+        )
+        val match = pattern.find(src)
+        assertTrue(
+            "Expected @Query-annotated chunkReplaceSnapshots(jobId: Long, chunkIds: List<Long>): List<ChunkReplaceSnapshot> in TranslationDao.kt",
+            match != null,
+        )
+        val normalizedSql = match!!.groupValues[1].replace(Regex("\\s+"), " ").trim()
+        assertTrue(
+            "Expected query to filter by jobId = :jobId AND id IN (:chunkIds), got: $normalizedSql",
+            normalizedSql.contains("WHERE jobId = :jobId AND id IN (:chunkIds)", ignoreCase = true),
+        )
+        assertTrue(
+            "Expected projection to omit sourceText, got: $normalizedSql",
+            !normalizedSql.contains("sourceText", ignoreCase = true) &&
+                !normalizedSql.contains("SELECT *", ignoreCase = true),
+        )
+        assertTrue(
+            "Expected chunkReplaceSnapshotsByIds to batch queries using SNAPSHOT_BATCH_QUERY_SIZE",
+            src.contains("suspend fun chunkReplaceSnapshotsByIds") &&
+                src.contains("distinctIds.chunked(SNAPSHOT_BATCH_QUERY_SIZE)"),
+        )
+    }
 }
