@@ -143,12 +143,19 @@ data class Verification(
     }
 }
 
+private data class EntryZipMetadata(
+    val method: Int,
+    val size: Long,
+    val crc: Long,
+)
+
 private interface EpubEntrySource : Closeable {
     val entryNames: List<String>
     operator fun contains(name: String): Boolean
     fun readBytesOrNull(name: String): ByteArray?
     fun readBytes(name: String): ByteArray = readBytesOrNull(name) ?: throw NoSuchElementException("Entrada ausente no EPUB: $name")
     fun openStream(name: String): InputStream
+    fun entryZipMetadata(name: String): EntryZipMetadata?
     fun materializeEntries(): LinkedHashMap<String, ByteArray>
 }
 
@@ -159,6 +166,13 @@ private class MemoryEpubArchive(
     override fun contains(name: String): Boolean = name in map
     override fun readBytesOrNull(name: String): ByteArray? = map[name]
     override fun openStream(name: String): InputStream = ByteArrayInputStream(readBytes(name))
+    override fun entryZipMetadata(name: String): EntryZipMetadata? {
+        if (!EpubZipCompressionPolicy.shouldStoreUncompressed(name)) return null
+        val bytes = map[name] ?: return null
+        val crc = CRC32().apply { update(bytes) }.value
+        return EntryZipMetadata(method = ZipEntry.DEFLATED, size = bytes.size.toLong(), crc = crc)
+    }
+
     override fun materializeEntries(): LinkedHashMap<String, ByteArray> = map
     override fun close() = Unit
 }
@@ -192,6 +206,12 @@ private class ZipFileEpubArchive(
     override fun openStream(name: String): InputStream {
         val entry = index[name] ?: throw NoSuchElementException("Entrada ausente no EPUB: $name")
         return zipFile.getInputStream(entry)
+    }
+
+    override fun entryZipMetadata(name: String): EntryZipMetadata? {
+        val entry = index[name] ?: return null
+        if (entry.size < 0L || entry.crc < 0L) return null
+        return EntryZipMetadata(method = entry.method, size = entry.size, crc = entry.crc)
     }
 
     override fun materializeEntries(): LinkedHashMap<String, ByteArray> {
@@ -233,6 +253,15 @@ private class OverlayEpubArchive(
     override fun contains(name: String): Boolean = name in overrides || name in base
     override fun readBytesOrNull(name: String): ByteArray? = overrides[name] ?: base.readBytesOrNull(name)
     override fun openStream(name: String): InputStream = overrides[name]?.let(::ByteArrayInputStream) ?: base.openStream(name)
+    override fun entryZipMetadata(name: String): EntryZipMetadata? {
+        val overrideBytes = overrides[name]
+        if (overrideBytes != null) {
+            if (!EpubZipCompressionPolicy.shouldStoreUncompressed(name)) return null
+            val crc = CRC32().apply { update(overrideBytes) }.value
+            return EntryZipMetadata(method = ZipEntry.DEFLATED, size = overrideBytes.size.toLong(), crc = crc)
+        }
+        return base.entryZipMetadata(name)
+    }
     override fun materializeEntries(): LinkedHashMap<String, ByteArray> {
         val out = base.materializeEntries()
         out.putAll(overrides)
@@ -1662,15 +1691,17 @@ class Epub private constructor(
 
                 for (name in archive.entryNames) {
                     if (!written.add(name)) continue
-                    zip.putNextEntry(ZipEntry(name))
                     val overrideBytes = overrides[name]
                     if (overrideBytes != null) {
+                        zip.putNextEntry(ZipEntry(name))
                         totalWritten += overrideBytes.size
                         if (totalWritten > MAX_TOTAL_BYTES) {
                             throw EpubException("Conteúdo descompactado grande demais (possível ZIP bomb)")
                         }
                         zip.write(overrideBytes)
                     } else {
+                        val entry = buildUnmodifiedZipEntry(name, archive.entryZipMetadata(name))
+                        zip.putNextEntry(entry)
                         archive.openStream(name).use { input ->
                             while (true) {
                                 val n = input.read(buffer)
@@ -1696,6 +1727,21 @@ class Epub private constructor(
                     zip.write(data)
                     zip.closeEntry()
                 }
+            }
+        }
+
+        private fun buildUnmodifiedZipEntry(name: String, metadata: EntryZipMetadata?): ZipEntry {
+            if (metadata == null || metadata.size < 0L || metadata.crc < 0L) return ZipEntry(name)
+            val shouldStore = EpubZipCompressionPolicy.shouldStoreUncompressed(name) || metadata.method == ZipEntry.STORED
+            return if (shouldStore) {
+                ZipEntry(name).apply {
+                    method = ZipEntry.STORED
+                    size = metadata.size
+                    compressedSize = metadata.size
+                    crc = metadata.crc
+                }
+            } else {
+                ZipEntry(name)
             }
         }
 
