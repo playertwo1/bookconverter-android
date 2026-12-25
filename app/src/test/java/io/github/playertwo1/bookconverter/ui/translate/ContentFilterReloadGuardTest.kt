@@ -1,0 +1,329 @@
+package io.github.playertwo1.bookconverter.ui.translate
+
+import io.github.playertwo1.bookconverter.core.epub.Block
+import io.github.playertwo1.bookconverter.core.epub.ContentFilterRules
+import io.github.playertwo1.bookconverter.core.epub.ContentFilterStats
+import io.github.playertwo1.bookconverter.core.provider.Provider
+import io.github.playertwo1.bookconverter.core.translate.Chunk
+import io.github.playertwo1.bookconverter.core.translate.Prompt
+import io.github.playertwo1.bookconverter.data.Book
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.runBlocking
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.io.IOException
+import java.util.concurrent.atomic.AtomicInteger
+
+class ContentFilterReloadGuardTest {
+
+    private fun sampleBook() = Book(
+        id = 11L,
+        title = "Clean Code",
+        author = "Robert C. Martin",
+        language = "en",
+        format = "EPUB",
+        sha256 = "sha-clean",
+        privatePath = "/tmp/clean_code.epub",
+        sourceName = "clean_code.epub",
+        sizeBytes = 4096L,
+        importedAt = 1_000L,
+    )
+
+    private fun sampleChunks(text: String = "Chapter 1 prose."): List<Chunk> = listOf(
+        Chunk(
+            listOf(
+                Block(
+                    spineIndex = 0,
+                    index = 0,
+                    html = "<p>$text</p>",
+                    text = text,
+                ),
+            ),
+        ),
+    )
+
+    private fun sampleChapters(chunks: List<Chunk>) = buildTranslationChapters(
+        spine = emptyList(),
+        toc = emptyList(),
+        chunks = chunks,
+    )
+
+    private fun readyState(
+        book: Book = sampleBook(),
+        chunks: List<Chunk> = sampleChunks(),
+        rules: ContentFilterRules = ContentFilterRules.DEFAULT,
+        stats: ContentFilterStats = ContentFilterStats(totalBlocks = 4, retainedBlocks = 3, excludedBlocks = 1),
+    ): NewTranslationState {
+        val chapters = sampleChapters(chunks)
+        return NewTranslationState(
+            book = book,
+            chunks = chunks,
+            encodedChunks = chunks.map(Prompt::encode),
+            chapters = chapters,
+            selectedSpineIndices = chapters.mapTo(linkedSetOf()) { it.spineIndex },
+            provider = Provider.OPENAI,
+            model = "gpt-4.1-mini",
+            contentFilterRules = rules,
+            contentFilterStats = stats,
+        )
+    }
+
+    private suspend fun waitUntil(timeoutMs: Long = 3_000L, predicate: () -> Boolean) {
+        val deadline = System.currentTimeMillis() + timeoutMs
+        while (!predicate() && System.currentTimeMillis() < deadline) {
+            delay(15L)
+        }
+        assertTrue("Timed out waiting for condition", predicate())
+    }
+
+    @Test
+    fun canPreviewCanStartAndStartGuardAreBlockedWhileContentFilterReloads() {
+        val base = readyState()
+        assertTrue(base.canPreview)
+        assertTrue(base.canStart)
+        assertTrue(base.canStartTranslationNow())
+
+        val reloading = base.copy(contentFilterReloading = true)
+        assertFalse(reloading.canPreview)
+        assertFalse(reloading.canStart)
+        assertFalse(reloading.canStartTranslationNow())
+    }
+
+    @Test
+    fun applyRulesIsIgnoredWhileTranslationIsStarting() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        val initialRules = ContentFilterRules.DEFAULT
+        val state = MutableStateFlow(readyState(rules = initialRules).copy(starting = true))
+        val reloadCalls = AtomicInteger(0)
+        val previewCancels = AtomicInteger(0)
+        val savedDefaults = mutableListOf<ContentFilterRules>()
+
+        try {
+            val coordinator = ContentFilterReloadCoordinator(
+                scope = scope,
+                state = state,
+                ioDispatcher = Dispatchers.IO,
+                saveDefaultRules = { savedDefaults += it },
+                onCancelPreview = { previewCancels.incrementAndGet() },
+                reloadAction = { _, _ ->
+                    reloadCalls.incrementAndGet()
+                    error("reload should not run while starting")
+                },
+            )
+
+            coordinator.applyRules(
+                ContentFilterRules(excludeCodeBlocks = true, excludeFootnotes = true),
+                saveAsDefault = true,
+            )
+
+            assertEquals(initialRules, state.value.contentFilterRules)
+            assertFalse(state.value.contentFilterReloading)
+            assertEquals(0, reloadCalls.get())
+            assertEquals(0, previewCancels.get())
+            assertTrue(savedDefaults.isEmpty())
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun isPreviewResponseStaleDetectsFilterRuleChangesAndReloading() {
+        val initialRules = ContentFilterRules.DEFAULT
+        val updatedRules = ContentFilterRules(excludeCodeBlocks = true, excludeFootnotes = true)
+        val base = readyState(rules = initialRules)
+
+        assertFalse(
+            isPreviewResponseStale(
+                state = base,
+                provider = Provider.OPENAI,
+                model = "gpt-4.1-mini",
+                customInstructions = null,
+                filterRules = initialRules,
+            ),
+        )
+        assertTrue(
+            isPreviewResponseStale(
+                state = base.copy(contentFilterRules = updatedRules),
+                provider = Provider.OPENAI,
+                model = "gpt-4.1-mini",
+                customInstructions = null,
+                filterRules = initialRules,
+            ),
+        )
+        assertTrue(
+            isPreviewResponseStale(
+                state = base.copy(contentFilterReloading = true),
+                provider = Provider.OPENAI,
+                model = "gpt-4.1-mini",
+                customInstructions = null,
+                filterRules = initialRules,
+            ),
+        )
+    }
+
+    @Test
+    fun applyRulesCancelsPreviewKeepsChunksDuringReloadAndAppliesNewContent() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        val initialChunks = sampleChunks("Initial text.")
+        val updatedChunks = sampleChunks("Filtered text.")
+        val updatedStats = ContentFilterStats(totalBlocks = 4, retainedBlocks = 2, excludedBlocks = 2)
+        val state = MutableStateFlow(
+            readyState(chunks = initialChunks).copy(
+                preview = PreviewState.Running,
+                contentFilterError = "Erro anterior",
+            ),
+        )
+        val reloadGate = CompletableDeferred<Unit>()
+        val previewCancels = AtomicInteger(0)
+
+        try {
+            val coordinator = ContentFilterReloadCoordinator(
+                scope = scope,
+                state = state,
+                ioDispatcher = Dispatchers.IO,
+                onCancelPreview = { previewCancels.incrementAndGet() },
+                reloadAction = { _, _ ->
+                    reloadGate.await()
+                    FilteredBookContent(
+                        chunks = updatedChunks,
+                        encodedChunks = updatedChunks.map(Prompt::encode),
+                        chapters = sampleChapters(updatedChunks),
+                        stats = updatedStats,
+                    )
+                },
+            )
+
+            val newRules = ContentFilterRules(excludeCodeBlocks = true, excludeFootnotes = true)
+            coordinator.applyRules(newRules)
+
+            assertEquals(1, previewCancels.get())
+            assertEquals(PreviewState.Idle, state.value.preview)
+            assertNull(state.value.contentFilterError)
+            assertTrue(state.value.contentFilterReloading)
+            assertFalse(state.value.canPreview)
+            assertFalse(state.value.canStart)
+            assertEquals(initialChunks, state.value.chunks)
+
+            reloadGate.complete(Unit)
+            waitUntil { !state.value.contentFilterReloading }
+
+            assertEquals(newRules, state.value.contentFilterRules)
+            assertEquals(updatedChunks, state.value.chunks)
+            assertEquals(updatedStats, state.value.contentFilterStats)
+            assertNull(state.value.contentFilterError)
+            assertTrue(state.value.canPreview)
+            assertTrue(state.value.canStart)
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun singleAndConsecutiveReloadFailuresRevertToLastAppliedRulesAndSetError() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        val initialRules = ContentFilterRules.DEFAULT
+        val initialChunks = sampleChunks("Original chunks.")
+        val initialStats = ContentFilterStats(totalBlocks = 5, retainedBlocks = 4, excludedBlocks = 1)
+        val state = MutableStateFlow(
+            readyState(
+                chunks = initialChunks,
+                rules = initialRules,
+                stats = initialStats,
+            ),
+        )
+        val savedDefaults = mutableListOf<ContentFilterRules>()
+        val attempt = AtomicInteger(0)
+
+        try {
+            val coordinator = ContentFilterReloadCoordinator(
+                scope = scope,
+                state = state,
+                ioDispatcher = Dispatchers.IO,
+                saveDefaultRules = { savedDefaults += it },
+                reloadAction = { _, _ ->
+                    val currentAttempt = attempt.incrementAndGet()
+                    throw IOException("Falha IO #$currentAttempt")
+                },
+            )
+
+            val firstAttemptRules = ContentFilterRules(excludeCodeBlocks = true, excludeFootnotes = true)
+            coordinator.applyRules(firstAttemptRules, saveAsDefault = true)
+            waitUntil { !state.value.contentFilterReloading && state.value.contentFilterError != null }
+
+            assertEquals(listOf(firstAttemptRules), savedDefaults)
+            assertEquals(initialRules, state.value.contentFilterRules)
+            assertEquals(initialChunks, state.value.chunks)
+            assertEquals(initialStats, state.value.contentFilterStats)
+            assertTrue(state.value.contentFilterError!!.contains("Falha IO #1"))
+
+            val secondAttemptRules = ContentFilterRules(excludeCodeBlocks = true, excludeTables = true)
+            coordinator.applyRules(secondAttemptRules)
+            waitUntil { !state.value.contentFilterReloading && state.value.contentFilterError?.contains("Falha IO #2") == true }
+
+            assertEquals(initialRules, state.value.contentFilterRules)
+            assertEquals(initialChunks, state.value.chunks)
+            assertEquals(initialStats, state.value.contentFilterStats)
+            assertNotNull(state.value.contentFilterError)
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun rapidEditsThenFailureRevertsToLastAppliedRulesNotCanceledIntermediateRules() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        val appliedRules = ContentFilterRules.DEFAULT
+        val intermediateRules = ContentFilterRules(excludeCodeBlocks = true, excludeFootnotes = true)
+        val failingRules = ContentFilterRules(excludeCodeBlocks = true, excludeTables = true)
+        val initialChunks = sampleChunks("Stable chunks.")
+        val state = MutableStateFlow(readyState(chunks = initialChunks, rules = appliedRules))
+        val firstStarted = CompletableDeferred<Unit>()
+        val firstGate = CompletableDeferred<Unit>()
+
+        try {
+            val coordinator = ContentFilterReloadCoordinator(
+                scope = scope,
+                state = state,
+                ioDispatcher = Dispatchers.IO,
+                reloadAction = { _, rules ->
+                    if (rules == intermediateRules) {
+                        firstStarted.complete(Unit)
+                        firstGate.await()
+                        FilteredBookContent(
+                            chunks = sampleChunks("Intermediate"),
+                            encodedChunks = sampleChunks("Intermediate").map(Prompt::encode),
+                            chapters = sampleChapters(sampleChunks("Intermediate")),
+                            stats = ContentFilterStats(totalBlocks = 2, retainedBlocks = 1, excludedBlocks = 1),
+                        )
+                    } else {
+                        throw IOException("EPUB corrompido")
+                    }
+                },
+            )
+
+            coordinator.applyRules(intermediateRules)
+            firstStarted.await()
+            assertEquals(intermediateRules, state.value.contentFilterRules)
+            assertTrue(state.value.contentFilterReloading)
+
+            coordinator.applyRules(failingRules)
+            waitUntil { !state.value.contentFilterReloading && state.value.contentFilterError != null }
+
+            assertEquals(appliedRules, state.value.contentFilterRules)
+            assertEquals(initialChunks, state.value.chunks)
+            assertTrue(state.value.contentFilterError!!.contains("EPUB corrompido"))
+        } finally {
+            scope.cancel()
+        }
+    }
+}

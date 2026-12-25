@@ -132,7 +132,6 @@ data class PdfConversionUiState(
     val title: String = "",
     val pageCount: Int = 0,
     val previews: List<PdfPagePreview> = emptyList(),
-    val previewPageNumber: Int = 1,
     val previewPageInput: String = "1",
     val busy: Boolean = false,
     val phase: String? = null,
@@ -542,10 +541,7 @@ class PdfConversionViewModel(app: Application) : AndroidViewModel(app) {
         _state.update(PdfConversionStateTransitions::dismissFeedback)
     }
     fun setPreviewPageInput(value: String) {
-        _state.update { current ->
-            val parsed = value.trim().toIntOrNull()?.takeIf { it in 1..current.pageCount }
-            current.copy(previewPageInput = value, previewPageNumber = parsed ?: current.previewPageNumber)
-        }
+        _state.update { it.copy(previewPageInput = value) }
     }
 
     fun inspectPage() {

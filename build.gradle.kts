@@ -10,12 +10,21 @@ plugins {
 
 spotless {
   kotlin {
-    target("core/src/**/*.kt", "app/src/**/*.kt")
-    targetExclude("**/build/**")
+    target(
+      fileTree("core/src") { include("**/*.kt") },
+      fileTree("app/src") { include("**/*.kt") },
+    )
     ktlint(libs.versions.ktlint.get()).setEditorConfigPath(rootProject.file(".editorconfig"))
   }
   kotlinGradle {
-    target("*.gradle.kts", "core/*.gradle.kts", "app/*.gradle.kts")
+    target(
+      files(
+        "build.gradle.kts",
+        "settings.gradle.kts",
+        "core/build.gradle.kts",
+        "app/build.gradle.kts",
+      ),
+    )
     ktlint(libs.versions.ktlint.get()).setEditorConfigPath(rootProject.file(".editorconfig"))
   }
 }

@@ -15,6 +15,10 @@ import io.github.playertwo1.bookconverter.core.provider.Provider
 import io.github.playertwo1.bookconverter.core.provider.ProviderClient
 import io.github.playertwo1.bookconverter.core.provider.ProviderError
 import io.github.playertwo1.bookconverter.data.ProviderSettings
+import io.github.playertwo1.bookconverter.data.ProviderTuning
+import io.github.playertwo1.bookconverter.data.resetTuning
+import io.github.playertwo1.bookconverter.data.setTuning
+import io.github.playertwo1.bookconverter.data.tuning
 import io.github.playertwo1.bookconverter.ui.runSuspendCatching
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
@@ -48,11 +52,58 @@ data class ProviderRow(
     val account: String? = null,
     /** CHATGPT only: waiting for the browser to come back to the loopback. */
     val signingIn: Boolean = false,
-)
+    val maxConcurrency: Int = ProviderTuning.DEFAULT_MAX_CONCURRENCY,
+    val requestIntervalMs: Long = ProviderTuning.DEFAULT_REQUEST_INTERVAL_MS,
+    val maxChunkChars: Int = ProviderTuning.DEFAULT_MAX_CHUNK_CHARS,
+) {
+    val tuning: ProviderTuning
+        get() = ProviderTuning(
+            maxConcurrency = maxConcurrency,
+            requestIntervalMs = requestIntervalMs,
+            maxChunkChars = maxChunkChars,
+        )
+}
 
 internal fun isValidProviderBaseUrl(url: String?): Boolean {
     val u = url?.trim()?.trimEnd('/').orEmpty()
     return u.isEmpty() || (u.startsWith("https://") && u.length > "https://".length)
+}
+
+internal sealed interface ProviderTuningValidation {
+    data class Valid(val tuning: ProviderTuning) : ProviderTuningValidation
+    data class Invalid(val message: String) : ProviderTuningValidation
+}
+
+internal fun validateProviderTuning(
+    concurrencyInput: String,
+    intervalMsInput: String,
+    chunkCharsInput: String,
+): ProviderTuningValidation {
+    val concurrency = concurrencyInput.trim().toIntOrNull()
+    if (concurrency == null || concurrency !in ProviderTuning.MIN_CONCURRENCY..ProviderTuning.MAX_CONCURRENCY) {
+        return ProviderTuningValidation.Invalid(
+            "A concorrência deve ficar entre ${ProviderTuning.MIN_CONCURRENCY} e ${ProviderTuning.MAX_CONCURRENCY}.",
+        )
+    }
+    val intervalMs = intervalMsInput.trim().toLongOrNull()
+    if (intervalMs == null || intervalMs !in ProviderTuning.MIN_REQUEST_INTERVAL_MS..ProviderTuning.MAX_REQUEST_INTERVAL_MS) {
+        return ProviderTuningValidation.Invalid(
+            "O intervalo entre requisições deve ficar entre ${ProviderTuning.MIN_REQUEST_INTERVAL_MS} e ${ProviderTuning.MAX_REQUEST_INTERVAL_MS} ms.",
+        )
+    }
+    val chunkChars = chunkCharsInput.trim().toIntOrNull()
+    if (chunkChars == null || chunkChars !in ProviderTuning.MIN_CHUNK_CHARS..ProviderTuning.MAX_CHUNK_CHARS) {
+        return ProviderTuningValidation.Invalid(
+            "O tamanho do bloco deve ficar entre ${ProviderTuning.MIN_CHUNK_CHARS} e ${ProviderTuning.MAX_CHUNK_CHARS} caracteres.",
+        )
+    }
+    return ProviderTuningValidation.Valid(
+        ProviderTuning(
+            maxConcurrency = concurrency,
+            requestIntervalMs = intervalMs,
+            maxChunkChars = chunkChars,
+        ).clamped(),
+    )
 }
 
 internal interface ProvidersSettingsGateway {
@@ -67,6 +118,9 @@ internal interface ProvidersSettingsGateway {
     val hostId: String
     var chatGptClientId: String?
     fun client(p: Provider): ProviderClient?
+    fun tuning(p: Provider): ProviderTuning = ProviderTuning()
+    fun setTuning(p: Provider, tuning: ProviderTuning) = Unit
+    fun resetTuning(p: Provider) = Unit
 }
 
 internal interface ChatGptOAuthGateway {
@@ -126,14 +180,20 @@ internal class ProvidersController(
         }
     }
 
-    private fun readRow(p: Provider, check: Check? = null, signingIn: Boolean = false) = ProviderRow(
-        provider = p,
-        hasKey = settings.hasKey(p),
-        baseUrl = settings.baseUrl(p),
-        check = check ?: settings.verifiedModels(p)?.let { Check.Ok(it) } ?: Check.Idle,
-        account = if (p == Provider.CHATGPT) settings.chatGptTokens()?.let { it.email ?: "conta conectada" } else null,
-        signingIn = signingIn,
-    )
+    private fun readRow(p: Provider, check: Check? = null, signingIn: Boolean = false): ProviderRow {
+        val tuning = settings.tuning(p).clamped()
+        return ProviderRow(
+            provider = p,
+            hasKey = settings.hasKey(p),
+            baseUrl = settings.baseUrl(p),
+            check = check ?: settings.verifiedModels(p)?.let { Check.Ok(it) } ?: Check.Idle,
+            account = if (p == Provider.CHATGPT) settings.chatGptTokens()?.let { it.email ?: "conta conectada" } else null,
+            signingIn = signingIn,
+            maxConcurrency = tuning.maxConcurrency,
+            requestIntervalMs = tuning.requestIntervalMs,
+            maxChunkChars = tuning.maxChunkChars,
+        )
+    }
 
     private fun updateRow(updated: ProviderRow) {
         _rows.update { rows -> rows.map { if (it.provider == updated.provider) updated else it } }
@@ -143,19 +203,67 @@ internal class ProvidersController(
         _rows.update { rows -> rows.map { if (it.provider == p) transform(it) else it } }
     }
 
-    /** Blank [key] keeps the saved key (so the user can change only the URL). Returns an error message or null. */
-    fun save(p: Provider, key: String, baseUrl: String): String? {
+    /** Blank [key] keeps the saved key (so the user can change only the URL or tuning). Returns an error message or null. */
+    fun save(
+        p: Provider,
+        key: String,
+        baseUrl: String,
+        concurrencyInput: String? = null,
+        intervalMsInput: String? = null,
+        chunkCharsInput: String? = null,
+    ): String? {
         if (!isValidProviderBaseUrl(baseUrl)) return "A URL base precisa começar com https://"
+        val validatedTuning = if (concurrencyInput != null && intervalMsInput != null && chunkCharsInput != null) {
+            when (val validation = validateProviderTuning(concurrencyInput, intervalMsInput, chunkCharsInput)) {
+                is ProviderTuningValidation.Invalid -> return validation.message
+                is ProviderTuningValidation.Valid -> validation.tuning
+            }
+        } else {
+            null
+        }
         dirtyProviders += p
         scope.launch {
             val updated = withContext(ioDispatcher) {
                 settings.setBaseUrl(p, baseUrl)
                 if (key.isNotBlank()) settings.setKey(p, key)
+                if (validatedTuning != null) settings.setTuning(p, validatedTuning)
                 readRow(p)
             }
             updateRow(updated)
         }
         return null
+    }
+
+    fun saveTuning(
+        p: Provider,
+        concurrencyInput: String,
+        intervalMsInput: String,
+        chunkCharsInput: String,
+    ): String? {
+        val validatedTuning = when (val validation = validateProviderTuning(concurrencyInput, intervalMsInput, chunkCharsInput)) {
+            is ProviderTuningValidation.Invalid -> return validation.message
+            is ProviderTuningValidation.Valid -> validation.tuning
+        }
+        dirtyProviders += p
+        scope.launch {
+            val updated = withContext(ioDispatcher) {
+                settings.setTuning(p, validatedTuning)
+                readRow(p)
+            }
+            updateRow(updated)
+        }
+        return null
+    }
+
+    fun resetTuning(p: Provider) {
+        dirtyProviders += p
+        scope.launch {
+            val updated = withContext(ioDispatcher) {
+                settings.resetTuning(p)
+                readRow(p)
+            }
+            updateRow(updated)
+        }
     }
 
     fun removeKey(p: Provider) {
@@ -332,6 +440,9 @@ class ProvidersViewModel(private val app: Application) : AndroidViewModel(app) {
                     settings.chatGptClientId = value
                 }
             override fun client(p: Provider): ProviderClient? = settings.client(p)
+            override fun tuning(p: Provider): ProviderTuning = settings.tuning(p)
+            override fun setTuning(p: Provider, tuning: ProviderTuning) = settings.setTuning(p, tuning)
+            override fun resetTuning(p: Provider) = settings.resetTuning(p)
         },
         chatGptOAuth = object : ChatGptOAuthGateway {
             private val auth = ChatGptAuth()
@@ -358,7 +469,21 @@ class ProvidersViewModel(private val app: Application) : AndroidViewModel(app) {
 
     val rows: StateFlow<List<ProviderRow>> = controller.rows
 
-    fun save(p: Provider, key: String, baseUrl: String): String? = controller.save(p, key, baseUrl)
+    fun save(
+        p: Provider,
+        key: String,
+        baseUrl: String,
+        concurrencyInput: String? = null,
+        intervalMsInput: String? = null,
+        chunkCharsInput: String? = null,
+    ): String? = controller.save(p, key, baseUrl, concurrencyInput, intervalMsInput, chunkCharsInput)
+    fun saveTuning(
+        p: Provider,
+        concurrencyInput: String,
+        intervalMsInput: String,
+        chunkCharsInput: String,
+    ): String? = controller.saveTuning(p, concurrencyInput, intervalMsInput, chunkCharsInput)
+    fun resetTuning(p: Provider) = controller.resetTuning(p)
     fun removeKey(p: Provider) = controller.removeKey(p)
     fun verify(p: Provider) = controller.verify(p)
     fun signInChatGpt() = controller.signInChatGpt()

@@ -56,8 +56,17 @@ class TranslationDaoQueryContractTest {
             daoSrc.contains("DELETE FROM TranslationCacheEntry WHERE updatedAt < :minUpdatedAt"),
         )
         assertTrue(
-            "Expected cacheStats to sum UTF-8 byte lengths via LENGTH(CAST(translatedText AS BLOB))",
-            daoSrc.contains("LENGTH(CAST(translatedText AS BLOB))"),
+            "Expected upsertCacheEntry to persist UTF-8 byteSize via LENGTH(CAST(:translatedText AS BLOB))",
+            daoSrc.contains("LENGTH(CAST(:translatedText AS BLOB))") &&
+                daoSrc.contains("byteSize = excluded.byteSize"),
+        )
+        assertTrue(
+            "Expected cacheStats to sum persisted byteSize column",
+            daoSrc.contains("COALESCE(SUM(byteSize), 0) AS totalBytes"),
+        )
+        assertTrue(
+            "Expected oldestCacheEntrySizes to select id and persisted byteSize",
+            daoSrc.contains("SELECT id, byteSize FROM TranslationCacheEntry ORDER BY updatedAt ASC, id ASC LIMIT :limit"),
         )
         assertTrue(
             "Expected LRU ordering by updatedAt ASC, id ASC",
@@ -70,7 +79,7 @@ class TranslationDaoQueryContractTest {
     }
 
     @Test
-    fun translationCacheEntityDeclaresUpdatedAtIndexAndMigration9To10Matches() {
+    fun translationCacheEntityDeclaresCoveringIndexAndMigrationsMatch() {
         fun resolveFile(relPath: String): String {
             val candidates = listOf(File("src/main/java/$relPath"), File("app/src/main/java/$relPath"))
             return candidates.firstOrNull { it.isFile }?.readText()
@@ -79,15 +88,20 @@ class TranslationDaoQueryContractTest {
 
         val cacheSrc = resolveFile("io/github/playertwo1/bookconverter/data/TranslationCache.kt")
         assertTrue(
-            "TranslationCacheEntry must declare Index(value = [\"updatedAt\"])",
-            cacheSrc.contains("Index(value = [\"updatedAt\"])"),
+            "TranslationCacheEntry must declare covering Index(value = [\"updatedAt\", \"id\", \"byteSize\"])",
+            cacheSrc.contains("Index(value = [\"updatedAt\", \"id\", \"byteSize\"])"),
         )
 
         val dbSrc = resolveFile("io/github/playertwo1/bookconverter/data/AppDatabase.kt")
         assertTrue(
-            "AppDatabase must define MIGRATION_9_10 creating index_TranslationCacheEntry_updatedAt",
+            "AppDatabase must retain historical MIGRATION_9_10 creating index_TranslationCacheEntry_updatedAt",
             dbSrc.contains("MIGRATION_9_10") &&
                 dbSrc.contains("index_TranslationCacheEntry_updatedAt"),
+        )
+        assertTrue(
+            "AppDatabase must define MIGRATION_10_11 backfilling byteSize and creating index_TranslationCacheEntry_updatedAt_id_byteSize",
+            dbSrc.contains("MIGRATION_10_11") &&
+                dbSrc.contains("index_TranslationCacheEntry_updatedAt_id_byteSize"),
         )
 
         val backupSrc = resolveFile("io/github/playertwo1/bookconverter/data/BackupManager.kt")
@@ -95,6 +109,35 @@ class TranslationDaoQueryContractTest {
             "BackupManager must strip TranslationCacheEntry and VACUUM temporary snapshot",
             backupSrc.contains("DELETE FROM TranslationCacheEntry") &&
                 backupSrc.contains("execSQL(\"VACUUM\")"),
+        )
+    }
+
+    @Test
+    fun chunkReplaceSnapshotsFiltersByJobIdAndChunkIdsAndOmitsSourceText() {
+        val src = resolveDaoSource()
+        val pattern = Regex(
+            """@Query\s*\(\s*"([^"]+)"\s*\)\s*suspend\s+fun\s+chunkReplaceSnapshots\s*\(\s*jobId\s*:\s*Long\s*,\s*chunkIds\s*:\s*List<\s*Long\s*>\s*\)\s*:\s*List<\s*ChunkReplaceSnapshot\s*>""",
+            setOf(RegexOption.DOT_MATCHES_ALL),
+        )
+        val match = pattern.find(src)
+        assertTrue(
+            "Expected @Query-annotated chunkReplaceSnapshots(jobId: Long, chunkIds: List<Long>): List<ChunkReplaceSnapshot> in TranslationDao.kt",
+            match != null,
+        )
+        val normalizedSql = match!!.groupValues[1].replace(Regex("\\s+"), " ").trim()
+        assertTrue(
+            "Expected query to filter by jobId = :jobId AND id IN (:chunkIds), got: $normalizedSql",
+            normalizedSql.contains("WHERE jobId = :jobId AND id IN (:chunkIds)", ignoreCase = true),
+        )
+        assertTrue(
+            "Expected projection to omit sourceText, got: $normalizedSql",
+            !normalizedSql.contains("sourceText", ignoreCase = true) &&
+                !normalizedSql.contains("SELECT *", ignoreCase = true),
+        )
+        assertTrue(
+            "Expected chunkReplaceSnapshotsByIds to batch queries using SNAPSHOT_BATCH_QUERY_SIZE",
+            src.contains("suspend fun chunkReplaceSnapshotsByIds") &&
+                src.contains("distinctIds.chunked(SNAPSHOT_BATCH_QUERY_SIZE)"),
         )
     }
 }

@@ -6,6 +6,7 @@ import io.github.playertwo1.bookconverter.core.provider.Provider
 import io.github.playertwo1.bookconverter.core.translate.Chunk
 import io.github.playertwo1.bookconverter.core.translate.Glossary
 import io.github.playertwo1.bookconverter.core.translate.GlossaryTerm
+import io.github.playertwo1.bookconverter.core.translate.MAX_CHUNK_CHARS
 import io.github.playertwo1.bookconverter.core.translate.Prompt
 import io.github.playertwo1.bookconverter.core.translate.chunk
 import io.github.playertwo1.bookconverter.data.Book
@@ -13,6 +14,7 @@ import io.github.playertwo1.bookconverter.data.BookContextBuilder
 import io.github.playertwo1.bookconverter.data.BookDao
 import io.github.playertwo1.bookconverter.data.ChunkStatus
 import io.github.playertwo1.bookconverter.data.JobStatus
+import io.github.playertwo1.bookconverter.data.ProviderTuning
 import io.github.playertwo1.bookconverter.data.Series
 import io.github.playertwo1.bookconverter.data.SeriesDao
 import io.github.playertwo1.bookconverter.data.TranslationCacheContext
@@ -39,6 +41,7 @@ internal data class PreparedTranslationJobConfig(
     val customInstructions: String?,
     val useBatchMode: Boolean,
     val useTranslationCache: Boolean,
+    val maxChunkChars: Int = MAX_CHUNK_CHARS,
 )
 
 internal data class PreparedJobResult(
@@ -150,10 +153,15 @@ internal object TranslationJobPreparer {
     fun loadAllChunksForBook(
         book: Book,
         filterRules: ContentFilterRules = ContentFilterRules.DEFAULT,
+        maxChunkChars: Int = MAX_CHUNK_CHARS,
     ): List<Chunk> = Epub.open(File(book.privatePath)).use { epub ->
-        val spineChunks = chunk(epub.blocks(filterRules))
+        val clampedMaxChars = maxChunkChars.coerceIn(
+            ProviderTuning.MIN_CHUNK_CHARS,
+            ProviderTuning.MAX_CHUNK_CHARS,
+        )
+        val spineChunks = chunk(epub.blocks(filterRules), clampedMaxChars)
         if (spineChunks.isEmpty()) return@use emptyList()
-        val metadataAndTocChunks = chunk(epub.metadataAndTocBlocks())
+        val metadataAndTocChunks = chunk(epub.metadataAndTocBlocks(), clampedMaxChars)
         metadataAndTocChunks + spineChunks
     }
 
@@ -239,7 +247,7 @@ internal object TranslationJobPreparer {
         seriesDao: SeriesDao,
         bookDao: BookDao,
         translationDao: TranslationDao,
-        loadChunksForBook: suspend (Book) -> List<Chunk> = ::loadAllChunksForBook,
+        loadChunksForBook: suspend (Book) -> List<Chunk> = { book -> loadAllChunksForBook(book, maxChunkChars = config.maxChunkChars) },
         nowProvider: () -> Long = System::currentTimeMillis,
         onBookProgress: (index: Int, total: Int, book: Book) -> Unit = { _, _, _ -> },
         enqueueQueueManager: () -> Unit,
