@@ -33,6 +33,18 @@ import java.io.File
 
 enum class LibraryFilter { ALL, TRANSLATED, PENDING }
 
+enum class LibraryBannerSeverity {
+    SUCCESS,
+    WARNING,
+    ERROR,
+}
+
+data class BatchImportProgress(
+    val currentIndex: Int,
+    val total: Int,
+    val currentName: String,
+)
+
 data class BatchImportFailure(
     val displayName: String,
     val errorMessage: String,
@@ -70,18 +82,36 @@ fun formatBatchImportSummary(summary: BatchImportSummary): String {
     return parts.joinToString(" · ")
 }
 
+fun resolveBatchImportSeverity(summary: BatchImportSummary): LibraryBannerSeverity = when {
+    summary.failures.isNotEmpty() && summary.importedBooks.isEmpty() && summary.duplicates.isEmpty() ->
+        LibraryBannerSeverity.ERROR
+    summary.failures.isNotEmpty() || summary.duplicates.isNotEmpty() ->
+        LibraryBannerSeverity.WARNING
+    else ->
+        LibraryBannerSeverity.SUCCESS
+}
+
 internal suspend fun <T> importMultipleSequentially(
     items: List<T>,
     displayNameOf: (T) -> String,
     importOne: suspend (T) -> ImportResult,
+    onFileProgress: (BatchImportProgress) -> Unit = {},
 ): BatchImportSummary {
     val imported = mutableListOf<Book>()
     val duplicates = mutableListOf<Book>()
     val failures = mutableListOf<BatchImportFailure>()
     val linkedSeries = mutableListOf<String>()
+    val total = items.size
 
-    for (item in items) {
+    items.forEachIndexed { index, item ->
         val name = displayNameOf(item)
+        onFileProgress(
+            BatchImportProgress(
+                currentIndex = index + 1,
+                total = total,
+                currentName = name,
+            ),
+        )
         try {
             val result = importOne(item)
             if (result.alreadyInLibrary) {
@@ -415,8 +445,14 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
     private val _message = MutableStateFlow<String?>(null)
     val message: StateFlow<String?> = _message.asStateFlow()
 
+    private val _messageSeverity = MutableStateFlow(LibraryBannerSeverity.SUCCESS)
+    val messageSeverity: StateFlow<LibraryBannerSeverity> = _messageSeverity.asStateFlow()
+
     private val _importing = MutableStateFlow(false)
     val importing: StateFlow<Boolean> = _importing.asStateFlow()
+
+    private val _importProgress = MutableStateFlow<BatchImportProgress?>(null)
+    val importProgress: StateFlow<BatchImportProgress?> = _importProgress.asStateFlow()
 
     private val _selection = MutableStateFlow(LibrarySelectionState())
     val selection: StateFlow<LibrarySelectionState> = _selection.asStateFlow()
@@ -424,7 +460,14 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
     private val deleteController = LibraryDeleteController(
         scope = viewModelScope,
         deleteAction = { bookId -> QueueManager.deleteBook(getApplication<Application>(), bookId) },
-        onMessage = { _message.value = it },
+        onMessage = { text ->
+            _message.value = text
+            _messageSeverity.value = when {
+                text.startsWith("Falha ao excluir") -> LibraryBannerSeverity.ERROR
+                text.contains("já não está na biblioteca") -> LibraryBannerSeverity.WARNING
+                else -> LibraryBannerSeverity.SUCCESS
+            }
+        },
     )
     val deletingBookId: StateFlow<Long?> = deleteController.deletingBookId
 
@@ -469,8 +512,9 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
         deleteController.deleteBook(bookId, onFinished)
     }
 
-    fun showMessage(text: String) {
+    fun showMessage(text: String, severity: LibraryBannerSeverity = LibraryBannerSeverity.SUCCESS) {
         _message.value = text
+        _messageSeverity.value = severity
     }
 
     private fun resolveDisplayName(uri: Uri): String {
@@ -493,6 +537,7 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
     fun import(uri: Uri, onImported: (Long) -> Unit) {
         viewModelScope.launch {
             _importing.value = true
+            _importProgress.value = null
             try {
                 val result = importSingleUri(uri)
                 _message.value = when {
@@ -500,13 +545,20 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
                     result.linkedSeriesName != null -> "“${result.book.title}” importado · série “${result.linkedSeriesName}”"
                     else -> "“${result.book.title}” importado"
                 }
+                _messageSeverity.value = if (result.alreadyInLibrary) {
+                    LibraryBannerSeverity.WARNING
+                } else {
+                    LibraryBannerSeverity.SUCCESS
+                }
                 if (!result.alreadyInLibrary) onImported(result.book.id)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: EpubException) {
                 _message.value = e.message
+                _messageSeverity.value = LibraryBannerSeverity.ERROR
             } catch (e: Exception) {
                 _message.value = "Falha ao importar: " + (e.message ?: e.javaClass.simpleName)
+                _messageSeverity.value = LibraryBannerSeverity.ERROR
             } finally {
                 _importing.value = false
             }
@@ -521,15 +573,24 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
         }
         viewModelScope.launch {
             _importing.value = true
+            _importProgress.value = BatchImportProgress(
+                currentIndex = 1,
+                total = uris.size,
+                currentName = "",
+            )
             try {
                 val summary = withContext(Dispatchers.IO) {
                     importMultipleSequentially(
                         items = uris,
                         displayNameOf = ::resolveDisplayName,
                         importOne = ::importSingleUri,
+                        onFileProgress = { progress ->
+                            _importProgress.value = progress
+                        },
                     )
                 }
                 _message.value = formatBatchImportSummary(summary)
+                _messageSeverity.value = resolveBatchImportSeverity(summary)
                 if (summary.importedBookIds.isNotEmpty()) {
                     _selection.value = LibrarySelectionState(
                         active = true,
@@ -540,8 +601,10 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
                 throw ce
             } catch (e: Exception) {
                 _message.value = "Falha ao importar: " + (e.message ?: e.javaClass.simpleName)
+                _messageSeverity.value = LibraryBannerSeverity.ERROR
             } finally {
                 _importing.value = false
+                _importProgress.value = null
             }
         }
     }

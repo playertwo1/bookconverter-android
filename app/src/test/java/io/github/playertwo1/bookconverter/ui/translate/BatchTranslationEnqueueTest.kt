@@ -358,4 +358,72 @@ class BatchTranslationEnqueueTest {
         assertFalse(confirmed.batchCeilingConflict)
         assertTrue(confirmed.canStart)
     }
+
+    @Test
+    fun removeBookAndExcludeActiveSupportUndoLastRemoval() {
+        val item1 = BatchBookItem(sampleBook(1L, "Vol 1"), hasActiveOrQueuedJob = false)
+        val item2 = BatchBookItem(sampleBook(2L, "Vol 2"), hasActiveOrQueuedJob = true, activeJobStatusLabel = "Em andamento")
+        val item3 = BatchBookItem(sampleBook(3L, "Vol 3"), hasActiveOrQueuedJob = true, activeJobStatusLabel = "Na fila")
+
+        val initial = BatchTranslationState(
+            loading = false,
+            items = listOf(item1, item2, item3),
+            provider = Provider.OPENAI,
+            model = "gpt-5.2",
+        )
+        assertFalse(initial.canUndoRemoval)
+
+        // Removing a single book records it and undo restores it
+        val afterRemoveOne = initial.removeBook(1L)
+        assertEquals(listOf(2L, 3L), afterRemoveOne.items.map { it.book.id })
+        assertTrue(afterRemoveOne.canUndoRemoval)
+        assertEquals(listOf(1L), afterRemoveOne.lastRemovedItems.map { it.book.id })
+
+        // No-op removal preserves existing undo state
+        val afterNoOp = afterRemoveOne.removeBook(999L)
+        assertEquals(afterRemoveOne, afterNoOp)
+
+        val afterUndoOne = afterRemoveOne.undoLastRemoval()
+        assertEquals(listOf(2L, 3L, 1L), afterUndoOne.items.map { it.book.id })
+        assertFalse(afterUndoOne.canUndoRemoval)
+
+        // Excluding active/queued books to an empty queue allows one-tap undo
+        val allActive = BatchTranslationState(
+            loading = false,
+            items = listOf(item2, item3),
+            provider = Provider.OPENAI,
+            model = "gpt-5.2",
+        )
+        val afterExcludeAll = allActive.excludeActiveOrQueuedBooks()
+        assertTrue(afterExcludeAll.items.isEmpty())
+        assertTrue(afterExcludeAll.canUndoRemoval)
+        assertEquals(listOf(2L, 3L), afterExcludeAll.lastRemovedItems.map { it.book.id })
+
+        val afterUndoAll = afterExcludeAll.undoLastRemoval()
+        assertEquals(listOf(2L, 3L), afterUndoAll.items.map { it.book.id })
+        assertFalse(afterUndoAll.canUndoRemoval)
+    }
+
+    @Test
+    fun startingBusyStateBlocksStartAndTracksEnqueueProgress() {
+        val ready = BatchTranslationState(
+            loading = false,
+            items = listOf(BatchBookItem(sampleBook(1L, "Vol 1")), BatchBookItem(sampleBook(2L, "Vol 2"))),
+            provider = Provider.OPENAI,
+            model = "gpt-5.2",
+            rejectedEfforts = setOf("high"),
+        )
+        assertTrue(ready.canStart)
+
+        val busy = ready.copy(
+            starting = true,
+            enqueueProgress = BatchEnqueueProgress(currentIndex = 1, total = 2, currentTitle = "Vol 1"),
+        )
+        assertFalse(busy.canStart)
+        assertEquals(1, busy.enqueueProgress?.currentIndex)
+        assertEquals(2, busy.enqueueProgress?.total)
+        assertEquals("Vol 1", busy.enqueueProgress?.currentTitle)
+        assertTrue("high" in busy.rejectedEfforts)
+        assertFalse("medium" in busy.rejectedEfforts)
+    }
 }

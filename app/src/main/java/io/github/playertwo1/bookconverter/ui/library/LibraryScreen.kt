@@ -92,7 +92,9 @@ fun LibraryScreen(
     val bookItems by vm.bookItems.collectAsStateWithLifecycle()
     val filter by vm.filter.collectAsStateWithLifecycle()
     val message by vm.message.collectAsStateWithLifecycle()
+    val messageSeverity by vm.messageSeverity.collectAsStateWithLifecycle()
     val importing by vm.importing.collectAsStateWithLifecycle()
+    val importProgress by vm.importProgress.collectAsStateWithLifecycle()
     val deletingBookId by vm.deletingBookId.collectAsStateWithLifecycle()
     val hasConfiguredProvider by vm.hasConfiguredProvider.collectAsStateWithLifecycle()
     val selection by vm.selection.collectAsStateWithLifecycle()
@@ -189,6 +191,13 @@ fun LibraryScreen(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
+                        val currentImportProgress = importProgress
+                        val importButtonLabel = when {
+                            currentImportProgress != null ->
+                                "Importando ${currentImportProgress.currentIndex} de ${currentImportProgress.total}…"
+                            importing -> "Importando…"
+                            else -> "+ Importar livros"
+                        }
                         PrimaryButton(
                             onClick = {
                                 vm.clearMessage()
@@ -201,7 +210,7 @@ fun LibraryScreen(
                             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 12.dp),
                         ) {
                             Text(
-                                if (importing) "Importando…" else "+ Importar livro",
+                                importButtonLabel,
                                 textAlign = TextAlign.Center,
                             )
                         }
@@ -252,7 +261,62 @@ fun LibraryScreen(
                 }
                 message?.let { msg ->
                     item {
-                        Text(msg, color = BookconverterTheme.colors.textSecondary, modifier = Modifier.padding(top = 12.dp))
+                        val colors = BookconverterTheme.colors
+                        val (containerColor, contentColor, borderColor) = when (messageSeverity) {
+                            LibraryBannerSeverity.ERROR -> Triple(
+                                colors.dangerSoft,
+                                colors.danger,
+                                colors.danger.copy(alpha = 0.5f),
+                            )
+                            LibraryBannerSeverity.WARNING -> Triple(
+                                colors.warningSoft,
+                                colors.warning,
+                                colors.warning.copy(alpha = 0.5f),
+                            )
+                            LibraryBannerSeverity.SUCCESS -> Triple(
+                                colors.positiveSoft,
+                                colors.positive,
+                                colors.positive.copy(alpha = 0.5f),
+                            )
+                        }
+                        M3Surface(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(top = 12.dp),
+                            color = containerColor,
+                            shape = RoundedCornerShape(16.dp),
+                            border = BorderStroke(1.dp, borderColor),
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(start = 16.dp, top = 10.dp, end = 8.dp, bottom = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    text = msg,
+                                    color = contentColor,
+                                    fontSize = 14.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                TextButton(
+                                    onClick = vm::clearMessage,
+                                    modifier = Modifier
+                                        .defaultMinSize(
+                                            minWidth = AdaptiveControlsDefaults.MinTouchTargetHeight,
+                                            minHeight = AdaptiveControlsDefaults.MinTouchTargetHeight,
+                                        )
+                                        .semantics { contentDescription = "Fechar aviso" },
+                                ) {
+                                    Text(
+                                        "OK",
+                                        color = colors.textPrimary,
+                                        fontWeight = FontWeight.SemiBold,
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
                 if (bookItems.isNotEmpty()) {
