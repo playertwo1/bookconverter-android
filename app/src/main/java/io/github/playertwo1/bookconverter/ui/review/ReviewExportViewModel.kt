@@ -2673,29 +2673,26 @@ class ReviewExportViewModel(private val app: Application) : AndroidViewModel(app
         }
     }
 
-    private suspend fun getFullBookTextAndTitle(): Pair<String, String?> {
+    private suspend fun getFullBookTextAndTitle(): Pair<String, String?> = withContext(Dispatchers.IO) {
         val book = uiState.value.book ?: error("Livro não carregado")
         val blocks = uiState.value.blocks
-        val fullText = if (blocks.isNotEmpty()) {
-            buildFullBookText(blocks)
-        } else {
-            val job = uiState.value.job ?: error("Tradução não carregada")
-            val chunks = dao.chunksForJob(job.id)
-            val list = mutableListOf<String>()
-            for (chunk in chunks) {
-                val sourceBlocks = EpubExporter.decodeChunkBlocks(chunk.sourceText, chunk.blockCount)
-                val translatedBlocks = EpubExporter.decodeChunkBlocks(chunk.translatedText, chunk.blockCount)
-                val count = maxOf(1, chunk.blockCount)
-                for (blockIndex in 0 until count) {
-                    val original = sourceBlocks?.getOrNull(blockIndex) ?: chunk.sourceText
-                    val translated = translatedBlocks?.getOrNull(blockIndex)
-                    val text = translated?.takeIf { it.isNotBlank() } ?: original
-                    list.add(text.trim())
-                }
-            }
-            list.joinToString("\n\n")
+        val job = uiState.value.job
+        val chunks = when {
+            job != null -> dao.chunksForJob(job.id)
+            blocks.isNotEmpty() -> emptyList()
+            else -> error("Tradução não carregada")
         }
-        return Pair(fullText, book.title.takeIf { it.isNotBlank() })
+        val sourceFile = if (job != null && book.privatePath.isNotBlank()) {
+            File(book.privatePath)
+        } else {
+            null
+        }
+        val fullText = assembleFullBookText(
+            sourceEpubFile = sourceFile,
+            chunks = chunks,
+            loadedBlocks = blocks,
+        )
+        Pair(fullText, book.title.takeIf { it.isNotBlank() })
     }
 
     fun clearStatusMessage() {
