@@ -1,5 +1,6 @@
 package io.github.playertwo1.bookconverter.ui.translate
 
+import io.github.playertwo1.bookconverter.core.epub.ContentFilterRules
 import io.github.playertwo1.bookconverter.core.epub.Epub
 import io.github.playertwo1.bookconverter.core.provider.Provider
 import io.github.playertwo1.bookconverter.core.translate.Chunk
@@ -138,8 +139,11 @@ internal object TranslationJobPreparer {
         return findCachedTranslationsBySource(translationDao, cacheContext, encodedSources)
     }
 
-    fun loadAllChunksForBook(book: Book): List<Chunk> = Epub.open(File(book.privatePath)).use { epub ->
-        val spineChunks = chunk(epub.blocks())
+    fun loadAllChunksForBook(
+        book: Book,
+        filterRules: ContentFilterRules = ContentFilterRules.DEFAULT,
+    ): List<Chunk> = Epub.open(File(book.privatePath)).use { epub ->
+        val spineChunks = chunk(epub.blocks(filterRules))
         if (spineChunks.isEmpty()) return@use emptyList()
         val metadataAndTocChunks = chunk(epub.metadataAndTocBlocks())
         metadataAndTocChunks + spineChunks
