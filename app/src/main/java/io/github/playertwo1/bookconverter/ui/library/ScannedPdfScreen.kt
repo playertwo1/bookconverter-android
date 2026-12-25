@@ -816,6 +816,7 @@ private fun ReviewStep(
     ScannedTextButton(
         label = "Descartar sessão",
         danger = true,
+        enabled = !uiState.isBusy,
         onClick = { showDiscardConfirmDialog = true },
     )
 
@@ -892,6 +893,7 @@ private fun ExportedStep(
     Spacer(Modifier.height(8.dp))
     ScannedTextButton(
         label = "Converter outro PDF",
+        enabled = !uiState.isBusy,
         onClick = { onEvent(ScannedPdfEvent.DiscardSession) },
     )
 }
@@ -1115,11 +1117,20 @@ private fun ScannedButton(
 }
 
 @Composable
-private fun ScannedTextButton(label: String, danger: Boolean = false, onClick: () -> Unit) {
+private fun ScannedTextButton(
+    label: String,
+    danger: Boolean = false,
+    enabled: Boolean = true,
+    onClick: () -> Unit,
+) {
     TextButton(
         onClick = onClick,
+        enabled = enabled,
         modifier = Modifier.defaultMinSize(minHeight = 48.dp),
-        colors = ButtonDefaults.textButtonColors(contentColor = if (danger) BookconverterTheme.colors.danger else BookconverterTheme.colors.textSecondary),
+        colors = ButtonDefaults.textButtonColors(
+            contentColor = if (danger) BookconverterTheme.colors.danger else BookconverterTheme.colors.textSecondary,
+            disabledContentColor = BookconverterTheme.colors.textTertiary,
+        ),
     ) {
         Text(label, fontSize = 15.sp)
     }
