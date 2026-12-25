@@ -6,6 +6,7 @@ import androidx.room.Index
 import androidx.room.PrimaryKey
 import io.github.playertwo1.bookconverter.core.translate.BookContext
 import java.security.MessageDigest
+import java.util.concurrent.atomic.AtomicInteger
 
 @Entity(
     foreignKeys = [
@@ -19,6 +20,7 @@ import java.security.MessageDigest
     indices = [
         Index(value = ["cacheKey"], unique = true),
         Index(value = ["bookId"]),
+        Index(value = ["updatedAt"]),
     ],
 )
 data class TranslationCacheEntry(
@@ -36,6 +38,108 @@ data class CachedBookSummary(
     val bookTitle: String,
     val entryCount: Int,
 )
+
+data class TranslationCacheStats(
+    val entryCount: Int,
+    val totalBytes: Long,
+)
+
+data class CacheEntrySize(
+    val id: Long,
+    val byteSize: Long,
+)
+
+object TranslationCachePolicy {
+    const val DEFAULT_TTL_MS: Long = 30L * 24 * 60 * 60 * 1000 // 30 days
+    const val DEFAULT_MAX_ENTRIES: Int = 10_000
+    const val DEFAULT_MAX_TOTAL_BYTES: Long = 32L * 1024 * 1024 // 32 MiB
+    const val SINGLE_WRITE_PRUNE_CADENCE: Int = 32
+    internal const val EVICTION_SCAN_BATCH_SIZE: Int = 256
+    internal const val MAX_EVICTION_BATCH_ITERATIONS: Int = 32
+}
+
+internal object TranslationCacheEvictionCadence {
+    private val writeCounter = AtomicInteger(0)
+
+    fun shouldPruneAfterSingleWrite(cadence: Int = TranslationCachePolicy.SINGLE_WRITE_PRUNE_CADENCE): Boolean {
+        if (cadence <= 1) return true
+        val count = writeCounter.incrementAndGet()
+        return count % cadence == 0
+    }
+
+    fun resetForTest() {
+        writeCounter.set(0)
+    }
+}
+
+internal suspend fun upsertChunkCacheIfEligible(
+    dao: TranslationDao,
+    cacheContext: TranslationCacheContext?,
+    sourceText: String,
+    translatedText: String?,
+    updatedAt: Long,
+): Boolean {
+    if (cacheContext == null || translatedText.isNullOrBlank()) return false
+    val parts = cacheContext.buildKeyParts(sourceText)
+    dao.upsertCacheEntry(
+        cacheKey = parts.cacheKey,
+        bookId = cacheContext.bookId,
+        sourceTextHash = parts.sourceTextHash,
+        contextFingerprint = parts.contextFingerprint,
+        translatedText = translatedText,
+        updatedAt = updatedAt,
+    )
+    return true
+}
+
+internal suspend fun pruneTranslationCache(
+    dao: TranslationDao,
+    now: Long,
+    ttlMs: Long,
+    maxEntries: Int,
+    maxTotalBytes: Long,
+): Int {
+    var deleted = 0
+    if (ttlMs > 0L) {
+        deleted += dao.deleteExpiredCacheEntries(now - ttlMs)
+    }
+
+    var stats = dao.cacheStats()
+    if (maxEntries >= 0 && stats.entryCount > maxEntries) {
+        deleted += dao.deleteOldestCacheEntries(stats.entryCount - maxEntries)
+        stats = dao.cacheStats()
+    }
+
+    if (maxTotalBytes >= 0L && stats.totalBytes > maxTotalBytes) {
+        var remainingBytes = stats.totalBytes
+        var iterations = TranslationCachePolicy.MAX_EVICTION_BATCH_ITERATIONS
+        while (remainingBytes > maxTotalBytes && iterations-- > 0) {
+            val candidates = dao.oldestCacheEntrySizes(TranslationCachePolicy.EVICTION_SCAN_BATCH_SIZE)
+            val (idsToDelete, evictedBytes) = selectOldestCacheIdsToEvict(candidates, remainingBytes, maxTotalBytes)
+            if (idsToDelete.isEmpty()) break
+            deleted += dao.deleteCacheEntriesByIds(idsToDelete)
+            remainingBytes -= evictedBytes
+        }
+    }
+    return deleted
+}
+
+private fun selectOldestCacheIdsToEvict(
+    candidates: List<CacheEntrySize>,
+    currentBytes: Long,
+    maxTotalBytes: Long,
+): Pair<List<Long>, Long> {
+    var remainingBytes = currentBytes
+    var evictedBytes = 0L
+    val idsToDelete = ArrayList<Long>(candidates.size)
+    for (candidate in candidates) {
+        if (remainingBytes <= maxTotalBytes) break
+        idsToDelete += candidate.id
+        remainingBytes -= candidate.byteSize
+        evictedBytes += candidate.byteSize
+    }
+    return idsToDelete to evictedBytes
+}
 
 data class TranslationCacheContext(
     val bookId: Long,

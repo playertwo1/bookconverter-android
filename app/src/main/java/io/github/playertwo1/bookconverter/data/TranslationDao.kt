@@ -383,16 +383,10 @@ interface TranslationDao {
             deltaOutputTokens = deltaOutputTokens,
             updatedAt = updatedAt,
         )
-        if (cacheContext != null && finalTranslatedText.isNotBlank()) {
-            val parts = cacheContext.buildKeyParts(previous.sourceText)
-            upsertCacheEntry(
-                cacheKey = parts.cacheKey,
-                bookId = cacheContext.bookId,
-                sourceTextHash = parts.sourceTextHash,
-                contextFingerprint = parts.contextFingerprint,
-                translatedText = finalTranslatedText,
-                updatedAt = updatedAt,
-            )
+        if (upsertChunkCacheIfEligible(this, cacheContext, previous.sourceText, finalTranslatedText, updatedAt) &&
+            TranslationCacheEvictionCadence.shouldPruneAfterSingleWrite()
+        ) {
+            pruneCache(now = updatedAt)
         }
     }
 
@@ -442,6 +436,8 @@ interface TranslationDao {
         var deltaDone = 0
         var deltaInputTokens = 0L
         var deltaOutputTokens = 0L
+        var wroteCacheEntry = false
+        var latestCacheWriteAt = updatedAt
 
         for (item in failed) {
             markChunkFailed(
@@ -484,16 +480,9 @@ interface TranslationDao {
                     deltaInputTokens += item.inputTokens - previous.inputTokens
                     deltaOutputTokens += item.outputTokens - previous.outputTokens
                 }
-                if (cacheContext != null && finalTranslatedText.isNotBlank()) {
-                    val parts = cacheContext.buildKeyParts(previous.sourceText)
-                    upsertCacheEntry(
-                        cacheKey = parts.cacheKey,
-                        bookId = cacheContext.bookId,
-                        sourceTextHash = parts.sourceTextHash,
-                        contextFingerprint = parts.contextFingerprint,
-                        translatedText = finalTranslatedText,
-                        updatedAt = item.updatedAt,
-                    )
+                if (upsertChunkCacheIfEligible(this, cacheContext, previous.sourceText, finalTranslatedText, item.updatedAt)) {
+                    wroteCacheEntry = true
+                    latestCacheWriteAt = maxOf(latestCacheWriteAt, item.updatedAt)
                 }
                 snapshotsById[item.chunkId] = previous.copy(
                     status = ChunkStatus.COMPLETED,
@@ -511,6 +500,9 @@ interface TranslationDao {
             deltaOutputTokens = deltaOutputTokens,
             updatedAt = updatedAt,
         )
+        if (wroteCacheEntry) {
+            pruneCache(now = latestCacheWriteAt)
+        }
     }
 
     @Transaction
@@ -592,16 +584,11 @@ interface TranslationDao {
             deltaOutputTokens = 0L,
             updatedAt = updatedAt,
         )
-        if (markCompleted && cacheContext != null && !translatedText.isNullOrBlank()) {
-            val parts = cacheContext.buildKeyParts(previous.sourceText)
-            upsertCacheEntry(
-                cacheKey = parts.cacheKey,
-                bookId = cacheContext.bookId,
-                sourceTextHash = parts.sourceTextHash,
-                contextFingerprint = parts.contextFingerprint,
-                translatedText = translatedText,
-                updatedAt = updatedAt,
-            )
+        if (markCompleted &&
+            upsertChunkCacheIfEligible(this, cacheContext, previous.sourceText, translatedText, updatedAt) &&
+            TranslationCacheEvictionCadence.shouldPruneAfterSingleWrite()
+        ) {
+            pruneCache(now = updatedAt)
         }
     }
 
@@ -621,6 +608,7 @@ interface TranslationDao {
             }
         }
         var deltaDone = 0
+        var wroteCacheEntry = false
         for (update in updates) {
             val previous = snapshotsById[update.chunkId] ?: continue
             if (update.status == ChunkStatus.COMPLETED) {
@@ -637,16 +625,10 @@ interface TranslationDao {
                     deltaDone -= 1
                 }
             }
-            if (update.status == ChunkStatus.COMPLETED && cacheContext != null && !update.translatedText.isNullOrBlank()) {
-                val parts = cacheContext.buildKeyParts(previous.sourceText)
-                upsertCacheEntry(
-                    cacheKey = parts.cacheKey,
-                    bookId = cacheContext.bookId,
-                    sourceTextHash = parts.sourceTextHash,
-                    contextFingerprint = parts.contextFingerprint,
-                    translatedText = update.translatedText,
-                    updatedAt = updatedAt,
-                )
+            if (update.status == ChunkStatus.COMPLETED &&
+                upsertChunkCacheIfEligible(this, cacheContext, previous.sourceText, update.translatedText, updatedAt)
+            ) {
+                wroteCacheEntry = true
             }
         }
         applyJobProgressDelta(
@@ -656,6 +638,9 @@ interface TranslationDao {
             deltaOutputTokens = 0L,
             updatedAt = updatedAt,
         )
+        if (wroteCacheEntry) {
+            pruneCache(now = updatedAt)
+        }
     }
 
     @Query(
@@ -684,6 +669,32 @@ interface TranslationDao {
 
     @Query("SELECT * FROM TranslationCacheEntry WHERE cacheKey IN (:cacheKeys)")
     suspend fun findCacheEntriesByKeys(cacheKeys: List<String>): List<TranslationCacheEntry>
+
+    @Query("UPDATE TranslationCacheEntry SET updatedAt = :updatedAt WHERE cacheKey IN (:cacheKeys)")
+    suspend fun touchCacheEntries(cacheKeys: List<String>, updatedAt: Long): Int
+
+    @Query("DELETE FROM TranslationCacheEntry WHERE updatedAt < :minUpdatedAt")
+    suspend fun deleteExpiredCacheEntries(minUpdatedAt: Long): Int
+
+    @Query("SELECT COUNT(*) AS entryCount, COALESCE(SUM(LENGTH(CAST(translatedText AS BLOB))), 0) AS totalBytes FROM TranslationCacheEntry")
+    suspend fun cacheStats(): TranslationCacheStats
+
+    @Query("DELETE FROM TranslationCacheEntry WHERE id IN (SELECT id FROM TranslationCacheEntry ORDER BY updatedAt ASC, id ASC LIMIT :limit)")
+    suspend fun deleteOldestCacheEntries(limit: Int): Int
+
+    @Query("SELECT id, LENGTH(CAST(translatedText AS BLOB)) AS byteSize FROM TranslationCacheEntry ORDER BY updatedAt ASC, id ASC LIMIT :limit")
+    suspend fun oldestCacheEntrySizes(limit: Int): List<CacheEntrySize>
+
+    @Query("DELETE FROM TranslationCacheEntry WHERE id IN (:ids)")
+    suspend fun deleteCacheEntriesByIds(ids: List<Long>): Int
+
+    @Transaction
+    suspend fun pruneCache(
+        now: Long,
+        ttlMs: Long = TranslationCachePolicy.DEFAULT_TTL_MS,
+        maxEntries: Int = TranslationCachePolicy.DEFAULT_MAX_ENTRIES,
+        maxTotalBytes: Long = TranslationCachePolicy.DEFAULT_MAX_TOTAL_BYTES,
+    ): Int = pruneTranslationCache(this, now, ttlMs, maxEntries, maxTotalBytes)
 
     @Query("SELECT COUNT(*) FROM TranslationCacheEntry")
     fun observeCacheEntryCount(): Flow<Int>

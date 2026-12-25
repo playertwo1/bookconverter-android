@@ -7,6 +7,7 @@ import io.github.playertwo1.bookconverter.data.BatchChunkMeta
 import io.github.playertwo1.bookconverter.data.Book
 import io.github.playertwo1.bookconverter.data.BookDao
 import io.github.playertwo1.bookconverter.data.BookTranslationSummary
+import io.github.playertwo1.bookconverter.data.CacheEntrySize
 import io.github.playertwo1.bookconverter.data.CachedBookSummary
 import io.github.playertwo1.bookconverter.data.ChunkProgressSnapshot
 import io.github.playertwo1.bookconverter.data.GlossaryEntry
@@ -17,6 +18,7 @@ import io.github.playertwo1.bookconverter.data.SeriesDao
 import io.github.playertwo1.bookconverter.data.SeriesMemoryEntry
 import io.github.playertwo1.bookconverter.data.SeriesSummary
 import io.github.playertwo1.bookconverter.data.TranslationCacheEntry
+import io.github.playertwo1.bookconverter.data.TranslationCacheStats
 import io.github.playertwo1.bookconverter.data.TranslationChunk
 import io.github.playertwo1.bookconverter.data.TranslationDao
 import io.github.playertwo1.bookconverter.data.TranslationJob
@@ -151,6 +153,12 @@ class BatchTranslationEnqueueTest {
         override suspend fun updateChunkPartialEdit(chunkId: Long, status: String, translatedText: String?, updatedAt: Long) {}
         override suspend fun upsertCacheEntry(cacheKey: String, bookId: Long, sourceTextHash: String, contextFingerprint: String, translatedText: String, updatedAt: Long) {}
         override suspend fun findCacheEntriesByKeys(cacheKeys: List<String>): List<TranslationCacheEntry> = cacheKeys.mapNotNull { cacheEntries[it] }
+        override suspend fun touchCacheEntries(cacheKeys: List<String>, updatedAt: Long): Int = cacheKeys.count { it in cacheEntries }
+        override suspend fun deleteExpiredCacheEntries(minUpdatedAt: Long): Int = 0
+        override suspend fun cacheStats(): TranslationCacheStats = TranslationCacheStats(entryCount = cacheEntries.size, totalBytes = 0L)
+        override suspend fun deleteOldestCacheEntries(limit: Int): Int = 0
+        override suspend fun oldestCacheEntrySizes(limit: Int): List<CacheEntrySize> = emptyList()
+        override suspend fun deleteCacheEntriesByIds(ids: List<Long>): Int = 0
         override fun observeCacheEntryCount(): Flow<Int> = flowOf(0)
         override suspend fun countCacheEntries(): Int = 0
         override fun observeCachedBooks(): Flow<List<CachedBookSummary>> = flowOf(emptyList())
