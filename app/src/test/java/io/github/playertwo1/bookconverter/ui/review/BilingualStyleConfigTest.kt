@@ -4,6 +4,8 @@ import io.github.playertwo1.bookconverter.core.epub.BilingualPlacement
 import io.github.playertwo1.bookconverter.core.epub.BilingualStyleConfig
 import io.github.playertwo1.bookconverter.core.epub.BilingualStylePreset
 import io.github.playertwo1.bookconverter.data.BilingualStylePreferencesCodec
+import io.github.playertwo1.bookconverter.ui.theme.DarkBookconverterColors
+import io.github.playertwo1.bookconverter.ui.theme.LightBookconverterColors
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -88,5 +90,79 @@ class BilingualStyleConfigTest {
         assertNull(parseHexColorOrNull("red"))
         assertNull(parseHexColorOrNull(null))
         assertTrue(BilingualStylePreset.entries.all { it.displayLabel().isNotBlank() })
+    }
+
+    @Test
+    fun allColorSwatchesMeetWcagAaContrastOnLightPreviewSurfaceAtMinimumAlpha() {
+        val minPresetAlpha = 0.82f
+        val wcagAaFloor = 4.5
+
+        val greenSwatch = TRANSLATED_COLOR_SWATCHES.first { it.label == "Verde" }
+        assertEquals("#065F46", greenSwatch.hex)
+
+        val allSwatches = TRANSLATED_COLOR_SWATCHES + ORIGINAL_COLOR_SWATCHES
+        allSwatches.forEach { swatch ->
+            val color = parseHexColorOrNull(swatch.hex) ?: LightBookconverterColors.textPrimary
+            val dimmedRatio = wcagContrastRatio(
+                foreground = color,
+                background = LightBookconverterColors.surface,
+                foregroundAlpha = minPresetAlpha,
+            )
+            assertTrue(
+                "Expected swatch '${swatch.label}' (${swatch.hex ?: "default"}) to have >= $wcagAaFloor:1 contrast at $minPresetAlpha alpha on #FFFFFF, got $dimmedRatio",
+                dimmedRatio >= wcagAaFloor,
+            )
+            val opaqueRatio = wcagContrastRatio(
+                foreground = color,
+                background = LightBookconverterColors.surface,
+                foregroundAlpha = 1f,
+            )
+            assertTrue(
+                "Expected swatch '${swatch.label}' (${swatch.hex ?: "default"}) to have >= $wcagAaFloor:1 opaque contrast on #FFFFFF, got $opaqueRatio",
+                opaqueRatio >= wcagAaFloor,
+            )
+        }
+
+        BilingualStylePreset.entries.forEach { preset ->
+            TRANSLATED_COLOR_SWATCHES.forEach { transSwatch ->
+                val palette = resolveBilingualPreviewPalette(
+                    BilingualStyleConfig(
+                        preset = preset,
+                        translatedColorHex = transSwatch.hex,
+                    ),
+                )
+                assertEquals(LightBookconverterColors.surface, palette.surface)
+                assertEquals(LightBookconverterColors.stroke, palette.stroke)
+                assertTrue(
+                    wcagContrastRatio(palette.origColor, palette.surface) >= wcagAaFloor,
+                )
+                assertTrue(
+                    wcagContrastRatio(palette.transColor, palette.surface, palette.transAlpha) >= wcagAaFloor,
+                )
+            }
+        }
+    }
+
+    @Test
+    fun previewPaletteFallsBackToDarkSurfaceForLightCustomCssColor() {
+        val lightCssPalette = resolveBilingualPreviewPalette(
+            BilingualStyleConfig(customCss = "color: #FFFFFF;"),
+        )
+        assertEquals(DarkBookconverterColors.surface, lightCssPalette.surface)
+        assertEquals(DarkBookconverterColors.stroke, lightCssPalette.stroke)
+        assertEquals(DarkBookconverterColors.textPrimary, lightCssPalette.origColor)
+        assertTrue(
+            wcagContrastRatio(
+                foreground = lightCssPalette.transColor,
+                background = lightCssPalette.surface,
+                foregroundAlpha = lightCssPalette.transAlpha,
+            ) >= 4.5,
+        )
+
+        val darkCssPalette = resolveBilingualPreviewPalette(
+            BilingualStyleConfig(customCss = "color: #1D4ED8;"),
+        )
+        assertEquals(LightBookconverterColors.surface, darkCssPalette.surface)
+        assertEquals(LightBookconverterColors.stroke, darkCssPalette.stroke)
     }
 }

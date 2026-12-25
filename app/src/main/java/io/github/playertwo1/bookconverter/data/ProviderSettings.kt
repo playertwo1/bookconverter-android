@@ -6,6 +6,8 @@ import io.github.playertwo1.bookconverter.core.epub.BilingualPlacement
 import io.github.playertwo1.bookconverter.core.epub.BilingualStyleConfig
 import io.github.playertwo1.bookconverter.core.epub.BilingualStyleCss
 import io.github.playertwo1.bookconverter.core.epub.BilingualStylePreset
+import io.github.playertwo1.bookconverter.core.epub.ContentFilterEvaluator
+import io.github.playertwo1.bookconverter.core.epub.ContentFilterRules
 import io.github.playertwo1.bookconverter.core.provider.ChatGptAuth
 import io.github.playertwo1.bookconverter.core.provider.ChatGptClient
 import io.github.playertwo1.bookconverter.core.provider.ChatGptTokens
@@ -170,6 +172,22 @@ class ProviderSettings(context: Context) {
 
     fun resetBilingualStyleConfig() {
         bilingualStyleConfig = BilingualStyleConfig()
+    }
+
+    var contentFilterRules: ContentFilterRules
+        get() = ContentFilterPreferencesCodec.read { key -> prefs.getString(key, null) }
+        set(value) {
+            val editor = prefs.edit()
+            ContentFilterPreferencesCodec.write(
+                rules = value,
+                putString = { key, v -> editor.putString(key, v) },
+                remove = { key -> editor.remove(key) },
+            )
+            editor.apply()
+        }
+
+    fun resetContentFilterRules() {
+        contentFilterRules = ContentFilterRules.DEFAULT
     }
 
     fun resolveModel(provider: Provider, client: ProviderClient): String = resolveProviderModel(
@@ -337,5 +355,64 @@ internal object ProviderTuningPreferencesCodec {
         remove(concurrencyKey(provider))
         remove(intervalMsKey(provider))
         remove(chunkCharsKey(provider))
+    }
+}
+
+internal object ContentFilterPreferencesCodec {
+    const val KEY_EXCLUDE_CODE_BLOCKS = "content_filter.exclude_code_blocks"
+    const val KEY_EXCLUDE_FOOTNOTES = "content_filter.exclude_footnotes"
+    const val KEY_EXCLUDE_TABLES = "content_filter.exclude_tables"
+    const val KEY_CUSTOM_EXCLUDED_TAGS = "content_filter.custom_excluded_tags"
+    const val KEY_CUSTOM_IGNORE_SELECTORS = "content_filter.custom_ignore_selectors"
+    const val KEY_CUSTOM_REGEX_PATTERNS = "content_filter.custom_regex_patterns"
+
+    fun read(getString: (String) -> String?): ContentFilterRules {
+        val excludeCodeBlocks = getString(KEY_EXCLUDE_CODE_BLOCKS)?.toBooleanStrictOrNull() ?: true
+        val excludeFootnotes = getString(KEY_EXCLUDE_FOOTNOTES)?.toBooleanStrictOrNull() ?: false
+        val excludeTables = getString(KEY_EXCLUDE_TABLES)?.toBooleanStrictOrNull() ?: false
+        val tags = ContentFilterRules.parseTagList(getString(KEY_CUSTOM_EXCLUDED_TAGS).orEmpty())
+            .filter { ContentFilterEvaluator.validateTag(it) == null }
+        val selectors = ContentFilterRules.parseLineList(getString(KEY_CUSTOM_IGNORE_SELECTORS).orEmpty())
+            .filter { ContentFilterEvaluator.validateSelector(it) == null }
+        val regexes = ContentFilterRules.parseLineList(getString(KEY_CUSTOM_REGEX_PATTERNS).orEmpty())
+            .filter { ContentFilterEvaluator.validateRegex(it) == null }
+        return ContentFilterRules(
+            excludeCodeBlocks = excludeCodeBlocks,
+            excludeFootnotes = excludeFootnotes,
+            excludeTables = excludeTables,
+            customExcludedTags = tags,
+            customIgnoreSelectors = selectors,
+            customRegexPatterns = regexes,
+        )
+    }
+
+    fun write(
+        rules: ContentFilterRules,
+        putString: (String, String) -> Unit,
+        remove: (String) -> Unit,
+    ) {
+        val normalized = rules.normalized()
+        val validTags = normalized.customExcludedTags.filter { ContentFilterEvaluator.validateTag(it) == null }
+        val validSelectors = normalized.customIgnoreSelectors.filter { ContentFilterEvaluator.validateSelector(it) == null }
+        val validRegexes = normalized.customRegexPatterns.filter { ContentFilterEvaluator.validateRegex(it) == null }
+        putString(KEY_EXCLUDE_CODE_BLOCKS, normalized.excludeCodeBlocks.toString())
+        putString(KEY_EXCLUDE_FOOTNOTES, normalized.excludeFootnotes.toString())
+        putString(KEY_EXCLUDE_TABLES, normalized.excludeTables.toString())
+        writeList(KEY_CUSTOM_EXCLUDED_TAGS, validTags, putString, remove)
+        writeList(KEY_CUSTOM_IGNORE_SELECTORS, validSelectors, putString, remove)
+        writeList(KEY_CUSTOM_REGEX_PATTERNS, validRegexes, putString, remove)
+    }
+
+    private fun writeList(
+        key: String,
+        values: List<String>,
+        putString: (String, String) -> Unit,
+        remove: (String) -> Unit,
+    ) {
+        if (values.isNotEmpty()) {
+            putString(key, values.joinToString("\n"))
+        } else {
+            remove(key)
+        }
     }
 }

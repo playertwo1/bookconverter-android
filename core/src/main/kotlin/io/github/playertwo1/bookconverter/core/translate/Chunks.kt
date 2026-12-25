@@ -15,14 +15,16 @@ data class Chunk(val blocks: List<Block>) {
 
 const val MAX_CHUNK_CHARS = 3000
 
-/** Groups blocks in order, never across spine documents; a block longer than [maxChars] travels alone. */
+/** Groups consecutive blocks in order, never across spine documents or index gaps; a block longer than [maxChars] travels alone. */
 fun chunk(blocks: List<Block>, maxChars: Int = MAX_CHUNK_CHARS): List<Chunk> {
     val out = ArrayList<Chunk>()
     var current = ArrayList<Block>()
     var size = 0
     for (b in blocks) {
         val sameDoc = current.isEmpty() || current.last().spineIndex == b.spineIndex
-        if (current.isNotEmpty() && (!sameDoc || size + b.html.length > maxChars)) {
+        val contiguous = current.isEmpty() || b.index == current.last().index + 1
+        val startsNewChunk = !sameDoc || !contiguous || size + b.html.length > maxChars
+        if (current.isNotEmpty() && startsNewChunk) {
             out += Chunk(current)
             current = ArrayList()
             size = 0

@@ -119,6 +119,7 @@ fun NewTranslationScreen(
     var showSheet by remember { mutableStateOf(false) }
     var showSeriesSheet by remember { mutableStateOf(false) }
     var showChaptersSheet by remember { mutableStateOf(false) }
+    var showContentFilterSheet by remember { mutableStateOf(false) }
     val uriHandler = LocalUriHandler.current
 
     val context = LocalContext.current
@@ -284,6 +285,14 @@ fun NewTranslationScreen(
                         Text("›", color = BookconverterTheme.colors.textSecondary, fontSize = 17.sp)
                     }
                 }
+
+                SectionTitle("Filtros de conteúdo")
+                ContentFilterCard(
+                    rules = state.contentFilterRules,
+                    stats = state.contentFilterStats,
+                    reloading = state.contentFilterReloading,
+                    onClick = { showContentFilterSheet = true },
+                )
 
                 BookMetadataCard(
                     book = book,
@@ -839,6 +848,17 @@ fun NewTranslationScreen(
         )
     }
 
+    if (showContentFilterSheet) {
+        ContentFilterSheet(
+            rules = state.contentFilterRules,
+            stats = state.contentFilterStats,
+            onApply = { rules, saveAsDefault ->
+                vm.applyContentFilterRules(rules, saveAsDefault = saveAsDefault)
+            },
+            onDismiss = { showContentFilterSheet = false },
+        )
+    }
+
     if (state.showMetadataLookup && book != null) {
         BookMetadataLookupDialog(
             books = emptyList(),
@@ -858,6 +878,7 @@ internal fun CustomInstructionsCard(
     value: String,
     onValueChange: (String) -> Unit,
     modifier: Modifier = Modifier,
+    enabled: Boolean = true,
     fieldLabel: String = "Instruções para este livro",
     helperText: String = "Aplicado na prévia e em todos os blocos.",
 ) {
@@ -930,6 +951,7 @@ internal fun CustomInstructionsCard(
                     OutlinedTextField(
                         value = value,
                         onValueChange = onValueChange,
+                        enabled = enabled,
                         label = { Text(fieldLabel) },
                         placeholder = {
                             Text("Ex.: Português técnico claro; mantenha termos de programação em inglês.")
@@ -971,11 +993,16 @@ internal fun CustomInstructionsCard(
                         ) {
                             TextButton(
                                 onClick = { onValueChange("") },
+                                enabled = enabled,
                                 modifier = Modifier.defaultMinSize(minHeight = AdaptiveControlsDefaults.MinTouchTargetHeight),
                             ) {
                                 Text(
                                     text = "Limpar instruções",
-                                    color = BookconverterTheme.colors.textSecondary,
+                                    color = if (enabled) {
+                                        BookconverterTheme.colors.textSecondary
+                                    } else {
+                                        BookconverterTheme.colors.textTertiary
+                                    },
                                     fontSize = 13.sp,
                                 )
                             }

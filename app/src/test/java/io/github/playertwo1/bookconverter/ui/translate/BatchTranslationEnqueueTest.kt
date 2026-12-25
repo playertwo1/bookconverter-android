@@ -3,10 +3,13 @@ package io.github.playertwo1.bookconverter.ui.translate
 import io.github.playertwo1.bookconverter.core.epub.Block
 import io.github.playertwo1.bookconverter.core.provider.Provider
 import io.github.playertwo1.bookconverter.core.translate.Chunk
+import io.github.playertwo1.bookconverter.core.translate.Prompt
 import io.github.playertwo1.bookconverter.data.BatchChunkMeta
 import io.github.playertwo1.bookconverter.data.Book
+import io.github.playertwo1.bookconverter.data.BookContextBuilder
 import io.github.playertwo1.bookconverter.data.BookDao
 import io.github.playertwo1.bookconverter.data.BookTranslationSummary
+import io.github.playertwo1.bookconverter.data.CacheEntrySize
 import io.github.playertwo1.bookconverter.data.CachedBookSummary
 import io.github.playertwo1.bookconverter.data.ChunkProgressSnapshot
 import io.github.playertwo1.bookconverter.data.GlossaryEntry
@@ -16,12 +19,17 @@ import io.github.playertwo1.bookconverter.data.Series
 import io.github.playertwo1.bookconverter.data.SeriesDao
 import io.github.playertwo1.bookconverter.data.SeriesMemoryEntry
 import io.github.playertwo1.bookconverter.data.SeriesSummary
+import io.github.playertwo1.bookconverter.data.TranslationCacheContext
 import io.github.playertwo1.bookconverter.data.TranslationCacheEntry
+import io.github.playertwo1.bookconverter.data.TranslationCacheStats
 import io.github.playertwo1.bookconverter.data.TranslationChunk
 import io.github.playertwo1.bookconverter.data.TranslationDao
 import io.github.playertwo1.bookconverter.data.TranslationJob
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -156,6 +164,12 @@ class BatchTranslationEnqueueTest {
         override suspend fun updateChunkPartialEdit(chunkId: Long, status: String, translatedText: String?, updatedAt: Long) {}
         override suspend fun upsertCacheEntry(cacheKey: String, bookId: Long, sourceTextHash: String, contextFingerprint: String, translatedText: String, updatedAt: Long) {}
         override suspend fun findCacheEntriesByKeys(cacheKeys: List<String>): List<TranslationCacheEntry> = cacheKeys.mapNotNull { cacheEntries[it] }
+        override suspend fun touchCacheEntries(cacheKeys: List<String>, updatedAt: Long): Int = cacheKeys.count { it in cacheEntries }
+        override suspend fun deleteExpiredCacheEntries(minUpdatedAt: Long): Int = 0
+        override suspend fun cacheStats(): TranslationCacheStats = TranslationCacheStats(entryCount = cacheEntries.size, totalBytes = 0L)
+        override suspend fun deleteOldestCacheEntries(limit: Int): Int = 0
+        override suspend fun oldestCacheEntrySizes(limit: Int): List<CacheEntrySize> = emptyList()
+        override suspend fun deleteCacheEntriesByIds(ids: List<Long>): Int = 0
         override fun observeCacheEntryCount(): Flow<Int> = flowOf(0)
         override suspend fun countCacheEntries(): Int = 0
         override fun observeCachedBooks(): Flow<List<CachedBookSummary>> = flowOf(emptyList())
@@ -275,6 +289,194 @@ class BatchTranslationEnqueueTest {
         assertEquals(2L, result.failures.single().bookId)
         assertEquals(1, enqueueCalls)
         assertEquals(listOf("BATCH", "BATCH"), translationDao.insertedJobs.map { it.executionMode })
+    }
+
+    @Test
+    fun enqueueBooksSequentiallySchedulesQueueManagerWhenCancelledAfterQueuedJob() = runBlocking {
+        val books = listOf(sampleBook(1L, "Vol 1"), sampleBook(2L, "Vol 2"), sampleBook(3L, "Vol 3"))
+        val bookDao = FakeBookDao(books)
+        val seriesDao = FakeSeriesDao()
+        val translationDao = FakeTranslationDao()
+        val loadedIds = mutableListOf<Long>()
+        var enqueueCalls = 0
+
+        val caught = runCatching {
+            TranslationJobPreparer.enqueueBooksSequentially(
+                books = books,
+                config = PreparedTranslationJobConfig(
+                    provider = Provider.OPENAI,
+                    modelId = "gpt-5.2",
+                    effort = null,
+                    tokenBudget = null,
+                    seriesId = null,
+                    customInstructions = null,
+                    useBatchMode = false,
+                    useTranslationCache = false,
+                ),
+                seriesDao = seriesDao,
+                bookDao = bookDao,
+                translationDao = translationDao,
+                loadChunksForBook = { book ->
+                    loadedIds += book.id
+                    if (book.id == 2L) throw CancellationException("Back navigation cancelled enqueue")
+                    listOf(sampleChunk("Text for ${book.title}"))
+                },
+                nowProvider = { 5_000L },
+                enqueueQueueManager = { enqueueCalls++ },
+            )
+        }.exceptionOrNull()
+
+        assertTrue(caught is CancellationException)
+        assertEquals(listOf(1L, 2L), loadedIds)
+        assertEquals(listOf(1L), translationDao.insertedJobs.map { it.bookId })
+        assertEquals(listOf(JobStatus.QUEUED), translationDao.insertedJobs.map { it.status })
+        assertEquals(1, enqueueCalls)
+    }
+
+    @Test
+    fun enqueueBooksSequentiallySkipsQueueManagerWhenCancelledBeforeAnyJobCommits() = runBlocking {
+        val books = listOf(sampleBook(1L, "Vol 1"), sampleBook(2L, "Vol 2"))
+        val bookDao = FakeBookDao(books)
+        val seriesDao = FakeSeriesDao()
+        val translationDao = FakeTranslationDao()
+        val loadedIds = mutableListOf<Long>()
+        var enqueueCalls = 0
+
+        val caught = runCatching {
+            TranslationJobPreparer.enqueueBooksSequentially(
+                books = books,
+                config = PreparedTranslationJobConfig(
+                    provider = Provider.OPENAI,
+                    modelId = "gpt-5.2",
+                    effort = null,
+                    tokenBudget = null,
+                    seriesId = null,
+                    customInstructions = null,
+                    useBatchMode = false,
+                    useTranslationCache = false,
+                ),
+                seriesDao = seriesDao,
+                bookDao = bookDao,
+                translationDao = translationDao,
+                loadChunksForBook = { book ->
+                    loadedIds += book.id
+                    throw CancellationException("Cancelled before first commit")
+                },
+                nowProvider = { 5_000L },
+                enqueueQueueManager = { enqueueCalls++ },
+            )
+        }.exceptionOrNull()
+
+        assertTrue(caught is CancellationException)
+        assertEquals(listOf(1L), loadedIds)
+        assertTrue(translationDao.insertedJobs.isEmpty())
+        assertEquals(0, enqueueCalls)
+    }
+
+    @Test
+    fun enqueueBooksSequentiallySkipsQueueManagerWhenCancelledAfterAllCachedJobs() = runBlocking {
+        val book1 = sampleBook(1L, "Cached Vol 1")
+        val book2 = sampleBook(2L, "Cancelled Vol 2")
+        val books = listOf(book1, book2)
+        val chunk1 = sampleChunk("Already translated text")
+        val encodedSource = Prompt.encode(chunk1)
+        val cacheContext = TranslationCacheContext(
+            bookId = book1.id,
+            provider = Provider.OPENAI.name,
+            modelId = "gpt-5.2",
+            glossarySnapshot = null,
+            styleNotesSnapshot = null,
+            customInstructionsSnapshot = null,
+            bookContext = BookContextBuilder.build(book1, null),
+        )
+        val keyParts = cacheContext.buildKeyParts(encodedSource)
+        val cacheEntry = TranslationCacheEntry(
+            cacheKey = keyParts.cacheKey,
+            bookId = book1.id,
+            sourceTextHash = keyParts.sourceTextHash,
+            contextFingerprint = keyParts.contextFingerprint,
+            translatedText = "Texto já traduzido",
+            updatedAt = 1_000L,
+        )
+        val bookDao = FakeBookDao(books)
+        val seriesDao = FakeSeriesDao()
+        val translationDao = FakeTranslationDao(cacheEntries = mapOf(keyParts.cacheKey to cacheEntry))
+        var enqueueCalls = 0
+
+        val caught = runCatching {
+            TranslationJobPreparer.enqueueBooksSequentially(
+                books = books,
+                config = PreparedTranslationJobConfig(
+                    provider = Provider.OPENAI,
+                    modelId = "gpt-5.2",
+                    effort = null,
+                    tokenBudget = null,
+                    seriesId = null,
+                    customInstructions = null,
+                    useBatchMode = false,
+                    useTranslationCache = true,
+                ),
+                seriesDao = seriesDao,
+                bookDao = bookDao,
+                translationDao = translationDao,
+                loadChunksForBook = { book ->
+                    if (book.id == 2L) throw CancellationException("Cancelled after cached job")
+                    listOf(chunk1)
+                },
+                nowProvider = { 5_000L },
+                enqueueQueueManager = { enqueueCalls++ },
+            )
+        }.exceptionOrNull()
+
+        assertTrue(caught is CancellationException)
+        assertEquals(listOf(1L), translationDao.insertedJobs.map { it.bookId })
+        assertEquals(listOf(JobStatus.COMPLETED), translationDao.insertedJobs.map { it.status })
+        assertEquals(0, enqueueCalls)
+    }
+
+    @Test
+    fun enqueueBooksSequentiallyChecksCancellationBeforeCreatingJobAndStillSchedulesQueueManager() = runBlocking {
+        val books = listOf(sampleBook(1L, "Vol 1"), sampleBook(2L, "Vol 2"), sampleBook(3L, "Vol 3"))
+        val bookDao = FakeBookDao(books)
+        val seriesDao = FakeSeriesDao()
+        val translationDao = FakeTranslationDao()
+        val loadedIds = mutableListOf<Long>()
+        var enqueueCalls = 0
+        lateinit var job: Job
+
+        job = launch {
+            TranslationJobPreparer.enqueueBooksSequentially(
+                books = books,
+                config = PreparedTranslationJobConfig(
+                    provider = Provider.OPENAI,
+                    modelId = "gpt-5.2",
+                    effort = null,
+                    tokenBudget = null,
+                    seriesId = null,
+                    customInstructions = null,
+                    useBatchMode = false,
+                    useTranslationCache = false,
+                ),
+                seriesDao = seriesDao,
+                bookDao = bookDao,
+                translationDao = translationDao,
+                loadChunksForBook = { book ->
+                    loadedIds += book.id
+                    if (book.id == 2L) {
+                        job.cancel()
+                    }
+                    listOf(sampleChunk("Text for ${book.title}"))
+                },
+                nowProvider = { 5_000L },
+                enqueueQueueManager = { enqueueCalls++ },
+            )
+        }
+        job.join()
+
+        assertTrue(job.isCancelled)
+        assertEquals(listOf(1L, 2L), loadedIds)
+        assertEquals(listOf(1L), translationDao.insertedJobs.map { it.bookId })
+        assertEquals(1, enqueueCalls)
     }
 
     @Test
@@ -398,6 +600,74 @@ class BatchTranslationEnqueueTest {
         } finally {
             epubFile.delete()
         }
+    }
+
+    @Test
+    fun removeBookAndExcludeActiveSupportUndoLastRemoval() {
+        val item1 = BatchBookItem(sampleBook(1L, "Vol 1"), hasActiveOrQueuedJob = false)
+        val item2 = BatchBookItem(sampleBook(2L, "Vol 2"), hasActiveOrQueuedJob = true, activeJobStatusLabel = "Em andamento")
+        val item3 = BatchBookItem(sampleBook(3L, "Vol 3"), hasActiveOrQueuedJob = true, activeJobStatusLabel = "Na fila")
+
+        val initial = BatchTranslationState(
+            loading = false,
+            items = listOf(item1, item2, item3),
+            provider = Provider.OPENAI,
+            model = "gpt-5.2",
+        )
+        assertFalse(initial.canUndoRemoval)
+
+        // Removing a single book records it and undo restores it
+        val afterRemoveOne = initial.removeBook(1L)
+        assertEquals(listOf(2L, 3L), afterRemoveOne.items.map { it.book.id })
+        assertTrue(afterRemoveOne.canUndoRemoval)
+        assertEquals(listOf(1L), afterRemoveOne.lastRemovedItems.map { it.book.id })
+
+        // No-op removal preserves existing undo state
+        val afterNoOp = afterRemoveOne.removeBook(999L)
+        assertEquals(afterRemoveOne, afterNoOp)
+
+        val afterUndoOne = afterRemoveOne.undoLastRemoval()
+        assertEquals(listOf(2L, 3L, 1L), afterUndoOne.items.map { it.book.id })
+        assertFalse(afterUndoOne.canUndoRemoval)
+
+        // Excluding active/queued books to an empty queue allows one-tap undo
+        val allActive = BatchTranslationState(
+            loading = false,
+            items = listOf(item2, item3),
+            provider = Provider.OPENAI,
+            model = "gpt-5.2",
+        )
+        val afterExcludeAll = allActive.excludeActiveOrQueuedBooks()
+        assertTrue(afterExcludeAll.items.isEmpty())
+        assertTrue(afterExcludeAll.canUndoRemoval)
+        assertEquals(listOf(2L, 3L), afterExcludeAll.lastRemovedItems.map { it.book.id })
+
+        val afterUndoAll = afterExcludeAll.undoLastRemoval()
+        assertEquals(listOf(2L, 3L), afterUndoAll.items.map { it.book.id })
+        assertFalse(afterUndoAll.canUndoRemoval)
+    }
+
+    @Test
+    fun startingBusyStateBlocksStartAndTracksEnqueueProgress() {
+        val ready = BatchTranslationState(
+            loading = false,
+            items = listOf(BatchBookItem(sampleBook(1L, "Vol 1")), BatchBookItem(sampleBook(2L, "Vol 2"))),
+            provider = Provider.OPENAI,
+            model = "gpt-5.2",
+            rejectedEfforts = setOf("high"),
+        )
+        assertTrue(ready.canStart)
+
+        val busy = ready.copy(
+            starting = true,
+            enqueueProgress = BatchEnqueueProgress(currentIndex = 1, total = 2, currentTitle = "Vol 1"),
+        )
+        assertFalse(busy.canStart)
+        assertEquals(1, busy.enqueueProgress?.currentIndex)
+        assertEquals(2, busy.enqueueProgress?.total)
+        assertEquals("Vol 1", busy.enqueueProgress?.currentTitle)
+        assertTrue("high" in busy.rejectedEfforts)
+        assertFalse("medium" in busy.rejectedEfforts)
     }
 
     private fun createTempEpubWithParagraphs(paragraphCount: Int, charsPerParagraph: Int): File {

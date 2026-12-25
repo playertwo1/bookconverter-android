@@ -43,4 +43,58 @@ class TranslationDaoQueryContractTest {
             normalizedSql.contains("ORDER BY updatedAt DESC", ignoreCase = true),
         )
     }
+
+    @Test
+    fun translationCacheTouchAndEvictionQueriesUseUpdatedAtAndByteSize() {
+        val daoSrc = resolveDaoSource()
+        assertTrue(
+            "Expected touchCacheEntries query updating updatedAt by cacheKey IN (:cacheKeys)",
+            daoSrc.contains("UPDATE TranslationCacheEntry SET updatedAt = :updatedAt WHERE cacheKey IN (:cacheKeys)"),
+        )
+        assertTrue(
+            "Expected deleteExpiredCacheEntries query filtering by updatedAt < :minUpdatedAt",
+            daoSrc.contains("DELETE FROM TranslationCacheEntry WHERE updatedAt < :minUpdatedAt"),
+        )
+        assertTrue(
+            "Expected cacheStats to sum UTF-8 byte lengths via LENGTH(CAST(translatedText AS BLOB))",
+            daoSrc.contains("LENGTH(CAST(translatedText AS BLOB))"),
+        )
+        assertTrue(
+            "Expected LRU ordering by updatedAt ASC, id ASC",
+            daoSrc.contains("ORDER BY updatedAt ASC, id ASC"),
+        )
+        assertTrue(
+            "Expected deleteCacheEntriesByIds query",
+            daoSrc.contains("DELETE FROM TranslationCacheEntry WHERE id IN (:ids)"),
+        )
+    }
+
+    @Test
+    fun translationCacheEntityDeclaresUpdatedAtIndexAndMigration9To10Matches() {
+        fun resolveFile(relPath: String): String {
+            val candidates = listOf(File("src/main/java/$relPath"), File("app/src/main/java/$relPath"))
+            return candidates.firstOrNull { it.isFile }?.readText()
+                ?: error("$relPath not found")
+        }
+
+        val cacheSrc = resolveFile("io/github/playertwo1/bookconverter/data/TranslationCache.kt")
+        assertTrue(
+            "TranslationCacheEntry must declare Index(value = [\"updatedAt\"])",
+            cacheSrc.contains("Index(value = [\"updatedAt\"])"),
+        )
+
+        val dbSrc = resolveFile("io/github/playertwo1/bookconverter/data/AppDatabase.kt")
+        assertTrue(
+            "AppDatabase must define MIGRATION_9_10 creating index_TranslationCacheEntry_updatedAt",
+            dbSrc.contains("MIGRATION_9_10") &&
+                dbSrc.contains("index_TranslationCacheEntry_updatedAt"),
+        )
+
+        val backupSrc = resolveFile("io/github/playertwo1/bookconverter/data/BackupManager.kt")
+        assertTrue(
+            "BackupManager must strip TranslationCacheEntry and VACUUM temporary snapshot",
+            backupSrc.contains("DELETE FROM TranslationCacheEntry") &&
+                backupSrc.contains("execSQL(\"VACUUM\")"),
+        )
+    }
 }

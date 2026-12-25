@@ -3,7 +3,15 @@ package io.github.playertwo1.bookconverter.ui.review
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.assert
+import androidx.compose.ui.test.assertHeightIsAtLeast
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsNotSelected
+import androidx.compose.ui.test.assertIsSelectable
+import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.hasContentDescription
@@ -16,8 +24,12 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTextReplacement
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import io.github.playertwo1.bookconverter.core.epub.BilingualPlacement
+import io.github.playertwo1.bookconverter.core.epub.BilingualStyleConfig
+import io.github.playertwo1.bookconverter.core.epub.BilingualStylePreset
 import io.github.playertwo1.bookconverter.data.Book
 import io.github.playertwo1.bookconverter.data.TranslationJob
+import io.github.playertwo1.bookconverter.ui.components.AdaptiveControlsDefaults
 import io.github.playertwo1.bookconverter.ui.theme.AppThemeMode
 import io.github.playertwo1.bookconverter.ui.theme.BookconverterTheme
 import org.junit.Assert.assertEquals
@@ -302,5 +314,94 @@ class ReviewExportScreenTest {
         composeRule.onNodeWithContentDescription("Descartar alterações do bloco").performClick()
         composeRule.waitForIdle()
         composeRule.onNodeWithText("Editar Bloco #1").assertDoesNotExist()
+    }
+
+    @Test
+    fun bilingualStylePanel_enforcesTouchTargetsRadioRolesAndCssStateDescription() {
+        var style by mutableStateOf(BilingualStyleConfig())
+        val radioRole = SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.RadioButton)
+        val minHeight = AdaptiveControlsDefaults.MinTouchTargetHeight
+
+        composeRule.setContent {
+            BookconverterTheme(themeMode = AppThemeMode.AMOLED) {
+                BilingualStylePanel(
+                    style = style,
+                    enabled = true,
+                    onSelectPlacement = { style = style.copy(placement = it) },
+                    onSelectPreset = { style = style.copy(preset = it) },
+                    onSelectOriginalColor = { style = style.copy(originalColorHex = it) },
+                    onSelectTranslatedColor = { style = style.copy(translatedColorHex = it) },
+                    onCustomCssChange = { style = style.copy(customCss = it) },
+                    onReset = { style = BilingualStyleConfig() },
+                )
+            }
+        }
+
+        // Reset button enforces 48dp minimum touch target height.
+        composeRule.onNodeWithText("Restaurar padrão")
+            .assertHeightIsAtLeast(minHeight)
+
+        // Placement group exposes Role.RadioButton, selectable state, and 48dp height.
+        composeRule.onNodeWithText("Abaixo do original")
+            .assertHeightIsAtLeast(minHeight)
+            .assert(radioRole)
+            .assertIsSelectable()
+            .assertIsSelected()
+        composeRule.onNodeWithText("Acima do original")
+            .assertHeightIsAtLeast(minHeight)
+            .assert(radioRole)
+            .assertIsSelectable()
+            .assertIsNotSelected()
+            .performClick()
+        composeRule.onNodeWithText("Acima do original").assertIsSelected()
+        composeRule.onNodeWithText("Abaixo do original").assertIsNotSelected()
+        assertEquals(BilingualPlacement.ABOVE, style.placement)
+
+        // Preset group exposes Role.RadioButton, selectable state, and 48dp height.
+        BilingualStylePreset.entries.forEach { preset ->
+            composeRule.onNodeWithText(preset.displayLabel())
+                .assertHeightIsAtLeast(minHeight)
+                .assert(radioRole)
+                .assertIsSelectable()
+        }
+        composeRule.onNodeWithText("Clássico").assertIsSelected()
+        composeRule.onNodeWithText("Itálico").assertIsNotSelected().performClick()
+        composeRule.onNodeWithText("Itálico").assertIsSelected()
+        composeRule.onNodeWithText("Clássico").assertIsNotSelected()
+        assertEquals(BilingualStylePreset.ITALIC_SUBTLE, style.preset)
+
+        // Swatch pills expose Modifier.selectable with Role.RadioButton and 48dp height.
+        composeRule.onNodeWithContentDescription("Cor da tradução: Padrão")
+            .assertHeightIsAtLeast(minHeight)
+            .assert(radioRole)
+            .assertIsSelectable()
+            .assertIsSelected()
+        composeRule.onNodeWithContentDescription("Cor da tradução: Verde")
+            .assertHeightIsAtLeast(minHeight)
+            .assert(radioRole)
+            .assertIsSelectable()
+            .assertIsNotSelected()
+            .performClick()
+        composeRule.onNodeWithContentDescription("Cor da tradução: Verde").assertIsSelected()
+        composeRule.onNodeWithContentDescription("Cor da tradução: Padrão").assertIsNotSelected()
+        assertEquals("#065F46", style.translatedColorHex)
+
+        composeRule.onNodeWithContentDescription("Cor do original: Escuro")
+            .assertHeightIsAtLeast(minHeight)
+            .assert(radioRole)
+            .assertIsSelectable()
+            .assertIsNotSelected()
+            .performClick()
+        composeRule.onNodeWithContentDescription("Cor do original: Escuro").assertIsSelected()
+        assertEquals("#1F2937", style.originalColorHex)
+
+        // Collapsible CSS row enforces 48dp height and toggles Expandido/Recolhido stateDescription.
+        composeRule.onNodeWithText("CSS personalizado (avançado)", substring = true)
+            .assertHeightIsAtLeast(minHeight)
+            .assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "Recolhido"))
+            .performClick()
+        composeRule.onNodeWithText("CSS personalizado (avançado)", substring = true)
+            .assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "Expandido"))
+        composeRule.onNodeWithTag("bilingual_custom_css_field").assertIsDisplayed()
     }
 }
