@@ -139,6 +139,7 @@ data class NewTranslationState(
     val contentFilterRules: ContentFilterRules = ContentFilterRules.DEFAULT,
     val contentFilterStats: ContentFilterStats = ContentFilterStats(),
     val contentFilterReloading: Boolean = false,
+    val contentFilterError: String? = null,
 ) {
     val supportsBatch: Boolean
         get() = when (provider) {
@@ -232,8 +233,16 @@ data class NewTranslationState(
         get() = chapters.isNotEmpty() && selectedChapterCount in 1 until chapters.size
     val sample: Chunk? get() = selectedChunks.let { if (it.isEmpty()) null else sampleChunk(it) }
     val bookChars: Int get() = selectedChunks.sumOf { it.htmlChars }
-    val canPreview: Boolean get() = provider != null && model != null && sample != null && preview != PreviewState.Running
-    val canStart: Boolean get() = provider != null && model != null && selectedChunks.isNotEmpty() && preview != PreviewState.Running && !starting && !batchCeilingConflict
+    val canPreview: Boolean
+        get() = provider != null && model != null && sample != null && preview != PreviewState.Running && !contentFilterReloading
+    val canStart: Boolean
+        get() = provider != null &&
+            model != null &&
+            selectedChunks.isNotEmpty() &&
+            preview != PreviewState.Running &&
+            !starting &&
+            !batchCeilingConflict &&
+            !contentFilterReloading
     val batchMode: Boolean get() = useBatchMode && supportsBatch
 
     /** Batch sends every pending block at once and cannot stop at the ceiling: the user must choose. */
@@ -272,7 +281,35 @@ internal data class LoadedBookContent(
     val encodedChunks: List<String> = emptyList(),
     val encodedMetadataAndTocChunks: List<String> = emptyList(),
     val contentFilterStats: ContentFilterStats = ContentFilterStats(),
+    val contentFilterRules: ContentFilterRules = ContentFilterRules.DEFAULT,
 )
+
+internal data class FilteredBookContent(
+    val chunks: List<Chunk>,
+    val encodedChunks: List<String>,
+    val chapters: List<TranslationChapter>,
+    val stats: ContentFilterStats,
+)
+
+internal fun NewTranslationState.canStartTranslationNow(): Boolean = book != null &&
+    provider != null &&
+    model != null &&
+    queuedChunks.isNotEmpty() &&
+    !starting &&
+    !batchCeilingConflict &&
+    !contentFilterReloading
+
+internal fun isPreviewResponseStale(
+    state: NewTranslationState,
+    provider: Provider,
+    model: String,
+    customInstructions: String?,
+    filterRules: ContentFilterRules,
+): Boolean = state.provider != provider ||
+    state.model != model ||
+    state.normalizedCustomInstructions != customInstructions ||
+    state.contentFilterRules != filterRules ||
+    state.contentFilterReloading
 
 internal const val CACHE_INSTRUCTIONS_DEBOUNCE_MS = 300L
 
@@ -349,6 +386,7 @@ internal class BookLoadRunner(
     private val loadAction: suspend () -> Pair<Book, List<Chunk>> = { error("loadAction not provided") },
     private val onLoadedNeedingMetadata: (Book) -> Unit = {},
     private val loadContentAction: (suspend () -> LoadedBookContent)? = null,
+    private val onRulesApplied: (ContentFilterRules) -> Unit = {},
 ) {
     private var loadJob: Job? = null
 
@@ -364,6 +402,7 @@ internal class BookLoadRunner(
                 encodedMetadataAndTocChunks = emptyList(),
                 chapters = emptyList(),
                 selectedSpineIndices = null,
+                contentFilterError = null,
             )
         }
         loadJob = scope.launch {
@@ -410,6 +449,7 @@ internal class BookLoadRunner(
                 val book = content.book
                 val alreadyEnriched = book.hasEnrichedMetadata()
                 val defaultSelection = content.chapters.mapTo(linkedSetOf()) { it.spineIndex }
+                onRulesApplied(content.contentFilterRules)
                 state.update { st ->
                     val selectedId = if (!st.seriesSelectionInitialized) book.seriesId else st.selectedSeriesId
                     st.copy(
@@ -424,6 +464,7 @@ internal class BookLoadRunner(
                         seriesSelectionInitialized = true,
                         contentFilterStats = content.contentFilterStats,
                         contentFilterReloading = false,
+                        contentFilterError = null,
                         metadataFetch = if (alreadyEnriched) {
                             BookMetadataFetchState.Ready(autoApplied = false)
                         } else {
@@ -442,6 +483,104 @@ internal class BookLoadRunner(
 
     fun retryLoadBook() {
         loadBook()
+    }
+}
+
+internal class ContentFilterReloadCoordinator(
+    private val scope: CoroutineScope,
+    private val state: MutableStateFlow<NewTranslationState>,
+    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+    private val saveDefaultRules: (ContentFilterRules) -> Unit = {},
+    private val onReloadInitialBook: () -> Unit = {},
+    private val onCancelPreview: () -> Unit = {},
+    private val reloadAction: suspend (Book, ContentFilterRules) -> FilteredBookContent,
+    initialAppliedRules: ContentFilterRules = state.value.contentFilterRules,
+) {
+    private var filterReloadJob: Job? = null
+    private var lastAppliedRules: ContentFilterRules = initialAppliedRules.normalized()
+
+    fun recordAppliedRules(rules: ContentFilterRules) {
+        lastAppliedRules = rules.normalized()
+    }
+
+    fun cancel() {
+        filterReloadJob?.cancel()
+    }
+
+    fun applyRules(rules: ContentFilterRules, saveAsDefault: Boolean = false) {
+        if (state.value.starting) return
+        val normalized = rules.normalized()
+        if (!ContentFilterEvaluator.validate(normalized).isValid) return
+        if (saveAsDefault) {
+            saveDefaultRules(normalized)
+        }
+        val currentBook = state.value.book
+        val rulesChanged = state.value.contentFilterRules != normalized
+        if (!rulesChanged) {
+            if (state.value.contentFilterError != null) {
+                state.update { it.copy(contentFilterError = null) }
+            }
+            return
+        }
+        onCancelPreview()
+        state.update {
+            it.copy(
+                contentFilterRules = normalized,
+                contentFilterError = null,
+                preview = PreviewState.Idle,
+                contentFilterReloading = currentBook != null,
+            )
+        }
+        if (currentBook == null) {
+            filterReloadJob?.cancel()
+            onReloadInitialBook()
+            return
+        }
+        reloadFilteredBookContent(currentBook, normalized)
+    }
+
+    private fun reloadFilteredBookContent(book: Book, filterRules: ContentFilterRules) {
+        filterReloadJob?.cancel()
+        filterReloadJob = scope.launch {
+            val result = withContext(ioDispatcher) {
+                runSuspendCatching {
+                    reloadAction(book, filterRules)
+                }
+            }
+            if (state.value.contentFilterRules != filterRules) return@launch
+            result.onSuccess { content ->
+                lastAppliedRules = filterRules
+                state.update { st ->
+                    if (st.contentFilterRules != filterRules) return@update st
+                    val availableIndices = content.chapters.mapTo(linkedSetOf()) { it.spineIndex }
+                    val nextSelection = when {
+                        st.selectedSpineIndices == null || st.allChaptersSelected -> availableIndices
+                        else -> st.selectedSpineIndices.filterTo(linkedSetOf()) { it in availableIndices }
+                    }
+                    st.copy(
+                        chunks = content.chunks,
+                        encodedChunks = content.encodedChunks,
+                        chapters = content.chapters,
+                        selectedSpineIndices = nextSelection,
+                        contentFilterStats = content.stats,
+                        contentFilterReloading = false,
+                        contentFilterError = null,
+                        preview = PreviewState.Idle,
+                    )
+                }
+            }.onFailure { e ->
+                val fallbackRules = lastAppliedRules
+                val errorMessage = "Falha ao aplicar filtros: " + (e.message ?: e.javaClass.simpleName)
+                state.update { st ->
+                    if (st.contentFilterRules != filterRules) return@update st
+                    st.copy(
+                        contentFilterRules = fallbackRules,
+                        contentFilterReloading = false,
+                        contentFilterError = errorMessage,
+                    )
+                }
+            }
+        }
     }
 }
 
@@ -503,14 +642,40 @@ class NewTranslationViewModel internal constructor(
         initialValue = NewTranslationState(),
     )
     private var modelsJob: Job? = null
-    private var filterReloadJob: Job? = null
+    private var previewJob: Job? = null
     private var autoMetadataJob: Job? = null
     private var manualMetadataJob: Job? = null
     private var metadataReviewBook: Book? = null
+    private val contentFilterReloadCoordinator = ContentFilterReloadCoordinator(
+        scope = viewModelScope,
+        state = _state,
+        saveDefaultRules = { settings.contentFilterRules = it },
+        onReloadInitialBook = ::loadBook,
+        onCancelPreview = { previewJob?.cancel() },
+        reloadAction = { book, filterRules ->
+            Epub.open(File(book.privatePath)).use { epub ->
+                val extracted = epub.extractBlocks(filterRules)
+                val chunks = chunk(extracted.blocks)
+                val encodedChunks = chunks.map(Prompt::encode)
+                val chapters = buildTranslationChapters(
+                    spine = epub.spine,
+                    toc = epub.toc,
+                    chunks = chunks,
+                )
+                FilteredBookContent(
+                    chunks = chunks,
+                    encodedChunks = encodedChunks,
+                    chapters = chapters,
+                    stats = extracted.stats,
+                )
+            }
+        },
+    )
     private val bookLoadRunner = BookLoadRunner(
         scope = viewModelScope,
         state = _state,
         onLoadedNeedingMetadata = ::autoFetchBookMetadata,
+        onRulesApplied = contentFilterReloadCoordinator::recordAppliedRules,
         loadContentAction = {
             val book = db.books().byId(bookId) ?: throw Exception("Livro não encontrado")
             val filterRules = _state.value.contentFilterRules
@@ -529,6 +694,7 @@ class NewTranslationViewModel internal constructor(
                     chapters = chapters,
                     metadataAndTocChunks = metadataAndTocChunks,
                     contentFilterStats = extracted.stats,
+                    contentFilterRules = filterRules,
                 )
             }
         },
@@ -538,6 +704,7 @@ class NewTranslationViewModel internal constructor(
         val available = Provider.entries.filter(settings::hasKey)
         val defaultUseCache = settings.useTranslationCacheByDefault
         val defaultFilterRules = settings.contentFilterRules
+        contentFilterReloadCoordinator.recordAppliedRules(defaultFilterRules)
         _state.update {
             it.copy(
                 available = available,
@@ -695,69 +862,7 @@ class NewTranslationViewModel internal constructor(
     }
 
     fun applyContentFilterRules(rules: ContentFilterRules, saveAsDefault: Boolean = false) {
-        val normalized = rules.normalized()
-        if (!ContentFilterEvaluator.validate(normalized).isValid) return
-        if (saveAsDefault) {
-            settings.contentFilterRules = normalized
-        }
-        val currentBook = _state.value.book
-        val rulesChanged = _state.value.contentFilterRules != normalized
-        if (!rulesChanged) return
-        _state.update {
-            it.copy(
-                contentFilterRules = normalized,
-                preview = PreviewState.Idle,
-                contentFilterReloading = currentBook != null,
-            )
-        }
-        if (currentBook == null) {
-            loadBook()
-            return
-        }
-        reloadFilteredBookContent(currentBook, normalized)
-    }
-
-    private fun reloadFilteredBookContent(book: Book, filterRules: ContentFilterRules) {
-        filterReloadJob?.cancel()
-        filterReloadJob = viewModelScope.launch {
-            val result = withContext(Dispatchers.IO) {
-                runSuspendCatching {
-                    Epub.open(File(book.privatePath)).use { epub ->
-                        val extracted = epub.extractBlocks(filterRules)
-                        val chunks = chunk(extracted.blocks)
-                        val encodedChunks = chunks.map(Prompt::encode)
-                        val chapters = buildTranslationChapters(
-                            spine = epub.spine,
-                            toc = epub.toc,
-                            chunks = chunks,
-                        )
-                        Triple(chunks, encodedChunks, chapters to extracted.stats)
-                    }
-                }
-            }
-            if (_state.value.contentFilterRules != filterRules) return@launch
-            result.onSuccess { (chunks, encodedChunks, chaptersAndStats) ->
-                val (chapters, stats) = chaptersAndStats
-                _state.update { st ->
-                    val availableIndices = chapters.mapTo(linkedSetOf()) { it.spineIndex }
-                    val nextSelection = when {
-                        st.selectedSpineIndices == null || st.allChaptersSelected -> availableIndices
-                        else -> st.selectedSpineIndices.filterTo(linkedSetOf()) { it in availableIndices }
-                    }
-                    st.copy(
-                        chunks = chunks,
-                        encodedChunks = encodedChunks,
-                        chapters = chapters,
-                        selectedSpineIndices = nextSelection,
-                        contentFilterStats = stats,
-                        contentFilterReloading = false,
-                        preview = PreviewState.Idle,
-                    )
-                }
-            }.onFailure {
-                _state.update { it.copy(contentFilterReloading = false) }
-            }
-        }
+        contentFilterReloadCoordinator.applyRules(rules, saveAsDefault = saveAsDefault)
     }
 
     fun toggleChapter(spineIndex: Int) {
@@ -912,6 +1017,8 @@ class NewTranslationViewModel internal constructor(
     private fun onBookRemoved() {
         autoMetadataJob?.cancel()
         manualMetadataJob?.cancel()
+        previewJob?.cancel()
+        contentFilterReloadCoordinator.cancel()
         metadataReviewBook = null
         _state.update {
             it.copy(
@@ -1094,7 +1201,9 @@ class NewTranslationViewModel internal constructor(
 
     /** Asks for consent the first time a provider would receive book text; otherwise sends the sample. */
     fun requestPreview() {
-        val p = _state.value.provider ?: return
+        val s = _state.value
+        val p = s.provider ?: return
+        if (!s.canPreview) return
         if (!settings.consented(p)) _state.update { it.copy(askConsent = true) } else runPreview()
     }
 
@@ -1113,9 +1222,11 @@ class NewTranslationViewModel internal constructor(
         val sample = s.sample ?: return
         val queuedChunks = s.queuedChunks
         val customInstructions = s.normalizedCustomInstructions
+        val filterRules = s.contentFilterRules
         if (queuedChunks.isEmpty() || !s.canPreview) return
+        previewJob?.cancel()
         _state.update { it.copy(preview = PreviewState.Running) }
-        viewModelScope.launch {
+        previewJob = viewModelScope.launch {
             val next = withContext(Dispatchers.IO) {
                 runSuspendCatching {
                     val client = settings.client(p) ?: return@withContext PreviewState.Failed("Chave não encontrada. Salve a chave de novo em Ajustes.")
@@ -1166,8 +1277,8 @@ class NewTranslationViewModel internal constructor(
                 }
             }
             _state.update { st ->
-                // Selection or instructions changed while waiting: drop the stale answer.
-                if (st.provider != p || st.model != model || st.normalizedCustomInstructions != customInstructions) return@update st
+                // Selection, instructions, or filter rules changed while waiting: drop the stale answer.
+                if (isPreviewResponseStale(st, p, model, customInstructions, filterRules)) return@update st
                 val done = next as? PreviewState.Done
                 val recalculated = if (done != null) {
                     val currentUncached = st.uncachedQueuedChunks
@@ -1191,11 +1302,11 @@ class NewTranslationViewModel internal constructor(
 
     fun startTranslation(onStarted: () -> Unit) {
         val s = _state.value
+        if (!s.canStartTranslationNow()) return
         val book = s.book ?: return
         val queuedChunks = s.queuedChunks
         val provider = s.provider ?: return
         val model = s.model ?: return
-        if (queuedChunks.isEmpty() || s.starting || s.batchCeilingConflict) return
 
         _state.update { it.copy(starting = true, startError = null) }
         viewModelScope.launch {
