@@ -787,7 +787,7 @@ class NewTranslationViewModel internal constructor(
     private var autoMetadataJob: Job? = null
     private var manualMetadataJob: Job? = null
     private var metadataReviewBook: Book? = null
-    private val contentFilterReloadCoordinator = ContentFilterReloadCoordinator(
+    private val contentFilterReloadCoordinator: ContentFilterReloadCoordinator = ContentFilterReloadCoordinator(
         scope = viewModelScope,
         state = _state,
         saveDefaultRules = { settings.contentFilterRules = it },
@@ -821,7 +821,7 @@ class NewTranslationViewModel internal constructor(
             }
         },
     )
-    private val bookLoadRunner = BookLoadRunner(
+    private val bookLoadRunner: BookLoadRunner = BookLoadRunner(
         scope = viewModelScope,
         state = _state,
         onLoadedNeedingMetadata = ::autoFetchBookMetadata,

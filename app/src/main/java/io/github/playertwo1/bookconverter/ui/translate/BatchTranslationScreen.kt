@@ -734,6 +734,7 @@ private fun BatchBookOrderCard(
         }
     }
 }
+
 @Composable
 private fun BatchBookScopeLine(scope: BatchBookScope) {
     val (text, color) = when (scope) {
