@@ -83,6 +83,7 @@ internal fun ContentFilterCard(
     reloading: Boolean,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
+    error: String? = null,
 ) {
     val shape = RoundedCornerShape(16.dp)
     Surface(
@@ -139,6 +140,14 @@ internal fun ContentFilterCard(
                         fontSize = 13.sp,
                         modifier = Modifier.padding(top = 2.dp),
                     )
+                    if (!error.isNullOrBlank()) {
+                        Text(
+                            text = error,
+                            color = BookconverterTheme.colors.danger,
+                            fontSize = 12.sp,
+                            modifier = Modifier.padding(top = 4.dp),
+                        )
+                    }
                 }
             }
             Text("›", color = BookconverterTheme.colors.textSecondary, fontSize = 17.sp)

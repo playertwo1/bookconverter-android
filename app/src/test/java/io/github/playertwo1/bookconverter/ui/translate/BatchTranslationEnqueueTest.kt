@@ -12,6 +12,7 @@ import io.github.playertwo1.bookconverter.data.BookTranslationSummary
 import io.github.playertwo1.bookconverter.data.CacheEntrySize
 import io.github.playertwo1.bookconverter.data.CachedBookSummary
 import io.github.playertwo1.bookconverter.data.ChunkProgressSnapshot
+import io.github.playertwo1.bookconverter.data.ChunkReplaceSnapshot
 import io.github.playertwo1.bookconverter.data.GlossaryEntry
 import io.github.playertwo1.bookconverter.data.JobStatus
 import io.github.playertwo1.bookconverter.data.JobWithBook
@@ -36,6 +37,11 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.File
+import java.nio.file.Files
+import java.util.zip.CRC32
+import java.util.zip.ZipEntry
+import java.util.zip.ZipOutputStream
 
 class BatchTranslationEnqueueTest {
 
@@ -152,6 +158,7 @@ class BatchTranslationEnqueueTest {
         override suspend fun updateChunkCompleted(chunkId: Long, translatedText: String, inputTokens: Long, outputTokens: Long, updatedAt: Long) {}
         override suspend fun chunkProgressSnapshot(chunkId: Long): ChunkProgressSnapshot? = null
         override suspend fun chunkProgressSnapshots(chunkIds: List<Long>): List<ChunkProgressSnapshot> = emptyList()
+        override suspend fun chunkReplaceSnapshots(jobId: Long, chunkIds: List<Long>): List<ChunkReplaceSnapshot> = emptyList()
         override suspend fun batchApplySummary(jobId: Long) = error("unused")
         override suspend fun applyJobProgressDelta(jobId: Long, deltaDone: Int, deltaInputTokens: Long, deltaOutputTokens: Long, updatedAt: Long) {}
         override suspend fun syncJobProgress(jobId: Long, updatedAt: Long) {}
@@ -619,5 +626,106 @@ class BatchTranslationEnqueueTest {
         assertEquals("Vol 1", busy.enqueueProgress?.currentTitle)
         assertTrue("high" in busy.rejectedEfforts)
         assertFalse("medium" in busy.rejectedEfforts)
+    }
+
+    @Test
+    fun loadAllChunksForBookAndEnqueueRespectConfiguredMaxChunkChars() = runBlocking {
+        val epubFile = createTempEpubWithParagraphs(paragraphCount = 8, charsPerParagraph = 400)
+        try {
+            val book = sampleBook(42L, "Chunked Book").copy(privatePath = epubFile.absolutePath)
+            val smallChunks = TranslationJobPreparer.loadAllChunksForBook(book, maxChunkChars = 900)
+            val largeChunks = TranslationJobPreparer.loadAllChunksForBook(book, maxChunkChars = 6_000)
+
+            assertTrue(
+                "Expected smaller maxChunkChars to produce more chunks ($smallChunks vs $largeChunks)",
+                smallChunks.size > largeChunks.size,
+            )
+
+            val bookDao = FakeBookDao(listOf(book))
+            val seriesDao = FakeSeriesDao()
+            val translationDao = FakeTranslationDao()
+            TranslationJobPreparer.enqueueBooksSequentially(
+                books = listOf(book),
+                config = PreparedTranslationJobConfig(
+                    provider = Provider.OPENAI,
+                    modelId = "gpt-5.2",
+                    effort = null,
+                    tokenBudget = null,
+                    seriesId = null,
+                    customInstructions = null,
+                    useBatchMode = false,
+                    useTranslationCache = false,
+                    maxChunkChars = 900,
+                ),
+                seriesDao = seriesDao,
+                bookDao = bookDao,
+                translationDao = translationDao,
+                nowProvider = { 12_345L },
+                enqueueQueueManager = {},
+            )
+
+            val insertedJob = translationDao.insertedJobs.single()
+            assertEquals(smallChunks.size, insertedJob.blockTotal)
+            assertEquals(smallChunks.size, translationDao.insertedChunksByJob[insertedJob.id]?.size)
+        } finally {
+            epubFile.delete()
+        }
+    }
+
+    private fun createTempEpubWithParagraphs(paragraphCount: Int, charsPerParagraph: Int): File {
+        val file = Files.createTempFile("bookconverter-chunk-test", ".epub").toFile()
+        val paragraphs = (1..paragraphCount).joinToString("\n") { idx ->
+            "<p>Paragraph $idx: ${"x".repeat(charsPerParagraph)}</p>"
+        }
+        val entries = linkedMapOf(
+            "META-INF/container.xml" to """
+                <?xml version="1.0" encoding="UTF-8"?>
+                <container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">
+                  <rootfiles>
+                    <rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/>
+                  </rootfiles>
+                </container>
+            """.trimIndent(),
+            "OEBPS/content.opf" to """
+                <?xml version="1.0" encoding="UTF-8"?>
+                <package xmlns="http://www.idpf.org/2007/opf" version="3.0">
+                  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+                    <dc:title>Chunked Book</dc:title>
+                    <dc:language>en</dc:language>
+                  </metadata>
+                  <manifest>
+                    <item id="ch1" href="ch1.xhtml" media-type="application/xhtml+xml"/>
+                  </manifest>
+                  <spine>
+                    <itemref idref="ch1"/>
+                  </spine>
+                </package>
+            """.trimIndent(),
+            "OEBPS/ch1.xhtml" to """
+                <?xml version="1.0" encoding="UTF-8"?>
+                <html xmlns="http://www.w3.org/1999/xhtml">
+                  <body>$paragraphs</body>
+                </html>
+            """.trimIndent(),
+        )
+        ZipOutputStream(file.outputStream()).use { zos ->
+            val mimeBytes = "application/epub+zip".toByteArray(Charsets.UTF_8)
+            val mimeEntry = ZipEntry("mimetype").apply {
+                method = ZipEntry.STORED
+                size = mimeBytes.size.toLong()
+                compressedSize = mimeBytes.size.toLong()
+                crc = CRC32().apply { update(mimeBytes) }.value
+            }
+            zos.putNextEntry(mimeEntry)
+            zos.write(mimeBytes)
+            zos.closeEntry()
+
+            for ((path, content) in entries) {
+                zos.putNextEntry(ZipEntry(path))
+                zos.write(content.toByteArray(Charsets.UTF_8))
+                zos.closeEntry()
+            }
+        }
+        return file
     }
 }

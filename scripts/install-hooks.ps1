@@ -73,7 +73,7 @@ try {
     [System.IO.File]::WriteAllText($hookPath, $hookContent, $utf8NoBom)
 
     Write-Host "[install-hooks] Hook pre-push instalado com sucesso em: $hookPath" -ForegroundColor Green
-    Write-Host '[install-hooks] Todo `git push` executara `./gradlew spotlessCheck detekt test :app:lintDebug assembleDebug` localmente.'
+    Write-Host '[install-hooks] Todo `git push` executara `./gradlew spotlessCheck detekt test :app:lintDebug :app:lintRelease assembleDebug :app:assembleRelease -PallowUnsignedRelease=true` localmente.'
     Write-Host '[install-hooks] Em caso de emergencia, use `git push --no-verify`.'
     exit 0
 }

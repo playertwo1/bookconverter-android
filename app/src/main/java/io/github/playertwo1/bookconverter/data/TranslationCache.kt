@@ -1,5 +1,6 @@
 package io.github.playertwo1.bookconverter.data
 
+import androidx.room.ColumnInfo
 import androidx.room.Entity
 import androidx.room.ForeignKey
 import androidx.room.Index
@@ -20,7 +21,7 @@ import java.util.concurrent.atomic.AtomicInteger
     indices = [
         Index(value = ["cacheKey"], unique = true),
         Index(value = ["bookId"]),
-        Index(value = ["updatedAt"]),
+        Index(value = ["updatedAt", "id", "byteSize"]),
     ],
 )
 data class TranslationCacheEntry(
@@ -31,6 +32,7 @@ data class TranslationCacheEntry(
     val contextFingerprint: String,
     val translatedText: String,
     val updatedAt: Long,
+    @ColumnInfo(defaultValue = "0") val byteSize: Long = 0L,
 )
 
 data class CachedBookSummary(
@@ -107,7 +109,9 @@ internal suspend fun pruneTranslationCache(
     var stats = dao.cacheStats()
     if (maxEntries >= 0 && stats.entryCount > maxEntries) {
         deleted += dao.deleteOldestCacheEntries(stats.entryCount - maxEntries)
-        stats = dao.cacheStats()
+        if (maxTotalBytes >= 0L && stats.totalBytes > maxTotalBytes) {
+            stats = dao.cacheStats()
+        }
     }
 
     if (maxTotalBytes >= 0L && stats.totalBytes > maxTotalBytes) {

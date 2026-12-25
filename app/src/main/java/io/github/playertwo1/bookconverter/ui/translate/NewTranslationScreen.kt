@@ -280,6 +280,7 @@ fun NewTranslationScreen(
                     rules = state.contentFilterRules,
                     stats = state.contentFilterStats,
                     reloading = state.contentFilterReloading,
+                    error = state.contentFilterError,
                     onClick = { showContentFilterSheet = true },
                 )
 

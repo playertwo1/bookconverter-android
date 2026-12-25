@@ -3,6 +3,7 @@ package io.github.playertwo1.bookconverter.core.translate
 import java.io.ByteArrayOutputStream
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
+import io.github.playertwo1.bookconverter.core.epub.escapeXml as sharedEscapeXml
 
 object TextExporter {
 
@@ -87,20 +88,7 @@ object TextExporter {
         return sb.toString()
     }
 
-    internal fun escapeXml(input: String): String {
-        val sb = StringBuilder(input.length)
-        for (ch in input) {
-            when (ch) {
-                '&' -> sb.append("&amp;")
-                '<' -> sb.append("&lt;")
-                '>' -> sb.append("&gt;")
-                '"' -> sb.append("&quot;")
-                '\'' -> sb.append("&apos;")
-                else -> sb.append(ch)
-            }
-        }
-        return sb.toString()
-    }
+    internal fun escapeXml(input: String): String = sharedEscapeXml(input)
 
     private const val CONTENT_TYPES_XML = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">

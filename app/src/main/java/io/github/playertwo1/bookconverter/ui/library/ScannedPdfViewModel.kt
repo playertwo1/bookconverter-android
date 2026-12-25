@@ -49,8 +49,6 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.IOException
@@ -400,9 +398,6 @@ class ScannedPdfViewModel(app: Application) : AndroidViewModel(app) {
             return
         }
 
-        val batches = targets.chunked(AUTO_BATCH_PAGE_LIMIT)
-        val totalBatches = batches.size
-
         _uiState.update {
             it.copy(
                 step = ScannedPdfStep.TRANSCRIBING,
@@ -412,7 +407,7 @@ class ScannedPdfViewModel(app: Application) : AndroidViewModel(app) {
                 progressTotal = targets.size,
                 transcriptionPhase = ScannedTranscriptionPhase.RENDERING,
                 currentBatch = 1,
-                totalBatches = totalBatches,
+                totalBatches = 1,
             )
         }
 
@@ -427,8 +422,6 @@ class ScannedPdfViewModel(app: Application) : AndroidViewModel(app) {
                 val renderedCount = AtomicInteger(0)
                 val appliedPageNumbers = Collections.synchronizedSet(mutableSetOf<Int>())
                 val isStillActive = { activeImportGeneration.get() == generation }
-                val renderMutex = Mutex()
-                val allOutcomes = ArrayList<PdfPageTranscriptionOutcome>(targets.size)
 
                 renderSession = withContext(Dispatchers.IO) {
                     repository.openRenderSession(file)
@@ -464,57 +457,15 @@ class ScannedPdfViewModel(app: Application) : AndroidViewModel(app) {
                 )
                 val workflow = PdfTranscriptionWorkflow(PdfAgentRegistry(listOf(transcriber)))
 
-                for ((batchIndex, batchPages) in batches.withIndex()) {
-                    ensureActive()
-                    if (activeImportGeneration.get() != generation) return@launch
-                    val batchNumber = batchIndex + 1
-                    _uiState.update { state ->
-                        if (activeImportGeneration.get() != generation) return@update state
-                        state.copy(
-                            currentBatch = batchNumber,
-                            totalBatches = totalBatches,
-                        )
-                    }
-                    val descriptors = batchPages.map { PdfPageDescriptor(it.stableId, it.pageNumber) }
-                    val selectedIds = descriptors.map { it.stableId }.toSet()
-                    val consent = PdfAgentConsent(
-                        agentId = PdfAgentId.CODEX,
-                        selectedPageIds = selectedIds,
-                        externalProcessingConfirmed = _uiState.value.externalConsentChecked,
-                        quotaUseConfirmed = _uiState.value.quotaConsentChecked,
-                    )
-                    val batchOutcomes = workflow.transcribeStreaming(
-                        pages = descriptors,
-                        selectedPageIds = selectedIds,
-                        consent = consent,
-                        enforceBatchByteLimit = false,
-                        renderPage = { descriptor ->
-                            ensureActive()
-                            val bytes = renderMutex.withLock {
-                                withContext(Dispatchers.IO) {
-                                    activeRenderSession.renderPageJpeg(descriptor.pageNumber)
-                                }
-                            }
-                            val renderedSoFar = renderedCount.incrementAndGet()
-                            if (activeImportGeneration.get() == generation) {
-                                _uiState.update { cur ->
-                                    if (activeImportGeneration.get() != generation) return@update cur
-                                    val doneSoFar = completed.get()
-                                    if (doneSoFar == 0) {
-                                        cur.copy(
-                                            transcriptionPhase = ScannedTranscriptionPhase.RENDERING,
-                                            statusText = "Renderizando página ${descriptor.pageNumber} ($renderedSoFar/${targets.size})…",
-                                        )
-                                    } else {
-                                        cur
-                                    }
-                                }
-                            }
-                            bytes
-                        },
-                    )
-                    allOutcomes += batchOutcomes
-                }
+                val allOutcomes = streamTargetPagesSinglePass(
+                    targets = targets,
+                    workflow = workflow,
+                    uiState = _uiState,
+                    completed = completed,
+                    renderedCount = renderedCount,
+                    isStillActive = isStillActive,
+                    renderPageJpeg = activeRenderSession::renderPageJpeg,
+                )
 
                 if (activeImportGeneration.get() != generation) return@launch
                 val missingTranscripts = allOutcomes
@@ -1062,7 +1013,54 @@ internal fun applyProcessingCancellation(
     }
 }
 
-internal const val AUTO_BATCH_PAGE_LIMIT = 8
+internal suspend fun streamTargetPagesSinglePass(
+    targets: List<ScannedPageUi>,
+    workflow: PdfTranscriptionWorkflow,
+    uiState: MutableStateFlow<ScannedPdfUiState>,
+    completed: AtomicInteger,
+    renderedCount: AtomicInteger,
+    isStillActive: () -> Boolean,
+    renderPageJpeg: suspend (Int) -> ByteArray,
+    ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+): List<PdfPageTranscriptionOutcome> {
+    currentCoroutineContext().ensureActive()
+    if (targets.isEmpty() || !isStillActive()) return emptyList()
+    uiState.update { state ->
+        if (!isStillActive()) return@update state
+        state.copy(currentBatch = 1, totalBatches = 1)
+    }
+    val descriptors = targets.map { PdfPageDescriptor(it.stableId, it.pageNumber) }
+    val selectedIds = descriptors.map { it.stableId }.toSet()
+    val consent = PdfAgentConsent(
+        agentId = PdfAgentId.CODEX,
+        selectedPageIds = selectedIds,
+        externalProcessingConfirmed = uiState.value.externalConsentChecked,
+        quotaUseConfirmed = uiState.value.quotaConsentChecked,
+    )
+    return workflow.transcribeStreaming(
+        pages = descriptors,
+        selectedPageIds = selectedIds,
+        consent = consent,
+        enforceBatchByteLimit = false,
+        renderPage = { descriptor ->
+            currentCoroutineContext().ensureActive()
+            val bytes = withContext(ioDispatcher) {
+                renderPageJpeg(descriptor.pageNumber)
+            }
+            val renderedSoFar = renderedCount.incrementAndGet()
+            if (isStillActive()) {
+                uiState.update { cur ->
+                    if (!isStillActive() || completed.get() != 0) return@update cur
+                    cur.copy(
+                        transcriptionPhase = ScannedTranscriptionPhase.RENDERING,
+                        statusText = "Renderizando página ${descriptor.pageNumber} ($renderedSoFar/${targets.size})…",
+                    )
+                }
+            }
+            bytes
+        },
+    )
+}
 
 internal fun recordTranscribedPage(
     uiState: MutableStateFlow<ScannedPdfUiState>,
