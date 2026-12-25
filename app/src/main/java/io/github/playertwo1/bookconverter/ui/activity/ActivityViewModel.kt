@@ -7,18 +7,29 @@ import io.github.playertwo1.bookconverter.data.AppDatabase
 import io.github.playertwo1.bookconverter.data.JobStatus
 import io.github.playertwo1.bookconverter.data.JobStatusBucket
 import io.github.playertwo1.bookconverter.data.JobWithBook
+import io.github.playertwo1.bookconverter.ui.count
 import io.github.playertwo1.bookconverter.worker.QueueManager
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+
+data class ActivityFeedbackBanner(
+    val message: String,
+    val isError: Boolean = false,
+)
 
 data class ActivityUiState(
     val activeJobs: List<JobWithBook> = emptyList(),
     val queuedJobs: List<JobWithBook> = emptyList(),
     val historyJobs: List<JobWithBook> = emptyList(),
     val isEmpty: Boolean = true,
+    val feedback: ActivityFeedbackBanner? = null,
 )
 
 fun partitionActivityJobs(jobs: List<JobWithBook>): ActivityUiState {
@@ -45,38 +56,171 @@ fun partitionActivityJobs(jobs: List<JobWithBook>): ActivityUiState {
     )
 }
 
-class ActivityViewModel(app: Application) : AndroidViewModel(app) {
-    private val dao = AppDatabase.get(app).translations()
+internal interface ActivityQueueActions {
+    suspend fun pauseJob(jobId: Long)
+    suspend fun resumeJob(jobId: Long, clearBudget: Boolean)
+    suspend fun resumeJobWithBudget(jobId: Long, newBudget: Long)
+    fun retryJobNow()
+    suspend fun cancelJob(jobId: Long)
+    suspend fun deleteJob(jobId: Long)
+}
 
-    val uiState: StateFlow<ActivityUiState> = dao.observeAllJobsWithBook()
-        .map(::partitionActivityJobs)
-        .stateIn(
-            scope = viewModelScope,
-            started = SharingStarted.WhileSubscribed(5000),
-            initialValue = ActivityUiState(),
-        )
+internal class ActivityStateController(
+    jobsFlow: Flow<List<JobWithBook>>,
+    private val actions: ActivityQueueActions,
+    private val scope: CoroutineScope,
+    started: SharingStarted = SharingStarted.WhileSubscribed(5000),
+) {
+    private val feedbackFlow = MutableStateFlow<ActivityFeedbackBanner?>(null)
+
+    val uiState: StateFlow<ActivityUiState> = combine(jobsFlow, feedbackFlow) { jobs, feedback ->
+        partitionActivityJobs(jobs).copy(feedback = feedback)
+    }.stateIn(
+        scope = scope,
+        started = started,
+        initialValue = ActivityUiState(),
+    )
+
+    fun dismissFeedback() {
+        feedbackFlow.value = null
+    }
 
     fun pauseJob(jobId: Long) {
-        viewModelScope.launch {
-            QueueManager.pauseJob(getApplication(), jobId)
+        runMutation(
+            successMessage = "Tradução pausada.",
+            errorPrefix = "Não foi possível pausar a tradução:",
+        ) {
+            actions.pauseJob(jobId)
         }
     }
 
     fun resumeJob(jobId: Long, clearBudget: Boolean = false) {
-        viewModelScope.launch {
-            QueueManager.resumeJob(getApplication(), jobId, clearBudget)
+        val successMessage = if (clearBudget) {
+            "Tradução retomada sem teto de tokens."
+        } else {
+            "Tradução retomada e adicionada à fila."
+        }
+        runMutation(
+            successMessage = successMessage,
+            errorPrefix = "Não foi possível retomar a tradução:",
+        ) {
+            actions.resumeJob(jobId, clearBudget)
+        }
+    }
+
+    fun resumeJobWithBudget(jobId: Long, newBudget: Long) {
+        runMutation(
+            successMessage = "Teto atualizado para ${count(newBudget)} tokens e tradução retomada.",
+            errorPrefix = "Não foi possível atualizar o teto:",
+        ) {
+            actions.resumeJobWithBudget(jobId, newBudget)
+        }
+    }
+
+    fun retryJobNow(isBatchCheck: Boolean = false) {
+        val successMessage = if (isBatchCheck) {
+            "Verificação do lote iniciada."
+        } else {
+            "Nova tentativa iniciada."
+        }
+        val errorPrefix = if (isBatchCheck) {
+            "Não foi possível verificar o lote:"
+        } else {
+            "Não foi possível tentar novamente:"
+        }
+        runMutation(
+            successMessage = successMessage,
+            errorPrefix = errorPrefix,
+        ) {
+            actions.retryJobNow()
         }
     }
 
     fun cancelJob(jobId: Long) {
-        viewModelScope.launch {
-            QueueManager.cancelJob(getApplication(), jobId)
+        runMutation(
+            successMessage = "Tradução cancelada.",
+            errorPrefix = "Não foi possível cancelar a tradução:",
+        ) {
+            actions.cancelJob(jobId)
         }
     }
 
     fun deleteJob(jobId: Long) {
-        viewModelScope.launch {
-            QueueManager.deleteJob(getApplication(), jobId)
+        runMutation(
+            successMessage = "Registro de tradução excluído.",
+            errorPrefix = "Não foi possível excluir o registro:",
+        ) {
+            actions.deleteJob(jobId)
         }
     }
+
+    private fun runMutation(
+        successMessage: String,
+        errorPrefix: String,
+        block: suspend () -> Unit,
+    ) {
+        scope.launch {
+            runCatching { block() }
+                .onSuccess {
+                    feedbackFlow.value = ActivityFeedbackBanner(message = successMessage, isError = false)
+                }
+                .onFailure { e ->
+                    if (e is CancellationException) throw e
+                    val detail = e.message?.takeIf { it.isNotBlank() } ?: "Tente novamente."
+                    feedbackFlow.value = ActivityFeedbackBanner(
+                        message = "$errorPrefix $detail",
+                        isError = true,
+                    )
+                }
+        }
+    }
+}
+
+class ActivityViewModel(app: Application) : AndroidViewModel(app) {
+    private val dao = AppDatabase.get(app).translations()
+    private val controller = ActivityStateController(
+        jobsFlow = dao.observeAllJobsWithBook(),
+        actions = object : ActivityQueueActions {
+            override suspend fun pauseJob(jobId: Long) {
+                QueueManager.pauseJob(getApplication(), jobId)
+            }
+
+            override suspend fun resumeJob(jobId: Long, clearBudget: Boolean) {
+                QueueManager.resumeJob(getApplication(), jobId, clearBudget)
+            }
+
+            override suspend fun resumeJobWithBudget(jobId: Long, newBudget: Long) {
+                QueueManager.resumeJobWithBudget(getApplication(), jobId, newBudget)
+            }
+
+            override fun retryJobNow() {
+                QueueManager.enqueue(getApplication())
+            }
+
+            override suspend fun cancelJob(jobId: Long) {
+                QueueManager.cancelJob(getApplication(), jobId)
+            }
+
+            override suspend fun deleteJob(jobId: Long) {
+                QueueManager.deleteJob(getApplication(), jobId)
+            }
+        },
+        scope = viewModelScope,
+    )
+
+    val uiState: StateFlow<ActivityUiState> = controller.uiState
+
+    fun dismissFeedback() = controller.dismissFeedback()
+
+    fun pauseJob(jobId: Long) = controller.pauseJob(jobId)
+
+    fun resumeJob(jobId: Long, clearBudget: Boolean = false) = controller.resumeJob(jobId, clearBudget)
+
+    fun resumeJobWithBudget(jobId: Long, newBudget: Long) = controller.resumeJobWithBudget(jobId, newBudget)
+
+    fun retryJobNow(isBatchCheck: Boolean = false) = controller.retryJobNow(isBatchCheck)
+
+    fun cancelJob(jobId: Long) = controller.cancelJob(jobId)
+
+    fun deleteJob(jobId: Long) = controller.deleteJob(jobId)
 }
