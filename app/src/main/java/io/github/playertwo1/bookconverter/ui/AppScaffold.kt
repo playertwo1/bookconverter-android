@@ -152,6 +152,11 @@ fun AppScaffold(
                     ReviewExportScreen(
                         jobId = reviewing,
                         onBack = { reviewJobId = null },
+                        onOpenSettings = {
+                            reviewJobId = null
+                            openBookId = null
+                            tab = Tab.Ajustes
+                        },
                     )
                 }
             }
@@ -164,6 +169,11 @@ fun AppScaffold(
                         onBack = { translateBookIds = emptyList() },
                         onOpenProviders = { showProviders = true },
                         onStarted = {
+                            translateBookIds = emptyList()
+                            openBookId = null
+                            tab = Tab.Atividade
+                        },
+                        onOpenActivity = {
                             translateBookIds = emptyList()
                             openBookId = null
                             tab = Tab.Atividade
@@ -242,7 +252,12 @@ fun AppScaffold(
                     Tab.Series -> SeriesScreen(
                         onOpenSeries = { openSeriesId = it },
                     )
-                    Tab.Atividade -> ActivityScreen(onReviewExport = { reviewJobId = it })
+                    Tab.Atividade -> ActivityScreen(
+                        onReviewExport = { reviewJobId = it },
+                        onOpenProviders = { showProviders = true },
+                        onOpenLibrary = { tab = Tab.Biblioteca },
+                        onStartNewTranslation = { translateBookId = it },
+                    )
                     Tab.Ajustes -> SettingsScreen(
                         onOpenProviders = { showProviders = true },
                         onRestoreCompleted = { message ->

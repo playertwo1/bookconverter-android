@@ -1,6 +1,5 @@
 package io.github.playertwo1.bookconverter.core.translate
 
-import io.github.playertwo1.bookconverter.core.epub.Block
 import io.github.playertwo1.bookconverter.core.epub.Epub
 import io.github.playertwo1.bookconverter.core.provider.ProviderClient
 import kotlinx.coroutines.CancellationException
@@ -222,16 +221,6 @@ object SeriesMemoryExtractor {
     const val MAX_CHARS_PER_SAMPLE = 3000
 
     /** Each returned sample is at most [maxCharsPerSample] chars, separators included. */
-    internal fun sampleBlocks(
-        blocks: List<Block>,
-        maxSamples: Int = 4,
-        maxCharsPerSample: Int = MAX_CHARS_PER_SAMPLE,
-    ): List<String> = sampleTexts(
-        texts = blocks.map { it.text },
-        maxSamples = maxSamples,
-        maxCharsPerSample = maxCharsPerSample,
-    )
-
     internal fun sampleTexts(
         texts: List<String>,
         maxSamples: Int = 4,

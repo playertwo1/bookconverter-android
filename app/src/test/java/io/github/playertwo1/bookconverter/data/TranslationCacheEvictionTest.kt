@@ -1,7 +1,13 @@
 package io.github.playertwo1.bookconverter.data
 
+import io.github.playertwo1.bookconverter.core.provider.BatchItemResult
+import io.github.playertwo1.bookconverter.core.provider.BatchJobState
+import io.github.playertwo1.bookconverter.core.provider.BatchProviderClient
+import io.github.playertwo1.bookconverter.core.provider.BatchRequestItem
+import io.github.playertwo1.bookconverter.core.provider.BatchStatus
 import io.github.playertwo1.bookconverter.core.provider.Provider
 import io.github.playertwo1.bookconverter.ui.translate.TranslationJobPreparer
+import io.github.playertwo1.bookconverter.worker.TranslationRunner
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.runBlocking
@@ -179,12 +185,165 @@ class TranslationCacheEvictionTest {
         assertEquals(4_000L, dao.lastPruneNow)
     }
 
+    @Test
+    fun upsertCacheEntryTracksMultiByteUtf8ByteSizeAndUpdatesOnConflict() = runBlocking {
+        val dao = InMemoryCacheTranslationDao()
+        val ctx = sampleContext()
+        val parts = ctx.buildKeyParts("⟦1⟧Hello")
+        val ptText = "⟦1⟧Olá, ação!"
+        val expectedBytes = ptText.toByteArray(Charsets.UTF_8).size.toLong()
+        assertTrue("Multi-byte UTF-8 text must have more bytes than UTF-16 code units", expectedBytes > ptText.length)
+
+        dao.upsertCacheEntry(parts.cacheKey, 1L, parts.sourceTextHash, parts.contextFingerprint, ptText, 1_000L)
+        assertEquals(expectedBytes, dao.entryByKey(parts.cacheKey)?.byteSize)
+        assertEquals(TranslationCacheStats(entryCount = 1, totalBytes = expectedBytes), dao.cacheStats())
+
+        val updatedText = "⟦1⟧Tradução atualizada com acentuação"
+        val updatedBytes = updatedText.toByteArray(Charsets.UTF_8).size.toLong()
+        dao.upsertCacheEntry(parts.cacheKey, 1L, parts.sourceTextHash, parts.contextFingerprint, updatedText, 2_000L)
+        assertEquals(updatedBytes, dao.entryByKey(parts.cacheKey)?.byteSize)
+        assertEquals(TranslationCacheStats(entryCount = 1, totalBytes = updatedBytes), dao.cacheStats())
+    }
+
+    @Test
+    fun pruneCacheSkipsSecondCacheStatsWhenUnderByteBudget() = runBlocking {
+        val dao = InMemoryCacheTranslationDao()
+        val ctx = sampleContext()
+
+        (1..5).forEach { idx ->
+            val parts = ctx.buildKeyParts("small-$idx")
+            dao.upsertCacheEntry(parts.cacheKey, 1L, parts.sourceTextHash, parts.contextFingerprint, "t-$idx", idx * 100L)
+        }
+
+        // Over entry limit (5 > 3), but well under byte budget -> only 1 cacheStats() call
+        val deleted = dao.pruneCache(
+            now = 1_000L,
+            ttlMs = 10_000L,
+            maxEntries = 3,
+            maxTotalBytes = 10_000L,
+        )
+        assertEquals(2, deleted)
+        assertEquals(1, dao.cacheStatsCallCount)
+
+        // Now exceed both entry limit and byte budget -> refreshes cacheStats() after count eviction
+        dao.cacheStatsCallCount = 0
+        (6..9).forEach { idx ->
+            val parts = ctx.buildKeyParts("large-$idx")
+            dao.upsertCacheEntry(parts.cacheKey, 1L, parts.sourceTextHash, parts.contextFingerprint, "x".repeat(40), idx * 100L)
+        }
+        val deletedOverBytes = dao.pruneCache(
+            now = 2_000L,
+            ttlMs = 10_000L,
+            maxEntries = 5,
+            maxTotalBytes = 80L,
+        )
+        assertTrue(deletedOverBytes >= 2)
+        assertEquals(2, dao.cacheStatsCallCount)
+        assertTrue(dao.cacheStats().totalBytes <= 80L)
+    }
+
+    @Test
+    fun batchDrainPrunesOnceAcrossMultipleWindows() = runBlocking {
+        val dao = InMemoryCacheTranslationDao()
+        val ctx = sampleContext()
+        (1L..5L).forEach { id ->
+            dao.seedChunk(id = id, jobId = 10L, sourceText = "⟦1⟧Source $id")
+        }
+
+        val successClient = object : BatchProviderClient {
+            override suspend fun submitBatch(model: String, effort: String?, items: Sequence<BatchRequestItem>): String = "batch-1"
+            override suspend fun pollBatch(batchId: String): BatchStatus = BatchStatus(batchId, BatchJobState.COMPLETED, 5, 5)
+            override suspend fun fetchResults(batchId: String, onItem: suspend (BatchItemResult) -> Unit) {
+                (1L..5L).forEach { id ->
+                    onItem(BatchItemResult(customId = id.toString(), text = "⟦1⟧Tradução $id", inputTokens = 10L, outputTokens = 12L))
+                }
+            }
+        }
+
+        var windowCommits = 0
+        val committedAny = TranslationRunner.drainBatchResults(
+            batchId = "batch-1",
+            batchClient = successClient,
+            chunksById = (1L..5L).associateWith { id ->
+                BatchChunkMeta(id = id, status = ChunkStatus.PENDING, blockCount = 1, attemptCount = 0)
+            },
+            commitTime = 5_000L,
+            commitWindowSize = 2,
+            applyBatchResults = { completed, failed, commitTime ->
+                windowCommits++
+                dao.applyBatchResultsWindowAndSyncJob(
+                    jobId = 10L,
+                    completed = completed,
+                    failed = failed,
+                    updatedAt = commitTime,
+                    cacheContext = ctx,
+                    pruneCacheOnCommit = false,
+                )
+            },
+            pruneCache = { pruneNow -> dao.pruneCache(now = pruneNow) },
+            nowProvider = { 5_000L },
+        )
+
+        assertTrue(committedAny)
+        assertEquals(3, windowCommits)
+        assertEquals(1, dao.pruneCallCount)
+        assertEquals(5_000L, dao.lastPruneNow)
+    }
+
+    @Test
+    fun batchDrainPrunesOnceInFinallyWhenFetchResultsThrowsAfterCommit() = runBlocking {
+        val dao = InMemoryCacheTranslationDao()
+        val ctx = sampleContext()
+        (6L..9L).forEach { id ->
+            dao.seedChunk(id = id, jobId = 10L, sourceText = "⟦1⟧Source $id")
+        }
+
+        val failingClient = object : BatchProviderClient {
+            override suspend fun submitBatch(model: String, effort: String?, items: Sequence<BatchRequestItem>): String = "batch-2"
+            override suspend fun pollBatch(batchId: String): BatchStatus = BatchStatus(batchId, BatchJobState.COMPLETED, 4, 4)
+            override suspend fun fetchResults(batchId: String, onItem: suspend (BatchItemResult) -> Unit) {
+                onItem(BatchItemResult(customId = "6", text = "⟦1⟧Tradução 6", inputTokens = 5L, outputTokens = 6L))
+                onItem(BatchItemResult(customId = "7", text = "⟦1⟧Tradução 7", inputTokens = 5L, outputTokens = 6L))
+                error("Stream interrupted after first window")
+            }
+        }
+
+        val failure = runCatching {
+            TranslationRunner.drainBatchResults(
+                batchId = "batch-2",
+                batchClient = failingClient,
+                chunksById = (6L..9L).associateWith { id ->
+                    BatchChunkMeta(id = id, status = ChunkStatus.PENDING, blockCount = 1, attemptCount = 0)
+                },
+                commitTime = 6_000L,
+                commitWindowSize = 2,
+                applyBatchResults = { completed, failed, commitTime ->
+                    dao.applyBatchResultsWindowAndSyncJob(
+                        jobId = 10L,
+                        completed = completed,
+                        failed = failed,
+                        updatedAt = commitTime,
+                        cacheContext = ctx,
+                        pruneCacheOnCommit = false,
+                    )
+                },
+                pruneCache = { pruneNow -> dao.pruneCache(now = pruneNow) },
+                nowProvider = { 6_000L },
+            )
+        }
+
+        assertTrue(failure.isFailure)
+        assertEquals(1, dao.pruneCallCount)
+        assertEquals(6_000L, dao.lastPruneNow)
+    }
+
     private class InMemoryCacheTranslationDao : TranslationDao {
         private var nextEntryId = 1L
         private val entriesByKey = LinkedHashMap<String, TranslationCacheEntry>()
         private val chunksById = LinkedHashMap<Long, ChunkProgressSnapshot>()
         val touchCalls = mutableListOf<Pair<List<String>, Long>>()
         var pruneCallCount = 0
+        var cacheStatsCallCount = 0
         var lastPruneNow: Long? = null
 
         fun seedChunk(id: Long, jobId: Long, sourceText: String) {
@@ -232,6 +391,7 @@ class TranslationCacheEvictionTest {
                 contextFingerprint = contextFingerprint,
                 translatedText = translatedText,
                 updatedAt = updatedAt,
+                byteSize = translatedText.toByteArray(Charsets.UTF_8).size.toLong(),
             )
         }
 
@@ -255,7 +415,8 @@ class TranslationCacheEvictionTest {
         }
 
         override suspend fun cacheStats(): TranslationCacheStats {
-            val totalBytes = entriesByKey.values.sumOf { it.translatedText.toByteArray(Charsets.UTF_8).size.toLong() }
+            cacheStatsCallCount++
+            val totalBytes = entriesByKey.values.sumOf { it.byteSize }
             return TranslationCacheStats(entryCount = entriesByKey.size, totalBytes = totalBytes)
         }
 
@@ -270,7 +431,7 @@ class TranslationCacheEvictionTest {
         override suspend fun oldestCacheEntrySizes(limit: Int): List<CacheEntrySize> = entriesByKey.values
             .sortedWith(compareBy<TranslationCacheEntry> { it.updatedAt }.thenBy { it.id })
             .take(limit)
-            .map { CacheEntrySize(id = it.id, byteSize = it.translatedText.toByteArray(Charsets.UTF_8).size.toLong()) }
+            .map { CacheEntrySize(id = it.id, byteSize = it.byteSize) }
 
         override suspend fun deleteCacheEntriesByIds(ids: List<Long>): Int {
             val idSet = ids.toSet()
@@ -281,6 +442,16 @@ class TranslationCacheEvictionTest {
 
         override suspend fun chunkProgressSnapshot(chunkId: Long): ChunkProgressSnapshot? = chunksById[chunkId]
         override suspend fun chunkProgressSnapshots(chunkIds: List<Long>): List<ChunkProgressSnapshot> = chunkIds.mapNotNull { chunksById[it] }
+        override suspend fun chunkReplaceSnapshots(jobId: Long, chunkIds: List<Long>): List<ChunkReplaceSnapshot> = chunkIds.mapNotNull { id ->
+            chunksById[id]?.takeIf { it.jobId == jobId }?.let {
+                ChunkReplaceSnapshot(
+                    id = it.id,
+                    blockCount = it.blockCount,
+                    translatedText = it.translatedText,
+                    status = it.status,
+                )
+            }
+        }
         override suspend fun updateChunkCompleted(chunkId: Long, translatedText: String, inputTokens: Long, outputTokens: Long, updatedAt: Long) {
             chunksById[chunkId]?.let {
                 chunksById[chunkId] = it.copy(status = ChunkStatus.COMPLETED, translatedText = translatedText, inputTokens = inputTokens, outputTokens = outputTokens)

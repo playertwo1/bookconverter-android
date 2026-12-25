@@ -165,4 +165,33 @@ class BilingualStyleConfigTest {
         assertEquals(LightBookconverterColors.surface, darkCssPalette.surface)
         assertEquals(LightBookconverterColors.stroke, darkCssPalette.stroke)
     }
+
+    @Test
+    fun summaryLabelDescribesPresetPlacementAndCustomizations() {
+        val defaultSummary = BilingualStyleConfig().summaryLabel()
+        assertEquals("Clássico · Abaixo do original", defaultSummary)
+
+        val customSummary = BilingualStyleConfig(
+            placement = BilingualPlacement.ABOVE,
+            preset = BilingualStylePreset.ITALIC_SUBTLE,
+            translatedColorHex = "#1D4ED8",
+            customCss = "letter-spacing: 0.02em;",
+        ).summaryLabel()
+        assertEquals("Itálico · Acima do original · Cores personalizadas · CSS ativo", customSummary)
+    }
+
+    @Test
+    fun bilingualStylePanelCopyDoesNotExposeInternalCssClassName() {
+        val candidates = listOf(
+            java.io.File("src/main/java/io/github/playertwo1/bookconverter/ui/review/BilingualStylePanel.kt"),
+            java.io.File("app/src/main/java/io/github/playertwo1/bookconverter/ui/review/BilingualStylePanel.kt"),
+        )
+        val file = candidates.firstOrNull { it.isFile }
+            ?: error("BilingualStylePanel.kt not found")
+        val source = file.readText()
+        assertFalse(
+            "User-facing copy must not expose internal CSS class .bc-bilingual-trans",
+            source.contains(".bc-bilingual-trans"),
+        )
+    }
 }

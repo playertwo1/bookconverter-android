@@ -8,7 +8,6 @@
     <ID>ComplexCondition:NewTranslationScreen.kt$from == null || to == null || from &lt; 1 || to &lt; 1 || from &gt; chapters.size || to &gt; chapters.size</ID>
     <ID>ComplexCondition:NewTranslationViewModel.kt$NewTranslationViewModel$!sig.useCache || sig.book == null || sig.provider == null || sig.model == null || sig.chunks.isNullOrEmpty()</ID>
     <ID>ComplexCondition:PdfConversionScreen.kt$state.analysisComplete &amp;&amp; state.outputFile == null &amp;&amp; (state.incompletePages.isEmpty() || state.allowIncomplete)</ID>
-    <ID>ComplexCondition:PdfTextSource.kt$codePoint == 0x9 || codePoint == 0xA || codePoint == 0xD || codePoint in 0x20..0xD7FF || codePoint in 0xE000..0xFFFD || codePoint in 0x10000..0x10FFFF</ID>
     <ID>ComplexCondition:ReviewExportViewModel.kt$ReviewFindReplaceController$currentAction.isExporting || currentAction.batchRetranslate.isRunning || currentAction.retranslatingBlockKey != null || currentAction.findReplace.isApplying || activeOperationJob?.isActive == true</ID>
     <ID>ComplexCondition:SeriesScreen.kt$!series.summary.isNullOrBlank() || seriesCharacters.isNotEmpty() || seriesLocations.isNotEmpty() || seriesAttribution != null</ID>
     <ID>ComplexCondition:UiCopyContractTest.kt$UiCopyContractTest$src[i] == '"' &amp;&amp; i + 2 &lt; len &amp;&amp; src[i + 1] == '"' &amp;&amp; src[i + 2] == '"'</ID>
