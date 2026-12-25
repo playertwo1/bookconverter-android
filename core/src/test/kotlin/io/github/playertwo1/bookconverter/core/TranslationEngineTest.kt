@@ -18,6 +18,7 @@ import io.github.playertwo1.bookconverter.core.translate.StoredChunk
 import io.github.playertwo1.bookconverter.core.translate.TranslationEngine
 import io.github.playertwo1.bookconverter.core.translate.TranslationStore
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
@@ -1058,5 +1059,177 @@ class TranslationEngineTest {
         for (prompt in recordedPrompts) {
             assertEquals(expectedPrompt, prompt)
         }
+    }
+
+    @Test
+    fun requestIntervalMsSpacesRequestStartsAcrossConcurrentWorkers() = runBlocking {
+        val store = FakeTranslationStore()
+        for (i in 0 until 5) {
+            store.addChunk(id = i.toLong(), chunkIndex = i, blockCount = 1, sourceText = "⟦1⟧\nChunk $i")
+        }
+
+        val startTimesMs = Collections.synchronizedList(mutableListOf<Long>())
+        val engine = TranslationEngine(
+            nowMs = { System.nanoTime() / 1_000_000L },
+        )
+
+        val client = FakeClient { m, _, _, _ ->
+            startTimesMs.add(System.nanoTime() / 1_000_000L)
+            Translation("⟦1⟧\nTraduzido", m, 10L, 10L)
+        }
+
+        val intervalMs = 120L
+        val outcome = engine.runJob(
+            jobId = 101L,
+            client = client,
+            model = "m",
+            store = store,
+            maxConcurrency = 4,
+            requestIntervalMs = intervalMs,
+        )
+
+        assertEquals(JobOutcome.Completed, outcome)
+        assertEquals(5, store.chunks.count { it.status == ChunkStatus.COMPLETED })
+        assertEquals(5, startTimesMs.size)
+
+        val sortedStarts = startTimesMs.sorted()
+        val totalSpanMs = sortedStarts.last() - sortedStarts.first()
+        assertTrue(
+            "Expected 5 requests at ${intervalMs}ms interval to span >= ${(intervalMs * 4) - 40}ms, got ${totalSpanMs}ms ($sortedStarts)",
+            totalSpanMs >= (intervalMs * 4) - 40L,
+        )
+        for (i in 1 until sortedStarts.size) {
+            val delta = sortedStarts[i] - sortedStarts[i - 1]
+            assertTrue(
+                "Expected >= ${intervalMs - 25L}ms between request starts, got $delta in $sortedStarts",
+                delta >= intervalMs - 25L,
+            )
+        }
+
+        // Negative or zero requestIntervalMs must never delay.
+        val store2 = FakeTranslationStore()
+        store2.addChunk(id = 1L, chunkIndex = 0, blockCount = 1)
+        store2.addChunk(id = 2L, chunkIndex = 1, blockCount = 1)
+        val zeroDelays = Collections.synchronizedList(mutableListOf<Long>())
+        val zeroOutcome = TranslationEngine(delayFn = { zeroDelays.add(it) }).runJob(
+            jobId = 102L,
+            client = FakeClient(),
+            model = "m",
+            store = store2,
+            maxConcurrency = 2,
+            requestIntervalMs = -500L,
+        )
+        assertEquals(JobOutcome.Completed, zeroOutcome)
+        assertTrue("Expected zero delays for non-positive interval, got $zeroDelays", zeroDelays.isEmpty())
+    }
+
+    @Test
+    fun requestIntervalMsHonorsPausedAndCancelledSignalsCleanly() = runBlocking {
+        for (stopStatus in listOf(JobStatus.PAUSED, JobStatus.CANCELLED)) {
+            val store = FakeTranslationStore()
+            for (i in 0 until 4) {
+                store.addChunk(id = i.toLong(), chunkIndex = i, blockCount = 1, sourceText = "⟦1⟧\nChunk $i")
+            }
+
+            val client = FakeClient { m, _, _, _ ->
+                Translation("⟦1⟧\nTraduzido", m, 10L, 10L)
+            }
+
+            val engine = TranslationEngine(
+                delayFn = { _ ->
+                    // Trigger stop signal while worker is waiting on the pacing interval.
+                    store.stopSignal = stopStatus
+                },
+                nowMs = { 0L },
+            )
+
+            val outcome = engine.runJob(
+                jobId = 103L,
+                client = client,
+                model = "m",
+                store = store,
+                maxConcurrency = 1,
+                requestIntervalMs = 4_000L,
+            )
+
+            val expected = if (stopStatus == JobStatus.PAUSED) JobOutcome.Paused else JobOutcome.Cancelled
+            assertEquals(expected, outcome)
+            // Chunk 0 completed immediately; chunk 1 stopped after waiting without calling client.translate.
+            assertEquals(1, client.calls.size)
+            assertEquals(1, store.chunks.count { it.status == ChunkStatus.COMPLETED })
+            assertEquals(3, store.chunks.count { it.status == ChunkStatus.PENDING })
+            assertEquals(0, store.chunks.count { it.status == ChunkStatus.IN_PROGRESS })
+        }
+    }
+
+    @Test
+    fun requestIntervalMsCancelsCleanlyOnCoroutineCancellation() = runBlocking {
+        val store = FakeTranslationStore()
+        store.addChunk(id = 0L, chunkIndex = 0, blockCount = 1)
+        store.addChunk(id = 1L, chunkIndex = 1, blockCount = 1)
+
+        val enteredPacingWait = CountDownLatch(1)
+        val engine = TranslationEngine(
+            delayFn = { _ ->
+                enteredPacingWait.countDown()
+                delay(60_000L)
+            },
+            nowMs = { 0L },
+        )
+
+        val job = launch(Dispatchers.Default) {
+            engine.runJob(
+                jobId = 104L,
+                client = FakeClient(),
+                model = "m",
+                store = store,
+                maxConcurrency = 1,
+                requestIntervalMs = 5_000L,
+            )
+        }
+
+        assertTrue("Worker never entered pacing wait", enteredPacingWait.await(3, TimeUnit.SECONDS))
+        job.cancel()
+        job.join()
+
+        assertEquals(1, store.chunks.count { it.status == ChunkStatus.COMPLETED })
+        assertEquals(1, store.chunks.count { it.status == ChunkStatus.PENDING })
+        assertEquals(0, store.chunks.count { it.status == ChunkStatus.IN_PROGRESS })
+    }
+
+    @Test
+    fun effortProbeRemainsSerialEvenWithHighMaxConcurrency() = runBlocking {
+        val store = FakeTranslationStore()
+        for (i in 0 until 6) {
+            store.addChunk(id = i.toLong(), chunkIndex = i, blockCount = 1, sourceText = "⟦1⟧\nChunk $i")
+        }
+
+        val inFlight = AtomicInteger(0)
+        val maxObservedDuringFirstChunk = AtomicInteger(0)
+        val firstChunkDone = AtomicInteger(0)
+
+        val client = FakeClient { m, _, _, _ ->
+            val active = inFlight.incrementAndGet()
+            if (firstChunkDone.get() == 0) {
+                maxObservedDuringFirstChunk.updateAndGet { prev -> maxOf(prev, active) }
+                Thread.sleep(30L)
+                firstChunkDone.incrementAndGet()
+            }
+            inFlight.decrementAndGet()
+            Translation("⟦1⟧\nTraduzido", m, 10L, 10L)
+        }
+
+        val outcome = TranslationEngine(delayFn = {}).runJob(
+            jobId = 105L,
+            client = client,
+            model = "m",
+            effort = "medium",
+            store = store,
+            maxConcurrency = 8,
+        )
+
+        assertEquals(JobOutcome.Completed, outcome)
+        assertEquals(1, maxObservedDuringFirstChunk.get())
+        assertEquals(6, store.chunks.count { it.status == ChunkStatus.COMPLETED })
     }
 }

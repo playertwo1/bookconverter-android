@@ -57,6 +57,20 @@ internal class SerializedRenderSession<T>(
         }
     }
 
+    suspend fun renderPageEncoded(
+        pageNumber: Int,
+        maxDimensionPx: Int,
+        encode: (T, Int) -> ByteArray,
+        recycle: (T) -> Unit = {},
+    ): ByteArray {
+        val page = renderPage(pageNumber, maxDimensionPx)
+        try {
+            return encode(page, pageNumber)
+        } finally {
+            recycle(page)
+        }
+    }
+
     override fun close() {
         if (!closed.compareAndSet(false, true)) return
         synchronized(nativeLock) {
@@ -74,14 +88,12 @@ class PdfRenderSession internal constructor(
         maxDimensionPx: Int = ScannedPdfRepository.PREVIEW_DIMENSION_PX,
     ): Bitmap = session.renderPage(pageNumber, maxDimensionPx)
 
-    suspend fun renderPageJpeg(pageNumber: Int): ByteArray {
-        val bitmap = renderPageBitmap(pageNumber, ScannedPdfRepository.MAX_RENDER_DIMENSION_PX)
-        try {
-            return compressJpeg(bitmap, pageNumber)
-        } finally {
-            bitmap.recycle()
-        }
-    }
+    suspend fun renderPageJpeg(pageNumber: Int): ByteArray = session.renderPageEncoded(
+        pageNumber = pageNumber,
+        maxDimensionPx = ScannedPdfRepository.MAX_RENDER_DIMENSION_PX,
+        encode = compressJpeg,
+        recycle = { it.recycle() },
+    )
 
     override fun close() {
         session.close()
@@ -171,15 +183,6 @@ class ScannedPdfRepository(context: Context) {
         return PdfRenderSession(
             session = SerializedRenderSession(AndroidPdfRenderBackend(descriptor, renderer)),
         )
-    }
-
-    fun renderPageJpeg(stagedFile: File, pageNumber: Int): ByteArray {
-        val bitmap = renderPageBitmap(stagedFile, pageNumber, MAX_RENDER_DIMENSION_PX)
-        try {
-            return compressBitmapToJpeg(bitmap, pageNumber)
-        } finally {
-            bitmap.recycle()
-        }
     }
 
     fun renderPageBitmap(stagedFile: File, pageNumber: Int, maxDimensionPx: Int = PREVIEW_DIMENSION_PX): Bitmap {

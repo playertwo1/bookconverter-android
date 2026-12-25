@@ -28,6 +28,7 @@ import io.github.playertwo1.bookconverter.core.translate.TranslationPromptAssemb
 import io.github.playertwo1.bookconverter.data.AppDatabase
 import io.github.playertwo1.bookconverter.data.Book
 import io.github.playertwo1.bookconverter.data.BulkChunkUpdate
+import io.github.playertwo1.bookconverter.data.ChunkReplaceSnapshot
 import io.github.playertwo1.bookconverter.data.ChunkStatus
 import io.github.playertwo1.bookconverter.data.DriveNotConnectedException
 import io.github.playertwo1.bookconverter.data.DriveUploadGateway
@@ -189,9 +190,19 @@ internal data class FindReplacePreviewResult(
     val totalMatches: Int = 0,
     val affectedBlockCount: Int = 0,
     val previewItems: List<FindReplacePreviewItem> = emptyList(),
+    val matchedBlocks: List<ReviewBlockItem> = emptyList(),
 )
 
 internal const val FIND_REPLACE_MAX_PREVIEW_ITEMS = 30
+
+internal fun normalizeFindReplaceScope(
+    scope: FindReplaceScope,
+    selectedSpineIndex: Int?,
+): FindReplaceScope = if (scope == FindReplaceScope.CURRENT_CHAPTER && selectedSpineIndex == null) {
+    FindReplaceScope.ALL_BOOK
+} else {
+    scope
+}
 
 internal fun computeFindReplacePreview(
     blocks: List<ReviewBlockItem>,
@@ -208,6 +219,7 @@ internal fun computeFindReplacePreview(
     is PatternValidationResult.Invalid -> FindReplacePreviewResult(patternError = compiled.errorMessage)
     is PatternValidationResult.Valid -> {
         val previewItems = mutableListOf<FindReplacePreviewItem>()
+        val matchedBlocks = mutableListOf<ReviewBlockItem>()
         var totalMatches = 0
         var affectedBlockCount = 0
         for (block in blocks) {
@@ -227,6 +239,7 @@ internal fun computeFindReplacePreview(
             if (replaced.matchCount > 0) {
                 totalMatches += replaced.matchCount
                 affectedBlockCount++
+                matchedBlocks.add(block)
                 if (capturePreview) {
                     previewItems.add(
                         FindReplacePreviewItem(
@@ -248,6 +261,7 @@ internal fun computeFindReplacePreview(
             totalMatches = totalMatches,
             affectedBlockCount = affectedBlockCount,
             previewItems = previewItems,
+            matchedBlocks = matchedBlocks,
         )
     }
 }
@@ -260,11 +274,7 @@ internal fun recomputeFindReplaceState(
     includeUpdatedHtml: Boolean = maxPreviewItems == Int.MAX_VALUE,
     checkCancelled: () -> Unit = {},
 ): FindReplaceState {
-    val effectiveScope = if (state.scope == FindReplaceScope.CURRENT_CHAPTER && selectedSpineIndex == null) {
-        FindReplaceScope.ALL_BOOK
-    } else {
-        state.scope
-    }
+    val effectiveScope = normalizeFindReplaceScope(state.scope, selectedSpineIndex)
     val preview = computeFindReplacePreview(
         blocks = blocks,
         findQuery = state.findQuery,
@@ -304,14 +314,58 @@ internal class ReviewFindReplaceController(
     private val onPreviewEvaluated: () -> Unit = {},
     private val onPreviewBlockVisited: () -> Unit = {},
 ) {
+    private data class PreviewMatchCacheKey(
+        val findQuery: String,
+        val useRegex: Boolean,
+        val matchCase: Boolean,
+        val wholeWord: Boolean,
+        val scope: FindReplaceScope,
+        val selectedSpineIndex: Int?,
+    )
+
+    private class PreviewMatchCacheEntry(
+        val blocks: List<ReviewBlockItem>,
+        val key: PreviewMatchCacheKey,
+        val matchedBlocks: List<ReviewBlockItem>,
+    )
+
     @Volatile
     internal var lastUndoCheckpoint: FindReplaceUndoCheckpoint? = null
         private set
+
+    @Volatile
+    private var cachedPreviewMatches: PreviewMatchCacheEntry? = null
 
     private var previewJob: Job? = null
     private var activeOperationJob: Job? = null
     private val runGeneration = AtomicLong(0L)
     private val previewGeneration = AtomicLong(0L)
+
+    private fun buildCacheKey(
+        findReplace: FindReplaceState,
+        selectedSpineIndex: Int?,
+    ): PreviewMatchCacheKey = PreviewMatchCacheKey(
+        findQuery = findReplace.findQuery,
+        useRegex = findReplace.useRegex,
+        matchCase = findReplace.matchCase,
+        wholeWord = findReplace.wholeWord,
+        scope = normalizeFindReplaceScope(findReplace.scope, selectedSpineIndex),
+        selectedSpineIndex = selectedSpineIndex,
+    )
+
+    private fun resolveApplyCandidateBlocks(
+        snapshotFindReplace: FindReplaceState,
+        blocks: List<ReviewBlockItem>,
+        selectedSpineIndex: Int?,
+    ): List<ReviewBlockItem> {
+        val cached = cachedPreviewMatches ?: return blocks
+        val key = buildCacheKey(snapshotFindReplace, selectedSpineIndex)
+        return if (cached.blocks === blocks && cached.key == key) {
+            cached.matchedBlocks
+        } else {
+            blocks
+        }
+    }
 
     private fun isStillCurrent(generation: Long, expectedJobId: Long): Boolean = runGeneration.get() == generation && currentJobId() == expectedJobId
 
@@ -349,6 +403,7 @@ internal class ReviewFindReplaceController(
         val myPreviewGeneration = previewGeneration.incrementAndGet()
 
         if (snapshotState.findQuery.isEmpty()) {
+            cachedPreviewMatches = null
             previewJob = null
             return
         }
@@ -363,9 +418,17 @@ internal class ReviewFindReplaceController(
                 return@launch
             }
             onPreviewEvaluated()
-            val recomputed = recomputeFindReplaceState(
-                state = snapshotState,
+            val effectiveScope = normalizeFindReplaceScope(snapshotState.scope, selectedSpineIndex)
+            val preview = computeFindReplacePreview(
                 blocks = blocks,
+                findQuery = snapshotState.findQuery,
+                replaceText = snapshotState.replaceText,
+                options = TextReplaceOptions(
+                    useRegex = snapshotState.useRegex,
+                    matchCase = snapshotState.matchCase,
+                    wholeWord = snapshotState.wholeWord,
+                ),
+                scope = effectiveScope,
                 selectedSpineIndex = selectedSpineIndex,
                 maxPreviewItems = FIND_REPLACE_MAX_PREVIEW_ITEMS,
                 includeUpdatedHtml = false,
@@ -382,13 +445,22 @@ internal class ReviewFindReplaceController(
                 ) {
                     current
                 } else {
+                    cachedPreviewMatches = if (preview.patternError == null) {
+                        PreviewMatchCacheEntry(
+                            blocks = blocks,
+                            key = buildCacheKey(snapshotState, selectedSpineIndex),
+                            matchedBlocks = preview.matchedBlocks,
+                        )
+                    } else {
+                        null
+                    }
                     current.copy(
                         findReplace = current.findReplace.copy(
-                            scope = recomputed.scope,
-                            patternError = recomputed.patternError,
-                            totalMatches = recomputed.totalMatches,
-                            affectedBlockCount = recomputed.affectedBlockCount,
-                            previewItems = recomputed.previewItems,
+                            scope = effectiveScope,
+                            patternError = preview.patternError,
+                            totalMatches = preview.totalMatches,
+                            affectedBlockCount = preview.affectedBlockCount,
+                            previewItems = preview.previewItems,
                         ),
                     )
                 }
@@ -540,7 +612,7 @@ internal class ReviewFindReplaceController(
         targetJobId: Long,
         blocks: List<ReviewBlockItem>,
         selectedSpineIndex: Int?,
-        loadChunksById: suspend (Long) -> Map<Long, TranslationChunk>,
+        loadChunksById: suspend (jobId: Long, chunkIds: Set<Long>) -> Map<Long, ChunkReplaceSnapshot>,
         persistUpdates: suspend (jobId: Long, updates: List<BulkChunkUpdate>, updatedAt: Long) -> Unit,
     ): Boolean {
         if (activeOperationJob?.isActive == true) {
@@ -571,81 +643,15 @@ internal class ReviewFindReplaceController(
         activeOperationJob = scope.launch {
             try {
                 runSuspendCatching {
-                    val freshState = withContext(previewDispatcher) {
-                        val context = currentCoroutineContext()
-                        recomputeFindReplaceState(
-                            state = snapshotFindReplace,
-                            blocks = blocks,
-                            selectedSpineIndex = selectedSpineIndex,
-                            checkCancelled = { context.ensureActive() },
-                        )
-                    }
-                    if (!isStillCurrent(generation, targetJobId)) return@runSuspendCatching
-                    if (freshState.patternError != null || freshState.previewItems.isEmpty()) {
-                        updateStateIfCurrent(generation, targetJobId) {
-                            it.copy(
-                                findReplace = freshState.copy(
-                                    isApplying = false,
-                                    previewItems = freshState.previewItems.take(FIND_REPLACE_MAX_PREVIEW_ITEMS),
-                                ),
-                            )
-                        }
-                        return@runSuspendCatching
-                    }
-
-                    updateStateIfCurrent(generation, targetJobId) {
-                        it.copy(
-                            findReplace = freshState.copy(
-                                isApplying = true,
-                                previewItems = freshState.previewItems.take(FIND_REPLACE_MAX_PREVIEW_ITEMS),
-                            ),
-                        )
-                    }
-
-                    val (updates, snapshots) = withContext(ioDispatcher) {
-                        val chunksById = loadChunksById(targetJobId)
-                        buildBulkChunkUpdatesForReplace(chunksById, freshState.previewItems)
-                    }
-                    if (!isStillCurrent(generation, targetJobId)) return@runSuspendCatching
-                    if (updates.isEmpty()) {
-                        updateStateIfCurrent(generation, targetJobId) {
-                            it.copy(findReplace = it.findReplace.copy(isApplying = false, isOpen = false))
-                        }
-                        return@runSuspendCatching
-                    }
-
-                    val now = System.currentTimeMillis()
-                    withContext(ioDispatcher) {
-                        persistUpdates(targetJobId, updates, now)
-                    }
-                    if (!isStillCurrent(generation, targetJobId)) return@runSuspendCatching
-
-                    val summary = "${freshState.totalMatches} ocorrência(s) substituída(s) em ${freshState.affectedBlockCount} bloco(s)."
-                    lastUndoCheckpoint = FindReplaceUndoCheckpoint(
-                        jobId = targetJobId,
-                        summary = summary,
-                        snapshots = snapshots,
+                    executeApply(
+                        generation = generation,
+                        targetJobId = targetJobId,
+                        snapshotFindReplace = snapshotFindReplace,
+                        blocks = blocks,
+                        selectedSpineIndex = selectedSpineIndex,
+                        loadChunksById = loadChunksById,
+                        persistUpdates = persistUpdates,
                     )
-                    updateStateIfCurrent(generation, targetJobId) {
-                        it.copy(
-                            findReplace = it.findReplace.copy(
-                                isOpen = false,
-                                isApplying = false,
-                                totalMatches = 0,
-                                affectedBlockCount = 0,
-                                previewItems = emptyList(),
-                                canUndoLastApply = true,
-                                lastUndoSummary = summary,
-                            ),
-                        )
-                    }
-                    if (isStillCurrent(generation, targetJobId)) {
-                        emitFeedback(
-                            summary,
-                            false,
-                            ReviewBlockRetryAction.UndoFindAndReplace,
-                        )
-                    }
                 }.onFailure { e ->
                     if (!isStillCurrent(generation, targetJobId)) return@onFailure
                     updateStateIfCurrent(generation, targetJobId) {
@@ -670,6 +676,111 @@ internal class ReviewFindReplaceController(
             }
         }
         return true
+    }
+
+    private suspend fun executeApply(
+        generation: Long,
+        targetJobId: Long,
+        snapshotFindReplace: FindReplaceState,
+        blocks: List<ReviewBlockItem>,
+        selectedSpineIndex: Int?,
+        loadChunksById: suspend (jobId: Long, chunkIds: Set<Long>) -> Map<Long, ChunkReplaceSnapshot>,
+        persistUpdates: suspend (jobId: Long, updates: List<BulkChunkUpdate>, updatedAt: Long) -> Unit,
+    ) {
+        val candidateBlocks = resolveApplyCandidateBlocks(snapshotFindReplace, blocks, selectedSpineIndex)
+        val freshState = withContext(previewDispatcher) {
+            val context = currentCoroutineContext()
+            recomputeFindReplaceState(
+                state = snapshotFindReplace,
+                blocks = candidateBlocks,
+                selectedSpineIndex = selectedSpineIndex,
+                checkCancelled = {
+                    context.ensureActive()
+                    onPreviewBlockVisited()
+                },
+            )
+        }
+        if (!isStillCurrent(generation, targetJobId)) return
+        if (freshState.patternError != null || freshState.previewItems.isEmpty()) {
+            updateStateIfCurrent(generation, targetJobId) {
+                it.copy(
+                    findReplace = freshState.copy(
+                        isApplying = false,
+                        previewItems = freshState.previewItems.take(FIND_REPLACE_MAX_PREVIEW_ITEMS),
+                    ),
+                )
+            }
+            return
+        }
+
+        updateStateIfCurrent(generation, targetJobId) {
+            it.copy(
+                findReplace = freshState.copy(
+                    isApplying = true,
+                    previewItems = freshState.previewItems.take(FIND_REPLACE_MAX_PREVIEW_ITEMS),
+                ),
+            )
+        }
+
+        val affectedChunkIds = freshState.previewItems.mapTo(LinkedHashSet()) { it.chunkId }
+        val (updates, snapshots) = withContext(ioDispatcher) {
+            val chunksById = loadChunksById(targetJobId, affectedChunkIds)
+            buildBulkChunkUpdatesForReplace(chunksById, freshState.previewItems)
+        }
+        if (!isStillCurrent(generation, targetJobId)) return
+        if (updates.isEmpty()) {
+            updateStateIfCurrent(generation, targetJobId) {
+                it.copy(findReplace = it.findReplace.copy(isApplying = false, isOpen = false))
+            }
+        } else {
+            val now = System.currentTimeMillis()
+            withContext(ioDispatcher) {
+                persistUpdates(targetJobId, updates, now)
+            }
+            if (isStillCurrent(generation, targetJobId)) {
+                commitApplySuccess(
+                    generation = generation,
+                    targetJobId = targetJobId,
+                    freshState = freshState,
+                    snapshots = snapshots,
+                )
+            }
+        }
+    }
+
+    private fun commitApplySuccess(
+        generation: Long,
+        targetJobId: Long,
+        freshState: FindReplaceState,
+        snapshots: List<ChunkUndoSnapshot>,
+    ) {
+        cachedPreviewMatches = null
+        val summary = "${freshState.totalMatches} ocorrência(s) substituída(s) em ${freshState.affectedBlockCount} bloco(s)."
+        lastUndoCheckpoint = FindReplaceUndoCheckpoint(
+            jobId = targetJobId,
+            summary = summary,
+            snapshots = snapshots,
+        )
+        if (isStillCurrent(generation, targetJobId)) {
+            emitFeedback(
+                summary,
+                false,
+                ReviewBlockRetryAction.UndoFindAndReplace,
+            )
+        }
+        updateStateIfCurrent(generation, targetJobId) {
+            it.copy(
+                findReplace = it.findReplace.copy(
+                    isOpen = false,
+                    isApplying = false,
+                    totalMatches = 0,
+                    affectedBlockCount = 0,
+                    previewItems = emptyList(),
+                    canUndoLastApply = true,
+                    lastUndoSummary = summary,
+                ),
+            )
+        }
     }
 
     fun undo(
@@ -794,12 +905,13 @@ internal class ReviewFindReplaceController(
         activeOperationJob?.cancel()
         activeOperationJob = null
         lastUndoCheckpoint = null
+        cachedPreviewMatches = null
         state.update { it.copy(findReplace = FindReplaceState()) }
     }
 }
 
 internal fun buildBulkChunkUpdatesForReplace(
-    chunksById: Map<Long, TranslationChunk>,
+    chunksById: Map<Long, ChunkReplaceSnapshot>,
     previewItems: List<FindReplacePreviewItem>,
 ): Pair<List<BulkChunkUpdate>, List<ChunkUndoSnapshot>> {
     if (previewItems.isEmpty()) return Pair(emptyList(), emptyList())
@@ -881,6 +993,7 @@ data class ReviewExportUiState(
     val blockFeedback: ReviewBlockFeedback? = null,
     val findReplace: FindReplaceState = FindReplaceState(),
     val isSavingEdit: Boolean = false,
+    val isDriveConnected: Boolean = false,
 ) {
     val hasActiveFilters: Boolean
         get() = filter != ReviewFilter.TODOS || selectedSpineIndex != null || searchQuery.isNotBlank()
@@ -1262,6 +1375,7 @@ internal data class ReviewActionState(
     val blockFeedback: ReviewBlockFeedback? = null,
     val findReplace: FindReplaceState = FindReplaceState(),
     val isSavingEdit: Boolean = false,
+    val isDriveConnected: Boolean = false,
 ) {
     val isBusy: Boolean
         get() = when {
@@ -1865,6 +1979,10 @@ internal class ReviewExportActionRunner(
         state.update { it.copy(bilingualStyle = style) }
     }
 
+    fun setDriveConnected(connected: Boolean) {
+        state.update { it.copy(isDriveConnected = connected) }
+    }
+
     fun recordExportReport(
         report: ExportValidationReport,
         mode: EpubExportMode,
@@ -1926,6 +2044,18 @@ internal class ReviewDriveUploadController(
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
     private val createDriveGateway: () -> DriveUploadGateway,
 ) {
+    private var refreshJob: Job? = null
+
+    fun refreshConnectionStatus(): Job {
+        refreshJob?.cancel()
+        return scope.launch {
+            val connected = withContext(ioDispatcher) {
+                runSuspendCatching { createDriveGateway().isConnected }.getOrDefault(false)
+            }
+            actionRunner.setDriveConnected(connected)
+        }.also { refreshJob = it }
+    }
+
     fun uploadToDrive(
         format: String,
         performUpload: suspend (DriveUploadGateway) -> DriveUploadedFile,
@@ -1944,7 +2074,9 @@ internal class ReviewDriveUploadController(
             ) {
                 withContext(ioDispatcher) {
                     val driveSettings = createDriveGateway()
-                    if (!driveSettings.isConnected) {
+                    val connected = driveSettings.isConnected
+                    actionRunner.setDriveConnected(connected)
+                    if (!connected) {
                         throw DriveNotConnectedException()
                     }
                     val uploaded = performUpload(driveSettings)
@@ -2114,12 +2246,21 @@ class ReviewExportViewModel(private val app: Application) : AndroidViewModel(app
             blockFeedback = action.blockFeedback,
             findReplace = action.findReplace,
             isSavingEdit = action.isSavingEdit,
+            isDriveConnected = action.isDriveConnected,
         )
     }.stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5_000),
         initialValue = ReviewExportUiState(),
     )
+
+    init {
+        refreshDriveConnectionStatus()
+    }
+
+    fun refreshDriveConnectionStatus() {
+        driveUploadController.refreshConnectionStatus()
+    }
 
     fun setExportMode(mode: EpubExportMode) {
         actionRunner.setExportMode(mode)
@@ -2174,6 +2315,7 @@ class ReviewExportViewModel(private val app: Application) : AndroidViewModel(app
     }
 
     fun load(jobId: Long) {
+        refreshDriveConnectionStatus()
         if (jobIdFlow.value == jobId) return
         batchRunner.reset()
         singleBlockRunner.reset()
@@ -2274,7 +2416,7 @@ class ReviewExportViewModel(private val app: Application) : AndroidViewModel(app
             targetJobId = targetJob.id,
             blocks = currentUi.blocks,
             selectedSpineIndex = currentUi.selectedSpineIndex,
-            loadChunksById = { jobId -> dao.chunksForJob(jobId).associateBy { it.id } },
+            loadChunksById = { jobId, chunkIds -> dao.chunkReplaceSnapshotsByIds(jobId, chunkIds) },
             persistUpdates = { jobId, updates, updatedAt ->
                 val cacheContext = buildCacheContext(targetJob)
                 dao.applyBulkChunkUpdatesAndSyncJob(

@@ -31,6 +31,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
@@ -95,6 +96,7 @@ fun LibraryScreen(
     val messageSeverity by vm.messageSeverity.collectAsStateWithLifecycle()
     val importing by vm.importing.collectAsStateWithLifecycle()
     val importProgress by vm.importProgress.collectAsStateWithLifecycle()
+    val importActivatedSelection by vm.importActivatedSelection.collectAsStateWithLifecycle()
     val deletingBookId by vm.deletingBookId.collectAsStateWithLifecycle()
     val hasConfiguredProvider by vm.hasConfiguredProvider.collectAsStateWithLifecycle()
     val selection by vm.selection.collectAsStateWithLifecycle()
@@ -259,6 +261,49 @@ fun LibraryScreen(
                         Text("Converter PDF em EPUB", textAlign = TextAlign.Center)
                     }
                 }
+                importProgress?.let { progress ->
+                    item {
+                        M3Surface(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(top = 12.dp),
+                            color = BookconverterTheme.colors.surface,
+                            shape = RoundedCornerShape(16.dp),
+                            border = BorderStroke(1.dp, BookconverterTheme.colors.accent.copy(alpha = 0.45f)),
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            ) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(20.dp),
+                                    color = BookconverterTheme.colors.accent,
+                                    strokeWidth = 2.dp,
+                                )
+                                Column(Modifier.weight(1f)) {
+                                    Text(
+                                        text = "Importando ${progress.currentIndex} de ${progress.total}",
+                                        color = BookconverterTheme.colors.textPrimary,
+                                        fontSize = 14.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                    )
+                                    if (progress.currentName.isNotBlank()) {
+                                        Text(
+                                            text = progress.currentName,
+                                            color = BookconverterTheme.colors.textSecondary,
+                                            fontSize = 12.sp,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
                 message?.let { msg ->
                     item {
                         val colors = BookconverterTheme.colors
@@ -293,13 +338,22 @@ fun LibraryScreen(
                                     .padding(start = 16.dp, top = 10.dp, end = 8.dp, bottom = 10.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
-                                Text(
-                                    text = msg,
-                                    color = contentColor,
-                                    fontSize = 14.sp,
-                                    fontWeight = FontWeight.Medium,
-                                    modifier = Modifier.weight(1f),
-                                )
+                                Column(Modifier.weight(1f)) {
+                                    Text(
+                                        text = msg,
+                                        color = contentColor,
+                                        fontSize = 14.sp,
+                                        fontWeight = FontWeight.Medium,
+                                    )
+                                    if (importActivatedSelection && selection.active) {
+                                        Text(
+                                            text = "Livros importados selecionados para tradução em lote. Use “Traduzir” abaixo ou toque em “Cancelar” para sair.",
+                                            color = colors.textSecondary,
+                                            fontSize = 12.sp,
+                                            modifier = Modifier.padding(top = 4.dp),
+                                        )
+                                    }
+                                }
                                 TextButton(
                                     onClick = vm::clearMessage,
                                     modifier = Modifier

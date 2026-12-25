@@ -725,29 +725,11 @@ ${spineItems.joinToString("\n")}
 
                 for ((name, file) in fileEntries) {
                     if (name == "mimetype" || name in memoryEntries) continue
-                    val entry = ZipEntry(name).apply {
-                        method = ZipEntry.DEFLATED
-                    }
-                    zip.putNextEntry(entry)
-                    file.inputStream().use { input ->
-                        while (true) {
-                            val n = input.read(buffer)
-                            if (n < 0) break
-                            zip.write(buffer, 0, n)
-                        }
-                    }
-                    zip.closeEntry()
+                    writeMobiFileZipEntry(zip, name, file, buffer)
                 }
             }
         }
     }
-
-    private fun escapeXml(text: String): String = text
-        .replace("&", "&amp;")
-        .replace("<", "&lt;")
-        .replace(">", "&gt;")
-        .replace("\"", "&quot;")
-        .replace("'", "&apos;")
 
     private fun mimeTypeOf(path: String): String = when (path.substringAfterLast('.', "").lowercase()) {
         "png" -> "image/png"
@@ -764,4 +746,42 @@ ${spineItems.joinToString("\n")}
         "xhtml", "html", "htm" -> "application/xhtml+xml"
         else -> "application/octet-stream"
     }
+}
+
+private fun writeMobiFileZipEntry(zip: ZipOutputStream, name: String, file: File, buffer: ByteArray) {
+    zip.putNextEntry(buildMobiFileZipEntry(name, file, buffer))
+    file.inputStream().use { input ->
+        while (true) {
+            val n = input.read(buffer)
+            if (n < 0) break
+            zip.write(buffer, 0, n)
+        }
+    }
+    zip.closeEntry()
+}
+
+private fun buildMobiFileZipEntry(name: String, file: File, buffer: ByteArray): ZipEntry = if (EpubZipCompressionPolicy.shouldStoreUncompressed(name)) {
+    val fileSize = file.length()
+    ZipEntry(name).apply {
+        method = ZipEntry.STORED
+        size = fileSize
+        compressedSize = fileSize
+        crc = computeFileCrc32(file, buffer)
+    }
+} else {
+    ZipEntry(name).apply {
+        method = ZipEntry.DEFLATED
+    }
+}
+
+private fun computeFileCrc32(file: File, buffer: ByteArray): Long {
+    val crc = CRC32()
+    file.inputStream().use { input ->
+        while (true) {
+            val n = input.read(buffer)
+            if (n < 0) break
+            crc.update(buffer, 0, n)
+        }
+    }
+    return crc.value
 }

@@ -1,6 +1,5 @@
 package io.github.playertwo1.bookconverter.core
 
-import io.github.playertwo1.bookconverter.core.epub.Block
 import io.github.playertwo1.bookconverter.core.epub.Epub
 import io.github.playertwo1.bookconverter.core.provider.ProviderClient
 import io.github.playertwo1.bookconverter.core.provider.Translation
@@ -378,23 +377,21 @@ class SeriesMemoryTest {
 
     // ---- Series-memory scan regressions (docs/bugs/series-memory-scan.md) ----
 
-    private fun block(i: Int, text: String) = Block(0, i, "<p>$text</p>", text, "h$i")
-
     private val validJson = """[{"category":"TERM","source":"Allomancy","target":"Alomancia","excerpt":"Allomancy."}]"""
 
     private fun paragraphs(vararg sizes: Int): List<String> = sizes.mapIndexed { i, n -> "<p>" + ('a' + i % 20).toString().repeat(n) + "</p>" }
 
     @Test
     fun firstOversizedBlockIsTruncatedToLimit() {
-        val samples = SeriesMemoryExtractor.sampleBlocks(listOf(block(0, "x".repeat(8000))), maxSamples = 4, maxCharsPerSample = 3000)
+        val samples = SeriesMemoryExtractor.sampleTexts(listOf("x".repeat(8000)), maxSamples = 4, maxCharsPerSample = 3000)
         assertEquals(1, samples.size)
         assertEquals(3000, samples[0].length)
     }
 
     @Test
     fun oversizedFirstBlockAmongManyIsTruncatedAndEverySampleRespectsLimit() {
-        val blocks = listOf(block(0, "x".repeat(8000))) + (1..7).map { block(it, "y".repeat(900)) }
-        val samples = SeriesMemoryExtractor.sampleBlocks(blocks, maxSamples = 4, maxCharsPerSample = 3000)
+        val texts = listOf("x".repeat(8000)) + (1..7).map { "y".repeat(900) }
+        val samples = SeriesMemoryExtractor.sampleTexts(texts, maxSamples = 4, maxCharsPerSample = 3000)
         assertEquals(4, samples.size)
         assertTrue(samples.all { it.length <= 3000 })
         assertEquals(3000, samples[0].length)
@@ -403,24 +400,24 @@ class SeriesMemoryTest {
     @Test
     fun separatorsCountTowardLimitOnShortPath() {
         // 1500 + 2 + 1500 = 3002 > 3000: must not be emitted as one sample.
-        val samples = SeriesMemoryExtractor.sampleBlocks(listOf(block(0, "a".repeat(1500)), block(1, "b".repeat(1500))), 1, 3000)
+        val samples = SeriesMemoryExtractor.sampleTexts(listOf("a".repeat(1500), "b".repeat(1500)), 1, 3000)
         assertTrue(samples.isNotEmpty())
         assertTrue(samples.all { it.length <= 3000 })
     }
 
     @Test
     fun separatorsAtBoundaryExactlyFitAndOneOverSplits() {
-        val fits = SeriesMemoryExtractor.sampleBlocks(listOf(block(0, "a".repeat(1499)), block(1, "b".repeat(1499))), 1, 3000)
+        val fits = SeriesMemoryExtractor.sampleTexts(listOf("a".repeat(1499), "b".repeat(1499)), 1, 3000)
         assertEquals(1, fits.size)
         assertEquals(3000, fits[0].length)
-        val over = SeriesMemoryExtractor.sampleBlocks(listOf(block(0, "a".repeat(1500)), block(1, "b".repeat(1500))), 1, 3000)
+        val over = SeriesMemoryExtractor.sampleTexts(listOf("a".repeat(1500), "b".repeat(1500)), 1, 3000)
         assertTrue(over.all { it.length <= 3000 })
     }
 
     @Test
     fun longPathSamplesNeverExceedLimitAndKeepUpToFourSamples() {
-        val blocks = (0 until 40).map { block(it, "z".repeat(700)) }
-        val samples = SeriesMemoryExtractor.sampleBlocks(blocks, 4, 3000)
+        val texts = (0 until 40).map { "z".repeat(700) }
+        val samples = SeriesMemoryExtractor.sampleTexts(texts, 4, 3000)
         assertEquals(4, samples.size)
         assertTrue(samples.all { it.length <= 3000 })
     }
