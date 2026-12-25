@@ -1,10 +1,10 @@
 #!/usr/bin/env pwsh
 <#
 .SYNOPSIS
-    Executa o CI 100% local do BookConverter Android (spotlessCheck + detekt + testes JVM + :app:lintDebug + assembleDebug).
+    Executa o CI 100% local do BookConverter Android (spotlessCheck + detekt + testes JVM + :app:lintDebug + :app:lintRelease + assembleDebug + :app:assembleRelease sem assinatura).
 
 .DESCRIPTION
-    Roda `./gradlew spotlessCheck detekt test :app:lintDebug assembleDebug --stacktrace` sem depender de GitHub Actions,
+    Roda `./gradlew spotlessCheck detekt test :app:lintDebug :app:lintRelease assembleDebug :app:assembleRelease -PallowUnsignedRelease=true --stacktrace` sem depender de GitHub Actions,
     chaves de provedores de IA ou keystore de release.
     Detecta automaticamente o Android SDK local quando ANDROID_HOME / ANDROID_SDK_ROOT
     e local.properties nao estao configurados.
@@ -116,7 +116,7 @@ try {
     Push-Location $workRoot
     try {
         Write-Host '============================================================' -ForegroundColor Cyan
-        Write-Host '[ci] BookConverter Android - CI Local (spotlessCheck + detekt + test + :app:lintDebug + assembleDebug)' -ForegroundColor Cyan
+        Write-Host '[ci] BookConverter Android - CI Local (spotlessCheck + detekt + test + :app:lintDebug + :app:lintRelease + assembleDebug + :app:assembleRelease)' -ForegroundColor Cyan
         Write-Host '============================================================' -ForegroundColor Cyan
         Write-Host "[ci] Repositorio: $repoRoot"
         if ($tempDrive) {
@@ -151,7 +151,15 @@ try {
             Write-Host '[ci] Chaves de provedor: mantidas conforme -KeepProviderKeys'
         }
 
-        $tasks = @('spotlessCheck', 'detekt', 'test', ':app:lintDebug', 'assembleDebug', '--stacktrace') + $GradleArgs
+        foreach ($key in @('KEYSTORE_PATH', 'KEYSTORE_PASSWORD', 'KEY_ALIAS', 'KEY_PASSWORD')) {
+            $currentValue = [Environment]::GetEnvironmentVariable($key, 'Process')
+            if ($null -ne $currentValue) {
+                $savedEnv[$key] = $currentValue
+                [Environment]::SetEnvironmentVariable($key, $null, 'Process')
+            }
+        }
+
+        $tasks = @('spotlessCheck', 'detekt', 'test', ':app:lintDebug', ':app:lintRelease', 'assembleDebug', ':app:assembleRelease', '-PallowUnsignedRelease=true', '--stacktrace') + $GradleArgs
         Write-Host "[ci] Executando: $gradlew $($tasks -join ' ')"
         Write-Host ''
 
@@ -167,18 +175,27 @@ try {
             exit $exitCode
         }
 
-        $apkPath = [System.IO.Path]::Combine($repoRoot, 'app', 'build', 'outputs', 'apk', 'debug', 'app-debug.apk')
-        if (-not (Test-Path -LiteralPath $apkPath)) {
+        $debugApkPath = [System.IO.Path]::Combine($repoRoot, 'app', 'build', 'outputs', 'apk', 'debug', 'app-debug.apk')
+        if (-not (Test-Path -LiteralPath $debugApkPath)) {
             Write-Host ''
-            Write-Host "[ci] FALHOU: APK esperado nao foi encontrado em $apkPath" -ForegroundColor Red
+            Write-Host "[ci] FALHOU: APK debug esperado nao foi encontrado em $debugApkPath" -ForegroundColor Red
             exit 1
         }
 
-        $apkSizeMb = [Math]::Round((Get-Item -LiteralPath $apkPath).Length / 1MB, 2)
+        $releaseApkPath = [System.IO.Path]::Combine($repoRoot, 'app', 'build', 'outputs', 'apk', 'release', 'app-release-unsigned.apk')
+        if (-not (Test-Path -LiteralPath $releaseApkPath)) {
+            Write-Host ''
+            Write-Host "[ci] FALHOU: APK release sem assinatura esperado nao foi encontrado em $releaseApkPath" -ForegroundColor Red
+            exit 1
+        }
+
+        $debugApkSizeMb = [Math]::Round((Get-Item -LiteralPath $debugApkPath).Length / 1MB, 2)
+        $releaseApkSizeMb = [Math]::Round((Get-Item -LiteralPath $releaseApkPath).Length / 1MB, 2)
         Write-Host ''
         Write-Host '============================================================' -ForegroundColor Green
         Write-Host "[ci] SUCESSO em $elapsed" -ForegroundColor Green
-        Write-Host "[ci] APK gerado: $apkPath ($apkSizeMb MB)" -ForegroundColor Green
+        Write-Host "[ci] APK debug gerado: $debugApkPath ($debugApkSizeMb MB)" -ForegroundColor Green
+        Write-Host "[ci] APK release (sem assinatura) gerado: $releaseApkPath ($releaseApkSizeMb MB)" -ForegroundColor Green
         Write-Host '============================================================' -ForegroundColor Green
         exit 0
     }
