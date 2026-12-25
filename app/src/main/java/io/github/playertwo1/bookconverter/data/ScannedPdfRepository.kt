@@ -173,15 +173,6 @@ class ScannedPdfRepository(context: Context) {
         )
     }
 
-    fun renderPageJpeg(stagedFile: File, pageNumber: Int): ByteArray {
-        val bitmap = renderPageBitmap(stagedFile, pageNumber, MAX_RENDER_DIMENSION_PX)
-        try {
-            return compressBitmapToJpeg(bitmap, pageNumber)
-        } finally {
-            bitmap.recycle()
-        }
-    }
-
     fun renderPageBitmap(stagedFile: File, pageNumber: Int, maxDimensionPx: Int = PREVIEW_DIMENSION_PX): Bitmap {
         val descriptor = ParcelFileDescriptor.open(stagedFile, ParcelFileDescriptor.MODE_READ_ONLY)
         try {
