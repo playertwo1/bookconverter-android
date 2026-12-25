@@ -64,6 +64,7 @@ data class BatchTranslationState(
     val loading: Boolean = true,
     val loadError: String? = null,
     val items: List<BatchBookItem> = emptyList(),
+    val lastRemovedItems: List<BatchBookItem> = emptyList(),
     val available: List<Provider> = emptyList(),
     val provider: Provider? = null,
     val models: Models = Models.Idle,
@@ -103,6 +104,9 @@ data class BatchTranslationState(
     val activeOrQueuedBooks: List<BatchBookItem>
         get() = items.filter { it.hasActiveOrQueuedJob }
 
+    val canUndoRemoval: Boolean
+        get() = lastRemovedItems.isNotEmpty()
+
     val canStart: Boolean
         get() = !loading && items.isNotEmpty() && provider != null && model != null && !starting && !batchCeilingConflict
 
@@ -124,9 +128,33 @@ data class BatchTranslationState(
         return copy(items = next)
     }
 
-    fun removeBook(bookId: Long): BatchTranslationState = copy(items = items.filterNot { it.book.id == bookId })
+    fun removeBook(bookId: Long): BatchTranslationState {
+        val removed = items.filter { it.book.id == bookId }
+        if (removed.isEmpty()) return this
+        return copy(
+            items = items.filterNot { it.book.id == bookId },
+            lastRemovedItems = removed,
+        )
+    }
 
-    fun excludeActiveOrQueuedBooks(): BatchTranslationState = copy(items = items.filterNot { it.hasActiveOrQueuedJob })
+    fun excludeActiveOrQueuedBooks(): BatchTranslationState {
+        val removed = items.filter { it.hasActiveOrQueuedJob }
+        if (removed.isEmpty()) return this
+        return copy(
+            items = items.filterNot { it.hasActiveOrQueuedJob },
+            lastRemovedItems = removed,
+        )
+    }
+
+    fun undoLastRemoval(): BatchTranslationState {
+        if (lastRemovedItems.isEmpty()) return this
+        val existingIds = items.mapTo(HashSet(items.size)) { it.book.id }
+        val toRestore = lastRemovedItems.filter { it.book.id !in existingIds }
+        return copy(
+            items = items + toRestore,
+            lastRemovedItems = emptyList(),
+        )
+    }
 
     fun withCustomInstructions(text: String): BatchTranslationState {
         val clamped = text.take(Prompt.MAX_CUSTOM_INSTRUCTIONS_CHARS)
@@ -241,6 +269,7 @@ class BatchTranslationViewModel internal constructor(
     }
 
     fun selectProvider(p: Provider) {
+        if (_state.value.starting) return
         settings.lastProvider = p
         _state.update {
             it.copy(
@@ -254,7 +283,10 @@ class BatchTranslationViewModel internal constructor(
         loadModels(p)
     }
 
-    fun retryModels() = _state.value.provider?.let(::loadModels)
+    fun retryModels() {
+        if (_state.value.starting) return
+        _state.value.provider?.let(::loadModels)
+    }
 
     private fun loadModels(p: Provider) {
         modelsJob?.cancel()
@@ -281,6 +313,7 @@ class BatchTranslationViewModel internal constructor(
     }
 
     fun selectModel(id: String) {
+        if (_state.value.starting) return
         val p = _state.value.provider ?: return
         settings.setLastModel(p, id)
         val rejected = settings.rejectedEfforts(p, id)
@@ -294,51 +327,66 @@ class BatchTranslationViewModel internal constructor(
     }
 
     fun selectEffort(effort: String?) {
+        if (_state.value.starting) return
         if (effort != null && effort in _state.value.rejectedEfforts) return
         _state.update { it.copy(effort = effort) }
     }
 
     fun selectSeries(seriesId: Long?) {
+        if (_state.value.starting) return
         _state.update { it.copy(selectedSeriesId = seriesId, seriesSelectionInitialized = true) }
     }
 
     fun setCustomInstructions(text: String) {
+        if (_state.value.starting) return
         _state.update { it.withCustomInstructions(text) }
     }
 
     fun setUseBatchMode(enabled: Boolean) {
+        if (_state.value.starting) return
         _state.update { it.copy(useBatchMode = enabled) }
     }
 
     fun confirmBatchWithoutCeiling() {
+        if (_state.value.starting) return
         _state.update { it.copy(batchWithoutCeilingFor = it.budget) }
     }
 
     fun setUseTranslationCache(enabled: Boolean) {
+        if (_state.value.starting) return
         _state.update { it.copy(useTranslationCache = enabled) }
     }
 
     fun setBudget(text: String) {
+        if (_state.value.starting) return
         _state.update { it.copy(budget = text.filter(Char::isDigit).take(12)) }
     }
 
     fun moveBookUp(bookId: Long) {
+        if (_state.value.starting) return
         _state.update { it.moveBookUp(bookId) }
     }
 
     fun moveBookDown(bookId: Long) {
+        if (_state.value.starting) return
         _state.update { it.moveBookDown(bookId) }
     }
 
     fun removeBook(bookId: Long) {
+        if (_state.value.starting) return
         _state.update { it.removeBook(bookId) }
     }
 
     fun excludeActiveOrQueuedBooks() {
+        if (_state.value.starting) return
         _state.update { st ->
-            val currentItems = state.value.items
-            st.copy(items = currentItems.filterNot { it.hasActiveOrQueuedJob })
+            st.copy(items = state.value.items).excludeActiveOrQueuedBooks()
         }
+    }
+
+    fun undoLastRemoval() {
+        if (_state.value.starting) return
+        _state.update { it.undoLastRemoval() }
     }
 
     fun needsConsent(): Boolean {
@@ -420,6 +468,7 @@ class BatchTranslationViewModel internal constructor(
                             starting = false,
                             enqueueProgress = null,
                             items = st.items.filterNot { it.book.id in createdIds },
+                            lastRemovedItems = emptyList(),
                             startError = prefix + errorSummary,
                         )
                     }

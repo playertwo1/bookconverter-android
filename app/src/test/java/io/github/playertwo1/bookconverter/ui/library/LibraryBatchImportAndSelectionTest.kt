@@ -154,4 +154,67 @@ class LibraryBatchImportAndSelectionTest {
         assertFalse(afterExit.active)
         assertTrue(afterExit.selectedBookIds.isEmpty())
     }
+
+    @Test
+    fun importMultipleSequentiallyReportsPerFileProgressInOrder() = runBlocking {
+        val inputs = listOf("book1.epub", "book2.epub", "book3.epub")
+        val progressEvents = mutableListOf<BatchImportProgress>()
+
+        importMultipleSequentially(
+            items = inputs,
+            displayNameOf = { it },
+            importOne = { name ->
+                val idx = inputs.indexOf(name) + 1L
+                ImportResult(sampleBook(idx, name), alreadyInLibrary = false, dummyVerification)
+            },
+            onFileProgress = { progressEvents += it },
+        )
+
+        assertEquals(
+            listOf(
+                BatchImportProgress(currentIndex = 1, total = 3, currentName = "book1.epub"),
+                BatchImportProgress(currentIndex = 2, total = 3, currentName = "book2.epub"),
+                BatchImportProgress(currentIndex = 3, total = 3, currentName = "book3.epub"),
+            ),
+            progressEvents,
+        )
+    }
+
+    @Test
+    fun resolveBatchImportSeverityMapsCleanWarningAndErrorOutcomes() {
+        val clean = BatchImportSummary(
+            importedBooks = listOf(sampleBook(1L), sampleBook(2L)),
+            duplicates = emptyList(),
+            failures = emptyList(),
+        )
+        assertEquals(LibraryBannerSeverity.SUCCESS, resolveBatchImportSeverity(clean))
+
+        val duplicatesOnly = BatchImportSummary(
+            importedBooks = emptyList(),
+            duplicates = listOf(sampleBook(1L)),
+            failures = emptyList(),
+        )
+        assertEquals(LibraryBannerSeverity.WARNING, resolveBatchImportSeverity(duplicatesOnly))
+
+        val partialFailure = BatchImportSummary(
+            importedBooks = listOf(sampleBook(1L)),
+            duplicates = emptyList(),
+            failures = listOf(BatchImportFailure("bad.epub", "Arquivo corrompido")),
+        )
+        assertEquals(LibraryBannerSeverity.WARNING, resolveBatchImportSeverity(partialFailure))
+
+        val duplicateAndFailure = BatchImportSummary(
+            importedBooks = emptyList(),
+            duplicates = listOf(sampleBook(1L)),
+            failures = listOf(BatchImportFailure("bad.epub", "Arquivo corrompido")),
+        )
+        assertEquals(LibraryBannerSeverity.WARNING, resolveBatchImportSeverity(duplicateAndFailure))
+
+        val allFailed = BatchImportSummary(
+            importedBooks = emptyList(),
+            duplicates = emptyList(),
+            failures = listOf(BatchImportFailure("bad.epub", "Arquivo corrompido")),
+        )
+        assertEquals(LibraryBannerSeverity.ERROR, resolveBatchImportSeverity(allFailed))
+    }
 }
