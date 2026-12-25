@@ -1,6 +1,7 @@
 package io.github.playertwo1.bookconverter.data
 
 import android.content.Context
+import android.content.SharedPreferences
 import io.github.playertwo1.bookconverter.core.epub.BilingualPlacement
 import io.github.playertwo1.bookconverter.core.epub.BilingualStyleConfig
 import io.github.playertwo1.bookconverter.core.epub.BilingualStyleCss
@@ -15,15 +16,48 @@ import io.github.playertwo1.bookconverter.core.provider.Provider
 import io.github.playertwo1.bookconverter.core.provider.ProviderClient
 import io.github.playertwo1.bookconverter.core.provider.ProviderError
 import io.github.playertwo1.bookconverter.core.provider.providerClient
+import io.github.playertwo1.bookconverter.core.translate.TranslationEngine
 import java.util.UUID
 import io.github.playertwo1.bookconverter.core.provider.resolveModel as resolveProviderModel
+import io.github.playertwo1.bookconverter.core.translate.MAX_CHUNK_CHARS as CORE_DEFAULT_MAX_CHUNK_CHARS
+
+data class ProviderTuning(
+    val maxConcurrency: Int = DEFAULT_MAX_CONCURRENCY,
+    val requestIntervalMs: Long = DEFAULT_REQUEST_INTERVAL_MS,
+    val maxChunkChars: Int = DEFAULT_MAX_CHUNK_CHARS,
+) {
+    fun clamped(): ProviderTuning = ProviderTuning(
+        maxConcurrency = maxConcurrency.coerceIn(MIN_CONCURRENCY, MAX_CONCURRENCY),
+        requestIntervalMs = requestIntervalMs.coerceIn(MIN_REQUEST_INTERVAL_MS, MAX_REQUEST_INTERVAL_MS),
+        maxChunkChars = maxChunkChars.coerceIn(MIN_CHUNK_CHARS, MAX_CHUNK_CHARS),
+    )
+
+    val isDefault: Boolean
+        get() = maxConcurrency == DEFAULT_MAX_CONCURRENCY &&
+            requestIntervalMs == DEFAULT_REQUEST_INTERVAL_MS &&
+            maxChunkChars == DEFAULT_MAX_CHUNK_CHARS
+
+    companion object {
+        const val DEFAULT_MAX_CONCURRENCY = TranslationEngine.DEFAULT_MAX_CONCURRENCY
+        const val MIN_CONCURRENCY = 1
+        const val MAX_CONCURRENCY = 16
+
+        const val DEFAULT_REQUEST_INTERVAL_MS = 0L
+        const val MIN_REQUEST_INTERVAL_MS = 0L
+        const val MAX_REQUEST_INTERVAL_MS = 60_000L
+
+        const val DEFAULT_MAX_CHUNK_CHARS = CORE_DEFAULT_MAX_CHUNK_CHARS
+        const val MIN_CHUNK_CHARS = 500
+        const val MAX_CHUNK_CHARS = 20_000
+    }
+}
 
 /**
  * Per-provider settings. API keys are AES-GCM encrypted with a non-exportable Android Keystore key and kept
  * in private SharedPreferences, never in Room and never logged. Everything else here is not secret.
  */
 class ProviderSettings(context: Context) {
-    private val prefs = context.applicationContext.getSharedPreferences("providers", Context.MODE_PRIVATE)
+    internal val prefs: SharedPreferences = context.applicationContext.getSharedPreferences("providers", Context.MODE_PRIVATE)
     private val cipher = KeystorePrefsCipher(prefs, ALIAS)
 
     /** "Usable": an API key, or for CHATGPT a signed-in session. */
@@ -311,5 +345,74 @@ internal object ContentFilterPreferencesCodec {
         } else {
             remove(key)
         }
+    }
+}
+
+fun ProviderSettings.tuning(p: Provider): ProviderTuning = ProviderTuningPreferencesCodec.read(
+    provider = p,
+    getInt = { key, default -> prefs.getInt(key, default) },
+    getLong = { key, default -> prefs.getLong(key, default) },
+)
+
+fun ProviderSettings.setTuning(p: Provider, tuning: ProviderTuning) {
+    val editor = prefs.edit()
+    ProviderTuningPreferencesCodec.write(
+        provider = p,
+        tuning = tuning,
+        putInt = { key, value -> editor.putInt(key, value) },
+        putLong = { key, value -> editor.putLong(key, value) },
+    )
+    editor.apply()
+}
+
+fun ProviderSettings.resetTuning(p: Provider) {
+    val editor = prefs.edit()
+    ProviderTuningPreferencesCodec.reset(
+        provider = p,
+        remove = { key -> editor.remove(key) },
+    )
+    editor.apply()
+}
+
+fun ProviderSettings.maxConcurrency(p: Provider): Int = tuning(p).maxConcurrency
+
+fun ProviderSettings.requestIntervalMs(p: Provider): Long = tuning(p).requestIntervalMs
+
+fun ProviderSettings.maxChunkChars(p: Provider): Int = tuning(p).maxChunkChars
+
+internal object ProviderTuningPreferencesCodec {
+    fun concurrencyKey(provider: Provider): String = "tuning.concurrency.$provider"
+    fun intervalMsKey(provider: Provider): String = "tuning.interval_ms.$provider"
+    fun chunkCharsKey(provider: Provider): String = "tuning.chunk_chars.$provider"
+
+    fun read(
+        provider: Provider,
+        getInt: (String, Int) -> Int,
+        getLong: (String, Long) -> Long,
+    ): ProviderTuning = ProviderTuning(
+        maxConcurrency = getInt(concurrencyKey(provider), ProviderTuning.DEFAULT_MAX_CONCURRENCY),
+        requestIntervalMs = getLong(intervalMsKey(provider), ProviderTuning.DEFAULT_REQUEST_INTERVAL_MS),
+        maxChunkChars = getInt(chunkCharsKey(provider), ProviderTuning.DEFAULT_MAX_CHUNK_CHARS),
+    ).clamped()
+
+    fun write(
+        provider: Provider,
+        tuning: ProviderTuning,
+        putInt: (String, Int) -> Unit,
+        putLong: (String, Long) -> Unit,
+    ) {
+        val clamped = tuning.clamped()
+        putInt(concurrencyKey(provider), clamped.maxConcurrency)
+        putLong(intervalMsKey(provider), clamped.requestIntervalMs)
+        putInt(chunkCharsKey(provider), clamped.maxChunkChars)
+    }
+
+    fun reset(
+        provider: Provider,
+        remove: (String) -> Unit,
+    ) {
+        remove(concurrencyKey(provider))
+        remove(intervalMsKey(provider))
+        remove(chunkCharsKey(provider))
     }
 }

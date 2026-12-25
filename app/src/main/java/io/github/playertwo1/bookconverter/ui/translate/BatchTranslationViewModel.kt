@@ -13,6 +13,7 @@ import io.github.playertwo1.bookconverter.data.BookTranslationSummary
 import io.github.playertwo1.bookconverter.data.JobStatus
 import io.github.playertwo1.bookconverter.data.ProviderSettings
 import io.github.playertwo1.bookconverter.data.SeriesSummary
+import io.github.playertwo1.bookconverter.data.maxChunkChars
 import io.github.playertwo1.bookconverter.ui.runSuspendCatching
 import io.github.playertwo1.bookconverter.worker.QueueManager
 import kotlinx.coroutines.CancellationException
@@ -433,6 +434,7 @@ class BatchTranslationViewModel internal constructor(
                     customInstructions = s.normalizedCustomInstructions,
                     useBatchMode = s.batchMode,
                     useTranslationCache = s.useTranslationCache,
+                    maxChunkChars = settings.maxChunkChars(provider),
                 )
                 val defaultFilterRules = settings.contentFilterRules
                 withContext(Dispatchers.IO) {
@@ -443,7 +445,11 @@ class BatchTranslationViewModel internal constructor(
                         bookDao = db.books(),
                         translationDao = db.translations(),
                         loadChunksForBook = { book ->
-                            TranslationJobPreparer.loadAllChunksForBook(book, defaultFilterRules)
+                            TranslationJobPreparer.loadAllChunksForBook(
+                                book = book,
+                                filterRules = defaultFilterRules,
+                                maxChunkChars = config.maxChunkChars,
+                            )
                         },
                         onBookProgress = { index, total, book ->
                             _state.update {
@@ -460,22 +466,7 @@ class BatchTranslationViewModel internal constructor(
                         onStarted()
                     }
                 } else {
-                    val createdIds = result.createdJobs.mapTo(HashSet()) { it.bookId }
-                    val errorSummary = result.failures.take(2).joinToString("; ") { "${it.bookTitle}: ${it.reason}" }
-                    val prefix = if (result.createdJobs.isNotEmpty()) {
-                        "${result.createdJobs.size} enfileirado(s), mas houve falha em ${result.failures.size}: "
-                    } else {
-                        "Falha ao enfileirar: "
-                    }
-                    _state.update { st ->
-                        st.copy(
-                            starting = false,
-                            enqueueProgress = null,
-                            items = st.items.filterNot { it.book.id in createdIds },
-                            lastRemovedItems = emptyList(),
-                            startError = prefix + errorSummary,
-                        )
-                    }
+                    handleEnqueuePartialFailure(result)
                 }
             }.onFailure { e ->
                 _state.update {
@@ -486,6 +477,25 @@ class BatchTranslationViewModel internal constructor(
                     )
                 }
             }
+        }
+    }
+
+    private fun handleEnqueuePartialFailure(result: BatchEnqueueResult) {
+        val createdIds = result.createdJobs.mapTo(HashSet()) { it.bookId }
+        val errorSummary = result.failures.take(2).joinToString("; ") { "${it.bookTitle}: ${it.reason}" }
+        val prefix = if (result.createdJobs.isNotEmpty()) {
+            "${result.createdJobs.size} enfileirado(s), mas houve falha em ${result.failures.size}: "
+        } else {
+            "Falha ao enfileirar: "
+        }
+        _state.update { st ->
+            st.copy(
+                starting = false,
+                enqueueProgress = null,
+                items = st.items.filterNot { it.book.id in createdIds },
+                lastRemovedItems = emptyList(),
+                startError = prefix + errorSummary,
+            )
         }
     }
 }
