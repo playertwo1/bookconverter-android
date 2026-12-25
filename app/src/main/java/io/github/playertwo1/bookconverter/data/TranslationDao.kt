@@ -284,6 +284,13 @@ interface TranslationDao {
         updateJobStatus(jobId, JobStatus.QUEUED, null, updatedAt)
     }
 
+    @Transaction
+    suspend fun resumeJobWithBudget(jobId: Long, newBudget: Long, updatedAt: Long) {
+        resetFailedChunksToPending(jobId, updatedAt)
+        updateJobBudget(jobId, newBudget, updatedAt)
+        updateJobStatus(jobId, JobStatus.QUEUED, null, updatedAt)
+    }
+
     @Query(
         """
         UPDATE TranslationChunk 
