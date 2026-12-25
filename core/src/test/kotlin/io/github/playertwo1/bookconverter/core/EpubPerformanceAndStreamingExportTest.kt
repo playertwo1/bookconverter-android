@@ -1,5 +1,7 @@
 package io.github.playertwo1.bookconverter.core
 
+import io.github.playertwo1.bookconverter.core.epub.BilingualPlacement
+import io.github.playertwo1.bookconverter.core.epub.BilingualStyleConfig
 import io.github.playertwo1.bookconverter.core.epub.Block
 import io.github.playertwo1.bookconverter.core.epub.ChunkTranslationInput
 import io.github.playertwo1.bookconverter.core.epub.Epub
@@ -661,4 +663,177 @@ class EpubPerformanceAndStreamingExportTest {
             speedup > 1.25,
         )
     }
+
+    @Test
+    fun bilingualIndividuallyWrappedParagraphsPreserveDomCommentsWhitespaceAndBothPlacements() {
+        val wrappedCount = 3_000
+        val original = buildSyntheticEpub(
+            tmp.newFile("bilingual_wrapped_orig.epub"),
+            listOf(
+                "text/wrapped.xhtml" to buildWrappedBilingualChapterHtml(wrappedCount),
+                "text/inline_only.xhtml" to INLINE_ONLY_CHAPTER_HTML,
+                "text/untranslated.xhtml" to UNTRANSLATED_CHAPTER_HTML,
+            ),
+        )
+
+        val ch0BlockCount = wrappedCount + 4
+        val ch0Translated = HashMap<Int, String>(ch0BlockCount)
+        val ch0Blocks = (0 until ch0BlockCount).map { idx ->
+            when {
+                idx < wrappedCount && idx % 200 == 0 -> "   "
+                idx < wrappedCount -> "Parágrafo encapsulado $idx com <em>ênfase</em>."
+                idx == wrappedCount -> "Parágrafo externo 1."
+                idx == wrappedCount + 1 -> "Parágrafo interno."
+                idx == wrappedCount + 2 -> "Parágrafo externo 2."
+                else -> "Item inline encapsulado."
+            }.also { if (it.isNotBlank()) ch0Translated[idx] = it }
+        }
+        val ch1Translated = mapOf(0 to "Item inline único 1.", 1 to "Item inline único 2.")
+        val chunkInputs = listOf(
+            ChunkTranslationInput(0, 0, ch0BlockCount - 1, ch0BlockCount, EpubExporter.encodeEditedBlocks(ch0Blocks)),
+            ChunkTranslationInput(1, 0, 1, 2, EpubExporter.encodeEditedBlocks(listOf(ch1Translated[0]!!, ch1Translated[1]!!))),
+        )
+
+        for (placement in listOf(BilingualPlacement.BELOW, BilingualPlacement.ABOVE)) {
+            val outFile = tmp.newFile("bilingual_wrapped_${placement.name.lowercase()}.epub")
+            val report = EpubExporter.exportPtBrFromChunks(
+                originalFile = original,
+                outputFile = outFile,
+                chunkTranslations = chunkInputs,
+                mode = EpubExportMode.BILINGUAL,
+                bilingualStyle = BilingualStyleConfig(placement = placement),
+            )
+            assertTrue("Export ($placement) should validate cleanly: ${report.issues}", report.valid)
+            assertEquals(ch0BlockCount + 4, report.totalBlocks)
+            assertEquals(ch0Translated.size + ch1Translated.size, report.translatedBlocks)
+            assertWrappedBilingualOutput(original, outFile, ch0Translated, ch1Translated, placement, wrappedCount, blockTags)
+        }
+    }
+}
+
+private const val INLINE_ONLY_CHAPTER_HTML = """<html xmlns="http://www.w3.org/1999/xhtml"><head><title>Inline</title></head><body>
+  <!-- inline only -->
+  <ul>
+    <li>Only inline item 1.</li>
+    <li>Only inline item 2.</li>
+  </ul>
+</body></html>"""
+
+private const val UNTRANSLATED_CHAPTER_HTML = """<html xmlns="http://www.w3.org/1999/xhtml"><head><title>Untranslated</title></head><body>
+  <!-- untranslated chapter -->
+  <div><p>Untranslated paragraph 1.</p></div>
+  <div><p>Untranslated paragraph 2.</p></div>
+</body></html>"""
+
+private fun buildWrappedBilingualChapterHtml(wrappedCount: Int): String = buildString(wrappedCount * 128) {
+    append("""<html xmlns="http://www.w3.org/1999/xhtml"><head><title>Wrapped</title></head><body>""")
+    append("\n  <!-- wrapped start -->\n  ")
+    for (i in 0 until wrappedCount) {
+        append("""<div class="para-wrap">""")
+        append("\n    ")
+        if (i % 250 == 0) append("<!-- wrap marker $i -->\n    ")
+        append("<p>Wrapped paragraph $i with <em>emphasis</em>.</p>\n  </div>\n  ")
+    }
+    append("""<div class="outer-wrap">""")
+    append("\n    <!-- outer before -->\n    <p>Outer paragraph 1.</p>\n    ")
+    append("""<div class="inner-wrap">""")
+    append("\n      <!-- inner comment -->\n      <p>Inner paragraph.</p>\n    </div>\n    ")
+    append("<p>Outer paragraph 2.</p>\n    <!-- outer after -->\n  </div>\n  ")
+    append("<ul>\n    <li>Inline wrapped item.</li>\n  </ul>\n  <!-- wrapped end -->\n</body></html>")
+}
+
+private fun assertWrappedBilingualOutput(
+    original: File,
+    outFile: File,
+    ch0Translated: Map<Int, String>,
+    ch1Translated: Map<Int, String>,
+    placement: BilingualPlacement,
+    wrappedCount: Int,
+    blockTags: Set<String>,
+) {
+    assertEquals(
+        "Wrapped chapter DOM must match legacy insertion for $placement",
+        legacyBilingualRewriteBodyHtml(original, "OEBPS/text/wrapped.xhtml", ch0Translated, placement, blockTags),
+        readBodyOuterHtml(outFile, "OEBPS/text/wrapped.xhtml"),
+    )
+    assertEquals(
+        "Inline-only chapter DOM must match legacy insertion for $placement",
+        legacyBilingualRewriteBodyHtml(original, "OEBPS/text/inline_only.xhtml", ch1Translated, placement, blockTags),
+        readBodyOuterHtml(outFile, "OEBPS/text/inline_only.xhtml"),
+    )
+    assertEquals(
+        "Untranslated chapter DOM must remain unchanged for $placement",
+        legacyBilingualRewriteBodyHtml(original, "OEBPS/text/untranslated.xhtml", emptyMap(), placement, blockTags),
+        readBodyOuterHtml(outFile, "OEBPS/text/untranslated.xhtml"),
+    )
+    val wrappedBody = Jsoup.parse(readBodyOuterHtml(outFile, "OEBPS/text/wrapped.xhtml"), "", Parser.xmlParser())
+        .allElements.first { it.normalName() == "body" }
+    val allComments = wrappedBody.allElements.flatMap { it.childNodes() }
+        .filterIsInstance<Comment>()
+        .map { it.data.trim() }
+    for (marker in listOf("wrapped start", "wrap marker 0", "wrap marker 2750", "outer before", "inner comment", "outer after", "wrapped end")) {
+        assertTrue("Missing comment marker: $marker", allComments.contains(marker))
+    }
+    val whitespaceNodes = wrappedBody.allElements.flatMap { it.childNodes() }
+        .filterIsInstance<TextNode>()
+        .filter { it.wholeText.contains("\n") }
+    assertTrue("Whitespace text nodes must be preserved", whitespaceNodes.size >= wrappedCount)
+}
+
+private fun legacyBilingualRewriteBodyHtml(
+    epubFile: File,
+    entryPath: String,
+    translatedByIndex: Map<Int, String>,
+    placement: BilingualPlacement,
+    blockTags: Set<String>,
+): String {
+    val inlineTags = setOf("li", "td", "th", "dt", "dd", "figcaption")
+    val rawHtml = Epub.open(epubFile).use { book -> String(book.readEntry(entryPath)!!, Charsets.UTF_8) }
+    val doc = Jsoup.parse(rawHtml, "", Parser.xmlParser())
+    val body = doc.allElements.first { it.normalName().substringAfter(':') == "body" }
+    val leaves = body.allElements.filter { el ->
+        el.normalName() in blockTags &&
+            el.allElements.drop(1).none { it.normalName() in blockTags } &&
+            el.text().isNotBlank()
+    }
+    leaves.forEachIndexed { idx, el ->
+        val replacement = translatedByIndex[idx] ?: return@forEachIndexed
+        if (el.normalName() in inlineTags) {
+            applyLegacyInlineBilingual(el, replacement, placement)
+        } else {
+            val sibling = Element(Tag.valueOf("p"), "")
+                .attr("class", Epub.BILINGUAL_CLASS)
+                .attr("lang", Epub.BILINGUAL_LANG)
+            sibling.html(replacement)
+            if (placement == BilingualPlacement.ABOVE) el.before(sibling) else el.after(sibling)
+        }
+    }
+    doc.outputSettings().prettyPrint(false).syntax(Document.OutputSettings.Syntax.xml).charset(Charsets.UTF_8)
+    return body.outerHtml()
+}
+
+private fun applyLegacyInlineBilingual(el: Element, replacement: String, placement: BilingualPlacement) {
+    if (placement == BilingualPlacement.ABOVE) {
+        val orig = ArrayList(el.childNodes())
+        for (j in orig.lastIndex downTo 0) orig[j].remove()
+        el.appendElement("span")
+            .attr("class", Epub.BILINGUAL_CLASS)
+            .attr("lang", Epub.BILINGUAL_LANG)
+            .html(replacement)
+        el.appendElement("br")
+        orig.forEach { el.appendChild(it) }
+    } else {
+        el.appendElement("br")
+        el.appendElement("span")
+            .attr("class", Epub.BILINGUAL_CLASS)
+            .attr("lang", Epub.BILINGUAL_LANG)
+            .html(replacement)
+    }
+}
+
+private fun readBodyOuterHtml(epubFile: File, entryPath: String): String {
+    val rawHtml = Epub.open(epubFile).use { book -> String(book.readEntry(entryPath)!!, Charsets.UTF_8) }
+    val doc = Jsoup.parse(rawHtml, "", Parser.xmlParser())
+    doc.outputSettings().prettyPrint(false).syntax(Document.OutputSettings.Syntax.xml).charset(Charsets.UTF_8)
+    return doc.allElements.first { it.normalName().substringAfter(':') == "body" }.outerHtml()
 }
