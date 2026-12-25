@@ -852,8 +852,6 @@ internal class QuickTranslateExportCoordinator(
     }
 }
 
-typealias QuickTranslateState = QuickTranslateUiState
-
 class QuickTranslateViewModel(app: Application) : AndroidViewModel(app) {
 
     private val settings = ProviderSettings(app)

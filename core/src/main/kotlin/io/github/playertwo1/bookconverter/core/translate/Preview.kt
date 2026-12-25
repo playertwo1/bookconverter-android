@@ -88,4 +88,4 @@ fun estimate(
     )
 }
 
-private const val CHARS_PER_TOKEN = 4
+const val CHARS_PER_TOKEN = 4

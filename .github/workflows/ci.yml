@@ -15,7 +15,7 @@ permissions:
 
 jobs:
   build:
-    name: Spotless, Detekt, Testes JVM, Lint + assembleDebug
+    name: Spotless, Detekt, Testes JVM, Lint + assembleDebug/Release
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
@@ -38,7 +38,7 @@ jobs:
       - name: Gradle (cache)
         uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a # v4.4.3
 
-      - name: Spotless, Detekt, Testes (core + app), Lint e APK debug
+      - name: Spotless, Detekt, Testes (core + app), Lint (debug + release) e APKs (debug + release sem assinatura)
         run: ./scripts/ci.sh
 
       - name: Relatórios de teste, Detekt e lint
@@ -52,4 +52,5 @@ jobs:
             core/build/reports/detekt/
             app/build/reports/detekt/
             app/build/reports/lint-results-debug.*
+            app/build/reports/lint-results-release.*
           if-no-files-found: ignore

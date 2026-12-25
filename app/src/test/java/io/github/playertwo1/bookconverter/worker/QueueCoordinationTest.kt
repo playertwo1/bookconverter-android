@@ -14,6 +14,7 @@ import io.github.playertwo1.bookconverter.data.BatchApplySummary
 import io.github.playertwo1.bookconverter.data.BatchChunkMeta
 import io.github.playertwo1.bookconverter.data.ChunkStatus
 import io.github.playertwo1.bookconverter.data.JobStatus
+import io.github.playertwo1.bookconverter.data.ProviderTuning
 import io.github.playertwo1.bookconverter.data.TranslationChunk
 import io.github.playertwo1.bookconverter.data.TranslationJob
 import kotlinx.coroutines.CompletableDeferred
@@ -1150,5 +1151,22 @@ class QueueCoordinationTest {
         assertNull(emptyStreamHarness.job.remoteBatchId)
         assertEquals(emptyList<Pair<Int, Int>>(), emptyStreamHarness.commitWindows)
         assertEquals(1, emptyStreamHarness.summaryQueries)
+    }
+
+    @Test
+    fun resolveSyncExecutionTuningPreservesCustomValuesAndClampsInvalidBounds() {
+        assertEquals(ProviderTuning(4, 0L, 3000), TranslationRunner.resolveSyncExecutionTuning(null))
+        assertEquals(
+            ProviderTuning(1, 4_000L, 6_000),
+            TranslationRunner.resolveSyncExecutionTuning(ProviderTuning(1, 4_000L, 6_000)),
+        )
+        assertEquals(
+            ProviderTuning(ProviderTuning.MIN_CONCURRENCY, ProviderTuning.MIN_REQUEST_INTERVAL_MS, ProviderTuning.MIN_CHUNK_CHARS),
+            TranslationRunner.resolveSyncExecutionTuning(ProviderTuning(0, -10L, 100)),
+        )
+        assertEquals(
+            ProviderTuning(ProviderTuning.MAX_CONCURRENCY, ProviderTuning.MAX_REQUEST_INTERVAL_MS, ProviderTuning.MAX_CHUNK_CHARS),
+            TranslationRunner.resolveSyncExecutionTuning(ProviderTuning(64, 120_000L, 99_999)),
+        )
     }
 }
