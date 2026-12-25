@@ -2,9 +2,9 @@ package io.github.playertwo1.bookconverter.ui.review
 
 import io.github.playertwo1.bookconverter.core.epub.EpubExporter
 import io.github.playertwo1.bookconverter.core.provider.DriveUploadedFile
+import io.github.playertwo1.bookconverter.data.ChunkReplaceSnapshot
 import io.github.playertwo1.bookconverter.data.ChunkStatus
 import io.github.playertwo1.bookconverter.data.DriveUploadGateway
-import io.github.playertwo1.bookconverter.data.TranslationChunk
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -74,18 +74,11 @@ class ReviewOperationGuardsAndUndoInvalidationTest {
             ),
         )
 
-        fun sampleChunk(): TranslationChunk = TranslationChunk(
+        fun sampleChunk(): ChunkReplaceSnapshot = ChunkReplaceSnapshot(
             id = 10L,
-            jobId = 1L,
-            chunkIndex = 0,
-            spineIndex = 0,
-            startBlockIndex = 0,
-            endBlockIndex = 0,
             blockCount = 1,
-            sourceText = "⟦1⟧\nThe Emperor spoke.",
             translatedText = EpubExporter.encodeEditedBlocks(listOf("O Imperador falou.")),
             status = ChunkStatus.COMPLETED,
-            updatedAt = 100L,
         )
 
         suspend fun seedUndoCheckpoint() {
@@ -98,7 +91,7 @@ class ReviewOperationGuardsAndUndoInvalidationTest {
                     targetJobId = 1L,
                     blocks = blocks,
                     selectedSpineIndex = 0,
-                    loadChunksById = { mapOf(10L to sampleChunk()) },
+                    loadChunksById = { _, _ -> mapOf(10L to sampleChunk()) },
                     persistUpdates = { _, _, _ -> },
                 ),
             )
@@ -282,7 +275,7 @@ class ReviewOperationGuardsAndUndoInvalidationTest {
                     targetJobId = 1L,
                     blocks = harness.blocks,
                     selectedSpineIndex = 0,
-                    loadChunksById = { mapOf(10L to harness.sampleChunk()) },
+                    loadChunksById = { _, _ -> mapOf(10L to harness.sampleChunk()) },
                     persistUpdates = { _, _, _ ->
                         persistStarted.complete(Unit)
                         releasePersist.await()
@@ -337,7 +330,7 @@ class ReviewOperationGuardsAndUndoInvalidationTest {
                         targetJobId = 1L,
                         blocks = harness.blocks,
                         selectedSpineIndex = 0,
-                        loadChunksById = { mapOf(10L to harness.sampleChunk()) },
+                        loadChunksById = { _, _ -> mapOf(10L to harness.sampleChunk()) },
                         persistUpdates = { _, _, _ -> },
                     ),
                 )

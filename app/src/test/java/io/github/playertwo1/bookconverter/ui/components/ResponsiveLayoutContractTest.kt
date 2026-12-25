@@ -83,10 +83,29 @@ class ResponsiveLayoutContractTest {
     @Test
     fun newTranslationScreenUsesWrappingFlowRowsForChipsAndBookMetadataErrors() {
         val src = resolveSource("io/github/playertwo1/bookconverter/ui/translate/NewTranslationScreen.kt")
+        val batchSrc = resolveSource("io/github/playertwo1/bookconverter/ui/translate/BatchTranslationScreen.kt")
+        val setupSrc = resolveSource("io/github/playertwo1/bookconverter/ui/translate/TranslationSetupComponents.kt")
 
-        // Req 6: Provider and effort selectors use FlowRow with selectableGroup() and natural chip widths
-        val providerSection = src
-            .substringAfter("SectionTitle(\"Provedor de IA\")")
+        // Req 6: Provider and effort selectors live in TranslationSetupComponents.kt with FlowRow, selectableGroup(), and natural chip widths
+        assertTrue(
+            "NewTranslationScreen must delegate provider selection to TranslationProviderSection",
+            src.contains("TranslationProviderSection("),
+        )
+        assertTrue(
+            "BatchTranslationScreen must delegate provider selection to TranslationProviderSection",
+            batchSrc.contains("TranslationProviderSection("),
+        )
+        assertTrue(
+            "NewTranslationScreen must delegate effort selection to TranslationEffortSection",
+            src.contains("TranslationEffortSection("),
+        )
+        assertTrue(
+            "BatchTranslationScreen must delegate effort selection to TranslationEffortSection",
+            batchSrc.contains("TranslationEffortSection("),
+        )
+
+        val providerSection = setupSrc
+            .substringAfter("TranslationSectionTitle(\"Provedor de IA\")")
             .substringBefore("Configurar provedores")
         assertTrue(
             "Provider selector must use FlowRow",
@@ -98,12 +117,12 @@ class ResponsiveLayoutContractTest {
         )
         assertFalse(
             "Provider chips must not force Modifier.weight(1f)",
-            providerSection.substringAfter("state.available.forEach").contains("Modifier.weight(1f)"),
+            providerSection.substringAfter("availableProviders.forEach").contains("Modifier.weight(1f)"),
         )
 
-        val effortSection = src
-            .substringAfter("Text(\"Esforço de tradução\"")
-            .substringBefore("Padrão deixa o provedor decidir.")
+        val effortSection = setupSrc
+            .substringAfter("Text(\n        \"Esforço de tradução\"")
+            .substringBefore("helperText?.let")
         assertTrue(
             "Effort selector must use FlowRow",
             effortSection.contains("FlowRow("),

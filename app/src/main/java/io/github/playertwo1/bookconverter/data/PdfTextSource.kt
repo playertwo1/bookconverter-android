@@ -9,6 +9,7 @@ import android.os.ParcelFileDescriptor
 import android.os.StatFs
 import android.os.ext.SdkExtensions
 import android.provider.OpenableColumns
+import io.github.playertwo1.bookconverter.core.epub.sanitizeXml10
 import java.io.Closeable
 import java.io.File
 import java.io.IOException
@@ -157,20 +158,6 @@ private class AndroidPdfTextSource(
             renderer.close()
         } finally {
             if (deleteWhenClosed) privateCopy.delete()
-        }
-    }
-}
-
-private fun sanitizeXml10(value: String): String = buildString {
-    value.codePoints().forEach { codePoint ->
-        if (codePoint == 0x9 ||
-            codePoint == 0xA ||
-            codePoint == 0xD ||
-            codePoint in 0x20..0xD7FF ||
-            codePoint in 0xE000..0xFFFD ||
-            codePoint in 0x10000..0x10FFFF
-        ) {
-            appendCodePoint(codePoint)
         }
     }
 }

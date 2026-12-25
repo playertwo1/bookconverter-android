@@ -1009,13 +1009,35 @@ class EpubExporterTest {
                 assertEquals(1, parseCounts["OEBPS/text/c1.xhtml"])
             }
 
-            // 2. Export pass: open original (1) + writeGeneratedToc (1) + open staged (1) + validate (1) = at most 4 total (1 per pass)
+            // 2. Export pass: open original (1) only; writeGeneratedToc, openForValidation, and validateAgainstSnapshot reuse Pass 1 anchors
             parseCounts.clear()
             val report = EpubExporter.exportPtBr(original, output, emptyMap())
             assertTrue("Exportação deve ser válida: ${report.issues}", report.valid)
             assertTrue(
-                "Cada passagem deve parsear OEBPS/text/c1.xhtml no máximo uma vez (atual=${parseCounts["OEBPS/text/c1.xhtml"]})",
-                (parseCounts["OEBPS/text/c1.xhtml"] ?: 0) <= 4,
+                "Exportação deve parsear âncoras de OEBPS/text/c1.xhtml no máximo uma vez (atual=${parseCounts["OEBPS/text/c1.xhtml"]})",
+                (parseCounts["OEBPS/text/c1.xhtml"] ?: 0) <= 1,
+            )
+
+            // 2b. exportPtBrFromChunks with modified chapter must also parse anchors at most once
+            parseCounts.clear()
+            val chunkOutput = tmp.newFile("dense_toc_chunks_out.epub")
+            val chunkReport = EpubExporter.exportPtBrFromChunks(
+                originalFile = original,
+                outputFile = chunkOutput,
+                chunkTranslations = listOf(
+                    ChunkTranslationInput(
+                        spineIndex = 0,
+                        startBlockIndex = 0,
+                        endBlockIndex = 1,
+                        blockCount = 2,
+                        translatedText = EpubExporter.encodeEditedBlocks(listOf("Seção 1", "Parágrafo 1.")),
+                    ),
+                ),
+            )
+            assertTrue("Exportação por chunks deve ser válida: ${chunkReport.issues}", chunkReport.valid)
+            assertTrue(
+                "exportPtBrFromChunks deve parsear âncoras de OEBPS/text/c1.xhtml no máximo uma vez (atual=${parseCounts["OEBPS/text/c1.xhtml"]})",
+                (parseCounts["OEBPS/text/c1.xhtml"] ?: 0) <= 1,
             )
 
             // 3. Direct validate pass should parse c1.xhtml exactly once for all 10 remaining fragments
@@ -1996,5 +2018,55 @@ class EpubExporterTest {
             val c2Doc = Jsoup.parse(exported.readEntry("OEBPS/text/c2.xhtml")!!.decodeToString(), "", Parser.xmlParser())
             assertEquals(1, c2Doc.select("head style[type=text/css]").size)
         }
+    }
+
+    @Test
+    fun singlePassValidationRejectsEmptiedChapterInjectedBlocksAndDetectsRemovedTocAnchor() {
+        val original = File(tmp.root, "edge_orig.epub")
+        createSyntheticEpub(original, byteArrayOf(1, 2, 3), "body { margin: 0; }")
+
+        // 1. Injected nested block tags (<p>Parte A</p><p>Parte B</p>) fail and never publish outputFile
+        val nestedOut = File(tmp.root, "edge_nested_out.epub")
+        val nestedReport = EpubExporter.exportPtBrFromChunks(
+            original,
+            nestedOut,
+            listOf(ChunkTranslationInput(0, 0, 0, 1, "<p>Parte A</p><p>Parte B</p>")),
+        )
+        assertFalse("Injected nested blocks must fail validation", nestedReport.valid)
+        assertTrue(nestedReport.issues.any { it.contains("divergiu na contagem de blocos") })
+        assertFalse("Invalid export must not publish outputFile", nestedOut.exists())
+
+        // 2. Emptied chapter (all blocks replaced with empty inline markup) fails and never publishes outputFile
+        val emptyOut = File(tmp.root, "edge_empty_out.epub")
+        val emptyReport = EpubExporter.exportPtBr(
+            original,
+            emptyOut,
+            mapOf("1:0" to "<span>   </span>", "1:1" to "<!-- vazio -->"),
+        )
+        assertFalse("Emptied chapter must fail validation", emptyReport.valid)
+        assertTrue(emptyReport.issues.any { it.contains("ficou inesperadamente vazio após exportação") })
+        assertFalse("Emptied-chapter export must not publish outputFile", emptyOut.exists())
+
+        // 3. Translation that drops a TOC-referenced inline anchor id triggers TOC repair identically to Pass 2
+        val anchoredOrig = tmp.newFile("edge_removed_anchor_orig.epub")
+        val anchoredOut = tmp.newFile("edge_removed_anchor_out.epub")
+        repackEpub(original, anchoredOrig) { entries ->
+            entries["OEBPS/text/c1.xhtml"] = """<html xmlns="http://www.w3.org/1999/xhtml"><body><p><span id="dropme">Intro text</span></p></body></html>""".toByteArray()
+            entries["OEBPS/toc.ncx"] = """
+                <ncx xmlns="http://www.daisy.org/z3986/2005/ncx/">
+                    <navMap>
+                        <navPoint id="p1"><navLabel><text>Intro</text></navLabel><content src="text/c1.xhtml#dropme"/></navPoint>
+                        <navPoint id="p2"><navLabel><text>Capítulo 2</text></navLabel><content src="text/c2.xhtml"/></navPoint>
+                        <navPoint id="p3"><navLabel><text>Capítulo 3</text></navLabel><content src="text/c3.xhtml"/></navPoint>
+                    </navMap>
+                </ncx>
+            """.trimIndent().toByteArray()
+        }
+        val anchorReport = EpubExporter.exportPtBr(anchoredOrig, anchoredOut, mapOf("0:0" to "Texto introdutório"))
+        assertTrue("Repaired TOC export should succeed: ${anchorReport.issues}", anchorReport.valid)
+        assertTrue(
+            "Removing TOC-referenced inline anchor must trigger TOC repair warning: ${anchorReport.warnings}",
+            anchorReport.warnings.any { it.contains("Índice") || it.contains("sem âncora") },
+        )
     }
 }
