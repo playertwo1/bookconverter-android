@@ -2,14 +2,25 @@ package io.github.playertwo1.bookconverter.ui.library
 
 import io.github.playertwo1.bookconverter.core.provider.ErrorKind
 import io.github.playertwo1.bookconverter.core.provider.ProviderError
+import io.github.playertwo1.bookconverter.data.ChatGptPdfImageTranscriber
 import io.github.playertwo1.bookconverter.data.EditablePdfReport
 import io.github.playertwo1.bookconverter.data.ExportCacheDirs
+import io.github.playertwo1.bookconverter.data.PdfAgentConsent
+import io.github.playertwo1.bookconverter.data.PdfAgentId
+import io.github.playertwo1.bookconverter.data.PdfAgentRegistry
+import io.github.playertwo1.bookconverter.data.PdfImageTranscriber
+import io.github.playertwo1.bookconverter.data.PdfPageDescriptor
+import io.github.playertwo1.bookconverter.data.PdfPageRenderBackend
 import io.github.playertwo1.bookconverter.data.PdfPageTranscript
+import io.github.playertwo1.bookconverter.data.PdfPageTranscriptionOutcome
 import io.github.playertwo1.bookconverter.data.PdfTranscriptBlock
+import io.github.playertwo1.bookconverter.data.PdfTranscriptionWorkflow
 import io.github.playertwo1.bookconverter.data.SavedScannedPage
 import io.github.playertwo1.bookconverter.data.ScannedPageStatus
+import io.github.playertwo1.bookconverter.data.ScannedPdfRepository
 import io.github.playertwo1.bookconverter.data.ScannedPdfSession
 import io.github.playertwo1.bookconverter.data.ScannedPdfSessionStore
+import io.github.playertwo1.bookconverter.data.SerializedRenderSession
 import io.github.playertwo1.bookconverter.data.StagedScannedPdf
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
@@ -24,13 +35,17 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.withContext
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
@@ -45,6 +60,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
+import kotlin.system.measureTimeMillis
 
 class ScannedPdfViewModelTest {
 
@@ -2301,6 +2317,307 @@ class ScannedPdfViewModelTest {
             scope.cancel()
         }
     }
+
+    @Test
+    fun singlePassStreamingDispatchesAllPagesOnceAndStartsPageNineBeforeSlowPageOneFinishes() = runBlocking {
+        val pageCount = 16
+        val targets = (1..pageCount).map { ScannedPageUi(pageNumber = it, stableId = "p$it") }
+        val uiState = MutableStateFlow(
+            ScannedPdfUiState(
+                step = ScannedPdfStep.TRANSCRIBING,
+                externalConsentChecked = true,
+                quotaConsentChecked = true,
+                progressTotal = pageCount,
+                pages = targets,
+            ),
+        )
+        val page9Started = CountDownLatch(1)
+        val page9StartedBeforePage1Finished = AtomicBoolean(false)
+        val metrics = SimulatedRenderMetrics()
+        val dispatchedBatchSizes = CopyOnWriteArrayList<Int>()
+
+        val delegate = ChatGptPdfImageTranscriber(
+            isConnected = { true },
+            resolveModel = { "gpt-5" },
+            callModel = { _, _, prompt, _ ->
+                val pageNum = extractPageNumberFromPrompt(prompt)
+                if (pageNum == 1) {
+                    page9StartedBeforePage1Finished.set(page9Started.await(5, TimeUnit.SECONDS))
+                } else {
+                    delay(15L)
+                }
+                """{"blocks":[{"order":0,"text":"Página $pageNum"}]}"""
+            },
+            maxConcurrency = ChatGptPdfImageTranscriber.DEFAULT_MAX_CONCURRENCY,
+        )
+        val workflow = PdfTranscriptionWorkflow(PdfAgentRegistry(listOf(countingTranscriber(delegate, dispatchedBatchSizes))))
+
+        buildSimulatedRenderSession(pageCount, nativeMs = 15L, metrics = metrics) { page ->
+            if (page == 9) page9Started.countDown()
+        }.use { session ->
+            val outcomes = streamTargetPagesSinglePass(
+                targets = targets,
+                workflow = workflow,
+                uiState = uiState,
+                completed = AtomicInteger(0),
+                renderedCount = AtomicInteger(0),
+                isStillActive = { true },
+                renderPageJpeg = { page -> session.renderPageEncoded(page, ScannedPdfRepository.MAX_RENDER_DIMENSION_PX, metrics.encode) },
+            )
+            assertEquals((1..pageCount).toList(), outcomes.map { it.pageNumber })
+            assertTrue(outcomes.all { it is PdfPageTranscriptionOutcome.Success })
+        }
+
+        assertEquals("Expected single streaming invocation for all 16 pages", listOf(pageCount), dispatchedBatchSizes)
+        assertTrue("Page 9 must start before slow page 1 completes (no 8-page barrier)", page9StartedBeforePage1Finished.get())
+        assertEquals("Native PdfRenderer concurrency must stay strictly 1", 1, metrics.maxConcurrentNativeRenders.get())
+        assertTrue("JPEG compressions must overlap (>= 2), got ${metrics.maxConcurrentJpeg.get()}", metrics.maxConcurrentJpeg.get() >= 2)
+        assertEquals(1, uiState.value.currentBatch)
+        assertEquals(1, uiState.value.totalBatches)
+    }
+
+    @Test
+    fun singlePassStreamingBenchmarkOutperformsChunkedEightPageBarrierWithOuterRenderLock() = runBlocking {
+        val pageCount = 16
+        val targets = (1..pageCount).map { ScannedPageUi(pageNumber = it, stableId = "p$it") }
+        val warmupState = MutableStateFlow(ScannedPdfUiState(externalConsentChecked = true, quotaConsentChecked = true))
+        streamTargetPagesSinglePass(
+            targets = targets.take(4),
+            workflow = buildStragglerWorkflow(),
+            uiState = warmupState,
+            completed = AtomicInteger(0),
+            renderedCount = AtomicInteger(0),
+            isStillActive = { true },
+            renderPageJpeg = { byteArrayOf(it.toByte()) },
+        )
+
+        val baselineMetrics = SimulatedRenderMetrics(jpegMs = 60L)
+        val baselineMs = measureTimeMillis {
+            val outcomes = runChunkedEightPageBaseline(targets, buildStragglerWorkflow(), baselineMetrics)
+            assertEquals((1..pageCount).toList(), outcomes.map { it.pageNumber })
+        }
+
+        val singlePassMetrics = SimulatedRenderMetrics(jpegMs = 60L)
+        val singlePassMs = measureTimeMillis {
+            val uiState = MutableStateFlow(ScannedPdfUiState(externalConsentChecked = true, quotaConsentChecked = true, pages = targets))
+            buildSimulatedRenderSession(pageCount, nativeMs = 20L, metrics = singlePassMetrics).use { session ->
+                val outcomes = streamTargetPagesSinglePass(
+                    targets = targets,
+                    workflow = buildStragglerWorkflow(),
+                    uiState = uiState,
+                    completed = AtomicInteger(0),
+                    renderedCount = AtomicInteger(0),
+                    isStillActive = { true },
+                    renderPageJpeg = { page -> session.renderPageEncoded(page, ScannedPdfRepository.MAX_RENDER_DIMENSION_PX, singlePassMetrics.encode) },
+                )
+                assertEquals((1..pageCount).toList(), outcomes.map { it.pageNumber })
+            }
+        }
+
+        val speedup = baselineMs.toDouble() / singlePassMs.coerceAtLeast(1L).toDouble()
+        println(
+            "16-page straggler benchmark: chunked8+outerLock=${baselineMs}ms (maxJpeg=${baselineMetrics.maxConcurrentJpeg.get()}), " +
+                "singlePass=${singlePassMs}ms (maxNative=${singlePassMetrics.maxConcurrentNativeRenders.get()}, " +
+                "maxJpeg=${singlePassMetrics.maxConcurrentJpeg.get()}), speedup=${"%.2f".format(speedup)}x",
+        )
+        assertEquals(1, baselineMetrics.maxConcurrentJpeg.get())
+        assertEquals(1, singlePassMetrics.maxConcurrentNativeRenders.get())
+        assertTrue("Expected parallel JPEG compression (>= 2), got ${singlePassMetrics.maxConcurrentJpeg.get()}", singlePassMetrics.maxConcurrentJpeg.get() >= 2)
+        assertTrue(
+            "Expected single-pass streaming to beat chunked 8-page + outer lock (baseline=${baselineMs}ms, singlePass=${singlePassMs}ms, speedup=${"%.2f".format(speedup)}x)",
+            speedup >= 1.35,
+        )
+    }
+
+    @Test
+    fun singlePassStreamingPreservesFailureIsolationSignedOutAbortAndCancellationClose() = runBlocking {
+        val targets = (1..10).map { ScannedPageUi(pageNumber = it, stableId = "p$it") }
+        val uiState = MutableStateFlow(ScannedPdfUiState(externalConsentChecked = true, quotaConsentChecked = true, pages = targets))
+
+        // 1) Per-page failure isolation across >8 pages
+        val isolatedTranscriber = ChatGptPdfImageTranscriber(
+            isConnected = { true },
+            resolveModel = { "gpt-5" },
+            callModel = { _, _, prompt, _ ->
+                val pageNum = extractPageNumberFromPrompt(prompt)
+                if (pageNum == 4) "invalid-json" else """{"blocks":[{"order":0,"text":"Página $pageNum"}]}"""
+            },
+            maxConcurrency = ChatGptPdfImageTranscriber.DEFAULT_MAX_CONCURRENCY,
+        )
+        val isolatedOutcomes = streamTargetPagesSinglePass(
+            targets = targets,
+            workflow = PdfTranscriptionWorkflow(PdfAgentRegistry(listOf(isolatedTranscriber))),
+            uiState = uiState,
+            completed = AtomicInteger(0),
+            renderedCount = AtomicInteger(0),
+            isStillActive = { true },
+            renderPageJpeg = { byteArrayOf(it.toByte()) },
+        )
+        assertEquals(10, isolatedOutcomes.size)
+        assertTrue(isolatedOutcomes[3] is PdfPageTranscriptionOutcome.Failure)
+        assertEquals(9, isolatedOutcomes.count { it is PdfPageTranscriptionOutcome.Success })
+
+        // 2) SIGNED_OUT fast-abort
+        val signedOutTranscriber = ChatGptPdfImageTranscriber(
+            isConnected = { true },
+            resolveModel = { "gpt-5" },
+            callModel = { _, _, _, _ -> throw ProviderError(401, "Sessão expirada", ErrorKind.SIGNED_OUT) },
+            maxConcurrency = ChatGptPdfImageTranscriber.DEFAULT_MAX_CONCURRENCY,
+        )
+        try {
+            streamTargetPagesSinglePass(
+                targets = targets,
+                workflow = PdfTranscriptionWorkflow(PdfAgentRegistry(listOf(signedOutTranscriber))),
+                uiState = uiState,
+                completed = AtomicInteger(0),
+                renderedCount = AtomicInteger(0),
+                isStillActive = { true },
+                renderPageJpeg = { byteArrayOf(it.toByte()) },
+            )
+            fail("Expected ProviderError(SIGNED_OUT) to abort single-pass run")
+        } catch (e: ProviderError) {
+            assertEquals(ErrorKind.SIGNED_OUT, e.kind)
+        }
+
+        // 3) Cancellation closes render session in finally
+        val closeCalls = AtomicInteger(0)
+        val firstRenderStarted = CountDownLatch(1)
+        val metrics = SimulatedRenderMetrics(jpegMs = 10L)
+        val session = buildSimulatedRenderSession(10, nativeMs = 10L, metrics = metrics, closeCalls = closeCalls) {
+            firstRenderStarted.countDown()
+        }
+        val slowTranscriber = ChatGptPdfImageTranscriber(
+            isConnected = { true },
+            resolveModel = { "gpt-5" },
+            callModel = { _, _, _, _ ->
+                delay(5_000L)
+                """{"blocks":[{"order":0,"text":"never"}]}"""
+            },
+            maxConcurrency = ChatGptPdfImageTranscriber.DEFAULT_MAX_CONCURRENCY,
+        )
+        val job = launch(Dispatchers.Default) {
+            try {
+                streamTargetPagesSinglePass(
+                    targets = targets,
+                    workflow = PdfTranscriptionWorkflow(PdfAgentRegistry(listOf(slowTranscriber))),
+                    uiState = uiState,
+                    completed = AtomicInteger(0),
+                    renderedCount = AtomicInteger(0),
+                    isStillActive = { true },
+                    renderPageJpeg = { page -> session.renderPageEncoded(page, ScannedPdfRepository.MAX_RENDER_DIMENSION_PX, metrics.encode) },
+                )
+            } finally {
+                session.close()
+            }
+        }
+        assertTrue(firstRenderStarted.await(5, TimeUnit.SECONDS))
+        job.cancel()
+        job.join()
+        assertEquals(1, closeCalls.get())
+    }
+
+    private class SimulatedRenderMetrics(
+        private val jpegMs: Long = 60L,
+    ) {
+        val activeNativeRenders = AtomicInteger(0)
+        val maxConcurrentNativeRenders = AtomicInteger(0)
+        val activeJpeg = AtomicInteger(0)
+        val maxConcurrentJpeg = AtomicInteger(0)
+
+        val encode: (Int, Int) -> ByteArray = { _, page ->
+            val active = activeJpeg.incrementAndGet()
+            maxConcurrentJpeg.accumulateAndGet(active, ::maxOf)
+            try {
+                Thread.sleep(jpegMs)
+                byteArrayOf(page.toByte())
+            } finally {
+                activeJpeg.decrementAndGet()
+            }
+        }
+    }
+
+    private fun buildStragglerWorkflow(): PdfTranscriptionWorkflow {
+        val transcriber = ChatGptPdfImageTranscriber(
+            isConnected = { true },
+            resolveModel = { "gpt-5" },
+            callModel = { _, _, prompt, _ ->
+                val pageNum = extractPageNumberFromPrompt(prompt)
+                delay(if (pageNum == 1 || pageNum == 9) 400L else 80L)
+                """{"blocks":[{"order":0,"text":"Página $pageNum"}]}"""
+            },
+            maxConcurrency = ChatGptPdfImageTranscriber.DEFAULT_MAX_CONCURRENCY,
+        )
+        return PdfTranscriptionWorkflow(PdfAgentRegistry(listOf(transcriber)))
+    }
+
+    private suspend fun runChunkedEightPageBaseline(
+        targets: List<ScannedPageUi>,
+        workflow: PdfTranscriptionWorkflow,
+        metrics: SimulatedRenderMetrics,
+    ): List<PdfPageTranscriptionOutcome> {
+        val outerRenderMutex = Mutex()
+        val outcomes = ArrayList<PdfPageTranscriptionOutcome>(targets.size)
+        buildSimulatedRenderSession(targets.size, nativeMs = 20L, metrics = metrics).use { session ->
+            for (batch in targets.chunked(8)) {
+                val descriptors = batch.map { PdfPageDescriptor(it.stableId, it.pageNumber) }
+                val selectedIds = descriptors.map { it.stableId }.toSet()
+                val consent = PdfAgentConsent(PdfAgentId.CODEX, selectedIds, externalProcessingConfirmed = true, quotaUseConfirmed = true)
+                outcomes += workflow.transcribeStreaming(descriptors, selectedIds, consent, enforceBatchByteLimit = false) { desc ->
+                    outerRenderMutex.withLock {
+                        withContext(Dispatchers.IO) {
+                            session.renderPageEncoded(desc.pageNumber, ScannedPdfRepository.MAX_RENDER_DIMENSION_PX, metrics.encode)
+                        }
+                    }
+                }
+            }
+        }
+        return outcomes
+    }
+
+    private fun buildSimulatedRenderSession(
+        pageCount: Int,
+        nativeMs: Long,
+        metrics: SimulatedRenderMetrics,
+        closeCalls: AtomicInteger = AtomicInteger(0),
+        onRenderStart: (Int) -> Unit = {},
+    ): SerializedRenderSession<Int> {
+        val backend = object : PdfPageRenderBackend<Int> {
+            override val pageCount: Int = pageCount
+
+            override fun renderPage(pageNumber: Int, maxDimensionPx: Int): Int {
+                onRenderStart(pageNumber)
+                val active = metrics.activeNativeRenders.incrementAndGet()
+                metrics.maxConcurrentNativeRenders.accumulateAndGet(active, ::maxOf)
+                try {
+                    Thread.sleep(nativeMs)
+                    return pageNumber
+                } finally {
+                    metrics.activeNativeRenders.decrementAndGet()
+                }
+            }
+
+            override fun close() {
+                closeCalls.incrementAndGet()
+            }
+        }
+        return SerializedRenderSession(backend)
+    }
+
+    private fun countingTranscriber(
+        delegate: PdfImageTranscriber,
+        dispatchedBatchSizes: MutableList<Int>,
+    ): PdfImageTranscriber = object : PdfImageTranscriber by delegate {
+        override suspend fun transcribeLazyPages(
+            pages: List<PdfPageDescriptor>,
+            renderPage: suspend (PdfPageDescriptor) -> ByteArray,
+        ): List<PdfPageTranscriptionOutcome> {
+            dispatchedBatchSizes += pages.size
+            return delegate.transcribeLazyPages(pages, renderPage)
+        }
+    }
+
+    private fun extractPageNumberFromPrompt(prompt: String): Int = Regex("""página (\d+)""").find(prompt)?.groupValues?.get(1)?.toInt()
+        ?: error("Page number not found in prompt: $prompt")
 
     private suspend fun awaitCondition(timeoutMs: Long = 3_000L, predicate: () -> Boolean) {
         val deadline = System.currentTimeMillis() + timeoutMs

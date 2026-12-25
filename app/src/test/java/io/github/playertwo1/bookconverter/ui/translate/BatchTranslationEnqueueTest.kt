@@ -12,6 +12,7 @@ import io.github.playertwo1.bookconverter.data.BookTranslationSummary
 import io.github.playertwo1.bookconverter.data.CacheEntrySize
 import io.github.playertwo1.bookconverter.data.CachedBookSummary
 import io.github.playertwo1.bookconverter.data.ChunkProgressSnapshot
+import io.github.playertwo1.bookconverter.data.ChunkReplaceSnapshot
 import io.github.playertwo1.bookconverter.data.GlossaryEntry
 import io.github.playertwo1.bookconverter.data.JobStatus
 import io.github.playertwo1.bookconverter.data.JobWithBook
@@ -157,6 +158,7 @@ class BatchTranslationEnqueueTest {
         override suspend fun updateChunkCompleted(chunkId: Long, translatedText: String, inputTokens: Long, outputTokens: Long, updatedAt: Long) {}
         override suspend fun chunkProgressSnapshot(chunkId: Long): ChunkProgressSnapshot? = null
         override suspend fun chunkProgressSnapshots(chunkIds: List<Long>): List<ChunkProgressSnapshot> = emptyList()
+        override suspend fun chunkReplaceSnapshots(jobId: Long, chunkIds: List<Long>): List<ChunkReplaceSnapshot> = emptyList()
         override suspend fun batchApplySummary(jobId: Long) = error("unused")
         override suspend fun applyJobProgressDelta(jobId: Long, deltaDone: Int, deltaInputTokens: Long, deltaOutputTokens: Long, updatedAt: Long) {}
         override suspend fun syncJobProgress(jobId: Long, updatedAt: Long) {}

@@ -5,6 +5,7 @@ import io.github.playertwo1.bookconverter.core.epub.MobiEpubPackager
 import io.github.playertwo1.bookconverter.core.epub.MobiKind
 import io.github.playertwo1.bookconverter.core.epub.MobiSniffer
 import io.github.playertwo1.bookconverter.core.epub.Verification
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -15,7 +16,9 @@ import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import java.io.File
 import java.io.FileInputStream
+import java.util.zip.CRC32
 import java.util.zip.ZipEntry
+import java.util.zip.ZipFile
 import java.util.zip.ZipInputStream
 
 class MobiPackagerTest {
@@ -620,6 +623,63 @@ class MobiPackagerTest {
             assertFalse("Unmatched part00001.html must not fall back positionally", ncx.contains("Missing"))
             assertTrue(ncx, ncx.contains("""playOrder="1"""") && ncx.contains("""src="chapters/part_0000.xhtml""""))
             assertTrue(ncx, ncx.contains("""playOrder="2"""") && ncx.contains("""src="chapters/part_0001.xhtml#end""""))
+        }
+    }
+
+    @Test
+    fun packageExtractedDirStoresPrecompressedMediaAndDeflatesMarkupAndCss() {
+        val extractedDir = tempFolder.newFolder("extracted_media_compression")
+        val markupDir = File(extractedDir, "markup").apply { mkdirs() }
+        val resourcesDir = File(extractedDir, "resources").apply { mkdirs() }
+
+        File(markupDir, "part_0000.html").writeText(
+            """<html><head><link rel="stylesheet" href="style.css"/></head><body><h1>Chapter 1</h1><p>Illustrated text.</p><img src="cover.jpg"/><img src="figure.png"/></body></html>""",
+            Charsets.UTF_8,
+        )
+        val jpgBytes = byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0xFF.toByte(), 0xE0.toByte(), 0x01, 0x02, 0x03, 0xFF.toByte(), 0xD9.toByte())
+        val pngBytes = byteArrayOf(
+            0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A,
+            0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44, 0x52,
+        )
+        val cssBytes = "body { margin: 1em; } p { line-height: 1.5; }".toByteArray(Charsets.UTF_8)
+
+        File(resourcesDir, "cover.jpg").writeBytes(jpgBytes)
+        File(resourcesDir, "figure.png").writeBytes(pngBytes)
+        File(resourcesDir, "style.css").writeBytes(cssBytes)
+
+        val outputEpub = File(tempFolder.root, "media_compression.epub")
+        MobiEpubPackager.packageExtractedDir(extractedDir, outputEpub, "Media Book", "Author", "en")
+
+        ZipInputStream(FileInputStream(outputEpub)).use { zis ->
+            val first = zis.nextEntry
+            assertNotNull("First ZIP entry must not be null", first)
+            assertEquals("mimetype", first!!.name)
+            assertEquals(ZipEntry.STORED, first.method)
+        }
+
+        ZipFile(outputEpub).use { zip ->
+            val jpgEntry = zip.getEntry("OEBPS/resources/cover.jpg")
+            assertNotNull("cover.jpg must exist", jpgEntry)
+            assertEquals(ZipEntry.STORED, jpgEntry!!.method)
+            assertEquals(jpgBytes.size.toLong(), jpgEntry.size)
+            assertEquals(CRC32().apply { update(jpgBytes) }.value, jpgEntry.crc)
+            assertArrayEquals(jpgBytes, zip.getInputStream(jpgEntry).use { it.readBytes() })
+
+            val pngEntry = zip.getEntry("OEBPS/resources/figure.png")
+            assertNotNull("figure.png must exist", pngEntry)
+            assertEquals(ZipEntry.STORED, pngEntry!!.method)
+            assertEquals(pngBytes.size.toLong(), pngEntry.size)
+            assertEquals(CRC32().apply { update(pngBytes) }.value, pngEntry.crc)
+            assertArrayEquals(pngBytes, zip.getInputStream(pngEntry).use { it.readBytes() })
+
+            val xhtmlEntry = zip.getEntry("OEBPS/chapters/part_0000.xhtml")
+            assertNotNull("part_0000.xhtml must exist", xhtmlEntry)
+            assertEquals(ZipEntry.DEFLATED, xhtmlEntry!!.method)
+
+            val cssEntry = zip.getEntry("OEBPS/resources/style.css")
+            assertNotNull("style.css must exist", cssEntry)
+            assertEquals(ZipEntry.DEFLATED, cssEntry!!.method)
+            assertArrayEquals(cssBytes, zip.getInputStream(cssEntry).use { it.readBytes() })
         }
     }
 }
