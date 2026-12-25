@@ -197,4 +197,49 @@ class ReviewExportDriveUploadTest {
             ioExecutor.shutdownNow()
         }
     }
+
+    @Test
+    fun refreshConnectionStatusReadsGatewayOnIoAndReflectsStateTransitions() = runBlocking {
+        val ioExecutor = Executors.newSingleThreadExecutor { r -> Thread(r, "test-review-drive-refresh-io") }
+        val ioDispatcher = ioExecutor.asCoroutineDispatcher()
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        val recordedThreads = CopyOnWriteArrayList<Pair<String, String>>()
+        var connectedFlag = false
+
+        try {
+            val runner = ReviewExportActionRunner()
+            val controller = ReviewDriveUploadController(
+                scope = scope,
+                actionRunner = runner,
+                ioDispatcher = ioDispatcher,
+                createDriveGateway = {
+                    recordedThreads += "createDriveGateway" to Thread.currentThread().name
+                    FakeReviewDriveGateway(
+                        connected = connectedFlag,
+                        onCall = { op -> recordedThreads += op to Thread.currentThread().name },
+                    )
+                },
+            )
+
+            assertFalse(runner.state.value.isDriveConnected)
+
+            controller.refreshConnectionStatus().join()
+            assertFalse(runner.state.value.isDriveConnected)
+
+            connectedFlag = true
+            controller.refreshConnectionStatus().join()
+            assertTrue(runner.state.value.isDriveConnected)
+
+            connectedFlag = false
+            controller.refreshConnectionStatus().join()
+            assertFalse(runner.state.value.isDriveConnected)
+
+            val offIo = recordedThreads.filter { (_, thread) -> !thread.startsWith("test-review-drive-refresh-io") }
+            assertTrue("All Drive connection checks must run on IO executor, but saw: $offIo", offIo.isEmpty())
+        } finally {
+            scope.cancel()
+            ioDispatcher.close()
+            ioExecutor.shutdownNow()
+        }
+    }
 }

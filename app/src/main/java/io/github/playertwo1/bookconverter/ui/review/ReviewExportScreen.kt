@@ -24,6 +24,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.selection.selectableGroup
@@ -62,6 +63,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -69,6 +71,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.DialogProperties
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import io.github.playertwo1.bookconverter.core.epub.BilingualPlacement
@@ -88,6 +92,11 @@ import io.github.playertwo1.bookconverter.ui.theme.PrimaryButton
 import io.github.playertwo1.bookconverter.ui.theme.bookconverterTextFieldColors
 import kotlinx.coroutines.launch
 import androidx.compose.material3.Surface as M3Surface
+
+internal enum class ReviewExportTab(val label: String) {
+    REVISAR("Revisar"),
+    EXPORTAR("Exportar"),
+}
 
 internal data class ReviewBlockEditDraft(
     val chunkId: Long,
@@ -123,6 +132,7 @@ private class ReviewSnackbarVisuals(
 fun ReviewExportScreen(
     jobId: Long,
     onBack: () -> Unit,
+    onOpenSettings: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
@@ -135,6 +145,10 @@ fun ReviewExportScreen(
 
     LaunchedEffect(jobId) {
         vm.load(jobId)
+    }
+
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
+        vm.refreshDriveConnectionStatus()
     }
 
     val uiState by vm.uiState.collectAsStateWithLifecycle()
@@ -170,6 +184,7 @@ fun ReviewExportScreen(
     ReviewExportContent(
         uiState = uiState,
         onBack = onBack,
+        onOpenSettings = onOpenSettings,
         onSetExportMode = vm::setExportMode,
         onSetBilingualPlacement = vm::setBilingualPlacement,
         onSetBilingualPreset = vm::setBilingualPreset,
@@ -239,6 +254,7 @@ fun ReviewExportScreen(
 internal fun ReviewExportContent(
     uiState: ReviewExportUiState,
     onBack: () -> Unit,
+    onOpenSettings: () -> Unit = {},
     onSetExportMode: (EpubExportMode) -> Unit = {},
     onSetBilingualPlacement: (BilingualPlacement) -> Unit = {},
     onSetBilingualPreset: (BilingualStylePreset) -> Unit = {},
@@ -310,6 +326,9 @@ internal fun ReviewExportContent(
         }
     }
 
+    var activeTab by rememberSaveable { mutableStateOf(ReviewExportTab.REVISAR) }
+    var filtersExpanded by rememberSaveable { mutableStateOf(false) }
+    var showBilingualStyleDialog by rememberSaveable { mutableStateOf(false) }
     var showChapterDialog by rememberSaveable { mutableStateOf(false) }
     var pendingBatchTargets by remember { mutableStateOf<List<ReviewBlockKey>?>(null) }
 
@@ -330,74 +349,37 @@ internal fun ReviewExportContent(
     val exportActionsEnabled = !uiState.isBusy
 
     AdaptiveInsetContainer(modifier = modifier) {
-        LazyColumn(
-            modifier = Modifier
-                .fillMaxSize()
-                .testTag("review_blocks_list"),
-            contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 8.dp, bottom = 88.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp),
-        ) {
-            // Top Bar
-            item(key = "top_bar") {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(48.dp)
-                            .clip(CircleShape)
-                            .clickable(role = Role.Button, onClickLabel = "Voltar", onClick = onBack)
-                            .semantics { contentDescription = "Voltar" },
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text("‹", fontSize = 28.sp, color = BookconverterTheme.colors.textPrimary, fontWeight = FontWeight.Bold)
-                    }
-
-                    Spacer(Modifier.width(8.dp))
-
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = uiState.book?.title ?: "Revisão e Exportação",
-                            style = MaterialTheme.typography.titleMedium,
-                            color = BookconverterTheme.colors.textPrimary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        if (!uiState.book?.author.isNullOrBlank()) {
-                            Text(
-                                text = uiState.book?.author.orEmpty(),
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = BookconverterTheme.colors.textSecondary,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                    }
-                }
-            }
+        Column(modifier = Modifier.fillMaxSize()) {
+            // Pinned Top Bar
+            ReviewTopBar(
+                uiState = uiState,
+                onBack = onBack,
+                modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp),
+            )
 
             if (uiState.isLoading) {
-                item(key = "loading_blocks") {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(top = 96.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                    ) {
-                        CircularProgressIndicator(color = BookconverterTheme.colors.accent)
-                        Spacer(Modifier.height(12.dp))
-                        Text(
-                            text = "Carregando blocos…",
-                            color = BookconverterTheme.colors.textSecondary,
-                            fontSize = 14.sp,
-                        )
-                    }
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                        .padding(top = 96.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    CircularProgressIndicator(color = BookconverterTheme.colors.accent)
+                    Spacer(Modifier.height(12.dp))
+                    Text(
+                        text = "Carregando blocos…",
+                        color = BookconverterTheme.colors.textSecondary,
+                        fontSize = 14.sp,
+                    )
                 }
             } else if (isReviewResourceMissing(uiState)) {
-                item(key = "missing_resource") {
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                        .padding(horizontal = 20.dp),
+                ) {
                     MissingReviewResourceCard(
                         copy = missingReviewResourceCopy(
                             jobMissing = uiState.job == null,
@@ -407,815 +389,268 @@ internal fun ReviewExportContent(
                     )
                 }
             } else {
-                // Export Card (D7)
-                item(key = "export_card") {
-                    M3Surface(
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(16.dp),
-                        color = BookconverterTheme.colors.surface,
-                        border = BorderStroke(1.dp, BookconverterTheme.colors.stroke),
-                    ) {
-                        Column(modifier = Modifier.padding(18.dp)) {
-                            Text(
-                                text = "Exportar tradução",
-                                style = MaterialTheme.typography.titleMedium,
-                                color = BookconverterTheme.colors.textPrimary,
-                            )
-
-                            Spacer(Modifier.height(10.dp))
-
-                            val total = uiState.totalBlocksCount
-                            val translated = uiState.translatedBlocksCount
-                            val progressFraction = if (total > 0) translated.toFloat() / total.toFloat() else 0f
-                            val percentage = (progressFraction * 100).toInt()
-
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                            ) {
-                                Text(
-                                    text = "$translated / $total blocos",
-                                    fontSize = 13.sp,
-                                    color = BookconverterTheme.colors.textSecondary,
-                                )
-                                Text(
-                                    text = "$percentage%",
-                                    fontSize = 13.sp,
-                                    color = if (progressFraction >= 1f) BookconverterTheme.colors.positive else BookconverterTheme.colors.accentText,
-                                    fontWeight = FontWeight.SemiBold,
-                                )
-                            }
-
-                            Spacer(Modifier.height(8.dp))
-
-                            LinearProgressIndicator(
-                                progress = { progressFraction },
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(6.dp)
-                                    .clip(RoundedCornerShape(3.dp)),
-                                color = BookconverterTheme.colors.accent,
-                                trackColor = BookconverterTheme.colors.field,
-                            )
-
-                            Spacer(Modifier.height(16.dp))
-
-                            // EPUB Subsection
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Text(
-                                    text = "EPUB",
-                                    style = MaterialTheme.typography.titleSmall,
-                                    color = BookconverterTheme.colors.textPrimary,
-                                    fontWeight = FontWeight.SemiBold,
-                                    modifier = Modifier.weight(1f, fill = false),
-                                )
-                                Spacer(Modifier.width(8.dp))
-                                Box(
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(6.dp))
-                                        .background(BookconverterTheme.colors.accentSoft)
-                                        .padding(horizontal = 8.dp, vertical = 4.dp),
-                                ) {
-                                    Text(
-                                        text = ReviewEpubExportNaming.badgeLabel(uiState.exportMode),
-                                        fontSize = 11.sp,
-                                        color = BookconverterTheme.colors.accentText,
-                                        fontWeight = FontWeight.Bold,
-                                    )
-                                }
-                            }
-
-                            Spacer(Modifier.height(4.dp))
-
-                            Text(
-                                text = "O modo de idioma se aplica apenas à exportação em EPUB.",
-                                fontSize = 12.sp,
-                                color = BookconverterTheme.colors.textSecondary,
-                            )
-
-                            Spacer(Modifier.height(10.dp))
-
-                            AdaptiveTwoColumnRow(
-                                modifier = Modifier.selectableGroup(),
-                                first = { itemModifier ->
-                                    AdaptiveFilterPill(
-                                        label = "Apenas pt-BR",
-                                        selected = uiState.exportMode == EpubExportMode.MONOLINGUAL,
-                                        onClick = { onSetExportMode(EpubExportMode.MONOLINGUAL) },
-                                        enabled = exportActionsEnabled,
-                                        modifier = itemModifier,
-                                        shape = RoundedCornerShape(10.dp),
-                                        unselectedContainerColor = BookconverterTheme.colors.field,
-                                        selectedContentColor = BookconverterTheme.colors.textPrimary,
-                                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
-                                    )
-                                },
-                                second = { itemModifier ->
-                                    AdaptiveFilterPill(
-                                        label = "Bilíngue",
-                                        selected = uiState.exportMode == EpubExportMode.BILINGUAL,
-                                        onClick = { onSetExportMode(EpubExportMode.BILINGUAL) },
-                                        enabled = exportActionsEnabled,
-                                        modifier = itemModifier,
-                                        shape = RoundedCornerShape(10.dp),
-                                        unselectedContainerColor = BookconverterTheme.colors.field,
-                                        selectedContentColor = BookconverterTheme.colors.textPrimary,
-                                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
-                                    )
-                                },
-                            )
-
-                            if (uiState.exportMode == EpubExportMode.BILINGUAL) {
-                                Spacer(Modifier.height(12.dp))
-                                BilingualStylePanel(
-                                    style = uiState.bilingualStyle,
-                                    enabled = exportActionsEnabled,
-                                    onSelectPlacement = onSetBilingualPlacement,
-                                    onSelectPreset = onSetBilingualPreset,
-                                    onSelectOriginalColor = onSetBilingualOriginalColor,
-                                    onSelectTranslatedColor = onSetBilingualTranslatedColor,
-                                    onCustomCssChange = onSetBilingualCustomCss,
-                                    onReset = onResetBilingualStyle,
-                                )
-                            }
-
-                            Spacer(Modifier.height(12.dp))
-
-                            val saveEpubLabel = ReviewEpubExportNaming.saveButtonLabel(uiState.exportMode)
-                            val saveEpubDescription = ReviewEpubExportNaming.saveContentDescription(uiState.exportMode)
-                            val shareEpubLabel = ReviewEpubExportNaming.shareButtonLabel(uiState.exportMode)
-                            val shareEpubDescription = ReviewEpubExportNaming.shareContentDescription(uiState.exportMode)
-                            val driveEpubLabel = ReviewEpubExportNaming.driveButtonLabel(uiState.exportMode)
-                            val driveEpubDescription = ReviewEpubExportNaming.driveContentDescription(uiState.exportMode)
-
-                            AdaptiveTwoColumnRow(
-                                first = { itemModifier ->
-                                    PrimaryButton(
-                                        onClick = onSaveEpub,
-                                        modifier = itemModifier.semantics {
-                                            contentDescription = saveEpubDescription
-                                        },
-                                        minHeight = AdaptiveControlsDefaults.MinTouchTargetHeight,
-                                        shape = RoundedCornerShape(10.dp),
-                                        enabled = exportActionsEnabled,
-                                    ) {
-                                        Text(
-                                            text = saveEpubLabel,
-                                            fontWeight = FontWeight.SemiBold,
-                                            textAlign = TextAlign.Center,
-                                        )
-                                    }
-                                },
-                                second = { itemModifier ->
-                                    AdaptiveOutlinedButton(
-                                        onClick = onShareEpub,
-                                        modifier = itemModifier.semantics {
-                                            contentDescription = shareEpubDescription
-                                        },
-                                        minHeight = AdaptiveControlsDefaults.MinTouchTargetHeight,
-                                        border = BorderStroke(1.dp, BookconverterTheme.colors.stroke),
-                                        colors = ButtonDefaults.outlinedButtonColors(contentColor = BookconverterTheme.colors.textPrimary),
-                                        shape = RoundedCornerShape(10.dp),
-                                        enabled = exportActionsEnabled,
-                                    ) {
-                                        Text(
-                                            text = shareEpubLabel,
-                                            color = BookconverterTheme.colors.textPrimary,
-                                            fontWeight = FontWeight.SemiBold,
-                                            textAlign = TextAlign.Center,
-                                        )
-                                    }
-                                },
-                            )
-
-                            Spacer(Modifier.height(10.dp))
-
-                            AdaptiveOutlinedButton(
-                                onClick = { onUploadToDrive("EPUB") },
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .semantics { contentDescription = driveEpubDescription },
-                                minHeight = AdaptiveControlsDefaults.MinTouchTargetHeight,
-                                border = BorderStroke(1.dp, BookconverterTheme.colors.stroke),
-                                colors = ButtonDefaults.outlinedButtonColors(contentColor = BookconverterTheme.colors.textPrimary),
-                                shape = RoundedCornerShape(10.dp),
-                                enabled = exportActionsEnabled,
-                            ) {
-                                Text(
-                                    text = driveEpubLabel,
-                                    color = BookconverterTheme.colors.textPrimary,
-                                    fontWeight = FontWeight.SemiBold,
-                                    fontSize = 13.sp,
-                                    textAlign = TextAlign.Center,
-                                )
-                            }
-
-                            Spacer(Modifier.height(16.dp))
-                            HorizontalDivider(color = BookconverterTheme.colors.stroke)
-                            Spacer(Modifier.height(14.dp))
-
-                            // pt-BR Only Subsection (DOCX & PDF)
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Text(
-                                    text = "Outros formatos",
-                                    style = MaterialTheme.typography.titleSmall,
-                                    color = BookconverterTheme.colors.textPrimary,
-                                    fontWeight = FontWeight.SemiBold,
-                                    modifier = Modifier.weight(1f, fill = false),
-                                )
-                                Spacer(Modifier.width(8.dp))
-                                Box(
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(6.dp))
-                                        .background(BookconverterTheme.colors.field)
-                                        .border(1.dp, BookconverterTheme.colors.stroke, RoundedCornerShape(6.dp))
-                                        .padding(horizontal = 8.dp, vertical = 4.dp),
-                                ) {
-                                    Text(
-                                        text = "Apenas pt-BR",
-                                        fontSize = 11.sp,
-                                        color = BookconverterTheme.colors.textSecondary,
-                                        fontWeight = FontWeight.SemiBold,
-                                    )
-                                }
-                            }
-
-                            Spacer(Modifier.height(4.dp))
-
-                            Text(
-                                text = "DOCX e PDF exportam sempre apenas a tradução em pt-BR.",
-                                fontSize = 12.sp,
-                                color = BookconverterTheme.colors.textSecondary,
-                            )
-
-                            Spacer(Modifier.height(10.dp))
-
-                            AdaptiveTwoColumnRow(
-                                first = { itemModifier ->
-                                    AdaptiveOutlinedButton(
-                                        onClick = onExportDocx,
-                                        modifier = itemModifier.semantics {
-                                            contentDescription = "Exportar DOCX apenas em pt-BR"
-                                        },
-                                        minHeight = AdaptiveControlsDefaults.MinTouchTargetHeight,
-                                        border = BorderStroke(1.dp, BookconverterTheme.colors.stroke),
-                                        colors = ButtonDefaults.outlinedButtonColors(contentColor = BookconverterTheme.colors.textPrimary),
-                                        shape = RoundedCornerShape(10.dp),
-                                        enabled = exportActionsEnabled,
-                                    ) {
-                                        Text(
-                                            text = "Exportar DOCX",
-                                            color = BookconverterTheme.colors.textPrimary,
-                                            fontWeight = FontWeight.SemiBold,
-                                            textAlign = TextAlign.Center,
-                                        )
-                                    }
-                                },
-                                second = { itemModifier ->
-                                    AdaptiveOutlinedButton(
-                                        onClick = onExportPdf,
-                                        modifier = itemModifier.semantics {
-                                            contentDescription = "Exportar PDF apenas em pt-BR"
-                                        },
-                                        minHeight = AdaptiveControlsDefaults.MinTouchTargetHeight,
-                                        border = BorderStroke(1.dp, BookconverterTheme.colors.stroke),
-                                        colors = ButtonDefaults.outlinedButtonColors(contentColor = BookconverterTheme.colors.textPrimary),
-                                        shape = RoundedCornerShape(10.dp),
-                                        enabled = exportActionsEnabled,
-                                    ) {
-                                        Text(
-                                            text = "Exportar PDF",
-                                            color = BookconverterTheme.colors.textPrimary,
-                                            fontWeight = FontWeight.SemiBold,
-                                            textAlign = TextAlign.Center,
-                                        )
-                                    }
-                                },
-                            )
-
-                            Spacer(Modifier.height(10.dp))
-
-                            AdaptiveOutlinedButton(
-                                onClick = { onUploadToDrive("PDF") },
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .semantics { contentDescription = "Enviar PDF apenas em pt-BR para o Google Drive" },
-                                minHeight = AdaptiveControlsDefaults.MinTouchTargetHeight,
-                                border = BorderStroke(1.dp, BookconverterTheme.colors.stroke),
-                                colors = ButtonDefaults.outlinedButtonColors(contentColor = BookconverterTheme.colors.textPrimary),
-                                shape = RoundedCornerShape(10.dp),
-                                enabled = exportActionsEnabled,
-                            ) {
-                                Text(
-                                    text = "Enviar PDF p/ Drive",
-                                    color = BookconverterTheme.colors.textPrimary,
-                                    fontWeight = FontWeight.SemiBold,
-                                    fontSize = 13.sp,
-                                    textAlign = TextAlign.Center,
-                                )
-                            }
-
-                            if (uiState.isExporting) {
-                                Spacer(Modifier.height(14.dp))
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                ) {
-                                    CircularProgressIndicator(
-                                        modifier = Modifier.size(18.dp),
-                                        color = BookconverterTheme.colors.accent,
-                                        strokeWidth = 2.dp,
-                                    )
-                                    Text(
-                                        text = uiState.exportProgressLabel ?: "Exportando…",
-                                        color = BookconverterTheme.colors.textSecondary,
-                                        fontSize = 13.sp,
-                                    )
-                                }
-                            }
-
-                            // Validation Report Banner
-                            uiState.exportReport?.let { report ->
-                                val reportMode = uiState.exportReportMode ?: uiState.exportMode
-                                Spacer(Modifier.height(14.dp))
-                                if (report.valid) {
-                                    Box(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .clip(RoundedCornerShape(8.dp))
-                                            .background(BookconverterTheme.colors.positiveSoft)
-                                            .border(1.dp, BookconverterTheme.colors.positive, RoundedCornerShape(8.dp))
-                                            .padding(12.dp),
-                                    ) {
-                                        Text(
-                                            text = ReviewEpubExportNaming.validationBannerText(reportMode, report),
-                                            color = BookconverterTheme.colors.positive,
-                                            fontSize = 12.sp,
-                                            fontWeight = FontWeight.Medium,
-                                        )
-                                    }
-                                } else {
-                                    Box(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .clip(RoundedCornerShape(8.dp))
-                                            .background(BookconverterTheme.colors.dangerSoft)
-                                            .border(1.dp, BookconverterTheme.colors.danger, RoundedCornerShape(8.dp))
-                                            .padding(12.dp),
-                                    ) {
-                                        Text(
-                                            text = "Aviso na validação do EPUB: ${report.issues.joinToString("; ")}",
-                                            color = BookconverterTheme.colors.danger,
-                                            fontSize = 12.sp,
-                                            fontWeight = FontWeight.Medium,
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
+                // Pinned Two-Tab Switcher (Revisar / Exportar)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 20.dp)
+                        .selectableGroup()
+                        .testTag("review_export_tabs"),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    AdaptiveFilterPill(
+                        label = ReviewExportTab.REVISAR.label,
+                        selected = activeTab == ReviewExportTab.REVISAR,
+                        onClick = { activeTab = ReviewExportTab.REVISAR },
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("review_tab_revisar"),
+                        shape = RoundedCornerShape(12.dp),
+                        unselectedContainerColor = BookconverterTheme.colors.field,
+                        selectedContentColor = BookconverterTheme.colors.textPrimary,
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                    )
+                    AdaptiveFilterPill(
+                        label = ReviewExportTab.EXPORTAR.label,
+                        selected = activeTab == ReviewExportTab.EXPORTAR,
+                        onClick = { activeTab = ReviewExportTab.EXPORTAR },
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("review_tab_exportar"),
+                        shape = RoundedCornerShape(12.dp),
+                        unselectedContainerColor = BookconverterTheme.colors.field,
+                        selectedContentColor = BookconverterTheme.colors.textPrimary,
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                    )
                 }
 
-                // Status message banner
-                uiState.statusMessage?.let { status ->
-                    item(key = "status_banner") {
-                        Box(
+                Spacer(Modifier.height(8.dp))
+
+                when (activeTab) {
+                    ReviewExportTab.REVISAR -> {
+                        // Pinned Compact Review Toolbar
+                        ReviewPinnedToolbar(
+                            uiState = uiState,
+                            selectedChapterTitle = selectedChapterTitle,
+                            filtersExpanded = filtersExpanded,
+                            onToggleFilters = { filtersExpanded = !filtersExpanded },
+                            onSearchQueryChange = onSearchQueryChange,
+                            onSetFilter = onSetFilter,
+                            onOpenChapterDialog = { showChapterDialog = true },
+                            onOpenFindAndReplace = onOpenFindAndReplace,
+                            onUndoFindAndReplace = onUndoFindAndReplace,
+                        )
+
+                        HorizontalDivider(color = BookconverterTheme.colors.stroke)
+
+                        LazyColumn(
                             modifier = Modifier
+                                .weight(1f)
                                 .fillMaxWidth()
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(BookconverterTheme.colors.positiveSoft)
-                                .border(1.dp, BookconverterTheme.colors.positive, RoundedCornerShape(10.dp))
-                                .padding(horizontal = 14.dp, vertical = 10.dp),
+                                .testTag("review_blocks_list"),
+                            contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 12.dp, bottom = 88.dp),
+                            verticalArrangement = Arrangement.spacedBy(12.dp),
                         ) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Text(status, color = BookconverterTheme.colors.positive, fontSize = 13.sp, modifier = Modifier.weight(1f))
-                                Box(
-                                    modifier = Modifier
-                                        .size(48.dp)
-                                        .clickable(role = Role.Button, onClickLabel = "Fechar") { onClearStatusMessage() }
-                                        .semantics { contentDescription = "Fechar mensagem de status" },
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    Text("✕", color = BookconverterTheme.colors.positive, fontSize = 14.sp)
-                                }
-                            }
-                        }
-                    }
-                }
+                            // Match count summary, reset action & bulk retranslate action
+                            if (uiState.totalBlocksCount > 0) {
+                                item(key = "filter_summary") {
+                                    val filteredCount = uiState.filteredBlocks.size
+                                    val canStartBatch = filteredCount > 0 && !uiState.isBusy
+                                    val hasChapterOrSearchFilter = uiState.selectedSpineIndex != null || uiState.searchQuery.isNotBlank()
 
-                // Error message banner
-                uiState.errorMessage?.let { error ->
-                    item(key = "error_banner") {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(BookconverterTheme.colors.dangerSoft)
-                                .border(1.dp, BookconverterTheme.colors.danger, RoundedCornerShape(10.dp))
-                                .padding(horizontal = 14.dp, vertical = 10.dp),
-                        ) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Text(error, color = BookconverterTheme.colors.danger, fontSize = 13.sp, modifier = Modifier.weight(1f))
-                                Box(
-                                    modifier = Modifier
-                                        .size(48.dp)
-                                        .clickable(role = Role.Button, onClickLabel = "Fechar") { onClearErrorMessage() }
-                                        .semantics { contentDescription = "Fechar mensagem de erro" },
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    Text("✕", color = BookconverterTheme.colors.danger, fontSize = 14.sp)
-                                }
-                            }
-                        }
-                    }
-                }
-
-                // Inline keyword search + Find & Replace action
-                item(key = "search_bar") {
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedTextField(
-                            value = uiState.searchQuery,
-                            onValueChange = onSearchQueryChange,
-                            singleLine = true,
-                            placeholder = {
-                                Text(
-                                    text = "Buscar no original ou na tradução…",
-                                    fontSize = 13.sp,
-                                    color = BookconverterTheme.colors.textTertiary,
-                                )
-                            },
-                            trailingIcon = if (uiState.searchQuery.isNotEmpty()) {
-                                {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(AdaptiveControlsDefaults.MinTouchTargetHeight)
-                                            .clickable(role = Role.Button, onClickLabel = "Limpar busca") {
-                                                onSearchQueryChange("")
+                                    Column(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically,
+                                        ) {
+                                            Text(
+                                                text = "Mostrando $filteredCount de ${uiState.totalBlocksCount} blocos",
+                                                fontSize = 13.sp,
+                                                color = BookconverterTheme.colors.textSecondary,
+                                                modifier = Modifier
+                                                    .weight(1f)
+                                                    .padding(end = 8.dp),
+                                            )
+                                            if (uiState.hasActiveFilters) {
+                                                TextButton(
+                                                    onClick = onResetFilters,
+                                                    modifier = Modifier
+                                                        .defaultMinSize(minHeight = AdaptiveControlsDefaults.MinTouchTargetHeight)
+                                                        .semantics { contentDescription = "Limpar todos os filtros" },
+                                                ) {
+                                                    Text(
+                                                        text = "Limpar filtros",
+                                                        color = BookconverterTheme.colors.accentText,
+                                                        fontSize = 13.sp,
+                                                        fontWeight = FontWeight.SemiBold,
+                                                    )
+                                                }
                                             }
-                                            .semantics { contentDescription = "Limpar busca" },
-                                        contentAlignment = Alignment.Center,
+                                        }
+
+                                        if (canStartBatch) {
+                                            val buttonLabel = batchRetranslateButtonLabel(
+                                                filter = uiState.filter,
+                                                count = filteredCount,
+                                                hasChapterOrSearchFilter = hasChapterOrSearchFilter,
+                                            )
+                                            val buttonContentDescription = if (filteredCount == 1) {
+                                                "Retraduzir 1 bloco filtrado"
+                                            } else {
+                                                "Retraduzir $filteredCount blocos filtrados em lote"
+                                            }
+                                            AdaptiveOutlinedButton(
+                                                onClick = {
+                                                    val targets = uiState.filteredBlocks.map {
+                                                        ReviewBlockKey(it.chunkId, it.blockInChunkIndex)
+                                                    }
+                                                    if (targets.size > 1) {
+                                                        pendingBatchTargets = targets
+                                                    } else {
+                                                        onStartBatchRetranslation(targets)
+                                                    }
+                                                },
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .semantics { contentDescription = buttonContentDescription },
+                                                minHeight = AdaptiveControlsDefaults.MinTouchTargetHeight,
+                                                border = BorderStroke(1.dp, BookconverterTheme.colors.accent),
+                                                colors = ButtonDefaults.outlinedButtonColors(
+                                                    containerColor = BookconverterTheme.colors.accentSoft,
+                                                    contentColor = BookconverterTheme.colors.accentText,
+                                                ),
+                                                shape = RoundedCornerShape(10.dp),
+                                            ) {
+                                                Text(
+                                                    text = buttonLabel,
+                                                    color = BookconverterTheme.colors.accentText,
+                                                    fontSize = 13.sp,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    textAlign = TextAlign.Center,
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            // Inline batch retranslation progress / summary banner
+                            val batchState = uiState.batchRetranslate
+                            if (batchState.isRunning || batchState.isFinished) {
+                                item(key = "batch_retranslate_banner") {
+                                    BatchRetranslateBanner(
+                                        state = batchState,
+                                        retryEnabled = !uiState.isBusy,
+                                        onCancel = onCancelBatchRetranslation,
+                                        onRetryFailed = onRetryFailedBatchBlocks,
+                                        onDismiss = onDismissBatchSummary,
+                                    )
+                                }
+                            }
+
+                            // Blocks list
+                            if (uiState.filteredBlocks.isEmpty()) {
+                                item(key = "empty_blocks") {
+                                    val hasSearchOrChapterFilter = uiState.searchQuery.isNotBlank() || uiState.selectedSpineIndex != null
+                                    val emptyMessage = when {
+                                        uiState.searchQuery.isNotBlank() && uiState.selectedSpineIndex != null ->
+                                            "Nenhum bloco encontrado neste capítulo para \"${uiState.searchQuery.trim()}\"."
+                                        uiState.searchQuery.isNotBlank() ->
+                                            "Nenhum bloco encontrado para \"${uiState.searchQuery.trim()}\"."
+                                        uiState.selectedSpineIndex != null ->
+                                            "Nenhum bloco encontrado neste capítulo com o filtro selecionado."
+                                        uiState.filter == ReviewFilter.PENDENTES -> "Nenhum bloco pendente!"
+                                        uiState.filter == ReviewFilter.TRADUZIDOS -> "Nenhum bloco traduzido ainda."
+                                        else -> "Nenhum bloco disponível."
+                                    }
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(vertical = 40.dp),
+                                        horizontalAlignment = Alignment.CenterHorizontally,
+                                        verticalArrangement = Arrangement.spacedBy(12.dp),
                                     ) {
                                         Text(
-                                            text = "✕",
+                                            text = emptyMessage,
                                             color = BookconverterTheme.colors.textSecondary,
                                             fontSize = 14.sp,
                                         )
+                                        if (hasSearchOrChapterFilter || uiState.hasActiveFilters) {
+                                            TextButton(
+                                                onClick = onResetFilters,
+                                                modifier = Modifier
+                                                    .defaultMinSize(minHeight = AdaptiveControlsDefaults.MinTouchTargetHeight)
+                                                    .semantics { contentDescription = "Limpar filtros e mostrar todos os blocos" },
+                                            ) {
+                                                Text(
+                                                    text = "Limpar filtros",
+                                                    color = BookconverterTheme.colors.accentText,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                )
+                                            }
+                                        }
                                     }
                                 }
                             } else {
-                                null
-                            },
-                            colors = bookconverterTextFieldColors(containerColor = BookconverterTheme.colors.field),
-                            shape = RoundedCornerShape(12.dp),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .defaultMinSize(minHeight = AdaptiveControlsDefaults.MinTouchTargetHeight)
-                                .semantics { contentDescription = "Buscar blocos por palavra-chave" },
-                        )
-
-                        val canModifyBlocks = !uiState.isBusy
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            AdaptiveOutlinedButton(
-                                onClick = onOpenFindAndReplace,
-                                enabled = canModifyBlocks && uiState.translatedBlocksCount > 0,
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .testTag("review_find_replace_button"),
-                                minHeight = AdaptiveControlsDefaults.MinTouchTargetHeight,
-                                shape = RoundedCornerShape(12.dp),
-                                border = BorderStroke(1.dp, BookconverterTheme.colors.stroke),
-                                colors = ButtonDefaults.outlinedButtonColors(
-                                    containerColor = BookconverterTheme.colors.field,
-                                    contentColor = BookconverterTheme.colors.textPrimary,
-                                ),
-                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
-                            ) {
-                                Text(
-                                    text = "Localizar e substituir",
-                                    fontSize = 13.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                )
-                            }
-
-                            if (uiState.findReplace.canUndoLastApply) {
-                                AdaptiveOutlinedButton(
-                                    onClick = onUndoFindAndReplace,
-                                    enabled = canModifyBlocks,
-                                    modifier = Modifier.testTag("review_undo_find_replace_button"),
-                                    minHeight = AdaptiveControlsDefaults.MinTouchTargetHeight,
-                                    shape = RoundedCornerShape(12.dp),
-                                    border = BorderStroke(1.dp, BookconverterTheme.colors.accent),
-                                    colors = ButtonDefaults.outlinedButtonColors(
-                                        containerColor = BookconverterTheme.colors.accentSoft,
-                                        contentColor = BookconverterTheme.colors.accentText,
-                                    ),
-                                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
-                                ) {
-                                    Text(
-                                        text = "Desfazer",
-                                        fontSize = 13.sp,
-                                        fontWeight = FontWeight.SemiBold,
+                                items(
+                                    items = uiState.filteredBlocks,
+                                    key = { "${it.chunkId}_${it.blockInChunkIndex}" },
+                                ) { blockItem ->
+                                    val blockKey = "${blockItem.chunkId}:${blockItem.blockInChunkIndex}"
+                                    val isBlockRetranslating = uiState.retranslatingBlockKey == blockKey ||
+                                        uiState.batchRetranslate.activeBlockKey == blockKey
+                                    val canRetranslateBlock = !isBlockRetranslating && !uiState.isBusy
+                                    val canEditBlock = !uiState.isBusy
+                                    ReviewBlockCard(
+                                        item = blockItem,
+                                        chapterLabel = chapterLabelFor(blockItem.spineIndex, uiState.chapterTitlesBySpine),
+                                        isRetranslating = isBlockRetranslating,
+                                        editEnabled = canEditBlock,
+                                        retranslateEnabled = canRetranslateBlock,
+                                        onEdit = {
+                                            if (uiState.isBusy) return@ReviewBlockCard
+                                            val draft = createReviewBlockEditDraft(blockItem)
+                                            editingChunkId = draft.chunkId
+                                            editingBlockIndex = draft.blockInChunkIndex
+                                            editingGlobalIndex = draft.globalIndex
+                                            editingOriginalText = draft.originalText
+                                            editingIsUntranslated = draft.isUntranslated
+                                            editingInitialText = draft.initialTranslatedText
+                                            editingText = draft.initialTranslatedText
+                                            showDiscardEditConfirm = false
+                                        },
+                                        onRetranslate = {
+                                            onRetranslateBlock(blockItem.chunkId, blockItem.blockInChunkIndex)
+                                        },
                                     )
                                 }
                             }
                         }
                     }
-                }
 
-                // Status filter pills
-                item(key = "filter_row") {
-                    val pendingCount = (uiState.totalBlocksCount - uiState.translatedBlocksCount).coerceAtLeast(0)
-                    FlowRow(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .selectableGroup(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        AdaptiveFilterPill(
-                            label = "Todos (${uiState.totalBlocksCount})",
-                            selected = uiState.filter == ReviewFilter.TODOS,
-                            onClick = { onSetFilter(ReviewFilter.TODOS) },
-                            shape = RoundedCornerShape(12.dp),
-                            unselectedContainerColor = BookconverterTheme.colors.field,
-                            selectedContentColor = BookconverterTheme.colors.textPrimary,
-                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
-                        )
+                    ReviewExportTab.EXPORTAR -> {
+                        HorizontalDivider(color = BookconverterTheme.colors.stroke)
 
-                        AdaptiveFilterPill(
-                            label = "Pendentes ($pendingCount)",
-                            selected = uiState.filter == ReviewFilter.PENDENTES,
-                            onClick = { onSetFilter(ReviewFilter.PENDENTES) },
-                            shape = RoundedCornerShape(12.dp),
-                            unselectedContainerColor = BookconverterTheme.colors.field,
-                            selectedContentColor = BookconverterTheme.colors.textPrimary,
-                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
-                        )
-
-                        AdaptiveFilterPill(
-                            label = "Traduzidos (${uiState.translatedBlocksCount})",
-                            selected = uiState.filter == ReviewFilter.TRADUZIDOS,
-                            onClick = { onSetFilter(ReviewFilter.TRADUZIDOS) },
-                            shape = RoundedCornerShape(12.dp),
-                            unselectedContainerColor = BookconverterTheme.colors.field,
-                            selectedContentColor = BookconverterTheme.colors.textPrimary,
-                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
-                        )
-                    }
-                }
-
-                // Chapter selector button
-                if (uiState.chapters.isNotEmpty()) {
-                    item(key = "chapter_selector") {
-                        val isChapterSelected = uiState.selectedSpineIndex != null
-                        AdaptiveOutlinedButton(
-                            onClick = { showChapterDialog = true },
+                        ExportTabContent(
+                            uiState = uiState,
+                            exportActionsEnabled = exportActionsEnabled,
+                            onSetExportMode = onSetExportMode,
+                            onOpenBilingualStyle = { showBilingualStyleDialog = true },
+                            onSaveEpub = onSaveEpub,
+                            onShareEpub = onShareEpub,
+                            onUploadToDrive = onUploadToDrive,
+                            onExportDocx = onExportDocx,
+                            onExportPdf = onExportPdf,
+                            onOpenSettings = onOpenSettings,
+                            onClearStatusMessage = onClearStatusMessage,
+                            onClearErrorMessage = onClearErrorMessage,
                             modifier = Modifier
-                                .fillMaxWidth()
-                                .semantics {
-                                    contentDescription = if (selectedChapterTitle != null) {
-                                        "Filtrar por capítulo. Selecionado: $selectedChapterTitle"
-                                    } else {
-                                        "Filtrar por capítulo. Todos os capítulos"
-                                    }
-                                },
-                            minHeight = AdaptiveControlsDefaults.MinTouchTargetHeight,
-                            shape = RoundedCornerShape(12.dp),
-                            border = BorderStroke(
-                                1.dp,
-                                if (isChapterSelected) BookconverterTheme.colors.accent else BookconverterTheme.colors.stroke,
-                            ),
-                            colors = ButtonDefaults.outlinedButtonColors(
-                                containerColor = if (isChapterSelected) BookconverterTheme.colors.accentSoft else BookconverterTheme.colors.field,
-                                contentColor = BookconverterTheme.colors.textPrimary,
-                            ),
-                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
-                        ) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Text(
-                                    text = if (selectedChapterTitle != null) {
-                                        "Capítulo: $selectedChapterTitle"
-                                    } else {
-                                        "Capítulo: Todos (${uiState.chapters.size})"
-                                    },
-                                    color = if (isChapterSelected) BookconverterTheme.colors.textPrimary else BookconverterTheme.colors.textSecondary,
-                                    fontSize = 13.sp,
-                                    fontWeight = if (isChapterSelected) FontWeight.SemiBold else FontWeight.Medium,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .padding(end = 8.dp),
-                                )
-                                Text(
-                                    text = "▾",
-                                    color = BookconverterTheme.colors.textSecondary,
-                                    fontSize = 14.sp,
-                                )
-                            }
-                        }
-                    }
-                }
-
-                // Match count summary, reset action & bulk retranslate action
-                if (uiState.totalBlocksCount > 0) {
-                    item(key = "filter_summary") {
-                        val filteredCount = uiState.filteredBlocks.size
-                        val canStartBatch = filteredCount > 0 && !uiState.isBusy
-                        val hasChapterOrSearchFilter = uiState.selectedSpineIndex != null || uiState.searchQuery.isNotBlank()
-
-                        Column(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Text(
-                                    text = "Mostrando $filteredCount de ${uiState.totalBlocksCount} blocos",
-                                    fontSize = 13.sp,
-                                    color = BookconverterTheme.colors.textSecondary,
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .padding(end = 8.dp),
-                                )
-                                if (uiState.hasActiveFilters) {
-                                    TextButton(
-                                        onClick = onResetFilters,
-                                        modifier = Modifier
-                                            .defaultMinSize(minHeight = AdaptiveControlsDefaults.MinTouchTargetHeight)
-                                            .semantics { contentDescription = "Limpar todos os filtros" },
-                                    ) {
-                                        Text(
-                                            text = "Limpar filtros",
-                                            color = BookconverterTheme.colors.accentText,
-                                            fontSize = 13.sp,
-                                            fontWeight = FontWeight.SemiBold,
-                                        )
-                                    }
-                                }
-                            }
-
-                            if (canStartBatch) {
-                                val buttonLabel = batchRetranslateButtonLabel(
-                                    filter = uiState.filter,
-                                    count = filteredCount,
-                                    hasChapterOrSearchFilter = hasChapterOrSearchFilter,
-                                )
-                                val buttonContentDescription = if (filteredCount == 1) {
-                                    "Retraduzir 1 bloco filtrado"
-                                } else {
-                                    "Retraduzir $filteredCount blocos filtrados em lote"
-                                }
-                                AdaptiveOutlinedButton(
-                                    onClick = {
-                                        val targets = uiState.filteredBlocks.map {
-                                            ReviewBlockKey(it.chunkId, it.blockInChunkIndex)
-                                        }
-                                        if (targets.size > 1) {
-                                            pendingBatchTargets = targets
-                                        } else {
-                                            onStartBatchRetranslation(targets)
-                                        }
-                                    },
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .semantics { contentDescription = buttonContentDescription },
-                                    minHeight = AdaptiveControlsDefaults.MinTouchTargetHeight,
-                                    border = BorderStroke(1.dp, BookconverterTheme.colors.accent),
-                                    colors = ButtonDefaults.outlinedButtonColors(
-                                        containerColor = BookconverterTheme.colors.accentSoft,
-                                        contentColor = BookconverterTheme.colors.accentText,
-                                    ),
-                                    shape = RoundedCornerShape(10.dp),
-                                ) {
-                                    Text(
-                                        text = buttonLabel,
-                                        color = BookconverterTheme.colors.accentText,
-                                        fontSize = 13.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                        textAlign = TextAlign.Center,
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-
-                // Inline batch retranslation progress / summary banner
-                val batchState = uiState.batchRetranslate
-                if (batchState.isRunning || batchState.isFinished) {
-                    item(key = "batch_retranslate_banner") {
-                        BatchRetranslateBanner(
-                            state = batchState,
-                            retryEnabled = !uiState.isBusy,
-                            onCancel = onCancelBatchRetranslation,
-                            onRetryFailed = onRetryFailedBatchBlocks,
-                            onDismiss = onDismissBatchSummary,
-                        )
-                    }
-                }
-
-                // Blocks list
-                if (uiState.filteredBlocks.isEmpty()) {
-                    item(key = "empty_blocks") {
-                        val hasSearchOrChapterFilter = uiState.searchQuery.isNotBlank() || uiState.selectedSpineIndex != null
-                        val emptyMessage = when {
-                            uiState.searchQuery.isNotBlank() && uiState.selectedSpineIndex != null ->
-                                "Nenhum bloco encontrado neste capítulo para \"${uiState.searchQuery.trim()}\"."
-                            uiState.searchQuery.isNotBlank() ->
-                                "Nenhum bloco encontrado para \"${uiState.searchQuery.trim()}\"."
-                            uiState.selectedSpineIndex != null ->
-                                "Nenhum bloco encontrado neste capítulo com o filtro selecionado."
-                            uiState.filter == ReviewFilter.PENDENTES -> "Nenhum bloco pendente!"
-                            uiState.filter == ReviewFilter.TRADUZIDOS -> "Nenhum bloco traduzido ainda."
-                            else -> "Nenhum bloco disponível."
-                        }
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(vertical = 40.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(12.dp),
-                        ) {
-                            Text(
-                                text = emptyMessage,
-                                color = BookconverterTheme.colors.textSecondary,
-                                fontSize = 14.sp,
-                            )
-                            if (hasSearchOrChapterFilter || uiState.hasActiveFilters) {
-                                TextButton(
-                                    onClick = onResetFilters,
-                                    modifier = Modifier
-                                        .defaultMinSize(minHeight = AdaptiveControlsDefaults.MinTouchTargetHeight)
-                                        .semantics { contentDescription = "Limpar filtros e mostrar todos os blocos" },
-                                ) {
-                                    Text(
-                                        text = "Limpar filtros",
-                                        color = BookconverterTheme.colors.accentText,
-                                        fontWeight = FontWeight.SemiBold,
-                                    )
-                                }
-                            }
-                        }
-                    }
-                } else {
-                    items(
-                        items = uiState.filteredBlocks,
-                        key = { "${it.chunkId}_${it.blockInChunkIndex}" },
-                    ) { blockItem ->
-                        val blockKey = "${blockItem.chunkId}:${blockItem.blockInChunkIndex}"
-                        val isBlockRetranslating = uiState.retranslatingBlockKey == blockKey ||
-                            uiState.batchRetranslate.activeBlockKey == blockKey
-                        val canRetranslateBlock = !isBlockRetranslating && !uiState.isBusy
-                        val canEditBlock = !uiState.isBusy
-                        ReviewBlockCard(
-                            item = blockItem,
-                            chapterLabel = chapterLabelFor(blockItem.spineIndex, uiState.chapterTitlesBySpine),
-                            isRetranslating = isBlockRetranslating,
-                            editEnabled = canEditBlock,
-                            retranslateEnabled = canRetranslateBlock,
-                            onEdit = {
-                                if (uiState.isBusy) return@ReviewBlockCard
-                                val draft = createReviewBlockEditDraft(blockItem)
-                                editingChunkId = draft.chunkId
-                                editingBlockIndex = draft.blockInChunkIndex
-                                editingGlobalIndex = draft.globalIndex
-                                editingOriginalText = draft.originalText
-                                editingIsUntranslated = draft.isUntranslated
-                                editingInitialText = draft.initialTranslatedText
-                                editingText = draft.initialTranslatedText
-                                showDiscardEditConfirm = false
-                            },
-                            onRetranslate = {
-                                onRetranslateBlock(blockItem.chunkId, blockItem.blockInChunkIndex)
-                            },
+                                .weight(1f)
+                                .fillMaxWidth(),
                         )
                     }
                 }
@@ -1240,6 +675,21 @@ internal fun ReviewExportContent(
                     BookconverterTheme.colors.accentText
                 },
                 dismissActionContentColor = BookconverterTheme.colors.textSecondary,
+            )
+        }
+
+        // Bilingual Style Dialog
+        if (showBilingualStyleDialog && uiState.exportMode == EpubExportMode.BILINGUAL) {
+            BilingualStyleDialog(
+                style = uiState.bilingualStyle,
+                enabled = exportActionsEnabled,
+                onSelectPlacement = onSetBilingualPlacement,
+                onSelectPreset = onSetBilingualPreset,
+                onSelectOriginalColor = onSetBilingualOriginalColor,
+                onSelectTranslatedColor = onSetBilingualTranslatedColor,
+                onCustomCssChange = onSetBilingualCustomCss,
+                onReset = onResetBilingualStyle,
+                onDismiss = { showBilingualStyleDialog = false },
             )
         }
 
@@ -1558,6 +1008,829 @@ internal fun ReviewExportContent(
                     },
                 )
             }
+        }
+    }
+}
+
+@Composable
+private fun ReviewTopBar(
+    uiState: ReviewExportUiState,
+    onBack: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .testTag("review_top_bar"),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(
+            modifier = Modifier
+                .size(48.dp)
+                .clip(CircleShape)
+                .clickable(role = Role.Button, onClickLabel = "Voltar", onClick = onBack)
+                .semantics { contentDescription = "Voltar" },
+            contentAlignment = Alignment.Center,
+        ) {
+            Text("‹", fontSize = 28.sp, color = BookconverterTheme.colors.textPrimary, fontWeight = FontWeight.Bold)
+        }
+
+        Spacer(Modifier.width(8.dp))
+
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = uiState.book?.title ?: "Revisão e Exportação",
+                style = MaterialTheme.typography.titleMedium,
+                color = BookconverterTheme.colors.textPrimary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            if (!uiState.book?.author.isNullOrBlank()) {
+                Text(
+                    text = uiState.book?.author.orEmpty(),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = BookconverterTheme.colors.textSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+
+        if (!uiState.isLoading && !isReviewResourceMissing(uiState) && uiState.totalBlocksCount > 0) {
+            val total = uiState.totalBlocksCount
+            val translated = uiState.translatedBlocksCount
+            val percentage = ((translated.toFloat() / total.toFloat()) * 100).toInt()
+            val isComplete = translated >= total
+            Spacer(Modifier.width(8.dp))
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(if (isComplete) BookconverterTheme.colors.positiveSoft else BookconverterTheme.colors.accentSoft)
+                    .padding(horizontal = 8.dp, vertical = 4.dp)
+                    .testTag("review_top_bar_progress"),
+            ) {
+                Text(
+                    text = "$translated/$total · $percentage%",
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = if (isComplete) BookconverterTheme.colors.positive else BookconverterTheme.colors.accentText,
+                )
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun ReviewPinnedToolbar(
+    uiState: ReviewExportUiState,
+    selectedChapterTitle: String?,
+    filtersExpanded: Boolean,
+    onToggleFilters: () -> Unit,
+    onSearchQueryChange: (String) -> Unit,
+    onSetFilter: (ReviewFilter) -> Unit,
+    onOpenChapterDialog: () -> Unit,
+    onOpenFindAndReplace: () -> Unit,
+    onUndoFindAndReplace: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val canModifyBlocks = !uiState.isBusy
+    val isChapterSelected = uiState.selectedSpineIndex != null
+    val hasStatusFilter = uiState.filter != ReviewFilter.TODOS
+    val pendingCount = (uiState.totalBlocksCount - uiState.translatedBlocksCount).coerceAtLeast(0)
+
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(start = 20.dp, end = 20.dp, bottom = 10.dp)
+            .testTag("review_pinned_toolbar"),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        OutlinedTextField(
+            value = uiState.searchQuery,
+            onValueChange = onSearchQueryChange,
+            singleLine = true,
+            placeholder = {
+                Text(
+                    text = "Buscar no original ou na tradução…",
+                    fontSize = 13.sp,
+                    color = BookconverterTheme.colors.textTertiary,
+                )
+            },
+            trailingIcon = if (uiState.searchQuery.isNotEmpty()) {
+                {
+                    Box(
+                        modifier = Modifier
+                            .size(AdaptiveControlsDefaults.MinTouchTargetHeight)
+                            .clickable(role = Role.Button, onClickLabel = "Limpar busca") {
+                                onSearchQueryChange("")
+                            }
+                            .semantics { contentDescription = "Limpar busca" },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = "✕",
+                            color = BookconverterTheme.colors.textSecondary,
+                            fontSize = 14.sp,
+                        )
+                    }
+                }
+            } else {
+                null
+            },
+            colors = bookconverterTextFieldColors(containerColor = BookconverterTheme.colors.field),
+            shape = RoundedCornerShape(12.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .defaultMinSize(minHeight = AdaptiveControlsDefaults.MinTouchTargetHeight)
+                .testTag("review_search_field")
+                .semantics { contentDescription = "Buscar blocos por palavra-chave" },
+        )
+
+        FlowRow(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            if (uiState.chapters.isNotEmpty()) {
+                AdaptiveOutlinedButton(
+                    onClick = onOpenChapterDialog,
+                    modifier = Modifier
+                        .widthIn(max = 180.dp)
+                        .testTag("review_chapter_selector_button")
+                        .semantics {
+                            contentDescription = if (selectedChapterTitle != null) {
+                                "Filtrar por capítulo. Selecionado: $selectedChapterTitle"
+                            } else {
+                                "Filtrar por capítulo. Todos os capítulos"
+                            }
+                        },
+                    minHeight = AdaptiveControlsDefaults.MinTouchTargetHeight,
+                    shape = RoundedCornerShape(10.dp),
+                    border = BorderStroke(
+                        1.dp,
+                        if (isChapterSelected) BookconverterTheme.colors.accent else BookconverterTheme.colors.stroke,
+                    ),
+                    colors = ButtonDefaults.outlinedButtonColors(
+                        containerColor = if (isChapterSelected) BookconverterTheme.colors.accentSoft else BookconverterTheme.colors.field,
+                        contentColor = BookconverterTheme.colors.textPrimary,
+                    ),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                ) {
+                    Text(
+                        text = if (selectedChapterTitle != null) {
+                            "$selectedChapterTitle ▾"
+                        } else {
+                            "Capítulos (${uiState.chapters.size}) ▾"
+                        },
+                        color = if (isChapterSelected) BookconverterTheme.colors.textPrimary else BookconverterTheme.colors.textSecondary,
+                        fontSize = 12.sp,
+                        fontWeight = if (isChapterSelected) FontWeight.SemiBold else FontWeight.Medium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+
+            AdaptiveOutlinedButton(
+                onClick = onOpenFindAndReplace,
+                enabled = canModifyBlocks && uiState.translatedBlocksCount > 0,
+                modifier = Modifier
+                    .testTag("review_find_replace_button")
+                    .semantics { contentDescription = "Localizar e substituir" },
+                minHeight = AdaptiveControlsDefaults.MinTouchTargetHeight,
+                shape = RoundedCornerShape(10.dp),
+                border = BorderStroke(1.dp, BookconverterTheme.colors.stroke),
+                colors = ButtonDefaults.outlinedButtonColors(
+                    containerColor = BookconverterTheme.colors.field,
+                    contentColor = BookconverterTheme.colors.textPrimary,
+                ),
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+            ) {
+                Text(
+                    text = "Substituir",
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold,
+                )
+            }
+
+            if (uiState.findReplace.canUndoLastApply) {
+                AdaptiveOutlinedButton(
+                    onClick = onUndoFindAndReplace,
+                    enabled = canModifyBlocks,
+                    modifier = Modifier.testTag("review_undo_find_replace_button"),
+                    minHeight = AdaptiveControlsDefaults.MinTouchTargetHeight,
+                    shape = RoundedCornerShape(10.dp),
+                    border = BorderStroke(1.dp, BookconverterTheme.colors.accent),
+                    colors = ButtonDefaults.outlinedButtonColors(
+                        containerColor = BookconverterTheme.colors.accentSoft,
+                        contentColor = BookconverterTheme.colors.accentText,
+                    ),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                ) {
+                    Text(
+                        text = "Desfazer",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                }
+            }
+
+            val filterToggleLabel = when (uiState.filter) {
+                ReviewFilter.TODOS -> "Filtros"
+                ReviewFilter.PENDENTES -> "Pendentes"
+                ReviewFilter.TRADUZIDOS -> "Traduzidos"
+            }
+            val filterHighlight = filtersExpanded || hasStatusFilter
+            AdaptiveOutlinedButton(
+                onClick = onToggleFilters,
+                modifier = Modifier
+                    .testTag("review_filters_toggle")
+                    .semantics {
+                        contentDescription = "Filtros de status"
+                        stateDescription = if (filtersExpanded) "Expandido" else "Recolhido"
+                    },
+                minHeight = AdaptiveControlsDefaults.MinTouchTargetHeight,
+                shape = RoundedCornerShape(10.dp),
+                border = BorderStroke(
+                    1.dp,
+                    if (filterHighlight) BookconverterTheme.colors.accent else BookconverterTheme.colors.stroke,
+                ),
+                colors = ButtonDefaults.outlinedButtonColors(
+                    containerColor = if (filterHighlight) BookconverterTheme.colors.accentSoft else BookconverterTheme.colors.field,
+                    contentColor = BookconverterTheme.colors.textPrimary,
+                ),
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+            ) {
+                Text(
+                    text = "$filterToggleLabel ${if (filtersExpanded) "▴" else "▾"}",
+                    color = if (filterHighlight) BookconverterTheme.colors.textPrimary else BookconverterTheme.colors.textSecondary,
+                    fontSize = 12.sp,
+                    fontWeight = if (filterHighlight) FontWeight.SemiBold else FontWeight.Medium,
+                )
+            }
+        }
+
+        if (filtersExpanded) {
+            FlowRow(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .selectableGroup()
+                    .testTag("review_filter_pills_row"),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                AdaptiveFilterPill(
+                    label = "Todos (${uiState.totalBlocksCount})",
+                    selected = uiState.filter == ReviewFilter.TODOS,
+                    onClick = { onSetFilter(ReviewFilter.TODOS) },
+                    shape = RoundedCornerShape(12.dp),
+                    unselectedContainerColor = BookconverterTheme.colors.field,
+                    selectedContentColor = BookconverterTheme.colors.textPrimary,
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
+                )
+
+                AdaptiveFilterPill(
+                    label = "Pendentes ($pendingCount)",
+                    selected = uiState.filter == ReviewFilter.PENDENTES,
+                    onClick = { onSetFilter(ReviewFilter.PENDENTES) },
+                    shape = RoundedCornerShape(12.dp),
+                    unselectedContainerColor = BookconverterTheme.colors.field,
+                    selectedContentColor = BookconverterTheme.colors.textPrimary,
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
+                )
+
+                AdaptiveFilterPill(
+                    label = "Traduzidos (${uiState.translatedBlocksCount})",
+                    selected = uiState.filter == ReviewFilter.TRADUZIDOS,
+                    onClick = { onSetFilter(ReviewFilter.TRADUZIDOS) },
+                    shape = RoundedCornerShape(12.dp),
+                    unselectedContainerColor = BookconverterTheme.colors.field,
+                    selectedContentColor = BookconverterTheme.colors.textPrimary,
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ExportTabContent(
+    uiState: ReviewExportUiState,
+    exportActionsEnabled: Boolean,
+    onSetExportMode: (EpubExportMode) -> Unit,
+    onOpenBilingualStyle: () -> Unit,
+    onSaveEpub: () -> Unit,
+    onShareEpub: () -> Unit,
+    onUploadToDrive: (String) -> Unit,
+    onExportDocx: () -> Unit,
+    onExportPdf: () -> Unit,
+    onOpenSettings: () -> Unit,
+    onClearStatusMessage: () -> Unit,
+    onClearErrorMessage: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    LazyColumn(
+        modifier = modifier.testTag("review_export_list"),
+        contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 12.dp, bottom = 88.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp),
+    ) {
+        item(key = "export_card") {
+            M3Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(16.dp),
+                color = BookconverterTheme.colors.surface,
+                border = BorderStroke(1.dp, BookconverterTheme.colors.stroke),
+            ) {
+                Column(modifier = Modifier.padding(18.dp)) {
+                    Text(
+                        text = "Exportar tradução",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = BookconverterTheme.colors.textPrimary,
+                    )
+
+                    Spacer(Modifier.height(10.dp))
+
+                    val total = uiState.totalBlocksCount
+                    val translated = uiState.translatedBlocksCount
+                    val progressFraction = if (total > 0) translated.toFloat() / total.toFloat() else 0f
+                    val percentage = (progressFraction * 100).toInt()
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Text(
+                            text = "$translated / $total blocos",
+                            fontSize = 13.sp,
+                            color = BookconverterTheme.colors.textSecondary,
+                        )
+                        Text(
+                            text = "$percentage%",
+                            fontSize = 13.sp,
+                            color = if (progressFraction >= 1f) BookconverterTheme.colors.positive else BookconverterTheme.colors.accentText,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    }
+
+                    Spacer(Modifier.height(8.dp))
+
+                    LinearProgressIndicator(
+                        progress = { progressFraction },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(6.dp)
+                            .clip(RoundedCornerShape(3.dp)),
+                        color = BookconverterTheme.colors.accent,
+                        trackColor = BookconverterTheme.colors.field,
+                    )
+
+                    Spacer(Modifier.height(16.dp))
+
+                    // EPUB Subsection
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = "EPUB",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = BookconverterTheme.colors.textPrimary,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.weight(1f, fill = false),
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(BookconverterTheme.colors.accentSoft)
+                                .padding(horizontal = 8.dp, vertical = 4.dp),
+                        ) {
+                            Text(
+                                text = ReviewEpubExportNaming.badgeLabel(uiState.exportMode),
+                                fontSize = 11.sp,
+                                color = BookconverterTheme.colors.accentText,
+                                fontWeight = FontWeight.Bold,
+                            )
+                        }
+                    }
+
+                    Spacer(Modifier.height(4.dp))
+
+                    Text(
+                        text = "O modo de idioma se aplica apenas à exportação em EPUB.",
+                        fontSize = 12.sp,
+                        color = BookconverterTheme.colors.textSecondary,
+                    )
+
+                    Spacer(Modifier.height(10.dp))
+
+                    AdaptiveTwoColumnRow(
+                        modifier = Modifier.selectableGroup(),
+                        first = { itemModifier ->
+                            AdaptiveFilterPill(
+                                label = "Apenas pt-BR",
+                                selected = uiState.exportMode == EpubExportMode.MONOLINGUAL,
+                                onClick = { onSetExportMode(EpubExportMode.MONOLINGUAL) },
+                                enabled = exportActionsEnabled,
+                                modifier = itemModifier,
+                                shape = RoundedCornerShape(10.dp),
+                                unselectedContainerColor = BookconverterTheme.colors.field,
+                                selectedContentColor = BookconverterTheme.colors.textPrimary,
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                            )
+                        },
+                        second = { itemModifier ->
+                            AdaptiveFilterPill(
+                                label = "Bilíngue",
+                                selected = uiState.exportMode == EpubExportMode.BILINGUAL,
+                                onClick = { onSetExportMode(EpubExportMode.BILINGUAL) },
+                                enabled = exportActionsEnabled,
+                                modifier = itemModifier,
+                                shape = RoundedCornerShape(10.dp),
+                                unselectedContainerColor = BookconverterTheme.colors.field,
+                                selectedContentColor = BookconverterTheme.colors.textPrimary,
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                            )
+                        },
+                    )
+
+                    Spacer(Modifier.height(12.dp))
+
+                    val saveEpubLabel = ReviewEpubExportNaming.saveButtonLabel(uiState.exportMode)
+                    val saveEpubDescription = ReviewEpubExportNaming.saveContentDescription(uiState.exportMode)
+                    val shareEpubLabel = ReviewEpubExportNaming.shareButtonLabel(uiState.exportMode)
+                    val shareEpubDescription = ReviewEpubExportNaming.shareContentDescription(uiState.exportMode)
+                    val driveEpubLabel = ReviewEpubExportNaming.driveButtonLabel(uiState.exportMode)
+                    val driveEpubDescription = ReviewEpubExportNaming.driveContentDescription(uiState.exportMode)
+
+                    AdaptiveTwoColumnRow(
+                        first = { itemModifier ->
+                            PrimaryButton(
+                                onClick = onSaveEpub,
+                                modifier = itemModifier
+                                    .testTag("export_save_epub_button")
+                                    .semantics { contentDescription = saveEpubDescription },
+                                minHeight = AdaptiveControlsDefaults.MinTouchTargetHeight,
+                                shape = RoundedCornerShape(10.dp),
+                                enabled = exportActionsEnabled,
+                            ) {
+                                Text(
+                                    text = saveEpubLabel,
+                                    fontWeight = FontWeight.SemiBold,
+                                    textAlign = TextAlign.Center,
+                                )
+                            }
+                        },
+                        second = { itemModifier ->
+                            AdaptiveOutlinedButton(
+                                onClick = onShareEpub,
+                                modifier = itemModifier
+                                    .testTag("export_share_epub_button")
+                                    .semantics { contentDescription = shareEpubDescription },
+                                minHeight = AdaptiveControlsDefaults.MinTouchTargetHeight,
+                                border = BorderStroke(1.dp, BookconverterTheme.colors.stroke),
+                                colors = ButtonDefaults.outlinedButtonColors(contentColor = BookconverterTheme.colors.textPrimary),
+                                shape = RoundedCornerShape(10.dp),
+                                enabled = exportActionsEnabled,
+                            ) {
+                                Text(
+                                    text = shareEpubLabel,
+                                    color = BookconverterTheme.colors.textPrimary,
+                                    fontWeight = FontWeight.SemiBold,
+                                    textAlign = TextAlign.Center,
+                                )
+                            }
+                        },
+                    )
+
+                    if (uiState.exportMode == EpubExportMode.BILINGUAL) {
+                        Spacer(Modifier.height(10.dp))
+                        BilingualStyleSummaryRow(
+                            style = uiState.bilingualStyle,
+                            enabled = exportActionsEnabled,
+                            onOpenEditor = onOpenBilingualStyle,
+                        )
+                    }
+
+                    if (uiState.isDriveConnected) {
+                        Spacer(Modifier.height(10.dp))
+                        AdaptiveOutlinedButton(
+                            onClick = { onUploadToDrive("EPUB") },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("export_drive_epub_button")
+                                .semantics { contentDescription = driveEpubDescription },
+                            minHeight = AdaptiveControlsDefaults.MinTouchTargetHeight,
+                            border = BorderStroke(1.dp, BookconverterTheme.colors.stroke),
+                            colors = ButtonDefaults.outlinedButtonColors(contentColor = BookconverterTheme.colors.textPrimary),
+                            shape = RoundedCornerShape(10.dp),
+                            enabled = exportActionsEnabled,
+                        ) {
+                            Text(
+                                text = driveEpubLabel,
+                                color = BookconverterTheme.colors.textPrimary,
+                                fontWeight = FontWeight.SemiBold,
+                                fontSize = 13.sp,
+                                textAlign = TextAlign.Center,
+                            )
+                        }
+                    }
+
+                    Spacer(Modifier.height(16.dp))
+                    HorizontalDivider(color = BookconverterTheme.colors.stroke)
+                    Spacer(Modifier.height(14.dp))
+
+                    // pt-BR Only Subsection (DOCX & PDF)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = "Outros formatos",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = BookconverterTheme.colors.textPrimary,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.weight(1f, fill = false),
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(BookconverterTheme.colors.field)
+                                .border(1.dp, BookconverterTheme.colors.stroke, RoundedCornerShape(6.dp))
+                                .padding(horizontal = 8.dp, vertical = 4.dp),
+                        ) {
+                            Text(
+                                text = "Apenas pt-BR",
+                                fontSize = 11.sp,
+                                color = BookconverterTheme.colors.textSecondary,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                        }
+                    }
+
+                    Spacer(Modifier.height(4.dp))
+
+                    Text(
+                        text = "DOCX e PDF exportam sempre apenas a tradução em pt-BR.",
+                        fontSize = 12.sp,
+                        color = BookconverterTheme.colors.textSecondary,
+                    )
+
+                    Spacer(Modifier.height(10.dp))
+
+                    AdaptiveTwoColumnRow(
+                        first = { itemModifier ->
+                            AdaptiveOutlinedButton(
+                                onClick = onExportDocx,
+                                modifier = itemModifier.semantics {
+                                    contentDescription = "Exportar DOCX apenas em pt-BR"
+                                },
+                                minHeight = AdaptiveControlsDefaults.MinTouchTargetHeight,
+                                border = BorderStroke(1.dp, BookconverterTheme.colors.stroke),
+                                colors = ButtonDefaults.outlinedButtonColors(contentColor = BookconverterTheme.colors.textPrimary),
+                                shape = RoundedCornerShape(10.dp),
+                                enabled = exportActionsEnabled,
+                            ) {
+                                Text(
+                                    text = "Exportar DOCX",
+                                    color = BookconverterTheme.colors.textPrimary,
+                                    fontWeight = FontWeight.SemiBold,
+                                    textAlign = TextAlign.Center,
+                                )
+                            }
+                        },
+                        second = { itemModifier ->
+                            AdaptiveOutlinedButton(
+                                onClick = onExportPdf,
+                                modifier = itemModifier.semantics {
+                                    contentDescription = "Exportar PDF apenas em pt-BR"
+                                },
+                                minHeight = AdaptiveControlsDefaults.MinTouchTargetHeight,
+                                border = BorderStroke(1.dp, BookconverterTheme.colors.stroke),
+                                colors = ButtonDefaults.outlinedButtonColors(contentColor = BookconverterTheme.colors.textPrimary),
+                                shape = RoundedCornerShape(10.dp),
+                                enabled = exportActionsEnabled,
+                            ) {
+                                Text(
+                                    text = "Exportar PDF",
+                                    color = BookconverterTheme.colors.textPrimary,
+                                    fontWeight = FontWeight.SemiBold,
+                                    textAlign = TextAlign.Center,
+                                )
+                            }
+                        },
+                    )
+
+                    if (uiState.isDriveConnected) {
+                        Spacer(Modifier.height(10.dp))
+                        AdaptiveOutlinedButton(
+                            onClick = { onUploadToDrive("PDF") },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("export_drive_pdf_button")
+                                .semantics { contentDescription = "Enviar PDF apenas em pt-BR para o Google Drive" },
+                            minHeight = AdaptiveControlsDefaults.MinTouchTargetHeight,
+                            border = BorderStroke(1.dp, BookconverterTheme.colors.stroke),
+                            colors = ButtonDefaults.outlinedButtonColors(contentColor = BookconverterTheme.colors.textPrimary),
+                            shape = RoundedCornerShape(10.dp),
+                            enabled = exportActionsEnabled,
+                        ) {
+                            Text(
+                                text = "Enviar PDF p/ Drive",
+                                color = BookconverterTheme.colors.textPrimary,
+                                fontWeight = FontWeight.SemiBold,
+                                fontSize = 13.sp,
+                                textAlign = TextAlign.Center,
+                            )
+                        }
+                    } else {
+                        Spacer(Modifier.height(16.dp))
+                        HorizontalDivider(color = BookconverterTheme.colors.stroke)
+                        Spacer(Modifier.height(14.dp))
+                        GoogleDriveDisconnectedPrompt(
+                            enabled = exportActionsEnabled,
+                            onOpenSettings = onOpenSettings,
+                        )
+                    }
+
+                    if (uiState.isExporting) {
+                        Spacer(Modifier.height(14.dp))
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(18.dp),
+                                color = BookconverterTheme.colors.accent,
+                                strokeWidth = 2.dp,
+                            )
+                            Text(
+                                text = uiState.exportProgressLabel ?: "Exportando…",
+                                color = BookconverterTheme.colors.textSecondary,
+                                fontSize = 13.sp,
+                            )
+                        }
+                    }
+
+                    // Validation Report Banner
+                    uiState.exportReport?.let { report ->
+                        val reportMode = uiState.exportReportMode ?: uiState.exportMode
+                        Spacer(Modifier.height(14.dp))
+                        if (report.valid) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(BookconverterTheme.colors.positiveSoft)
+                                    .border(1.dp, BookconverterTheme.colors.positive, RoundedCornerShape(8.dp))
+                                    .padding(12.dp),
+                            ) {
+                                Text(
+                                    text = ReviewEpubExportNaming.validationBannerText(reportMode, report),
+                                    color = BookconverterTheme.colors.positive,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Medium,
+                                )
+                            }
+                        } else {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(BookconverterTheme.colors.dangerSoft)
+                                    .border(1.dp, BookconverterTheme.colors.danger, RoundedCornerShape(8.dp))
+                                    .padding(12.dp),
+                            ) {
+                                Text(
+                                    text = "Aviso na validação do EPUB: ${report.issues.joinToString("; ")}",
+                                    color = BookconverterTheme.colors.danger,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Medium,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Status message banner
+        uiState.statusMessage?.let { status ->
+            item(key = "status_banner") {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(BookconverterTheme.colors.positiveSoft)
+                        .border(1.dp, BookconverterTheme.colors.positive, RoundedCornerShape(10.dp))
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(status, color = BookconverterTheme.colors.positive, fontSize = 13.sp, modifier = Modifier.weight(1f))
+                        Box(
+                            modifier = Modifier
+                                .size(48.dp)
+                                .clickable(role = Role.Button, onClickLabel = "Fechar") { onClearStatusMessage() }
+                                .semantics { contentDescription = "Fechar mensagem de status" },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text("✕", color = BookconverterTheme.colors.positive, fontSize = 14.sp)
+                        }
+                    }
+                }
+            }
+        }
+
+        // Error message banner
+        uiState.errorMessage?.let { error ->
+            item(key = "error_banner") {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(BookconverterTheme.colors.dangerSoft)
+                        .border(1.dp, BookconverterTheme.colors.danger, RoundedCornerShape(10.dp))
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(error, color = BookconverterTheme.colors.danger, fontSize = 13.sp, modifier = Modifier.weight(1f))
+                        Box(
+                            modifier = Modifier
+                                .size(48.dp)
+                                .clickable(role = Role.Button, onClickLabel = "Fechar") { onClearErrorMessage() }
+                                .semantics { contentDescription = "Fechar mensagem de erro" },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text("✕", color = BookconverterTheme.colors.danger, fontSize = 14.sp)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun GoogleDriveDisconnectedPrompt(
+    enabled: Boolean,
+    onOpenSettings: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .testTag("drive_disconnected_prompt")
+            .clip(RoundedCornerShape(10.dp))
+            .background(BookconverterTheme.colors.field.copy(alpha = 0.65f))
+            .border(1.dp, BookconverterTheme.colors.stroke, RoundedCornerShape(10.dp))
+            .padding(12.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Text(
+            text = "Google Drive não conectado",
+            fontSize = 13.sp,
+            fontWeight = FontWeight.SemiBold,
+            color = BookconverterTheme.colors.textPrimary,
+        )
+        Text(
+            text = "Conecte sua conta do Google Drive em Ajustes para enviar arquivos EPUB e PDF diretamente.",
+            fontSize = 12.sp,
+            color = BookconverterTheme.colors.textSecondary,
+        )
+        AdaptiveOutlinedButton(
+            onClick = onOpenSettings,
+            enabled = enabled,
+            minHeight = AdaptiveControlsDefaults.MinTouchTargetHeight,
+            shape = RoundedCornerShape(10.dp),
+            border = BorderStroke(1.dp, BookconverterTheme.colors.accent),
+            colors = ButtonDefaults.outlinedButtonColors(
+                containerColor = BookconverterTheme.colors.accentSoft,
+                contentColor = BookconverterTheme.colors.accentText,
+            ),
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("drive_open_settings_button")
+                .semantics { contentDescription = "Abrir Ajustes para conectar o Google Drive" },
+        ) {
+            Text(
+                text = "Conectar em Ajustes",
+                color = BookconverterTheme.colors.accentText,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.SemiBold,
+                textAlign = TextAlign.Center,
+            )
         }
     }
 }

@@ -152,6 +152,11 @@ fun AppScaffold(
                     ReviewExportScreen(
                         jobId = reviewing,
                         onBack = { reviewJobId = null },
+                        onOpenSettings = {
+                            reviewJobId = null
+                            openBookId = null
+                            tab = Tab.Ajustes
+                        },
                     )
                 }
             }
