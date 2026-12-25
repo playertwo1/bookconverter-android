@@ -55,5 +55,5 @@ EOF
 chmod +x "$HOOK_PATH"
 
 echo "[install-hooks] Hook pre-push instalado com sucesso em: $HOOK_PATH"
-echo '[install-hooks] Todo `git push` executara `./gradlew spotlessCheck detekt test :app:lintDebug assembleDebug` localmente.'
+echo '[install-hooks] Todo `git push` executara `./gradlew spotlessCheck detekt test :app:lintDebug :app:lintRelease assembleDebug :app:assembleRelease -PallowUnsignedRelease=true` localmente.'
 echo '[install-hooks] Em caso de emergencia, use `git push --no-verify`.'

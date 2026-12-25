@@ -94,7 +94,7 @@ interface BookDao {
         SeriesMemoryEntry::class,
         TranslationCacheEntry::class,
     ],
-    version = 10,
+    version = 11,
     exportSchema = true,
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -294,6 +294,18 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_10_11 = object : Migration(10, 11) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE `TranslationCacheEntry` ADD COLUMN `byteSize` INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("UPDATE `TranslationCacheEntry` SET `byteSize` = LENGTH(CAST(`translatedText` AS BLOB))")
+                db.execSQL("DROP INDEX IF EXISTS `index_TranslationCacheEntry_updatedAt`")
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_TranslationCacheEntry_updatedAt_id_byteSize` " +
+                        "ON `TranslationCacheEntry` (`updatedAt`, `id`, `byteSize`)",
+                )
+            }
+        }
+
         @Volatile
         private var instance: AppDatabase? = null
 
@@ -309,6 +321,7 @@ abstract class AppDatabase : RoomDatabase() {
                     MIGRATION_7_8,
                     MIGRATION_8_9,
                     MIGRATION_9_10,
+                    MIGRATION_10_11,
                 )
                 .build()
                 .also { instance = it }
