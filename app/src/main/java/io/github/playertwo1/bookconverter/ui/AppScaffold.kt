@@ -168,6 +168,11 @@ fun AppScaffold(
                             openBookId = null
                             tab = Tab.Atividade
                         },
+                        onOpenActivity = {
+                            translateBookIds = emptyList()
+                            openBookId = null
+                            tab = Tab.Atividade
+                        },
                     )
                 }
             }
