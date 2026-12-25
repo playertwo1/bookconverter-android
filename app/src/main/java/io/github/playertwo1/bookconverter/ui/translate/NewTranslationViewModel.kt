@@ -140,10 +140,10 @@ data class NewTranslationState(
     val metadataFetch: BookMetadataFetchState = BookMetadataFetchState.Idle,
     val showMetadataLookup: Boolean = false,
     val metadataLookup: BookMetadataLookupUiState = BookMetadataLookupUiState(),
-    val maxChunkChars: Int = ProviderTuning.DEFAULT_MAX_CHUNK_CHARS,
     val contentFilterRules: ContentFilterRules = ContentFilterRules.DEFAULT,
     val contentFilterStats: ContentFilterStats = ContentFilterStats(),
     val contentFilterReloading: Boolean = false,
+    val maxChunkChars: Int = ProviderTuning.DEFAULT_MAX_CHUNK_CHARS,
 ) {
     val supportsBatch: Boolean
         get() = when (provider) {
@@ -333,9 +333,9 @@ internal data class LoadedBookContent(
     val metadataAndTocChunks: List<Chunk> = emptyList(),
     val encodedChunks: List<String> = emptyList(),
     val encodedMetadataAndTocChunks: List<String> = emptyList(),
+    val contentFilterStats: ContentFilterStats = ContentFilterStats(),
     val rawBlocks: RawBookBlocks? = null,
     val chunkedMaxChars: Int = ProviderTuning.DEFAULT_MAX_CHUNK_CHARS,
-    val contentFilterStats: ContentFilterStats = ContentFilterStats(),
 )
 
 internal const val CACHE_INSTRUCTIONS_DEBOUNCE_MS = 300L
@@ -509,9 +509,9 @@ internal class BookLoadRunner(
                         selectedSpineIndices = defaultSelection,
                         selectedSeriesId = selectedId,
                         seriesSelectionInitialized = true,
-                        maxChunkChars = finalData.maxChunkChars,
                         contentFilterStats = content.contentFilterStats,
                         contentFilterReloading = false,
+                        maxChunkChars = finalData.maxChunkChars,
                         metadataFetch = if (alreadyEnriched) {
                             BookMetadataFetchState.Ready(autoApplied = false)
                         } else {
@@ -551,6 +551,7 @@ internal class BookLoadRunner(
     }
 
     fun updateLoadedRawBlocks(rawBlocks: RawBookBlocks) {
+        rechunkJob?.cancel()
         loadedRawBlocks = rawBlocks
     }
 
@@ -627,11 +628,11 @@ class NewTranslationViewModel internal constructor(
         onLoadedNeedingMetadata = ::autoFetchBookMetadata,
         loadContentAction = {
             val book = db.books().byId(bookId) ?: throw Exception("Livro não encontrado")
+            val filterRules = _state.value.contentFilterRules
             val targetMaxChars = _state.value.maxChunkChars.coerceIn(
                 ProviderTuning.MIN_CHUNK_CHARS,
                 ProviderTuning.MAX_CHUNK_CHARS,
             )
-            val filterRules = _state.value.contentFilterRules
             Epub.open(File(book.privatePath)).use { epub ->
                 val extracted = epub.extractBlocks(filterRules)
                 val rawBlocks = RawBookBlocks(
@@ -648,9 +649,9 @@ class NewTranslationViewModel internal constructor(
                     metadataAndTocChunks = rechunked.metadataAndTocChunks,
                     encodedChunks = rechunked.encodedChunks,
                     encodedMetadataAndTocChunks = rechunked.encodedMetadataAndTocChunks,
+                    contentFilterStats = extracted.stats,
                     rawBlocks = rawBlocks,
                     chunkedMaxChars = rechunked.maxChunkChars,
-                    contentFilterStats = extracted.stats,
                 )
             }
         },
@@ -666,8 +667,8 @@ class NewTranslationViewModel internal constructor(
             it.copy(
                 available = available,
                 useTranslationCache = defaultUseCache,
-                maxChunkChars = initialMaxChunkChars,
                 contentFilterRules = defaultFilterRules,
+                maxChunkChars = initialMaxChunkChars,
             )
         }
         loadBook()
@@ -887,13 +888,13 @@ class NewTranslationViewModel internal constructor(
             if (_state.value.contentFilterRules != filterRules) return@launch
             result.onSuccess { (rawBlocks, rechunked, stats) ->
                 bookLoadRunner.updateLoadedRawBlocks(rawBlocks)
-                val currentMaxChars = _state.value.maxChunkChars.coerceIn(
+                val latestMaxChars = _state.value.maxChunkChars.coerceIn(
                     ProviderTuning.MIN_CHUNK_CHARS,
                     ProviderTuning.MAX_CHUNK_CHARS,
                 )
-                val finalData = if (rechunked.maxChunkChars != currentMaxChars) {
+                val finalData = if (rechunked.maxChunkChars != latestMaxChars) {
                     withContext(Dispatchers.IO) {
-                        rechunkRawBookBlocks(rawBlocks, currentMaxChars)
+                        rechunkRawBookBlocks(rawBlocks, latestMaxChars)
                     }
                 } else {
                     rechunked
@@ -911,9 +912,9 @@ class NewTranslationViewModel internal constructor(
                         encodedMetadataAndTocChunks = finalData.encodedMetadataAndTocChunks,
                         chapters = finalData.chapters,
                         selectedSpineIndices = nextSelection,
-                        maxChunkChars = finalData.maxChunkChars,
                         contentFilterStats = stats,
                         contentFilterReloading = false,
+                        maxChunkChars = finalData.maxChunkChars,
                         preview = PreviewState.Idle,
                     )
                 }

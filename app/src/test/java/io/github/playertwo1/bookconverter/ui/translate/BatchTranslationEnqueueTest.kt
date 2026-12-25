@@ -559,50 +559,6 @@ class BatchTranslationEnqueueTest {
     }
 
     @Test
-    fun loadAllChunksForBookAndEnqueueRespectConfiguredMaxChunkChars() = runBlocking {
-        val epubFile = createTempEpubWithParagraphs(paragraphCount = 8, charsPerParagraph = 400)
-        try {
-            val book = sampleBook(42L, "Chunked Book").copy(privatePath = epubFile.absolutePath)
-            val smallChunks = TranslationJobPreparer.loadAllChunksForBook(book, maxChunkChars = 900)
-            val largeChunks = TranslationJobPreparer.loadAllChunksForBook(book, maxChunkChars = 6_000)
-
-            assertTrue(
-                "Expected smaller maxChunkChars to produce more chunks ($smallChunks vs $largeChunks)",
-                smallChunks.size > largeChunks.size,
-            )
-
-            val bookDao = FakeBookDao(listOf(book))
-            val seriesDao = FakeSeriesDao()
-            val translationDao = FakeTranslationDao()
-            TranslationJobPreparer.enqueueBooksSequentially(
-                books = listOf(book),
-                config = PreparedTranslationJobConfig(
-                    provider = Provider.OPENAI,
-                    modelId = "gpt-5.2",
-                    effort = null,
-                    tokenBudget = null,
-                    seriesId = null,
-                    customInstructions = null,
-                    useBatchMode = false,
-                    useTranslationCache = false,
-                    maxChunkChars = 900,
-                ),
-                seriesDao = seriesDao,
-                bookDao = bookDao,
-                translationDao = translationDao,
-                nowProvider = { 12_345L },
-                enqueueQueueManager = {},
-            )
-
-            val insertedJob = translationDao.insertedJobs.single()
-            assertEquals(smallChunks.size, insertedJob.blockTotal)
-            assertEquals(smallChunks.size, translationDao.insertedChunksByJob[insertedJob.id]?.size)
-        } finally {
-            epubFile.delete()
-        }
-    }
-
-    @Test
     fun removeBookAndExcludeActiveSupportUndoLastRemoval() {
         val item1 = BatchBookItem(sampleBook(1L, "Vol 1"), hasActiveOrQueuedJob = false)
         val item2 = BatchBookItem(sampleBook(2L, "Vol 2"), hasActiveOrQueuedJob = true, activeJobStatusLabel = "Em andamento")
@@ -668,6 +624,50 @@ class BatchTranslationEnqueueTest {
         assertEquals("Vol 1", busy.enqueueProgress?.currentTitle)
         assertTrue("high" in busy.rejectedEfforts)
         assertFalse("medium" in busy.rejectedEfforts)
+    }
+
+    @Test
+    fun loadAllChunksForBookAndEnqueueRespectConfiguredMaxChunkChars() = runBlocking {
+        val epubFile = createTempEpubWithParagraphs(paragraphCount = 8, charsPerParagraph = 400)
+        try {
+            val book = sampleBook(42L, "Chunked Book").copy(privatePath = epubFile.absolutePath)
+            val smallChunks = TranslationJobPreparer.loadAllChunksForBook(book, maxChunkChars = 900)
+            val largeChunks = TranslationJobPreparer.loadAllChunksForBook(book, maxChunkChars = 6_000)
+
+            assertTrue(
+                "Expected smaller maxChunkChars to produce more chunks ($smallChunks vs $largeChunks)",
+                smallChunks.size > largeChunks.size,
+            )
+
+            val bookDao = FakeBookDao(listOf(book))
+            val seriesDao = FakeSeriesDao()
+            val translationDao = FakeTranslationDao()
+            TranslationJobPreparer.enqueueBooksSequentially(
+                books = listOf(book),
+                config = PreparedTranslationJobConfig(
+                    provider = Provider.OPENAI,
+                    modelId = "gpt-5.2",
+                    effort = null,
+                    tokenBudget = null,
+                    seriesId = null,
+                    customInstructions = null,
+                    useBatchMode = false,
+                    useTranslationCache = false,
+                    maxChunkChars = 900,
+                ),
+                seriesDao = seriesDao,
+                bookDao = bookDao,
+                translationDao = translationDao,
+                nowProvider = { 12_345L },
+                enqueueQueueManager = {},
+            )
+
+            val insertedJob = translationDao.insertedJobs.single()
+            assertEquals(smallChunks.size, insertedJob.blockTotal)
+            assertEquals(smallChunks.size, translationDao.insertedChunksByJob[insertedJob.id]?.size)
+        } finally {
+            epubFile.delete()
+        }
     }
 
     private fun createTempEpubWithParagraphs(paragraphCount: Int, charsPerParagraph: Int): File {

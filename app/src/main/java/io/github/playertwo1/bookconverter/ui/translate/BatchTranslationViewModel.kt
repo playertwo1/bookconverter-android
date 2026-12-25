@@ -424,7 +424,18 @@ class BatchTranslationViewModel internal constructor(
         }
         viewModelScope.launch {
             runSuspendCatching {
-                val config = buildPreparedJobConfig(s, provider, model)
+                val tokenBudget = if (s.batchMode) null else s.budget.toLongOrNull()?.takeIf { it > 0 }
+                val config = PreparedTranslationJobConfig(
+                    provider = provider,
+                    modelId = model,
+                    effort = s.effort,
+                    tokenBudget = tokenBudget,
+                    seriesId = s.selectedSeriesId,
+                    customInstructions = s.normalizedCustomInstructions,
+                    useBatchMode = s.batchMode,
+                    useTranslationCache = s.useTranslationCache,
+                    maxChunkChars = settings.maxChunkChars(provider),
+                )
                 val defaultFilterRules = settings.contentFilterRules
                 withContext(Dispatchers.IO) {
                     TranslationJobPreparer.enqueueBooksSequentially(
@@ -434,7 +445,11 @@ class BatchTranslationViewModel internal constructor(
                         bookDao = db.books(),
                         translationDao = db.translations(),
                         loadChunksForBook = { book ->
-                            TranslationJobPreparer.loadAllChunksForBook(book, defaultFilterRules, config.maxChunkChars)
+                            TranslationJobPreparer.loadAllChunksForBook(
+                                book = book,
+                                filterRules = defaultFilterRules,
+                                maxChunkChars = config.maxChunkChars,
+                            )
                         },
                         onBookProgress = { index, total, book ->
                             _state.update {
@@ -451,22 +466,7 @@ class BatchTranslationViewModel internal constructor(
                         onStarted()
                     }
                 } else {
-                    val createdIds = result.createdJobs.mapTo(HashSet()) { it.bookId }
-                    val errorSummary = result.failures.take(2).joinToString("; ") { "${it.bookTitle}: ${it.reason}" }
-                    val prefix = if (result.createdJobs.isNotEmpty()) {
-                        "${result.createdJobs.size} enfileirado(s), mas houve falha em ${result.failures.size}: "
-                    } else {
-                        "Falha ao enfileirar: "
-                    }
-                    _state.update { st ->
-                        st.copy(
-                            starting = false,
-                            enqueueProgress = null,
-                            items = st.items.filterNot { it.book.id in createdIds },
-                            lastRemovedItems = emptyList(),
-                            startError = prefix + errorSummary,
-                        )
-                    }
+                    handleEnqueuePartialFailure(result)
                 }
             }.onFailure { e ->
                 _state.update {
@@ -480,22 +480,22 @@ class BatchTranslationViewModel internal constructor(
         }
     }
 
-    private fun buildPreparedJobConfig(
-        s: BatchTranslationState,
-        provider: Provider,
-        model: String,
-    ): PreparedTranslationJobConfig {
-        val tokenBudget = if (s.batchMode) null else s.budget.toLongOrNull()?.takeIf { it > 0 }
-        return PreparedTranslationJobConfig(
-            provider = provider,
-            modelId = model,
-            effort = s.effort,
-            tokenBudget = tokenBudget,
-            seriesId = s.selectedSeriesId,
-            customInstructions = s.normalizedCustomInstructions,
-            useBatchMode = s.batchMode,
-            useTranslationCache = s.useTranslationCache,
-            maxChunkChars = settings.maxChunkChars(provider),
-        )
+    private fun handleEnqueuePartialFailure(result: BatchEnqueueResult) {
+        val createdIds = result.createdJobs.mapTo(HashSet()) { it.bookId }
+        val errorSummary = result.failures.take(2).joinToString("; ") { "${it.bookTitle}: ${it.reason}" }
+        val prefix = if (result.createdJobs.isNotEmpty()) {
+            "${result.createdJobs.size} enfileirado(s), mas houve falha em ${result.failures.size}: "
+        } else {
+            "Falha ao enfileirar: "
+        }
+        _state.update { st ->
+            st.copy(
+                starting = false,
+                enqueueProgress = null,
+                items = st.items.filterNot { it.book.id in createdIds },
+                lastRemovedItems = emptyList(),
+                startError = prefix + errorSummary,
+            )
+        }
     }
 }
