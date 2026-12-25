@@ -114,6 +114,8 @@ internal class RewritePassStats(
     val replacedBlocks: Int,
     val modifiedSpineIndices: BooleanArray,
     val expectedExportedBlockCountsBySpine: IntArray = blockCountsBySpine,
+    val exportedBlockCountsBySpine: IntArray = expectedExportedBlockCountsBySpine,
+    val anchorsByPath: Map<String, Set<String>> = emptyMap(),
 )
 
 /** What the Verification screen shows; computed in one pass over the spine. */
@@ -143,12 +145,19 @@ data class Verification(
     }
 }
 
+private data class EntryZipMetadata(
+    val method: Int,
+    val size: Long,
+    val crc: Long,
+)
+
 private interface EpubEntrySource : Closeable {
     val entryNames: List<String>
     operator fun contains(name: String): Boolean
     fun readBytesOrNull(name: String): ByteArray?
     fun readBytes(name: String): ByteArray = readBytesOrNull(name) ?: throw NoSuchElementException("Entrada ausente no EPUB: $name")
     fun openStream(name: String): InputStream
+    fun entryZipMetadata(name: String): EntryZipMetadata?
     fun materializeEntries(): LinkedHashMap<String, ByteArray>
 }
 
@@ -159,6 +168,13 @@ private class MemoryEpubArchive(
     override fun contains(name: String): Boolean = name in map
     override fun readBytesOrNull(name: String): ByteArray? = map[name]
     override fun openStream(name: String): InputStream = ByteArrayInputStream(readBytes(name))
+    override fun entryZipMetadata(name: String): EntryZipMetadata? {
+        if (!EpubZipCompressionPolicy.shouldStoreUncompressed(name)) return null
+        val bytes = map[name] ?: return null
+        val crc = CRC32().apply { update(bytes) }.value
+        return EntryZipMetadata(method = ZipEntry.DEFLATED, size = bytes.size.toLong(), crc = crc)
+    }
+
     override fun materializeEntries(): LinkedHashMap<String, ByteArray> = map
     override fun close() = Unit
 }
@@ -192,6 +208,12 @@ private class ZipFileEpubArchive(
     override fun openStream(name: String): InputStream {
         val entry = index[name] ?: throw NoSuchElementException("Entrada ausente no EPUB: $name")
         return zipFile.getInputStream(entry)
+    }
+
+    override fun entryZipMetadata(name: String): EntryZipMetadata? {
+        val entry = index[name] ?: return null
+        if (entry.size < 0L || entry.crc < 0L) return null
+        return EntryZipMetadata(method = entry.method, size = entry.size, crc = entry.crc)
     }
 
     override fun materializeEntries(): LinkedHashMap<String, ByteArray> {
@@ -233,6 +255,15 @@ private class OverlayEpubArchive(
     override fun contains(name: String): Boolean = name in overrides || name in base
     override fun readBytesOrNull(name: String): ByteArray? = overrides[name] ?: base.readBytesOrNull(name)
     override fun openStream(name: String): InputStream = overrides[name]?.let(::ByteArrayInputStream) ?: base.openStream(name)
+    override fun entryZipMetadata(name: String): EntryZipMetadata? {
+        val overrideBytes = overrides[name]
+        if (overrideBytes != null) {
+            if (!EpubZipCompressionPolicy.shouldStoreUncompressed(name)) return null
+            val crc = CRC32().apply { update(overrideBytes) }.value
+            return EntryZipMetadata(method = ZipEntry.DEFLATED, size = overrideBytes.size.toLong(), crc = crc)
+        }
+        return base.entryZipMetadata(name)
+    }
     override fun materializeEntries(): LinkedHashMap<String, ByteArray> {
         val out = base.materializeEntries()
         out.putAll(overrides)
@@ -398,9 +429,7 @@ class Epub private constructor(
 
     internal fun countBlocksInSpine(spineIndex: Int): Int {
         val bodyEl = bodyOf(parse(spine[spineIndex])) ?: return 0
-        var count = 0
-        forEachLeafBlock(bodyEl) { _, _ -> count++ }
-        return count
+        return countLeafBlocksInBody(bodyEl)
     }
 
     internal fun countBlocksBySpine(): IntArray = IntArray(spine.size) { i -> countBlocksInSpine(i) }
@@ -444,6 +473,8 @@ class Epub private constructor(
         val overrides = LinkedHashMap<String, ByteArray>()
         val blockCountsBySpine = IntArray(spine.size)
         val expectedExportedBlockCountsBySpine = IntArray(spine.size)
+        val exportedBlockCountsBySpine = IntArray(spine.size)
+        val anchorsByPath = HashMap<String, Set<String>>(spine.size)
         var totalBlocks = 0
         var replacedBlocks = 0
         val isEpub2 = version?.startsWith("2") == true
@@ -573,16 +604,23 @@ class Epub private constructor(
                 if (mode == EpubExportMode.BILINGUAL) {
                     injectBilingualStyle(doc, bilingualStyle)
                 }
+                exportedBlockCountsBySpine[i] = if (bodyEl != null) countLeafBlocksInBody(bodyEl) else 0
                 overrides[path] = serialize(doc)
+            } else {
+                exportedBlockCountsBySpine[i] = blockIdx
             }
+            anchorsByPath[path] = collectAnchors(doc)
         }
 
+        val spineOverrideRefs = Array<ByteArray?>(spine.size) { i -> overrides[spine[i]] }
         val overlay = OverlayEpubArchive(archive, overrides)
         rewriteExistingTocLabels(this, overlay, archive, overrides, mode) { idx ->
             replaceByIndex(TOC_SPINE_INDEX, idx)
         }
+        refreshOverriddenSpineStats(spine, overrides, spineOverrideRefs, exportedBlockCountsBySpine, anchorsByPath)
 
-        val warnings = (tocWarnings + writeGeneratedToc(this, overlay, overrides)).distinct()
+        val warnings = (tocWarnings + writeGeneratedToc(this, overlay, overrides, anchorsByPath)).distinct()
+        refreshOverriddenSpineStats(spine, overrides, spineOverrideRefs, exportedBlockCountsBySpine, anchorsByPath)
         rewriteOpfMetadata(this, overlay, overrides, mode) { idx ->
             replaceByIndex(METADATA_SPINE_INDEX, idx)
         }
@@ -599,6 +637,8 @@ class Epub private constructor(
             replacedBlocks = replacedBlocks,
             modifiedSpineIndices = modifiedSpineIndices,
             expectedExportedBlockCountsBySpine = expectedExportedBlockCountsBySpine,
+            exportedBlockCountsBySpine = exportedBlockCountsBySpine,
+            anchorsByPath = anchorsByPath,
         )
     }
 
@@ -668,7 +708,21 @@ class Epub private constructor(
          * Opens an EPUB directly from [file] using [ZipFile] without loading binary media entries
          * onto the JVM heap. Callers must [close] the returned [Epub] (e.g. via `.use { ... }`).
          */
-        fun open(file: File): Epub {
+        fun open(file: File): Epub = openArchive(file, precomputedAnchors = emptyMap())
+
+        /**
+         * Opens a staged EPUB for post-export archive and metadata validation, reusing anchor sets
+         * already collected during Pass 1 so TOC anchor repair does not re-parse spine chapters.
+         */
+        internal fun openForValidation(
+            file: File,
+            precomputedAnchors: Map<String, Set<String>>,
+        ): Epub = openArchive(file, precomputedAnchors = precomputedAnchors)
+
+        private fun openArchive(
+            file: File,
+            precomputedAnchors: Map<String, Set<String>>,
+        ): Epub {
             val zipFile = try {
                 ZipFile(file)
             } catch (e: ZipException) {
@@ -677,7 +731,7 @@ class Epub private constructor(
             var archive: ZipFileEpubArchive? = null
             try {
                 archive = indexZipFile(zipFile)
-                return parseArchive(archive)
+                return parseArchive(archive, precomputedAnchors)
             } catch (t: Throwable) {
                 try {
                     archive?.close() ?: zipFile.close()
@@ -712,29 +766,41 @@ class Epub private constructor(
             return ZipFileEpubArchive(zipFile, index)
         }
 
-        private fun parseArchive(archive: EpubEntrySource): Epub {
+        private inline fun <T : Any> requireEpub(value: T?, message: () -> String): T = value ?: throw EpubException(message())
+
+        private inline fun checkEpub(condition: Boolean, message: () -> String) {
+            if (!condition) throw EpubException(message())
+        }
+
+        private fun parseArchive(
+            archive: EpubEntrySource,
+            precomputedAnchors: Map<String, Set<String>> = emptyMap(),
+        ): Epub {
             checkDrm(archive)
-            val container = xml(archive.readBytesOrNull("META-INF/container.xml") ?: throw EpubException("Sem META-INF/container.xml: não é um EPUB"))
-            val opfPath = byLocal(container, "rootfile").firstOrNull()?.attr("full-path")?.takeIf { it.isNotBlank() }
-                ?: throw EpubException("container.xml sem rootfile")
-            val opf = xml(archive.readBytesOrNull(opfPath) ?: throw EpubException("OPF ausente: $opfPath"))
+            val containerBytes = requireEpub(archive.readBytesOrNull("META-INF/container.xml")) {
+                "Sem META-INF/container.xml: não é um EPUB"
+            }
+            val container = xml(containerBytes)
+            val opfPath = requireEpub(byLocal(container, "rootfile").firstOrNull()?.attr("full-path")?.takeIf { it.isNotBlank() }) {
+                "container.xml sem rootfile"
+            }
+            val opfBytes = requireEpub(archive.readBytesOrNull(opfPath)) { "OPF ausente: $opfPath" }
+            val opf = xml(opfBytes)
             val opfDir = opfPath.substringBeforeLast('/', "")
             val manifest = byLocal(opf, "item").associate { it.attr("id") to it }
             val references = byLocal(opf, "itemref")
             val declaredSpine = references.map { ref ->
                 val idref = ref.attr("idref")
-                val item = manifest[idref] ?: throw EpubException("Spine referencia item ausente no manifesto: $idref")
-                val href = item.attr("href").takeIf { it.isNotBlank() }
-                    ?: throw EpubException("Item da spine sem href: $idref")
+                val item = requireEpub(manifest[idref]) { "Spine referencia item ausente no manifesto: $idref" }
+                val href = requireEpub(item.attr("href").takeIf { it.isNotBlank() }) { "Item da spine sem href: $idref" }
                 val path = resolve(opfDir, href)
-                if (path !in archive) throw EpubException("Arquivo obrigatório da spine ausente: $path")
+                checkEpub(path in archive) { "Arquivo obrigatório da spine ausente: $path" }
                 DeclaredSpineItem(idref, item.attr("media-type"), path, ref.attr("linear").lowercase() != "no")
             }
             val spine = declaredSpine.filter { it.mediaType in XHTML_TYPES }.map { it.path }
-            if (spine.isEmpty()) throw EpubException("Spine vazia: nenhum capítulo legível")
-            val packageElement = byLocal(opf, "package").firstOrNull()
-                ?: throw EpubException("OPF sem elemento package")
-            val tocResult = readToc(archive, opf, opfDir, manifest, spine)
+            checkEpub(spine.isNotEmpty()) { "Spine vazia: nenhum capítulo legível" }
+            val packageElement = requireEpub(byLocal(opf, "package").firstOrNull()) { "OPF sem elemento package" }
+            val tocResult = readToc(archive, opf, opfDir, manifest, spine, precomputedAnchors)
             val metadataEl = byLocal(opf, "metadata").firstOrNull()
             val languages = (metadataEl?.let { byLocal(it, "language") } ?: byLocal(opf, "language"))
                 .map { it.text().trim() }
@@ -833,11 +899,12 @@ class Epub private constructor(
             opfDir: String,
             manifest: Map<String, Element>,
             spine: List<String>,
+            precomputedAnchors: Map<String, Set<String>> = emptyMap(),
         ): Pair<List<TocEntry>, List<String>> {
             val nav = navToc(entries, opfDir, manifest.values)
-            if (nav.isNotEmpty()) return repairTocAnchors(nav, entries)
+            if (nav.isNotEmpty()) return repairTocAnchors(nav, entries, precomputedAnchors)
             val ncx = ncxToc(entries, opf, opfDir, manifest)
-            if (ncx.isNotEmpty()) return repairTocAnchors(ncx, entries)
+            if (ncx.isNotEmpty()) return repairTocAnchors(ncx, entries, precomputedAnchors)
             return generatedToc(entries, spine) to listOf("Índice ausente ou inutilizável; será gerado a partir da spine")
         }
 
@@ -891,6 +958,41 @@ class Epub private constructor(
             return path to fragment
         }
 
+        private fun collectAnchors(document: Document): Set<String> {
+            var anchors: HashSet<String>? = null
+            for (el in document.allElements) {
+                val id = el.id()
+                if (id.isNotEmpty()) {
+                    (anchors ?: HashSet<String>().also { anchors = it }).add(id)
+                }
+                val name = el.attr("name")
+                if (name.isNotEmpty()) {
+                    (anchors ?: HashSet<String>().also { anchors = it }).add(name)
+                }
+            }
+            return anchors ?: emptySet()
+        }
+
+        private fun refreshOverriddenSpineStats(
+            spine: List<String>,
+            overrides: Map<String, ByteArray>,
+            previousRefs: Array<ByteArray?>,
+            exportedBlockCountsBySpine: IntArray,
+            anchorsByPath: MutableMap<String, Set<String>>,
+        ) {
+            for (i in spine.indices) {
+                val path = spine[i]
+                val currentBytes = overrides[path]
+                if (currentBytes !== previousRefs[i] && currentBytes != null) {
+                    val updatedDoc = xml(currentBytes)
+                    val updatedBody = bodyOf(updatedDoc)
+                    exportedBlockCountsBySpine[i] = if (updatedBody != null) countLeafBlocksInBody(updatedBody) else 0
+                    anchorsByPath[path] = collectAnchors(updatedDoc)
+                    previousRefs[i] = currentBytes
+                }
+            }
+        }
+
         private fun anchorsFor(
             path: String,
             entries: EpubEntrySource,
@@ -898,20 +1000,16 @@ class Epub private constructor(
         ): Set<String> = cache.getOrPut(path) {
             anchorParseHook?.invoke(path)
             val bytes = entries.readBytesOrNull(path) ?: return@getOrPut emptySet()
-            val document = xml(bytes)
-            val anchors = HashSet<String>()
-            for (el in document.allElements) {
-                val id = el.id()
-                if (id.isNotEmpty()) anchors.add(id)
-                val name = el.attr("name")
-                if (name.isNotEmpty()) anchors.add(name)
-            }
-            anchors
+            collectAnchors(xml(bytes))
         }
 
-        private fun repairTocAnchors(items: List<TocEntry>, entries: EpubEntrySource): Pair<List<TocEntry>, List<String>> {
+        private fun repairTocAnchors(
+            items: List<TocEntry>,
+            entries: EpubEntrySource,
+            precomputedAnchors: Map<String, Set<String>> = emptyMap(),
+        ): Pair<List<TocEntry>, List<String>> {
             var repairs = 0
-            val anchorCache = HashMap<String, Set<String>>()
+            val anchorCache = HashMap<String, Set<String>>(precomputedAnchors)
             fun repair(entry: TocEntry): TocEntry {
                 val valid = if (entry.path !in entries) {
                     true
@@ -967,91 +1065,161 @@ class Epub private constructor(
             book: Epub,
             entries: EpubEntrySource,
             overrides: LinkedHashMap<String, ByteArray>,
+            precomputedAnchors: Map<String, Set<String>> = emptyMap(),
         ): List<String> {
             val opfPath = book.opfPath.takeIf { it in entries } ?: return emptyList()
             val opf = xml(entries.readBytes(opfPath))
-            val pkg = byLocal(opf, "package").firstOrNull() ?: return emptyList()
-            val manifest = byLocal(pkg, "manifest").firstOrNull() ?: return emptyList()
-            val spineElement = byLocal(pkg, "spine").firstOrNull() ?: return emptyList()
+            val pkg = byLocal(opf, "package").firstOrNull()
+            val manifest = pkg?.let { byLocal(it, "manifest").firstOrNull() }
+            val spineElement = pkg?.let { byLocal(it, "spine").firstOrNull() }
+            if (pkg == null || manifest == null || spineElement == null) return emptyList()
             val opfDir = opfPath.substringBeforeLast('/', "")
             val existing = byLocal(manifest, "item")
             val isEpub3 = pkg.attr("version").startsWith("3")
             val existingNav = existing.firstOrNull { "nav" in it.attr("properties").trim().split(Regex("\\s+")) }
             val existingNcx = existing.firstOrNull { it.attr("media-type") == "application/x-dtbncx+xml" }
-            val anchorCache = HashMap<String, Set<String>>()
-            val navUsable = existingNav?.let { item ->
-                val path = resolve(opfDir, item.attr("href"))
-                navToc(entries, opfDir, listOf(item)).let { it.isNotEmpty() && it.all { entry -> validToc(entry, entries, anchorCache) } && path in entries }
-            } == true
-            val ncxUsable = existingNcx?.let { item ->
-                val path = resolve(opfDir, item.attr("href"))
-                ncxToc(entries, opf, opfDir, mapOf(item.attr("id") to item)).let { it.isNotEmpty() && it.all { entry -> validToc(entry, entries, anchorCache) } && path in entries }
-            } == true
-            if (isEpub3 && navUsable || !isEpub3 && ncxUsable) return emptyList()
+            val anchorCache = HashMap<String, Set<String>>(precomputedAnchors)
+            val navUsable = isNavItemUsable(existingNav, entries, opfDir, anchorCache)
+            val ncxUsable = isNcxItemUsable(existingNcx, entries, opf, opfDir, anchorCache)
+            if (if (isEpub3) navUsable else ncxUsable) return emptyList()
             val bookTocValid = book.toc.isNotEmpty() && book.toc.all { validToc(it, entries, anchorCache) }
             val toc = when {
                 isEpub3 && ncxUsable -> ncxToc(entries, opf, opfDir, existing.associateBy { it.attr("id") })
                 bookTocValid -> book.toc
                 else -> generatedToc(entries, book.spine)
             }
-            val reuseExisting = (isEpub3 && existingNav != null) || (!isEpub3 && existingNcx != null)
-            var itemId = when {
-                isEpub3 && existingNav != null -> existingNav.attr("id")
-                !isEpub3 && existingNcx != null -> existingNcx.attr("id")
-                else -> "generated-toc"
-            }
-            var fileName = when {
-                isEpub3 && existingNav != null -> existingNav.attr("href")
-                !isEpub3 && existingNcx != null -> existingNcx.attr("href")
-                isEpub3 -> "nav.xhtml"
-                else -> "toc.ncx"
-            }
-            if (!reuseExisting) {
-                var suffix = 2
-                while (existing.any { it.attr("id") == itemId || resolve(opfDir, it.attr("href")) == resolve(opfDir, fileName) } ||
-                    resolve(opfDir, fileName) in entries
-                ) {
-                    itemId = "generated-toc-$suffix"
-                    val extension = if (isEpub3) "xhtml" else "ncx"
-                    fileName = "generated-toc-$suffix.$extension"
-                    suffix++
-                }
-            }
+            val existingTarget = if (isEpub3) existingNav else existingNcx
+            val (itemId, fileName) = allocateGeneratedTocTarget(existingTarget, isEpub3, existing, opfDir, entries)
+            writeTocOverride(
+                isEpub3 = isEpub3,
+                existingTarget = existingTarget,
+                itemId = itemId,
+                fileName = fileName,
+                opfDir = opfDir,
+                toc = toc,
+                opf = opf,
+                pkg = pkg,
+                manifest = manifest,
+                spineElement = spineElement,
+                overrides = overrides,
+            )
+            overrides[opfPath] = serialize(opf)
+            return listOf(generatedTocWarning(isEpub3, ncxUsable, bookTocValid, book.tocWarnings))
+        }
+
+        private fun generatedTocWarning(
+            isEpub3: Boolean,
+            ncxUsable: Boolean,
+            bookTocValid: Boolean,
+            tocWarnings: List<String>,
+        ): String = when {
+            isEpub3 && ncxUsable -> "NAV gerado a partir do NCX existente"
+            bookTocValid && tocWarnings.none { it.contains("gerado a partir da spine") } -> "Índice reparado e regravado"
+            else -> "Índice gerado a partir da ordem da spine"
+        }
+
+        private fun isNavItemUsable(
+            item: Element?,
+            entries: EpubEntrySource,
+            opfDir: String,
+            anchorCache: MutableMap<String, Set<String>>,
+        ): Boolean {
+            if (item == null) return false
+            val path = resolve(opfDir, item.attr("href"))
+            if (path !in entries) return false
+            val parsed = navToc(entries, opfDir, listOf(item))
+            return parsed.isNotEmpty() && parsed.all { validToc(it, entries, anchorCache) }
+        }
+
+        private fun isNcxItemUsable(
+            item: Element?,
+            entries: EpubEntrySource,
+            opf: Document,
+            opfDir: String,
+            anchorCache: MutableMap<String, Set<String>>,
+        ): Boolean {
+            if (item == null) return false
+            val path = resolve(opfDir, item.attr("href"))
+            if (path !in entries) return false
+            val parsed = ncxToc(entries, opf, opfDir, mapOf(item.attr("id") to item))
+            return parsed.isNotEmpty() && parsed.all { validToc(it, entries, anchorCache) }
+        }
+
+        @Suppress("LongParameterList")
+        private fun writeTocOverride(
+            isEpub3: Boolean,
+            existingTarget: Element?,
+            itemId: String,
+            fileName: String,
+            opfDir: String,
+            toc: List<TocEntry>,
+            opf: Document,
+            pkg: Element,
+            manifest: Element,
+            spineElement: Element,
+            overrides: LinkedHashMap<String, ByteArray>,
+        ) {
             val tocPath = resolve(opfDir, fileName)
             if (isEpub3) {
-                if (existingNav == null) {
+                if (existingTarget == null) {
                     manifest.appendElement("item").attr("id", itemId).attr("href", fileName)
                         .attr("media-type", "application/xhtml+xml").attr("properties", "nav")
                 }
-                overrides[tocPath] = buildString {
-                    append("<html xmlns=\"http://www.w3.org/1999/xhtml\" xmlns:epub=\"http://www.idpf.org/2007/ops\"><head><title>Sumário</title></head><body><nav epub:type=\"toc\" id=\"toc\"><h1>Sumário</h1><ol>")
-                    toc.forEach { entry -> appendNavEntry(entry, tocPath.substringBeforeLast('/', ""), this) }
-                    append("</ol></nav></body></html>")
-                }.toByteArray(Charsets.UTF_8)
+                overrides[tocPath] = buildGeneratedNavBytes(toc, tocPath)
             } else {
-                if (existingNcx == null) manifest.appendElement("item").attr("id", itemId).attr("href", fileName).attr("media-type", "application/x-dtbncx+xml")
+                if (existingTarget == null) {
+                    manifest.appendElement("item").attr("id", itemId).attr("href", fileName)
+                        .attr("media-type", "application/x-dtbncx+xml")
+                }
                 if (spineElement.attr("toc").isBlank()) spineElement.attr("toc", itemId)
-                val uniqueId = pkg.attr("unique-identifier").takeIf { it.isNotBlank() }
-                val uid = byLocal(opf, "identifier").firstOrNull { it.attr("id") == uniqueId }
-                    ?: byLocal(opf, "identifier").firstOrNull()
-                overrides[tocPath] = buildString {
-                    append("<ncx xmlns=\"http://www.daisy.org/z3986/2005/ncx/\" version=\"2005-1\"><head>")
-                    uid?.text()?.trim()?.takeIf { it.isNotEmpty() }?.let { append("<meta name=\"dtb:uid\" content=\"").append(escapeXml(it)).append("\"/>") }
-                    append("</head><docTitle><text>Sumário</text></docTitle><navMap>")
-                    var order = 0
-                    toc.forEachIndexed { index, entry ->
-                        appendNcxEntry(entry, tocPath.substringBeforeLast('/', ""), "generated-${index + 1}", { ++order }, this)
-                    }
-                    append("</navMap></ncx>")
-                }.toByteArray(Charsets.UTF_8)
+                overrides[tocPath] = buildGeneratedNcxBytes(toc, tocPath, opf, pkg)
             }
-            overrides[opfPath] = serialize(opf)
-            val warning = when {
-                isEpub3 && ncxUsable -> "NAV gerado a partir do NCX existente"
-                bookTocValid && book.tocWarnings.none { it.contains("gerado a partir da spine") } -> "Índice reparado e regravado"
-                else -> "Índice gerado a partir da ordem da spine"
+        }
+
+        private fun allocateGeneratedTocTarget(
+            existingTarget: Element?,
+            isEpub3: Boolean,
+            existing: List<Element>,
+            opfDir: String,
+            entries: EpubEntrySource,
+        ): Pair<String, String> {
+            if (existingTarget != null) {
+                return existingTarget.attr("id") to existingTarget.attr("href")
             }
-            return listOf(warning)
+            var itemId = "generated-toc"
+            var fileName = if (isEpub3) "nav.xhtml" else "toc.ncx"
+            var suffix = 2
+            while (existing.any { it.attr("id") == itemId || resolve(opfDir, it.attr("href")) == resolve(opfDir, fileName) } ||
+                resolve(opfDir, fileName) in entries
+            ) {
+                itemId = "generated-toc-$suffix"
+                val extension = if (isEpub3) "xhtml" else "ncx"
+                fileName = "generated-toc-$suffix.$extension"
+                suffix++
+            }
+            return itemId to fileName
+        }
+
+        private fun buildGeneratedNavBytes(toc: List<TocEntry>, tocPath: String): ByteArray = buildString {
+            append("<html xmlns=\"http://www.w3.org/1999/xhtml\" xmlns:epub=\"http://www.idpf.org/2007/ops\"><head><title>Sumário</title></head><body><nav epub:type=\"toc\" id=\"toc\"><h1>Sumário</h1><ol>")
+            toc.forEach { entry -> appendNavEntry(entry, tocPath.substringBeforeLast('/', ""), this) }
+            append("</ol></nav></body></html>")
+        }.toByteArray(Charsets.UTF_8)
+
+        private fun buildGeneratedNcxBytes(toc: List<TocEntry>, tocPath: String, opf: Document, pkg: Element): ByteArray {
+            val uniqueId = pkg.attr("unique-identifier").takeIf { it.isNotBlank() }
+            val uid = byLocal(opf, "identifier").firstOrNull { it.attr("id") == uniqueId }
+                ?: byLocal(opf, "identifier").firstOrNull()
+            return buildString {
+                append("<ncx xmlns=\"http://www.daisy.org/z3986/2005/ncx/\" version=\"2005-1\"><head>")
+                uid?.text()?.trim()?.takeIf { it.isNotEmpty() }?.let { append("<meta name=\"dtb:uid\" content=\"").append(escapeXml(it)).append("\"/>") }
+                append("</head><docTitle><text>Sumário</text></docTitle><navMap>")
+                var order = 0
+                toc.forEachIndexed { index, entry ->
+                    appendNcxEntry(entry, tocPath.substringBeforeLast('/', ""), "generated-${index + 1}", { ++order }, this)
+                }
+                append("</navMap></ncx>")
+            }.toByteArray(Charsets.UTF_8)
         }
 
         private fun relativePath(fromDir: String, target: String): String {
@@ -1506,6 +1674,12 @@ class Epub private constructor(
             }
         }
 
+        private fun countLeafBlocksInBody(body: Element): Int {
+            var count = 0
+            forEachLeafBlock(body) { _, _ -> count++ }
+            return count
+        }
+
         private fun countLeafBlocks(root: Element): Int {
             if (root.normalName() in BLOCK_TAGS && !containsDescendantBlockTag(root)) {
                 return if (hasNonBlankText(root)) 1 else 0
@@ -1662,15 +1836,17 @@ class Epub private constructor(
 
                 for (name in archive.entryNames) {
                     if (!written.add(name)) continue
-                    zip.putNextEntry(ZipEntry(name))
                     val overrideBytes = overrides[name]
                     if (overrideBytes != null) {
+                        zip.putNextEntry(ZipEntry(name))
                         totalWritten += overrideBytes.size
                         if (totalWritten > MAX_TOTAL_BYTES) {
                             throw EpubException("Conteúdo descompactado grande demais (possível ZIP bomb)")
                         }
                         zip.write(overrideBytes)
                     } else {
+                        val entry = buildUnmodifiedZipEntry(name, archive.entryZipMetadata(name))
+                        zip.putNextEntry(entry)
                         archive.openStream(name).use { input ->
                             while (true) {
                                 val n = input.read(buffer)
@@ -1696,6 +1872,21 @@ class Epub private constructor(
                     zip.write(data)
                     zip.closeEntry()
                 }
+            }
+        }
+
+        private fun buildUnmodifiedZipEntry(name: String, metadata: EntryZipMetadata?): ZipEntry {
+            if (metadata == null || metadata.size < 0L || metadata.crc < 0L) return ZipEntry(name)
+            val shouldStore = EpubZipCompressionPolicy.shouldStoreUncompressed(name) || metadata.method == ZipEntry.STORED
+            return if (shouldStore) {
+                ZipEntry(name).apply {
+                    method = ZipEntry.STORED
+                    size = metadata.size
+                    compressedSize = metadata.size
+                    crc = metadata.crc
+                }
+            } else {
+                ZipEntry(name)
             }
         }
 

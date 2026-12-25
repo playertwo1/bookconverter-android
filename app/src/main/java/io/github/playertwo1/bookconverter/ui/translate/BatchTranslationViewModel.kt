@@ -6,6 +6,9 @@ import androidx.lifecycle.viewModelScope
 import io.github.playertwo1.bookconverter.core.provider.Provider
 import io.github.playertwo1.bookconverter.core.provider.ProviderError
 import io.github.playertwo1.bookconverter.core.provider.translationModels
+import io.github.playertwo1.bookconverter.core.translate.CHARS_PER_TOKEN
+import io.github.playertwo1.bookconverter.core.translate.Chunk
+import io.github.playertwo1.bookconverter.core.translate.Estimate
 import io.github.playertwo1.bookconverter.core.translate.Prompt
 import io.github.playertwo1.bookconverter.data.AppDatabase
 import io.github.playertwo1.bookconverter.data.Book
@@ -19,6 +22,8 @@ import io.github.playertwo1.bookconverter.worker.QueueManager
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -31,10 +36,32 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
+sealed interface BatchBookScope {
+    data object Pending : BatchBookScope
+    data object Scanning : BatchBookScope
+    data class Ready(val chunkCount: Int, val charCount: Long) : BatchBookScope
+    data class Unavailable(val reason: String? = null) : BatchBookScope
+}
+
+data class BatchQueueScopeSummary(
+    val totalBooks: Int,
+    val scannedBooks: Int,
+    val unavailableBooks: Int,
+    val isScanning: Boolean,
+    val totalChunks: Int,
+    val totalChars: Long,
+    val estimatedTokensLow: Long,
+    val estimatedTokensHigh: Long,
+) {
+    val completedBooks: Int get() = scannedBooks + unavailableBooks
+    val hasEstimate: Boolean get() = totalChunks > 0 && totalChars > 0L
+}
+
 data class BatchBookItem(
     val book: Book,
     val hasActiveOrQueuedJob: Boolean = false,
     val activeJobStatusLabel: String? = null,
+    val scope: BatchBookScope = BatchBookScope.Pending,
 )
 
 data class BatchEnqueueProgress(
@@ -42,6 +69,81 @@ data class BatchEnqueueProgress(
     val total: Int,
     val currentTitle: String,
 )
+
+internal fun estimateBatchQueueScope(
+    items: List<BatchBookItem>,
+    customInstructions: String? = null,
+): BatchQueueScopeSummary {
+    var scannedBooks = 0
+    var unavailableBooks = 0
+    var isScanning = false
+    var totalChunks = 0
+    var totalChars = 0L
+
+    for (item in items) {
+        when (val scope = item.scope) {
+            BatchBookScope.Pending, BatchBookScope.Scanning -> isScanning = true
+            is BatchBookScope.Ready -> {
+                scannedBooks++
+                totalChunks += scope.chunkCount
+                totalChars += scope.charCount
+            }
+            is BatchBookScope.Unavailable -> unavailableBooks++
+        }
+    }
+
+    val estimate = if (totalChunks > 0 && totalChars > 0L) {
+        val normalizedInstructions = Prompt.normalizeCustomInstructions(customInstructions)
+        val fixedPromptChars = Prompt.systemPrompt(customInstructions = normalizedInstructions).length
+        val fixedPerCall = (fixedPromptChars / CHARS_PER_TOKEN).toLong()
+        val textTokens = totalChars / CHARS_PER_TOKEN
+        Estimate(
+            calls = totalChunks,
+            inputTokens = totalChunks * fixedPerCall + textTokens,
+            outputTokens = textTokens,
+        )
+    } else {
+        null
+    }
+
+    return BatchQueueScopeSummary(
+        totalBooks = items.size,
+        scannedBooks = scannedBooks,
+        unavailableBooks = unavailableBooks,
+        isScanning = isScanning,
+        totalChunks = totalChunks,
+        totalChars = totalChars,
+        estimatedTokensLow = estimate?.low?.total ?: 0L,
+        estimatedTokensHigh = estimate?.high?.total ?: 0L,
+    )
+}
+
+internal suspend fun scanBatchBookScopes(
+    books: List<Book>,
+    shouldScanBook: (Long) -> Boolean = { true },
+    loadChunksForBook: suspend (Book) -> List<Chunk>,
+    onBookScopeUpdated: (bookId: Long, scope: BatchBookScope) -> Unit,
+) {
+    for (book in books) {
+        currentCoroutineContext().ensureActive()
+        if (!shouldScanBook(book.id)) continue
+        onBookScopeUpdated(book.id, BatchBookScope.Scanning)
+        val scope = runSuspendCatching {
+            val chunks = loadChunksForBook(book)
+            if (chunks.isEmpty()) {
+                BatchBookScope.Unavailable("Nenhum texto traduzível encontrado.")
+            } else {
+                val chunkCount = chunks.size
+                val charCount = chunks.sumOf { it.htmlChars.toLong() }
+                BatchBookScope.Ready(chunkCount = chunkCount, charCount = charCount)
+            }
+        }.getOrElse { e ->
+            BatchBookScope.Unavailable(e.message ?: e.javaClass.simpleName)
+        }
+        currentCoroutineContext().ensureActive()
+        onBookScopeUpdated(book.id, scope)
+    }
+}
 
 internal fun resolveActiveOrQueuedJobLabel(jobs: List<BookTranslationSummary>): String? {
     val activeStatuses = JobStatus.ACTIVE_STATUSES + JobStatus.QUEUED
@@ -84,6 +186,7 @@ data class BatchTranslationState(
     val starting: Boolean = false,
     val enqueueProgress: BatchEnqueueProgress? = null,
     val startError: String? = null,
+    val partialEnqueueCreatedCount: Int = 0,
 ) {
     val supportsBatch: Boolean
         get() = when (provider) {
@@ -107,6 +210,9 @@ data class BatchTranslationState(
 
     val canUndoRemoval: Boolean
         get() = lastRemovedItems.isNotEmpty()
+
+    val scopeSummary: BatchQueueScopeSummary
+        get() = estimateBatchQueueScope(items, customInstructions)
 
     val canStart: Boolean
         get() = !loading && items.isNotEmpty() && provider != null && model != null && !starting && !batchCeilingConflict
@@ -161,6 +267,24 @@ data class BatchTranslationState(
         val clamped = text.take(Prompt.MAX_CUSTOM_INSTRUCTIONS_CHARS)
         return if (clamped == customInstructions) this else copy(customInstructions = clamped)
     }
+
+    fun withBatchMode(enabled: Boolean): BatchTranslationState {
+        val next = copy(useBatchMode = enabled)
+        return if (next.batchMode) {
+            next.copy(batchWithoutCeilingFor = next.budget)
+        } else {
+            next
+        }
+    }
+
+    fun withBookScope(bookId: Long, scope: BatchBookScope): BatchTranslationState {
+        if (items.none { it.book.id == bookId }) return this
+        return copy(
+            items = items.map { item ->
+                if (item.book.id == bookId) item.copy(scope = scope) else item
+            },
+        )
+    }
 }
 
 class BatchTranslationViewModel internal constructor(
@@ -205,6 +329,7 @@ class BatchTranslationViewModel internal constructor(
     )
 
     private var modelsJob: Job? = null
+    private var scopeScanJob: Job? = null
 
     init {
         loadBooks()
@@ -214,9 +339,22 @@ class BatchTranslationViewModel internal constructor(
         (settings.lastProvider?.takeIf { it in available } ?: available.firstOrNull())?.let(::selectProvider)
     }
 
+    override fun onCleared() {
+        scopeScanJob?.cancel()
+        super.onCleared()
+    }
+
     fun loadBooks() {
+        scopeScanJob?.cancel()
         viewModelScope.launch {
-            _state.update { it.copy(loading = true, loadError = null) }
+            _state.update {
+                it.copy(
+                    loading = true,
+                    loadError = null,
+                    startError = null,
+                    partialEnqueueCreatedCount = 0,
+                )
+            }
             try {
                 val loadedBooks = withContext(Dispatchers.IO) {
                     val bookDao = db.books()
@@ -246,6 +384,7 @@ class BatchTranslationViewModel internal constructor(
                         seriesSelectionInitialized = true,
                     )
                 }
+                startScopeScan(loadedBooks)
             } catch (ce: CancellationException) {
                 throw ce
             } catch (e: Exception) {
@@ -256,6 +395,26 @@ class BatchTranslationViewModel internal constructor(
                     )
                 }
             }
+        }
+    }
+
+    private fun startScopeScan(books: List<Book>) {
+        scopeScanJob?.cancel()
+        if (books.isEmpty()) return
+        val filterRules = settings.contentFilterRules
+        scopeScanJob = viewModelScope.launch {
+            scanBatchBookScopes(
+                books = books,
+                shouldScanBook = { bookId -> _state.value.items.any { it.book.id == bookId } },
+                loadChunksForBook = { book ->
+                    withContext(Dispatchers.IO) {
+                        TranslationJobPreparer.loadAllChunksForBook(book, filterRules)
+                    }
+                },
+                onBookScopeUpdated = { bookId, scope ->
+                    _state.update { it.withBookScope(bookId, scope) }
+                },
+            )
         }
     }
 
@@ -273,13 +432,14 @@ class BatchTranslationViewModel internal constructor(
         if (_state.value.starting) return
         settings.lastProvider = p
         _state.update {
-            it.copy(
+            val next = it.copy(
                 provider = p,
                 models = Models.Loading,
                 model = null,
                 effort = "medium",
                 rejectedEfforts = emptySet(),
             )
+            if (next.batchMode) next.copy(batchWithoutCeilingFor = next.budget) else next
         }
         loadModels(p)
     }
@@ -345,7 +505,7 @@ class BatchTranslationViewModel internal constructor(
 
     fun setUseBatchMode(enabled: Boolean) {
         if (_state.value.starting) return
-        _state.update { it.copy(useBatchMode = enabled) }
+        _state.update { it.withBatchMode(enabled) }
     }
 
     fun confirmBatchWithoutCeiling() {
@@ -359,7 +519,7 @@ class BatchTranslationViewModel internal constructor(
     }
 
     fun setBudget(text: String) {
-        if (_state.value.starting) return
+        if (_state.value.starting || _state.value.batchMode) return
         _state.update { it.copy(budget = text.filter(Char::isDigit).take(12)) }
     }
 
@@ -388,6 +548,14 @@ class BatchTranslationViewModel internal constructor(
     fun undoLastRemoval() {
         if (_state.value.starting) return
         _state.update { it.undoLastRemoval() }
+        if (scopeScanJob?.isActive != true) {
+            val pendingBooks = _state.value.items
+                .filter { it.scope is BatchBookScope.Pending }
+                .map { it.book }
+            if (pendingBooks.isNotEmpty()) {
+                startScopeScan(pendingBooks)
+            }
+        }
     }
 
     fun needsConsent(): Boolean {
@@ -419,6 +587,7 @@ class BatchTranslationViewModel internal constructor(
             it.copy(
                 starting = true,
                 startError = null,
+                partialEnqueueCreatedCount = 0,
                 enqueueProgress = BatchEnqueueProgress(1, books.size, books.first().title),
             )
         }
@@ -466,7 +635,7 @@ class BatchTranslationViewModel internal constructor(
                         onStarted()
                     }
                 } else {
-                    handleEnqueuePartialFailure(result)
+                    applyPartialEnqueueResult(result)
                 }
             }.onFailure { e ->
                 _state.update {
@@ -474,13 +643,14 @@ class BatchTranslationViewModel internal constructor(
                         starting = false,
                         enqueueProgress = null,
                         startError = "Falha ao enfileirar traduções: " + (e.message ?: e.javaClass.simpleName),
+                        partialEnqueueCreatedCount = 0,
                     )
                 }
             }
         }
     }
 
-    private fun handleEnqueuePartialFailure(result: BatchEnqueueResult) {
+    private fun applyPartialEnqueueResult(result: BatchEnqueueResult) {
         val createdIds = result.createdJobs.mapTo(HashSet()) { it.bookId }
         val errorSummary = result.failures.take(2).joinToString("; ") { "${it.bookTitle}: ${it.reason}" }
         val prefix = if (result.createdJobs.isNotEmpty()) {
@@ -495,6 +665,7 @@ class BatchTranslationViewModel internal constructor(
                 items = st.items.filterNot { it.book.id in createdIds },
                 lastRemovedItems = emptyList(),
                 startError = prefix + errorSummary,
+                partialEnqueueCreatedCount = result.createdJobs.size,
             )
         }
     }

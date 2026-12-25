@@ -34,6 +34,7 @@ import io.github.playertwo1.bookconverter.ui.theme.AppThemeMode
 import io.github.playertwo1.bookconverter.ui.theme.BookconverterTheme
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -403,5 +404,147 @@ class ReviewExportScreenTest {
         composeRule.onNodeWithText("CSS personalizado (avançado)", substring = true)
             .assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "Expandido"))
         composeRule.onNodeWithTag("bilingual_custom_css_field").assertIsDisplayed()
+        composeRule.onNodeWithText(".bc-bilingual-trans", substring = true).assertDoesNotExist()
+        composeRule.onNodeWithText("parágrafos traduzidos", substring = true).assertIsDisplayed()
+    }
+
+    @Test
+    fun defaultRevisarTab_pinsTopBarTabsAndReviewToolbarWhileScrollingBlocks() {
+        val blocks = (1..20).map { idx ->
+            ReviewBlockItem(
+                chunkId = idx.toLong(),
+                chunkIndex = idx - 1,
+                spineIndex = if (idx <= 10) 0 else 1,
+                blockInChunkIndex = 0,
+                globalIndex = idx,
+                originalText = "Original paragraph #$idx.",
+                translatedText = "Parágrafo traduzido #$idx.",
+                status = "COMPLETED",
+            )
+        }
+        val chapters = listOf(
+            ReviewChapterOption(spineIndex = 0, title = "Capítulo 1", blockCount = 10),
+            ReviewChapterOption(spineIndex = 1, title = "Capítulo 2", blockCount = 10),
+        )
+        var findReplaceOpened = false
+
+        composeRule.setContent {
+            BookconverterTheme(themeMode = AppThemeMode.AMOLED) {
+                ReviewExportContent(
+                    uiState = baseUiState(blocks).copy(
+                        chapters = chapters,
+                        chapterTitlesBySpine = mapOf(0 to "Capítulo 1", 1 to "Capítulo 2"),
+                    ),
+                    onBack = {},
+                    onOpenFindAndReplace = { findReplaceOpened = true },
+                )
+            }
+        }
+
+        // First load defaults to Revisar tab with first block visible and export controls hidden.
+        composeRule.onNodeWithTag("review_top_bar").assertIsDisplayed()
+        composeRule.onNodeWithTag("review_tab_revisar").assertIsDisplayed().assertIsSelected()
+        composeRule.onNodeWithTag("review_tab_exportar").assertIsDisplayed().assertIsNotSelected()
+        composeRule.onNodeWithText("Parágrafo traduzido #1.").assertIsDisplayed()
+        composeRule.onNodeWithTag("export_save_epub_button").assertDoesNotExist()
+
+        // Scroll to bottom block #20: tabs, search, chapter selector, and find-and-replace stay visible.
+        composeRule.onNodeWithTag("review_blocks_list")
+            .performScrollToNode(hasText("Bloco #20"))
+        composeRule.onNodeWithTag("review_tab_revisar").assertIsDisplayed()
+        composeRule.onNodeWithTag("review_tab_exportar").assertIsDisplayed()
+        composeRule.onNodeWithTag("review_search_field").assertIsDisplayed()
+        composeRule.onNodeWithTag("review_chapter_selector_button").assertIsDisplayed()
+        composeRule.onNodeWithTag("review_find_replace_button").assertIsDisplayed().performClick()
+        assertTrue(findReplaceOpened)
+
+        // Collapsible filter pills expand on demand.
+        composeRule.onNodeWithTag("review_filter_pills_row").assertDoesNotExist()
+        composeRule.onNodeWithTag("review_filters_toggle").performClick()
+        composeRule.onNodeWithTag("review_filter_pills_row").assertIsDisplayed()
+        composeRule.onNodeWithText("Todos (20)").assertIsDisplayed()
+    }
+
+    @Test
+    fun exportarTab_bilingualModeKeepsSaveEpubReachableAndOpensStyleDialogOnDemand() {
+        val block = ReviewBlockItem(
+            chunkId = 1L,
+            chunkIndex = 0,
+            spineIndex = 0,
+            blockInChunkIndex = 0,
+            globalIndex = 1,
+            originalText = "Call me Ishmael.",
+            translatedText = "Chame-me de Ismael.",
+            status = "COMPLETED",
+        )
+        var state by mutableStateOf(baseUiState(listOf(block)))
+
+        composeRule.setContent {
+            BookconverterTheme(themeMode = AppThemeMode.AMOLED) {
+                ReviewExportContent(
+                    uiState = state,
+                    onBack = {},
+                    onSetExportMode = { mode -> state = state.copy(exportMode = mode) },
+                )
+            }
+        }
+
+        composeRule.onNodeWithTag("review_tab_exportar").performClick()
+        composeRule.onNodeWithText("Bilíngue").performClick()
+
+        // Primary Save EPUB button stays visible without inline bilingual style swatches/CSS.
+        composeRule.onNodeWithTag("export_save_epub_button").assertIsDisplayed()
+        composeRule.onNodeWithTag("bilingual_style_summary_row").assertIsDisplayed()
+        composeRule.onNodeWithTag("bilingual_style_panel").assertDoesNotExist()
+
+        // Opening the style editor shows the full panel inside a dialog.
+        composeRule.onNodeWithTag("bilingual_style_open_button").performClick()
+        composeRule.onNodeWithTag("bilingual_style_panel").assertIsDisplayed()
+        composeRule.onNodeWithText("Concluir").performClick()
+        composeRule.onNodeWithTag("bilingual_style_panel").assertDoesNotExist()
+    }
+
+    @Test
+    fun exportarTab_hidesDriveUploadButtonsWhenDisconnectedAndOpensSettings() {
+        val block = ReviewBlockItem(
+            chunkId = 1L,
+            chunkIndex = 0,
+            spineIndex = 0,
+            blockInChunkIndex = 0,
+            globalIndex = 1,
+            originalText = "Call me Ishmael.",
+            translatedText = "Chame-me de Ismael.",
+            status = "COMPLETED",
+        )
+        var state by mutableStateOf(baseUiState(listOf(block)).copy(isDriveConnected = false))
+        var settingsOpened = false
+
+        composeRule.setContent {
+            BookconverterTheme(themeMode = AppThemeMode.AMOLED) {
+                ReviewExportContent(
+                    uiState = state,
+                    onBack = {},
+                    onOpenSettings = { settingsOpened = true },
+                )
+            }
+        }
+
+        composeRule.onNodeWithTag("review_tab_exportar").performClick()
+
+        composeRule.onNodeWithTag("export_drive_epub_button").assertDoesNotExist()
+        composeRule.onNodeWithTag("export_drive_pdf_button").assertDoesNotExist()
+        composeRule.onNodeWithTag("review_export_list")
+            .performScrollToNode(hasText("Conectar em Ajustes"))
+        composeRule.onNodeWithTag("drive_open_settings_button")
+            .assertIsDisplayed()
+            .performClick()
+        assertTrue(settingsOpened)
+
+        // When Drive becomes connected, both upload buttons render and the prompt disappears.
+        state = state.copy(isDriveConnected = true)
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("drive_disconnected_prompt").assertDoesNotExist()
+        composeRule.onNodeWithTag("export_drive_epub_button").assertExists()
+        composeRule.onNodeWithTag("export_drive_pdf_button").assertExists()
     }
 }

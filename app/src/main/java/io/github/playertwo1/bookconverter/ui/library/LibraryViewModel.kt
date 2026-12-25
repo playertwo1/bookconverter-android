@@ -454,6 +454,9 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
     private val _importProgress = MutableStateFlow<BatchImportProgress?>(null)
     val importProgress: StateFlow<BatchImportProgress?> = _importProgress.asStateFlow()
 
+    private val _importActivatedSelection = MutableStateFlow(false)
+    val importActivatedSelection: StateFlow<Boolean> = _importActivatedSelection.asStateFlow()
+
     private val _selection = MutableStateFlow(LibrarySelectionState())
     val selection: StateFlow<LibrarySelectionState> = _selection.asStateFlow()
 
@@ -489,6 +492,7 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun toggleSelectionMode() {
+        _importActivatedSelection.value = false
         _selection.update { if (it.active) it.exit() else it.enter() }
     }
 
@@ -505,6 +509,7 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun clearSelection() {
+        _importActivatedSelection.value = false
         _selection.value = LibrarySelectionState()
     }
 
@@ -538,6 +543,7 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             _importing.value = true
             _importProgress.value = null
+            _importActivatedSelection.value = false
             try {
                 val result = importSingleUri(uri)
                 _message.value = when {
@@ -573,6 +579,7 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
         }
         viewModelScope.launch {
             _importing.value = true
+            _importActivatedSelection.value = false
             _importProgress.value = BatchImportProgress(
                 currentIndex = 1,
                 total = uris.size,
@@ -596,6 +603,7 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
                         active = true,
                         selectedBookIds = summary.importedBookIds,
                     )
+                    _importActivatedSelection.value = true
                 }
             } catch (ce: CancellationException) {
                 throw ce
@@ -611,5 +619,6 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
 
     fun clearMessage() {
         _message.value = null
+        _importActivatedSelection.value = false
     }
 }

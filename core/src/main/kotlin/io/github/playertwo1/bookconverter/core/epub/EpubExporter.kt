@@ -276,6 +276,11 @@ object EpubExporter {
         return result
     }
 
+    private class PrecomputedExportValidation(
+        val exportedBlockCountsBySpine: IntArray,
+        val anchorsByPath: Map<String, Set<String>>,
+    )
+
     private data class OriginalStructureSnapshot(
         val spine: List<String>,
         val declaredSpine: List<DeclaredSpineItem>,
@@ -382,13 +387,17 @@ object EpubExporter {
             }
 
             val report = try {
-                Epub.open(staged).use { exportedBook ->
+                Epub.openForValidation(staged, stats.anchorsByPath).use { exportedBook ->
                     validateAgainstSnapshot(
                         original = snapshot,
                         exportedBook = exportedBook,
                         translatedBlocks = translatedBlocks,
                         untranslatedBlocks = untranslatedBlocks,
                         modifiedSpineIndices = stats.modifiedSpineIndices,
+                        precomputed = PrecomputedExportValidation(
+                            exportedBlockCountsBySpine = stats.exportedBlockCountsBySpine,
+                            anchorsByPath = stats.anchorsByPath,
+                        ),
                     ).copy(warnings = (snapshot.tocWarnings + stats.warnings + exportedBook.tocWarnings).distinct())
                 }
             } catch (e: Exception) {
@@ -452,6 +461,7 @@ object EpubExporter {
         translatedBlocks: Int = -1,
         untranslatedBlocks: Int = -1,
         modifiedSpineIndices: BooleanArray? = null,
+        precomputed: PrecomputedExportValidation? = null,
     ): ExportValidationReport {
         val spineCountOriginal = original.spine.size
         val spineCountExported = exportedBook.spine.size
@@ -472,35 +482,15 @@ object EpubExporter {
             issues.add("Spine declarada no OPF divergente do original (referências, ordem ou itens não lineares)")
         }
 
-        fun tocTargets(items: List<TocEntry>): List<TocEntry> = items.flatMap { listOf(it) + tocTargets(it.children) }
-        val anchorCache = HashMap<String, Set<String>>()
-        for (entry in tocTargets(exportedBook.toc)) {
-            if (!exportedBook.hasEntry(entry.path)) {
-                issues.add("Link do índice aponta para arquivo ausente: ${entry.path}")
-            } else if (entry.fragment != null) {
-                if (!exportedBook.hasAnchor(entry.path, entry.fragment, anchorCache)) {
-                    issues.add("Link do índice aponta para âncora ausente em ${entry.path}")
-                }
-            }
-        }
+        validateTocTargets(exportedBook, precomputed?.anchorsByPath.orEmpty(), issues)
 
-        val canReuseUnmodified = modifiedSpineIndices != null &&
-            sameSpine &&
-            modifiedSpineIndices.size == original.spine.size
-
-        var exportedTotalBlocks = 0
-        val exportedBlockCountsBySpine = IntArray(original.spine.size)
-        for (i in exportedBook.spine.indices) {
-            val count = if (canReuseUnmodified && !modifiedSpineIndices!![i]) {
-                original.blockCountsBySpine[i]
-            } else {
-                exportedBook.countBlocksInSpine(i)
-            }
-            exportedTotalBlocks += count
-            if (i in exportedBlockCountsBySpine.indices) {
-                exportedBlockCountsBySpine[i] = count
-            }
-        }
+        val (exportedTotalBlocks, exportedBlockCountsBySpine) = resolveExportedBlockCounts(
+            original = original,
+            exportedBook = exportedBook,
+            sameSpine = sameSpine,
+            modifiedSpineIndices = modifiedSpineIndices,
+            precomputed = precomputed,
+        )
 
         val expectedTotalBlocks = original.expectedExportedTotalBlocks
         if (exportedTotalBlocks != expectedTotalBlocks) {
@@ -532,5 +522,53 @@ object EpubExporter {
             issues = issues,
             warnings = original.tocWarnings + exportedBook.tocWarnings,
         )
+    }
+
+    private fun validateTocTargets(
+        exportedBook: Epub,
+        precomputedAnchors: Map<String, Set<String>>,
+        issues: MutableList<String>,
+    ) {
+        fun tocTargets(items: List<TocEntry>): List<TocEntry> = items.flatMap { listOf(it) + tocTargets(it.children) }
+        val anchorCache = HashMap<String, Set<String>>(precomputedAnchors)
+        for (entry in tocTargets(exportedBook.toc)) {
+            if (!exportedBook.hasEntry(entry.path)) {
+                issues.add("Link do índice aponta para arquivo ausente: ${entry.path}")
+            } else if (entry.fragment != null) {
+                if (!exportedBook.hasAnchor(entry.path, entry.fragment, anchorCache)) {
+                    issues.add("Link do índice aponta para âncora ausente em ${entry.path}")
+                }
+            }
+        }
+    }
+
+    private fun resolveExportedBlockCounts(
+        original: OriginalStructureSnapshot,
+        exportedBook: Epub,
+        sameSpine: Boolean,
+        modifiedSpineIndices: BooleanArray?,
+        precomputed: PrecomputedExportValidation?,
+    ): Pair<Int, IntArray> {
+        val canReusePrecomputed = precomputed != null &&
+            sameSpine &&
+            precomputed.exportedBlockCountsBySpine.size == original.spine.size
+        val canReuseUnmodified = modifiedSpineIndices != null &&
+            sameSpine &&
+            modifiedSpineIndices.size == original.spine.size
+
+        var exportedTotalBlocks = 0
+        val exportedBlockCountsBySpine = IntArray(original.spine.size)
+        for (i in exportedBook.spine.indices) {
+            val count = when {
+                canReusePrecomputed -> precomputed!!.exportedBlockCountsBySpine[i]
+                canReuseUnmodified && !modifiedSpineIndices!![i] -> original.blockCountsBySpine[i]
+                else -> exportedBook.countBlocksInSpine(i)
+            }
+            exportedTotalBlocks += count
+            if (i in exportedBlockCountsBySpine.indices) {
+                exportedBlockCountsBySpine[i] = count
+            }
+        }
+        return exportedTotalBlocks to exportedBlockCountsBySpine
     }
 }

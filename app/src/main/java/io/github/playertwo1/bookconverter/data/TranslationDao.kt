@@ -51,6 +51,13 @@ data class ChunkProgressSnapshot(
     val outputTokens: Long,
 )
 
+data class ChunkReplaceSnapshot(
+    val id: Long,
+    val blockCount: Int,
+    val translatedText: String?,
+    val status: String,
+)
+
 data class BulkChunkUpdate(
     val chunkId: Long,
     val translatedText: String?,
@@ -58,6 +65,22 @@ data class BulkChunkUpdate(
 )
 
 private const val SNAPSHOT_BATCH_QUERY_SIZE = 500
+
+private suspend fun loadChunkReplaceSnapshotsByIds(
+    dao: TranslationDao,
+    jobId: Long,
+    chunkIds: Collection<Long>,
+): Map<Long, ChunkReplaceSnapshot> {
+    if (chunkIds.isEmpty()) return emptyMap()
+    val distinctIds = chunkIds.distinct()
+    val snapshotsById = HashMap<Long, ChunkReplaceSnapshot>(distinctIds.size)
+    for (slice in distinctIds.chunked(SNAPSHOT_BATCH_QUERY_SIZE)) {
+        for (snapshot in dao.chunkReplaceSnapshots(jobId, slice)) {
+            snapshotsById[snapshot.id] = snapshot
+        }
+    }
+    return snapshotsById
+}
 
 internal fun mergePreservingEditedBlocks(
     existingTranslatedText: String?,
@@ -106,6 +129,105 @@ data class BatchApplySummary(
     val pendingChunks: Int,
     val failedChunks: Int,
 )
+
+private data class BatchWindowDelta(
+    val deltaDone: Int,
+    val deltaInputTokens: Long,
+    val deltaOutputTokens: Long,
+    val wroteCacheEntry: Boolean,
+    val latestCacheWriteAt: Long,
+)
+
+private suspend fun loadChunkProgressSnapshots(
+    dao: TranslationDao,
+    distinctIds: Set<Long>,
+): HashMap<Long, ChunkProgressSnapshot> {
+    val snapshotsById = HashMap<Long, ChunkProgressSnapshot>(distinctIds.size)
+    for (slice in distinctIds.chunked(SNAPSHOT_BATCH_QUERY_SIZE)) {
+        for (snapshot in dao.chunkProgressSnapshots(slice)) {
+            snapshotsById[snapshot.id] = snapshot
+        }
+    }
+    return snapshotsById
+}
+
+private suspend fun applyBatchWindowFailures(
+    dao: TranslationDao,
+    jobId: Long,
+    failed: List<BatchChunkFailure>,
+    snapshotsById: HashMap<Long, ChunkProgressSnapshot>,
+): Int {
+    var deltaDone = 0
+    for (item in failed) {
+        dao.markChunkFailed(
+            chunkId = item.chunkId,
+            attemptCount = item.attemptCount,
+            errorMessage = item.errorMessage,
+            updatedAt = item.updatedAt,
+        )
+        val previous = snapshotsById[item.chunkId] ?: continue
+        if (previous.jobId == jobId && previous.status == ChunkStatus.COMPLETED) {
+            deltaDone -= 1
+        }
+        snapshotsById[item.chunkId] = previous.copy(status = ChunkStatus.FAILED)
+    }
+    return deltaDone
+}
+
+private suspend fun applyBatchWindowCompletions(
+    dao: TranslationDao,
+    jobId: Long,
+    completed: List<BatchChunkCompletion>,
+    updatedAt: Long,
+    cacheContext: TranslationCacheContext?,
+    snapshotsById: HashMap<Long, ChunkProgressSnapshot>,
+): BatchWindowDelta {
+    var deltaDone = 0
+    var deltaInputTokens = 0L
+    var deltaOutputTokens = 0L
+    var wroteCacheEntry = false
+    var latestCacheWriteAt = updatedAt
+
+    for (item in completed) {
+        val previous = snapshotsById[item.chunkId]
+        val finalTranslatedText = if (previous != null && previous.status != ChunkStatus.COMPLETED) {
+            mergePreservingEditedBlocks(
+                existingTranslatedText = previous.translatedText,
+                incomingTranslatedText = item.translatedText,
+                blockCount = previous.blockCount,
+            )
+        } else {
+            item.translatedText
+        }
+        dao.updateChunkCompleted(
+            chunkId = item.chunkId,
+            translatedText = finalTranslatedText,
+            inputTokens = item.inputTokens,
+            outputTokens = item.outputTokens,
+            updatedAt = item.updatedAt,
+        )
+        if (previous != null) {
+            if (previous.jobId == jobId) {
+                if (previous.status != ChunkStatus.COMPLETED) {
+                    deltaDone += 1
+                }
+                deltaInputTokens += item.inputTokens - previous.inputTokens
+                deltaOutputTokens += item.outputTokens - previous.outputTokens
+            }
+            if (upsertChunkCacheIfEligible(dao, cacheContext, previous.sourceText, finalTranslatedText, item.updatedAt)) {
+                wroteCacheEntry = true
+                latestCacheWriteAt = maxOf(latestCacheWriteAt, item.updatedAt)
+            }
+            snapshotsById[item.chunkId] = previous.copy(
+                status = ChunkStatus.COMPLETED,
+                translatedText = finalTranslatedText,
+                inputTokens = item.inputTokens,
+                outputTokens = item.outputTokens,
+            )
+        }
+    }
+    return BatchWindowDelta(deltaDone, deltaInputTokens, deltaOutputTokens, wroteCacheEntry, latestCacheWriteAt)
+}
 
 @Dao
 interface TranslationDao {
@@ -284,6 +406,13 @@ interface TranslationDao {
         updateJobStatus(jobId, JobStatus.QUEUED, null, updatedAt)
     }
 
+    @Transaction
+    suspend fun resumeJobWithBudget(jobId: Long, newBudget: Long, updatedAt: Long) {
+        resetFailedChunksToPending(jobId, updatedAt)
+        updateJobBudget(jobId, newBudget, updatedAt)
+        updateJobStatus(jobId, JobStatus.QUEUED, null, updatedAt)
+    }
+
     @Query(
         """
         UPDATE TranslationChunk 
@@ -309,6 +438,14 @@ interface TranslationDao {
 
     @Query("SELECT id, jobId, status, blockCount, sourceText, translatedText, inputTokens, outputTokens FROM TranslationChunk WHERE id IN (:chunkIds)")
     suspend fun chunkProgressSnapshots(chunkIds: List<Long>): List<ChunkProgressSnapshot>
+
+    @Query("SELECT id, blockCount, translatedText, status FROM TranslationChunk WHERE jobId = :jobId AND id IN (:chunkIds)")
+    suspend fun chunkReplaceSnapshots(jobId: Long, chunkIds: List<Long>): List<ChunkReplaceSnapshot>
+
+    suspend fun chunkReplaceSnapshotsByIds(
+        jobId: Long,
+        chunkIds: Collection<Long>,
+    ): Map<Long, ChunkReplaceSnapshot> = loadChunkReplaceSnapshotsByIds(this, jobId, chunkIds)
 
     @Query(
         """
@@ -419,6 +556,7 @@ interface TranslationDao {
         failed: List<BatchChunkFailure>,
         updatedAt: Long,
         cacheContext: TranslationCacheContext? = null,
+        pruneCacheOnCommit: Boolean = true,
     ) {
         if (failed.isEmpty() && completed.isEmpty()) return
 
@@ -426,82 +564,26 @@ interface TranslationDao {
         for (item in failed) distinctIds.add(item.chunkId)
         for (item in completed) distinctIds.add(item.chunkId)
 
-        val snapshotsById = HashMap<Long, ChunkProgressSnapshot>(distinctIds.size)
-        for (slice in distinctIds.chunked(SNAPSHOT_BATCH_QUERY_SIZE)) {
-            for (snapshot in chunkProgressSnapshots(slice)) {
-                snapshotsById[snapshot.id] = snapshot
-            }
-        }
-
-        var deltaDone = 0
-        var deltaInputTokens = 0L
-        var deltaOutputTokens = 0L
-        var wroteCacheEntry = false
-        var latestCacheWriteAt = updatedAt
-
-        for (item in failed) {
-            markChunkFailed(
-                chunkId = item.chunkId,
-                attemptCount = item.attemptCount,
-                errorMessage = item.errorMessage,
-                updatedAt = item.updatedAt,
-            )
-            val previous = snapshotsById[item.chunkId]
-            if (previous != null) {
-                if (previous.jobId == jobId && previous.status == ChunkStatus.COMPLETED) {
-                    deltaDone -= 1
-                }
-                snapshotsById[item.chunkId] = previous.copy(status = ChunkStatus.FAILED)
-            }
-        }
-        for (item in completed) {
-            val previous = snapshotsById[item.chunkId]
-            val finalTranslatedText = if (previous != null && previous.status != ChunkStatus.COMPLETED) {
-                mergePreservingEditedBlocks(
-                    existingTranslatedText = previous.translatedText,
-                    incomingTranslatedText = item.translatedText,
-                    blockCount = previous.blockCount,
-                )
-            } else {
-                item.translatedText
-            }
-            updateChunkCompleted(
-                chunkId = item.chunkId,
-                translatedText = finalTranslatedText,
-                inputTokens = item.inputTokens,
-                outputTokens = item.outputTokens,
-                updatedAt = item.updatedAt,
-            )
-            if (previous != null) {
-                if (previous.jobId == jobId) {
-                    if (previous.status != ChunkStatus.COMPLETED) {
-                        deltaDone += 1
-                    }
-                    deltaInputTokens += item.inputTokens - previous.inputTokens
-                    deltaOutputTokens += item.outputTokens - previous.outputTokens
-                }
-                if (upsertChunkCacheIfEligible(this, cacheContext, previous.sourceText, finalTranslatedText, item.updatedAt)) {
-                    wroteCacheEntry = true
-                    latestCacheWriteAt = maxOf(latestCacheWriteAt, item.updatedAt)
-                }
-                snapshotsById[item.chunkId] = previous.copy(
-                    status = ChunkStatus.COMPLETED,
-                    translatedText = finalTranslatedText,
-                    inputTokens = item.inputTokens,
-                    outputTokens = item.outputTokens,
-                )
-            }
-        }
+        val snapshotsById = loadChunkProgressSnapshots(this, distinctIds)
+        val failedDeltaDone = applyBatchWindowFailures(this, jobId, failed, snapshotsById)
+        val completionDelta = applyBatchWindowCompletions(
+            dao = this,
+            jobId = jobId,
+            completed = completed,
+            updatedAt = updatedAt,
+            cacheContext = cacheContext,
+            snapshotsById = snapshotsById,
+        )
 
         applyJobProgressDelta(
             jobId = jobId,
-            deltaDone = deltaDone,
-            deltaInputTokens = deltaInputTokens,
-            deltaOutputTokens = deltaOutputTokens,
+            deltaDone = failedDeltaDone + completionDelta.deltaDone,
+            deltaInputTokens = completionDelta.deltaInputTokens,
+            deltaOutputTokens = completionDelta.deltaOutputTokens,
             updatedAt = updatedAt,
         )
-        if (wroteCacheEntry) {
-            pruneCache(now = latestCacheWriteAt)
+        if (completionDelta.wroteCacheEntry && pruneCacheOnCommit) {
+            pruneCache(now = completionDelta.latestCacheWriteAt)
         }
     }
 
@@ -646,16 +728,17 @@ interface TranslationDao {
     @Query(
         """
         INSERT INTO TranslationCacheEntry (
-            cacheKey, bookId, sourceTextHash, contextFingerprint, translatedText, updatedAt
+            cacheKey, bookId, sourceTextHash, contextFingerprint, translatedText, updatedAt, byteSize
         ) VALUES (
-            :cacheKey, :bookId, :sourceTextHash, :contextFingerprint, :translatedText, :updatedAt
+            :cacheKey, :bookId, :sourceTextHash, :contextFingerprint, :translatedText, :updatedAt, LENGTH(CAST(:translatedText AS BLOB))
         )
         ON CONFLICT(cacheKey) DO UPDATE SET
             bookId = excluded.bookId,
             sourceTextHash = excluded.sourceTextHash,
             contextFingerprint = excluded.contextFingerprint,
             translatedText = excluded.translatedText,
-            updatedAt = excluded.updatedAt
+            updatedAt = excluded.updatedAt,
+            byteSize = excluded.byteSize
         """,
     )
     suspend fun upsertCacheEntry(
@@ -676,13 +759,13 @@ interface TranslationDao {
     @Query("DELETE FROM TranslationCacheEntry WHERE updatedAt < :minUpdatedAt")
     suspend fun deleteExpiredCacheEntries(minUpdatedAt: Long): Int
 
-    @Query("SELECT COUNT(*) AS entryCount, COALESCE(SUM(LENGTH(CAST(translatedText AS BLOB))), 0) AS totalBytes FROM TranslationCacheEntry")
+    @Query("SELECT COUNT(*) AS entryCount, COALESCE(SUM(byteSize), 0) AS totalBytes FROM TranslationCacheEntry")
     suspend fun cacheStats(): TranslationCacheStats
 
     @Query("DELETE FROM TranslationCacheEntry WHERE id IN (SELECT id FROM TranslationCacheEntry ORDER BY updatedAt ASC, id ASC LIMIT :limit)")
     suspend fun deleteOldestCacheEntries(limit: Int): Int
 
-    @Query("SELECT id, LENGTH(CAST(translatedText AS BLOB)) AS byteSize FROM TranslationCacheEntry ORDER BY updatedAt ASC, id ASC LIMIT :limit")
+    @Query("SELECT id, byteSize FROM TranslationCacheEntry ORDER BY updatedAt ASC, id ASC LIMIT :limit")
     suspend fun oldestCacheEntrySizes(limit: Int): List<CacheEntrySize>
 
     @Query("DELETE FROM TranslationCacheEntry WHERE id IN (:ids)")

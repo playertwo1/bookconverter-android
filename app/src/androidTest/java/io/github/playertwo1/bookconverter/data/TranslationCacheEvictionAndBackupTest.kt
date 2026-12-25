@@ -96,6 +96,102 @@ class TranslationCacheEvictionAndBackupTest {
     }
 
     @Test
+    fun upsertPersistsMultiByteUtf8ByteSizeAndDeferredBatchWindowsPruneOnce() = runBlocking {
+        val db = openInMemoryDb()
+        try {
+            val bookId = insertBook(db, "O Cortiço", "sha_utf8_batch")
+            val dao = db.translations()
+            val ctx = TranslationCacheContext(
+                bookId = bookId,
+                provider = Provider.OPENAI.name,
+                modelId = "gpt-4o",
+                glossarySnapshot = null,
+                styleNotesSnapshot = null,
+                customInstructionsSnapshot = null,
+                bookContext = null,
+            )
+
+            val accented = "⟦1⟧Olá, ação e coração!"
+            val expectedBytes = accented.toByteArray(Charsets.UTF_8).size.toLong()
+            assertTrue(expectedBytes > accented.length)
+
+            val parts = ctx.buildKeyParts("⟦1⟧Hello")
+            dao.upsertCacheEntry(parts.cacheKey, bookId, parts.sourceTextHash, parts.contextFingerprint, accented, 1_000L)
+            val stored = dao.findCacheEntriesByKeys(listOf(parts.cacheKey)).single()
+            assertEquals(expectedBytes, stored.byteSize)
+            assertEquals(TranslationCacheStats(entryCount = 1, totalBytes = expectedBytes), dao.cacheStats())
+
+            // Conflict update refreshes byteSize
+            val longerAccented = "⟦1⟧Tradução revisada com acentuação completa"
+            val longerBytes = longerAccented.toByteArray(Charsets.UTF_8).size.toLong()
+            dao.upsertCacheEntry(parts.cacheKey, bookId, parts.sourceTextHash, parts.contextFingerprint, longerAccented, 2_000L)
+            assertEquals(longerBytes, dao.findCacheEntriesByKeys(listOf(parts.cacheKey)).single().byteSize)
+            assertEquals(TranslationCacheStats(entryCount = 1, totalBytes = longerBytes), dao.cacheStats())
+
+            // Multi-window batch commits with pruneCacheOnCommit = false defer pruning until a single pruneCache call
+            val jobId = dao.createJobWithChunks(
+                job = TranslationJob(
+                    bookId = bookId,
+                    status = JobStatus.WAITING_BATCH,
+                    provider = Provider.OPENAI.name,
+                    modelId = "gpt-4o",
+                    blockTotal = 3,
+                    createdAt = 2_000L,
+                    updatedAt = 2_000L,
+                    executionMode = "BATCH",
+                    remoteBatchId = "batch-utf8",
+                ),
+                chunks = (0..2).map { idx ->
+                    TranslationChunk(
+                        chunkIndex = idx,
+                        spineIndex = 0,
+                        startBlockIndex = idx,
+                        endBlockIndex = idx,
+                        blockCount = 1,
+                        sourceText = "⟦1⟧Chunk $idx",
+                        updatedAt = 2_000L,
+                    )
+                },
+            )
+            val chunks = dao.chunksForJob(jobId)
+            dao.applyBatchResultsWindowAndSyncJob(
+                jobId = jobId,
+                completed = listOf(
+                    BatchChunkCompletion(chunks[0].id, "⟦1⟧Bloco um", 10L, 10L, 3_000L),
+                    BatchChunkCompletion(chunks[1].id, "⟦1⟧Bloco dois", 10L, 10L, 3_100L),
+                ),
+                failed = emptyList(),
+                updatedAt = 3_100L,
+                cacheContext = ctx,
+                pruneCacheOnCommit = false,
+            )
+            dao.applyBatchResultsWindowAndSyncJob(
+                jobId = jobId,
+                completed = listOf(
+                    BatchChunkCompletion(chunks[2].id, "⟦1⟧Bloco três", 10L, 10L, 3_200L),
+                ),
+                failed = emptyList(),
+                updatedAt = 3_200L,
+                cacheContext = ctx,
+                pruneCacheOnCommit = false,
+            )
+            // All 4 entries (1 initial + 3 batch) exist before the single post-drain prune
+            assertEquals(4, dao.countCacheEntries())
+
+            val evicted = dao.pruneCache(
+                now = 4_000L,
+                ttlMs = 10_000L,
+                maxEntries = 2,
+                maxTotalBytes = 10_000L,
+            )
+            assertEquals(2, evicted)
+            assertEquals(2, dao.countCacheEntries())
+        } finally {
+            db.close()
+        }
+    }
+
+    @Test
     fun backupExportStripsCacheEntriesCompactsSnapshotPassesIntegrityAndPreservesLiveCache() = runBlocking {
         val dbName = "backup-strip-cache-test.db"
         context.deleteDatabase(dbName)

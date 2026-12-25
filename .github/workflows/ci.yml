@@ -15,20 +15,20 @@ permissions:
 
 jobs:
   build:
-    name: Spotless, Detekt, Testes JVM, Lint + assembleDebug
+    name: Spotless, Detekt, Testes JVM, Lint + assembleDebug/Release
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
       - name: JDK 17
-        uses: actions/setup-java@v5
+        uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5.7.0
         with:
           distribution: temurin
           java-version: '17'
 
       - name: Android SDK
-        uses: android-actions/setup-android@v4
+        uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4.0.4
 
       - name: Instalar Android SDK 36, CMake 3.22.1 e NDK 28.2.13676358
         run: |
@@ -36,14 +36,14 @@ jobs:
           sdkmanager --install "platforms;android-36" "cmake;3.22.1" "ndk;28.2.13676358"
 
       - name: Gradle (cache)
-        uses: gradle/actions/setup-gradle@v4
+        uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a # v4.4.3
 
-      - name: Spotless, Detekt, Testes (core + app), Lint e APK debug
+      - name: Spotless, Detekt, Testes (core + app), Lint (debug + release) e APKs (debug + release sem assinatura)
         run: ./scripts/ci.sh
 
       - name: Relatórios de teste, Detekt e lint
         if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: test-reports
           path: |
@@ -52,4 +52,5 @@ jobs:
             core/build/reports/detekt/
             app/build/reports/detekt/
             app/build/reports/lint-results-debug.*
+            app/build/reports/lint-results-release.*
           if-no-files-found: ignore
