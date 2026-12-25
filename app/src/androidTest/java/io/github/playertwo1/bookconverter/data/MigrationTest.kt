@@ -12,6 +12,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNotSame
 import org.junit.Assert.assertSame
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -42,6 +43,7 @@ class MigrationTest {
                 AppDatabase.MIGRATION_6_7,
                 AppDatabase.MIGRATION_7_8,
                 AppDatabase.MIGRATION_8_9,
+                AppDatabase.MIGRATION_9_10,
             )
             .build()
         runBlocking {
@@ -72,6 +74,7 @@ class MigrationTest {
         helper.runMigrationsAndValidate(dbName, 7, true, AppDatabase.MIGRATION_6_7)
         helper.runMigrationsAndValidate(dbName, 8, true, AppDatabase.MIGRATION_7_8)
         helper.runMigrationsAndValidate(dbName, 9, true, AppDatabase.MIGRATION_8_9)
+        helper.runMigrationsAndValidate(dbName, 10, true, AppDatabase.MIGRATION_9_10)
 
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val db = Room.databaseBuilder(context, AppDatabase::class.java, dbName)
@@ -84,6 +87,7 @@ class MigrationTest {
                 AppDatabase.MIGRATION_6_7,
                 AppDatabase.MIGRATION_7_8,
                 AppDatabase.MIGRATION_8_9,
+                AppDatabase.MIGRATION_9_10,
             )
             .build()
 
@@ -200,6 +204,7 @@ class MigrationTest {
         helper.runMigrationsAndValidate(dbName, 7, true, AppDatabase.MIGRATION_6_7)
         helper.runMigrationsAndValidate(dbName, 8, true, AppDatabase.MIGRATION_7_8)
         helper.runMigrationsAndValidate(dbName, 9, true, AppDatabase.MIGRATION_8_9)
+        helper.runMigrationsAndValidate(dbName, 10, true, AppDatabase.MIGRATION_9_10)
 
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val db = Room.databaseBuilder(context, AppDatabase::class.java, dbName)
@@ -212,6 +217,7 @@ class MigrationTest {
                 AppDatabase.MIGRATION_6_7,
                 AppDatabase.MIGRATION_7_8,
                 AppDatabase.MIGRATION_8_9,
+                AppDatabase.MIGRATION_9_10,
             )
             .build()
 
@@ -308,6 +314,7 @@ class MigrationTest {
         helper.runMigrationsAndValidate(dbName, 7, true, AppDatabase.MIGRATION_6_7)
         helper.runMigrationsAndValidate(dbName, 8, true, AppDatabase.MIGRATION_7_8)
         helper.runMigrationsAndValidate(dbName, 9, true, AppDatabase.MIGRATION_8_9)
+        helper.runMigrationsAndValidate(dbName, 10, true, AppDatabase.MIGRATION_9_10)
 
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val db = Room.databaseBuilder(context, AppDatabase::class.java, dbName)
@@ -320,6 +327,7 @@ class MigrationTest {
                 AppDatabase.MIGRATION_6_7,
                 AppDatabase.MIGRATION_7_8,
                 AppDatabase.MIGRATION_8_9,
+                AppDatabase.MIGRATION_9_10,
             )
             .build()
 
@@ -364,6 +372,7 @@ class MigrationTest {
         helper.runMigrationsAndValidate(dbName, 7, true, AppDatabase.MIGRATION_6_7)
         helper.runMigrationsAndValidate(dbName, 8, true, AppDatabase.MIGRATION_7_8)
         helper.runMigrationsAndValidate(dbName, 9, true, AppDatabase.MIGRATION_8_9)
+        helper.runMigrationsAndValidate(dbName, 10, true, AppDatabase.MIGRATION_9_10)
 
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val db = Room.databaseBuilder(context, AppDatabase::class.java, dbName)
@@ -376,6 +385,7 @@ class MigrationTest {
                 AppDatabase.MIGRATION_6_7,
                 AppDatabase.MIGRATION_7_8,
                 AppDatabase.MIGRATION_8_9,
+                AppDatabase.MIGRATION_9_10,
             )
             .build()
 
@@ -518,6 +528,7 @@ class MigrationTest {
         helper.runMigrationsAndValidate(dbName, 7, true, AppDatabase.MIGRATION_6_7)
         helper.runMigrationsAndValidate(dbName, 8, true, AppDatabase.MIGRATION_7_8)
         helper.runMigrationsAndValidate(dbName, 9, true, AppDatabase.MIGRATION_8_9)
+        helper.runMigrationsAndValidate(dbName, 10, true, AppDatabase.MIGRATION_9_10)
 
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val db = Room.databaseBuilder(context, AppDatabase::class.java, dbName)
@@ -530,6 +541,7 @@ class MigrationTest {
                 AppDatabase.MIGRATION_6_7,
                 AppDatabase.MIGRATION_7_8,
                 AppDatabase.MIGRATION_8_9,
+                AppDatabase.MIGRATION_9_10,
             )
             .build()
 
@@ -596,6 +608,7 @@ class MigrationTest {
         helper.runMigrationsAndValidate(dbName, 7, true, AppDatabase.MIGRATION_6_7)
         helper.runMigrationsAndValidate(dbName, 8, true, AppDatabase.MIGRATION_7_8)
         helper.runMigrationsAndValidate(dbName, 9, true, AppDatabase.MIGRATION_8_9)
+        helper.runMigrationsAndValidate(dbName, 10, true, AppDatabase.MIGRATION_9_10)
 
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val db = Room.databaseBuilder(context, AppDatabase::class.java, dbName)
@@ -608,6 +621,7 @@ class MigrationTest {
                 AppDatabase.MIGRATION_6_7,
                 AppDatabase.MIGRATION_7_8,
                 AppDatabase.MIGRATION_8_9,
+                AppDatabase.MIGRATION_9_10,
             )
             .build()
 
@@ -679,7 +693,7 @@ class MigrationTest {
 
         helper.runMigrationsAndValidate(
             dbName,
-            9,
+            10,
             true,
             AppDatabase.MIGRATION_1_2,
             AppDatabase.MIGRATION_2_3,
@@ -689,6 +703,7 @@ class MigrationTest {
             AppDatabase.MIGRATION_6_7,
             AppDatabase.MIGRATION_7_8,
             AppDatabase.MIGRATION_8_9,
+            AppDatabase.MIGRATION_9_10,
         )
 
         val context = InstrumentationRegistry.getInstrumentation().targetContext
@@ -702,6 +717,7 @@ class MigrationTest {
                 AppDatabase.MIGRATION_6_7,
                 AppDatabase.MIGRATION_7_8,
                 AppDatabase.MIGRATION_8_9,
+                AppDatabase.MIGRATION_9_10,
             )
             .build()
 
@@ -761,6 +777,7 @@ class MigrationTest {
         helper.runMigrationsAndValidate(dbName, 7, true, AppDatabase.MIGRATION_6_7)
         helper.runMigrationsAndValidate(dbName, 8, true, AppDatabase.MIGRATION_7_8)
         helper.runMigrationsAndValidate(dbName, 9, true, AppDatabase.MIGRATION_8_9)
+        helper.runMigrationsAndValidate(dbName, 10, true, AppDatabase.MIGRATION_9_10)
 
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val db = Room.databaseBuilder(context, AppDatabase::class.java, dbName)
@@ -773,6 +790,7 @@ class MigrationTest {
                 AppDatabase.MIGRATION_6_7,
                 AppDatabase.MIGRATION_7_8,
                 AppDatabase.MIGRATION_8_9,
+                AppDatabase.MIGRATION_9_10,
             )
             .build()
 
@@ -826,6 +844,7 @@ class MigrationTest {
         helper.runMigrationsAndValidate(dbName, 7, true, AppDatabase.MIGRATION_6_7)
         helper.runMigrationsAndValidate(dbName, 8, true, AppDatabase.MIGRATION_7_8)
         helper.runMigrationsAndValidate(dbName, 9, true, AppDatabase.MIGRATION_8_9)
+        helper.runMigrationsAndValidate(dbName, 10, true, AppDatabase.MIGRATION_9_10)
 
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val db = Room.databaseBuilder(context, AppDatabase::class.java, dbName)
@@ -838,6 +857,7 @@ class MigrationTest {
                 AppDatabase.MIGRATION_6_7,
                 AppDatabase.MIGRATION_7_8,
                 AppDatabase.MIGRATION_8_9,
+                AppDatabase.MIGRATION_9_10,
             )
             .build()
 
@@ -941,6 +961,7 @@ class MigrationTest {
 
         helper.runMigrationsAndValidate(dbName, 8, true, AppDatabase.MIGRATION_7_8)
         helper.runMigrationsAndValidate(dbName, 9, true, AppDatabase.MIGRATION_8_9)
+        helper.runMigrationsAndValidate(dbName, 10, true, AppDatabase.MIGRATION_9_10)
 
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val db = Room.databaseBuilder(context, AppDatabase::class.java, dbName)
@@ -953,6 +974,7 @@ class MigrationTest {
                 AppDatabase.MIGRATION_6_7,
                 AppDatabase.MIGRATION_7_8,
                 AppDatabase.MIGRATION_8_9,
+                AppDatabase.MIGRATION_9_10,
             )
             .build()
 
@@ -1001,6 +1023,7 @@ class MigrationTest {
         }
 
         helper.runMigrationsAndValidate(dbName, 9, true, AppDatabase.MIGRATION_8_9)
+        helper.runMigrationsAndValidate(dbName, 10, true, AppDatabase.MIGRATION_9_10)
 
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val db = Room.databaseBuilder(context, AppDatabase::class.java, dbName)
@@ -1013,6 +1036,7 @@ class MigrationTest {
                 AppDatabase.MIGRATION_6_7,
                 AppDatabase.MIGRATION_7_8,
                 AppDatabase.MIGRATION_8_9,
+                AppDatabase.MIGRATION_9_10,
             )
             .build()
 
@@ -1049,6 +1073,61 @@ class MigrationTest {
             // Deleting the book cascades and removes its cache entries
             db.books().deleteById(1L)
             assertEquals(0, db.translations().countCacheEntries())
+        }
+        db.close()
+    }
+
+    @Test
+    fun migration9To10AddsTranslationCacheUpdatedAtIndex() {
+        val dbName = "migration-test-9-10"
+        helper.createDatabase(dbName, 9).apply {
+            execSQL(
+                "INSERT INTO Book (id, title, author, language, format, sha256, privatePath, sourceName, sizeBytes, importedAt) " +
+                    "VALUES (1, 'Dune', 'Frank Herbert', 'en', 'EPUB', 'sha_dune_v9', '/data/dune.epub', 'dune.epub', 4096, 1000)",
+            )
+            execSQL(
+                "INSERT INTO TranslationCacheEntry (id, cacheKey, bookId, sourceTextHash, contextFingerprint, translatedText, updatedAt) " +
+                    "VALUES (1, 'key_v9', 1, 'src_hash', 'ctx_fp', '⟦1⟧Olá Arrakis', 5000)",
+            )
+            close()
+        }
+
+        val migratedDb = helper.runMigrationsAndValidate(dbName, 10, true, AppDatabase.MIGRATION_9_10)
+        val indexNames = mutableSetOf<String>()
+        migratedDb.query("PRAGMA index_list('TranslationCacheEntry')").use { cursor ->
+            val nameIdx = cursor.getColumnIndex("name")
+            while (cursor.moveToNext()) {
+                if (nameIdx >= 0) {
+                    indexNames += cursor.getString(nameIdx)
+                }
+            }
+        }
+        assertTrue(
+            "Expected index_TranslationCacheEntry_updatedAt after 9->10 migration, found: $indexNames",
+            "index_TranslationCacheEntry_updatedAt" in indexNames,
+        )
+        migratedDb.close()
+
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val db = Room.databaseBuilder(context, AppDatabase::class.java, dbName)
+            .addMigrations(
+                AppDatabase.MIGRATION_1_2,
+                AppDatabase.MIGRATION_2_3,
+                AppDatabase.MIGRATION_3_4,
+                AppDatabase.MIGRATION_4_5,
+                AppDatabase.MIGRATION_5_6,
+                AppDatabase.MIGRATION_6_7,
+                AppDatabase.MIGRATION_7_8,
+                AppDatabase.MIGRATION_8_9,
+                AppDatabase.MIGRATION_9_10,
+            )
+            .build()
+
+        runBlocking {
+            val hits = db.translations().findCacheEntriesByKeys(listOf("key_v9"))
+            assertEquals(1, hits.size)
+            assertEquals("⟦1⟧Olá Arrakis", hits[0].translatedText)
+            assertEquals(5000L, hits[0].updatedAt)
         }
         db.close()
     }
