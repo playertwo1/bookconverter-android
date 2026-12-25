@@ -19,6 +19,8 @@ import io.github.playertwo1.bookconverter.data.TranslationCacheContext
 import io.github.playertwo1.bookconverter.data.TranslationDao
 import io.github.playertwo1.bookconverter.data.TranslationJob
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import java.io.File
 
 internal data class SeriesSnapshot(
@@ -250,49 +252,53 @@ internal object TranslationJobPreparer {
         val failures = ArrayList<BatchBookEnqueueFailure>()
         var lastTimestamp = Long.MIN_VALUE
 
-        for ((index, book) in books.withIndex()) {
-            onBookProgress(index, books.size, book)
-            try {
-                val queuedChunks = loadChunksForBook(book)
-                if (queuedChunks.isEmpty()) {
+        try {
+            for ((index, book) in books.withIndex()) {
+                currentCoroutineContext().ensureActive()
+                onBookProgress(index, books.size, book)
+                try {
+                    val queuedChunks = loadChunksForBook(book)
+                    if (queuedChunks.isEmpty()) {
+                        failures += BatchBookEnqueueFailure(
+                            bookId = book.id,
+                            bookTitle = book.title,
+                            reason = "Nenhum texto traduzível encontrado.",
+                        )
+                        continue
+                    }
+                    currentCoroutineContext().ensureActive()
+                    val rawNow = nowProvider()
+                    val timestamp = if (lastTimestamp == Long.MIN_VALUE) {
+                        rawNow
+                    } else {
+                        maxOf(rawNow, lastTimestamp + 1L)
+                    }
+                    lastTimestamp = timestamp
+                    created += prepareAndCreateJob(
+                        book = book,
+                        queuedChunks = queuedChunks,
+                        config = config,
+                        seriesSnapshot = seriesSnapshot,
+                        now = timestamp,
+                        bookDao = bookDao,
+                        translationDao = translationDao,
+                    )
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (e: Exception) {
                     failures += BatchBookEnqueueFailure(
                         bookId = book.id,
                         bookTitle = book.title,
-                        reason = "Nenhum texto traduzível encontrado.",
+                        reason = e.message ?: e.javaClass.simpleName,
                     )
-                    continue
                 }
-                val rawNow = nowProvider()
-                val timestamp = if (lastTimestamp == Long.MIN_VALUE) {
-                    rawNow
-                } else {
-                    maxOf(rawNow, lastTimestamp + 1L)
-                }
-                lastTimestamp = timestamp
-                created += prepareAndCreateJob(
-                    book = book,
-                    queuedChunks = queuedChunks,
-                    config = config,
-                    seriesSnapshot = seriesSnapshot,
-                    now = timestamp,
-                    bookDao = bookDao,
-                    translationDao = translationDao,
-                )
-            } catch (ce: CancellationException) {
-                throw ce
-            } catch (e: Exception) {
-                failures += BatchBookEnqueueFailure(
-                    bookId = book.id,
-                    bookTitle = book.title,
-                    reason = e.message ?: e.javaClass.simpleName,
-                )
+            }
+        } finally {
+            if (created.any { !it.allCached }) {
+                enqueueQueueManager()
             }
         }
 
-        val result = BatchEnqueueResult(createdJobs = created, failures = failures)
-        if (result.hasQueuedJobs) {
-            enqueueQueueManager()
-        }
-        return result
+        return BatchEnqueueResult(createdJobs = created, failures = failures)
     }
 }
