@@ -7,6 +7,8 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -411,5 +413,70 @@ class ScannedPdfRepositoryTest {
         // A subsequent sweep at cutoff must preserve the refreshed file
         sweepStaleScannedPdfWorkDir(workDir = workDir, cutoffMillis = cutoff)
         assertTrue("Refreshed finalStage must survive stale sweep", finalStage.exists())
+    }
+
+    @Test
+    fun renderPageEncodedOverlapsJpegCompressionWhileSerializingNativeRender() = runBlocking {
+        val activeNativeRenders = AtomicInteger(0)
+        val maxConcurrentNativeRenders = AtomicInteger(0)
+        val activeJpegCompressions = AtomicInteger(0)
+        val maxConcurrentJpegCompressions = AtomicInteger(0)
+        val recycledPages = AtomicInteger(0)
+        val closeCalls = AtomicInteger(0)
+
+        val backend = object : PdfPageRenderBackend<String> {
+            override val pageCount: Int = 8
+
+            override fun renderPage(pageNumber: Int, maxDimensionPx: Int): String {
+                val active = activeNativeRenders.incrementAndGet()
+                maxConcurrentNativeRenders.accumulateAndGet(active, ::maxOf)
+                try {
+                    Thread.sleep(20)
+                    return "bitmap-$pageNumber"
+                } finally {
+                    activeNativeRenders.decrementAndGet()
+                }
+            }
+
+            override fun close() {
+                closeCalls.incrementAndGet()
+            }
+        }
+
+        val workerGate = Semaphore(4)
+        SerializedRenderSession(backend).use { session ->
+            val encoded = coroutineScope {
+                (1..8).map { pageNum ->
+                    async(Dispatchers.IO) {
+                        workerGate.withPermit {
+                            session.renderPageEncoded(
+                                pageNumber = pageNum,
+                                maxDimensionPx = ScannedPdfRepository.MAX_RENDER_DIMENSION_PX,
+                                encode = { bitmap, page ->
+                                    val active = activeJpegCompressions.incrementAndGet()
+                                    maxConcurrentJpegCompressions.accumulateAndGet(active, ::maxOf)
+                                    try {
+                                        Thread.sleep(80)
+                                        "$bitmap-jpeg-$page".toByteArray()
+                                    } finally {
+                                        activeJpegCompressions.decrementAndGet()
+                                    }
+                                },
+                                recycle = { recycledPages.incrementAndGet() },
+                            )
+                        }
+                    }
+                }.map { it.await().decodeToString() }
+            }
+            assertEquals((1..8).map { "bitmap-$it-jpeg-$it" }, encoded)
+        }
+
+        assertEquals("Native PdfRenderer.Page concurrency must remain strictly 1", 1, maxConcurrentNativeRenders.get())
+        assertTrue(
+            "Expected overlapping JPEG compressions (>= 2), got ${maxConcurrentJpegCompressions.get()}",
+            maxConcurrentJpegCompressions.get() >= 2,
+        )
+        assertEquals(8, recycledPages.get())
+        assertEquals(1, closeCalls.get())
     }
 }
