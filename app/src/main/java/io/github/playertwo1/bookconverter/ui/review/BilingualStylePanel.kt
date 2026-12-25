@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -41,8 +42,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -51,32 +52,117 @@ import io.github.playertwo1.bookconverter.core.epub.BilingualPlacement
 import io.github.playertwo1.bookconverter.core.epub.BilingualStyleConfig
 import io.github.playertwo1.bookconverter.core.epub.BilingualStyleCss
 import io.github.playertwo1.bookconverter.core.epub.BilingualStylePreset
-import io.github.playertwo1.bookconverter.ui.components.AdaptiveFilterPill
+import io.github.playertwo1.bookconverter.ui.components.AdaptiveControlsDefaults
+import io.github.playertwo1.bookconverter.ui.components.AdaptiveSelectablePill
 import io.github.playertwo1.bookconverter.ui.components.AdaptiveTwoColumnRow
 import io.github.playertwo1.bookconverter.ui.theme.BookconverterTheme
+import io.github.playertwo1.bookconverter.ui.theme.DarkBookconverterColors
+import io.github.playertwo1.bookconverter.ui.theme.LightBookconverterColors
 import io.github.playertwo1.bookconverter.ui.theme.bookconverterTextFieldColors
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.pow
 
-private data class ColorSwatchOption(
+internal data class ColorSwatchOption(
     val hex: String?,
     val label: String,
 )
 
-private val TRANSLATED_COLOR_SWATCHES = listOf(
+internal val TRANSLATED_COLOR_SWATCHES = listOf(
     ColorSwatchOption(null, "Padrão"),
     ColorSwatchOption("#4B5563", "Grafite"),
     ColorSwatchOption("#1D4ED8", "Azul"),
-    ColorSwatchOption("#047857", "Verde"),
+    ColorSwatchOption("#065F46", "Verde"),
     ColorSwatchOption("#92400E", "Sépia"),
     ColorSwatchOption("#9F1239", "Vinho"),
 )
 
-private val ORIGINAL_COLOR_SWATCHES = listOf(
+internal val ORIGINAL_COLOR_SWATCHES = listOf(
     ColorSwatchOption(null, "Padrão"),
     ColorSwatchOption("#1F2937", "Escuro"),
     ColorSwatchOption("#4B5563", "Cinza"),
     ColorSwatchOption("#1E3A8A", "Azul escuro"),
     ColorSwatchOption("#78350F", "Sépia"),
 )
+
+private const val WCAG_AA_NORMAL_TEXT_CONTRAST = 4.5
+
+internal data class BilingualPreviewPalette(
+    val surface: Color,
+    val stroke: Color,
+    val origColor: Color,
+    val transColor: Color,
+    val transAlpha: Float,
+)
+
+private fun srgbChannelToLinear(channel: Float): Double {
+    val c = channel.toDouble().coerceIn(0.0, 1.0)
+    return if (c <= 0.04045) c / 12.92 else ((c + 0.055) / 1.055).pow(2.4)
+}
+
+private fun relativeLuminance(color: Color): Double = 0.2126 * srgbChannelToLinear(color.red) +
+    0.7152 * srgbChannelToLinear(color.green) +
+    0.0722 * srgbChannelToLinear(color.blue)
+
+internal fun compositeOver(
+    foreground: Color,
+    background: Color,
+    alpha: Float = foreground.alpha,
+): Color {
+    val a = alpha.coerceIn(0f, 1f)
+    val inv = 1f - a
+    return Color(
+        red = foreground.red * a + background.red * inv,
+        green = foreground.green * a + background.green * inv,
+        blue = foreground.blue * a + background.blue * inv,
+        alpha = 1f,
+    )
+}
+
+internal fun wcagContrastRatio(
+    foreground: Color,
+    background: Color,
+    foregroundAlpha: Float = 1f,
+): Double {
+    val composited = compositeOver(foreground, background, foregroundAlpha)
+    val l1 = relativeLuminance(composited)
+    val l2 = relativeLuminance(background)
+    val lighter = max(l1, l2)
+    val darker = min(l1, l2)
+    return (lighter + 0.05) / (darker + 0.05)
+}
+
+internal fun resolveBilingualPreviewPalette(
+    style: BilingualStyleConfig,
+    cues: CustomCssPreviewCues = parseCustomCssPreviewCues(style.customCss),
+): BilingualPreviewPalette {
+    val transAlpha = cues.opacity ?: when (style.preset) {
+        BilingualStylePreset.CLASSIC_BORDER -> 0.82f
+        BilingualStylePreset.ITALIC_SUBTLE -> 0.88f
+        BilingualStylePreset.INDENTED_CARD -> 0.92f
+        BilingualStylePreset.MINIMAL -> 0.90f
+    }
+    val customCssColor = parseHexColorOrNull(cues.colorHex)
+    val useDarkFallback = if (customCssColor != null) {
+        val lightContrast = wcagContrastRatio(customCssColor, LightBookconverterColors.surface, transAlpha)
+        val darkContrast = wcagContrastRatio(customCssColor, DarkBookconverterColors.surface, transAlpha)
+        lightContrast < WCAG_AA_NORMAL_TEXT_CONTRAST && darkContrast > lightContrast
+    } else {
+        false
+    }
+    val pageTokens = if (useDarkFallback) DarkBookconverterColors else LightBookconverterColors
+    val origColor = parseHexColorOrNull(style.originalColorHex) ?: pageTokens.textPrimary
+    val transColor = customCssColor
+        ?: parseHexColorOrNull(style.translatedColorHex)
+        ?: pageTokens.textPrimary
+    return BilingualPreviewPalette(
+        surface = pageTokens.surface,
+        stroke = pageTokens.stroke,
+        origColor = origColor,
+        transColor = transColor,
+        transAlpha = transAlpha,
+    )
+}
 
 internal data class CustomCssPreviewCues(
     val colorHex: String? = null,
@@ -186,6 +272,7 @@ internal fun BilingualStylePanel(
             TextButton(
                 onClick = onReset,
                 enabled = enabled && !isDefault,
+                modifier = Modifier.defaultMinSize(minHeight = AdaptiveControlsDefaults.MinTouchTargetHeight),
                 contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
             ) {
                 Text(
@@ -212,7 +299,7 @@ internal fun BilingualStylePanel(
         AdaptiveTwoColumnRow(
             modifier = Modifier.selectableGroup(),
             first = { itemModifier ->
-                AdaptiveFilterPill(
+                AdaptiveSelectablePill(
                     label = "Abaixo do original",
                     selected = style.placement == BilingualPlacement.BELOW,
                     onClick = { onSelectPlacement(BilingualPlacement.BELOW) },
@@ -220,12 +307,13 @@ internal fun BilingualStylePanel(
                     modifier = itemModifier,
                     shape = RoundedCornerShape(8.dp),
                     unselectedContainerColor = BookconverterTheme.colors.surface,
-                    selectedContentColor = BookconverterTheme.colors.textPrimary,
+                    fontSize = 13.sp,
+                    selectedTextColor = BookconverterTheme.colors.textPrimary,
                     contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
                 )
             },
             second = { itemModifier ->
-                AdaptiveFilterPill(
+                AdaptiveSelectablePill(
                     label = "Acima do original",
                     selected = style.placement == BilingualPlacement.ABOVE,
                     onClick = { onSelectPlacement(BilingualPlacement.ABOVE) },
@@ -233,7 +321,8 @@ internal fun BilingualStylePanel(
                     modifier = itemModifier,
                     shape = RoundedCornerShape(8.dp),
                     unselectedContainerColor = BookconverterTheme.colors.surface,
-                    selectedContentColor = BookconverterTheme.colors.textPrimary,
+                    fontSize = 13.sp,
+                    selectedTextColor = BookconverterTheme.colors.textPrimary,
                     contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
                 )
             },
@@ -256,14 +345,15 @@ internal fun BilingualStylePanel(
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             BilingualStylePreset.entries.forEach { preset ->
-                AdaptiveFilterPill(
+                AdaptiveSelectablePill(
                     label = preset.displayLabel(),
                     selected = style.preset == preset,
                     onClick = { onSelectPreset(preset) },
                     enabled = enabled,
                     shape = RoundedCornerShape(8.dp),
                     unselectedContainerColor = BookconverterTheme.colors.surface,
-                    selectedContentColor = BookconverterTheme.colors.textPrimary,
+                    fontSize = 13.sp,
+                    selectedTextColor = BookconverterTheme.colors.textPrimary,
                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
                 )
             }
@@ -307,9 +397,12 @@ internal fun BilingualStylePanel(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
+                .defaultMinSize(minHeight = AdaptiveControlsDefaults.MinTouchTargetHeight)
                 .clip(RoundedCornerShape(8.dp))
+                .semantics {
+                    stateDescription = if (cssExpanded) "Expandido" else "Recolhido"
+                }
                 .clickable(enabled = enabled, role = Role.Button) { cssExpanded = !cssExpanded }
-                .defaultMinSize(minHeight = 40.dp)
                 .padding(horizontal = 4.dp, vertical = 6.dp),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
@@ -408,14 +501,16 @@ private fun BilingualColorSwatchSection(
                     color = bgColor,
                     border = BorderStroke(if (isSelected) 1.5.dp else 1.dp, borderColor),
                     modifier = Modifier
-                        .defaultMinSize(minHeight = 36.dp)
+                        .defaultMinSize(minHeight = AdaptiveControlsDefaults.MinTouchTargetHeight)
                         .clip(RoundedCornerShape(999.dp))
+                        .selectable(
+                            selected = isSelected,
+                            enabled = enabled,
+                            role = Role.RadioButton,
+                            onClick = { onSelect(normalized) },
+                        )
                         .semantics {
-                            selected = isSelected
                             contentDescription = "$title: ${option.label}"
-                        }
-                        .clickable(enabled = enabled, role = Role.RadioButton) {
-                            onSelect(normalized)
                         },
                 ) {
                     Row(
@@ -448,25 +543,16 @@ private fun BilingualColorSwatchSection(
 @Composable
 private fun BilingualLivePreview(style: BilingualStyleConfig) {
     val cues = remember(style.customCss) { parseCustomCssPreviewCues(style.customCss) }
-    val origColor = parseHexColorOrNull(style.originalColorHex) ?: BookconverterTheme.colors.textPrimary
-    val transColor = parseHexColorOrNull(cues.colorHex)
-        ?: parseHexColorOrNull(style.translatedColorHex)
-        ?: BookconverterTheme.colors.textPrimary
+    val palette = remember(style, cues) { resolveBilingualPreviewPalette(style, cues) }
     val transItalic = cues.italic ?: (style.preset == BilingualStylePreset.ITALIC_SUBTLE)
     val transWeight = if (cues.bold == true) FontWeight.SemiBold else FontWeight.Normal
-    val transAlpha = cues.opacity ?: when (style.preset) {
-        BilingualStylePreset.CLASSIC_BORDER -> 0.82f
-        BilingualStylePreset.ITALIC_SUBTLE -> 0.88f
-        BilingualStylePreset.INDENTED_CARD -> 0.92f
-        BilingualStylePreset.MINIMAL -> 0.90f
-    }
 
     val originalParagraph: @Composable () -> Unit = {
         Text(
             text = "Call me Ishmael. Some years ago—never mind how long precisely...",
             fontSize = 12.sp,
             lineHeight = 17.sp,
-            color = origColor,
+            color = palette.origColor,
         )
     }
 
@@ -513,8 +599,8 @@ private fun BilingualLivePreview(style: BilingualStyleConfig) {
                 lineHeight = 17.sp,
                 fontStyle = if (transItalic) FontStyle.Italic else FontStyle.Normal,
                 fontWeight = transWeight,
-                color = transColor,
-                modifier = Modifier.alpha(transAlpha),
+                color = palette.transColor,
+                modifier = Modifier.alpha(palette.transAlpha),
             )
         }
     }
@@ -524,8 +610,8 @@ private fun BilingualLivePreview(style: BilingualStyleConfig) {
             .fillMaxWidth()
             .testTag("bilingual_style_preview")
             .clip(RoundedCornerShape(8.dp))
-            .background(BookconverterTheme.colors.surface)
-            .border(1.dp, BookconverterTheme.colors.stroke, RoundedCornerShape(8.dp))
+            .background(palette.surface)
+            .border(1.dp, palette.stroke, RoundedCornerShape(8.dp))
             .padding(10.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {

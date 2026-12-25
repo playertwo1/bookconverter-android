@@ -244,6 +244,8 @@ fun AdaptiveSelectablePill(
     enabled: Boolean = true,
     role: Role = Role.RadioButton,
     contentDescription: String? = null,
+    shape: Shape = RoundedCornerShape(12.dp),
+    unselectedContainerColor: Color = BookconverterTheme.colors.field,
     fontSize: TextUnit = 12.sp,
     maxLines: Int = 2,
     selectedTextColor: Color = BookconverterTheme.colors.textPrimary,
@@ -252,12 +254,11 @@ fun AdaptiveSelectablePill(
     contentPadding: PaddingValues = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
 ) {
     val themeColors = BookconverterTheme.colors
-    val shape = RoundedCornerShape(12.dp)
     Box(
         modifier = modifier
             .defaultMinSize(minHeight = AdaptiveControlsDefaults.MinTouchTargetHeight)
             .clip(shape)
-            .background(if (selected) themeColors.accentSoft else themeColors.field)
+            .background(if (selected) themeColors.accentSoft else unselectedContainerColor)
             .border(
                 width = 1.dp,
                 color = if (selected) themeColors.accent else themeColors.stroke,
