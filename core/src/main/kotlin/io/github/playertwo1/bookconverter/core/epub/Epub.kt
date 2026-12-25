@@ -423,14 +423,9 @@ class Epub private constructor(
                     }
                     blockIdx++
                 }
-                val pendingBilingualSiblings =
-                    if (mode == EpubExportMode.BILINGUAL) {
-                        LinkedHashMap<Element, IdentityHashMap<Node, Element>>()
-                    } else {
-                        null
-                    }
+                var pendingBilingualSiblings: IdentityHashMap<Node, Element>? = null
+                var affectedSiblingParents: LinkedHashSet<Element>? = null
                 var lastSiblingParent: Element? = null
-                var lastParentInsertions: IdentityHashMap<Node, Element>? = null
                 for ((el, replacement) in pendingReplacements) {
                     when (mode) {
                         EpubExportMode.MONOLINGUAL -> {
@@ -489,17 +484,17 @@ class Epub private constructor(
                                 setHtmlOrPlainText(sibling, replacement)
                                 val parent = el.parent()
                                 if (parent != null) {
-                                    val insertions = if (parent === lastSiblingParent) {
-                                        lastParentInsertions!!
-                                    } else {
-                                        pendingBilingualSiblings!!
-                                            .getOrPut(parent) { IdentityHashMap(pendingReplacements.size) }
-                                            .also {
-                                                lastSiblingParent = parent
-                                                lastParentInsertions = it
-                                            }
+                                    val siblingsByOriginal = pendingBilingualSiblings
+                                        ?: IdentityHashMap<Node, Element>(pendingReplacements.size).also {
+                                            pendingBilingualSiblings = it
+                                        }
+                                    siblingsByOriginal[el] = sibling
+                                    if (parent !== lastSiblingParent) {
+                                        val parents = affectedSiblingParents
+                                            ?: LinkedHashSet<Element>().also { affectedSiblingParents = it }
+                                        parents.add(parent)
+                                        lastSiblingParent = parent
                                     }
-                                    insertions[el] = sibling
                                     addedSiblingBlocks += countLeafBlocks(sibling)
                                 }
                             }
@@ -508,15 +503,17 @@ class Epub private constructor(
                     changed = true
                     replacedBlocks++
                 }
-                if (pendingBilingualSiblings != null && pendingBilingualSiblings.isNotEmpty()) {
+                val siblingsByOriginal = pendingBilingualSiblings
+                val affectedParents = affectedSiblingParents
+                if (siblingsByOriginal != null && affectedParents != null) {
                     val insertAbove = bilingualStyle.placement == BilingualPlacement.ABOVE
-                    for ((parent, insertions) in pendingBilingualSiblings) {
+                    for (parent in affectedParents) {
                         val originalChildren = ArrayList(parent.childNodes())
                         for (idx in originalChildren.lastIndex downTo 0) {
                             originalChildren[idx].remove()
                         }
                         for (child in originalChildren) {
-                            val sibling = if (child is Element) insertions[child] else null
+                            val sibling = if (child is Element) siblingsByOriginal[child] else null
                             if (insertAbove) {
                                 if (sibling != null) parent.appendChild(sibling)
                                 parent.appendChild(child)
