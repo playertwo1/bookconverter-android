@@ -1055,6 +1055,16 @@ private fun runFullBookSinglePassBenchmark(tmp: TemporaryFolder) {
 
     for (mode in listOf(EpubExportMode.MONOLINGUAL, EpubExportMode.BILINGUAL)) {
         val tag = mode.name.lowercase()
+        assertSinglePassEliminatesPass2Reparses(
+            original = original,
+            tmp = tmp,
+            tag = tag,
+            mode = mode,
+            chapterCount = chapterCount,
+            chunks = chunks,
+            decodedBySpine = decodedBySpine,
+        )
+
         repeat(2) { w ->
             val warmBase = tmp.newFile("bench_2pass_warm_${tag}_$w.epub")
             val warmNew = tmp.newFile("bench_1pass_warm_${tag}_$w.epub")
@@ -1084,16 +1094,70 @@ private fun runFullBookSinglePassBenchmark(tmp: TemporaryFolder) {
         val afterMs = singlePassSamples.sorted()[runs / 2] / 1_000_000.0
         val speedup = beforeMs / afterMs
 
+        // Keep wall-clock timings as diagnostic output; shared CI runners have ~10-20ms jitter
+        // over ~40ms runs, while the deterministic parse-count assertions above guard PR #143.
         println(
             "BENCHMARK full-book export ($mode, ${chapterCount}ch x $blocksPerChapter blocks + TOC fragments): " +
                 "before=${"%.1f".format(beforeMs)}ms, after=${"%.1f".format(afterMs)}ms, " +
                 "speedup=${"%.2f".format(speedup)}x",
         )
-        assertTrue(
-            "Expected measurable speedup (> 1.15x) for $mode full-book export " +
-                "(before=${beforeMs}ms, after=${afterMs}ms)",
-            speedup > 1.15,
+    }
+}
+
+private fun assertSinglePassEliminatesPass2Reparses(
+    original: File,
+    tmp: TemporaryFolder,
+    tag: String,
+    mode: EpubExportMode,
+    chapterCount: Int,
+    chunks: List<ChunkTranslationInput>,
+    decodedBySpine: Map<Int, Map<Int, String>>,
+) {
+    var spineParses = 0
+    var anchorParses = 0
+    Epub.spineParseHook = { spineParses++ }
+    Epub.anchorParseHook = { anchorParses++ }
+    try {
+        val baseOut = tmp.newFile("bench_2pass_contract_$tag.epub")
+        val baseTotal = runTwoPassBaselineExport(original, baseOut, mode, decodedBySpine)
+        val baselineSpineParses = spineParses
+        val baselineAnchorParses = anchorParses
+
+        spineParses = 0
+        anchorParses = 0
+        val singleOut = tmp.newFile("bench_1pass_contract_$tag.epub")
+        val report = EpubExporter.exportPtBrFromChunks(original, singleOut, chunks, mode = mode)
+        val singlePassSpineParses = spineParses
+        val singlePassAnchorParses = anchorParses
+
+        assertTrue("Single-pass ($mode) must validate cleanly: ${report.issues}", report.valid)
+        assertEquals(baseTotal, report.totalBlocks)
+        assertEquals(baseTotal, report.translatedBlocks)
+        assertEquals(0, report.untranslatedBlocks)
+        assertEquals(
+            "Two-pass baseline ($mode) should parse every modified chapter twice (rewrite + reopen)",
+            chapterCount * 2,
+            baselineSpineParses,
         )
+        assertEquals(
+            "Two-pass baseline ($mode) should parse TOC chapter anchors three times " +
+                "(original open + exported reopen + fresh anchorCache validation)",
+            chapterCount * 3,
+            baselineAnchorParses,
+        )
+        assertEquals(
+            "Single-pass ($mode) must validate mutated DOM in pass 1 and avoid pass-2 spine reparses",
+            chapterCount,
+            singlePassSpineParses,
+        )
+        assertEquals(
+            "Single-pass ($mode) must reuse pass-1 anchor cache in pass 2 without reparsing chapters",
+            chapterCount,
+            singlePassAnchorParses,
+        )
+    } finally {
+        Epub.spineParseHook = null
+        Epub.anchorParseHook = null
     }
 }
 
