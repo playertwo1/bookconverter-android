@@ -109,4 +109,80 @@ class NewTranslationLoadRetryTest {
             scope.cancel()
         }
     }
+
+    @Test
+    fun rechunkIfLoadedUpdatesChunksChaptersAndSampleWithoutReloadingEpub() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        val state = MutableStateFlow(NewTranslationState(maxChunkChars = 3_000))
+        val loadCount = AtomicInteger(0)
+        val book = sampleBook()
+        // 12 blocks of ~400 chars each in two chapters (~2400 chars per chapter).
+        val spineBlocks = (0 until 2).flatMap { spineIndex ->
+            (0 until 6).map { blockIndex ->
+                val text = "Chapter ${spineIndex + 1} paragraph ${blockIndex + 1}: " + "a".repeat(360)
+                Block(
+                    spineIndex = spineIndex,
+                    index = blockIndex,
+                    html = "<p>$text</p>",
+                    text = text,
+                )
+            }
+        }
+        val rawBlocks = RawBookBlocks(
+            spineBlocks = spineBlocks,
+            metadataAndTocBlocks = emptyList(),
+            spine = listOf("ch1.xhtml", "ch2.xhtml"),
+            toc = emptyList(),
+        )
+
+        try {
+            val runner = BookLoadRunner(
+                scope = scope,
+                state = state,
+                ioDispatcher = Dispatchers.IO,
+                loadContentAction = {
+                    loadCount.incrementAndGet()
+                    val rechunked = rechunkRawBookBlocks(rawBlocks, state.value.maxChunkChars)
+                    LoadedBookContent(
+                        book = book,
+                        chunks = rechunked.chunks,
+                        chapters = rechunked.chapters,
+                        metadataAndTocChunks = rechunked.metadataAndTocChunks,
+                        encodedChunks = rechunked.encodedChunks,
+                        encodedMetadataAndTocChunks = rechunked.encodedMetadataAndTocChunks,
+                        rawBlocks = rawBlocks,
+                        chunkedMaxChars = rechunked.maxChunkChars,
+                    )
+                },
+            )
+
+            runner.loadBook()
+            waitUntil { state.value.chunks != null }
+
+            assertEquals(1, loadCount.get())
+            assertEquals(2, state.value.chunks!!.size)
+            assertEquals(listOf(1, 1), state.value.chapters.map { it.chunkCount })
+
+            // Keep only chapter 2 selected before switching provider chunk size.
+            state.value = state.value.copy(selectedSpineIndices = setOf(1))
+
+            // Switch to a provider with maxChunkChars = 1000: must re-chunk in memory without reloading EPUB.
+            runner.rechunkIfLoaded(1_000)
+            waitUntil { state.value.chunks!!.size > 2 }
+
+            assertEquals(1, loadCount.get())
+            assertEquals(1_000, state.value.maxChunkChars)
+            assertEquals(6, state.value.chunks!!.size)
+            assertEquals(listOf(3, 3), state.value.chapters.map { it.chunkCount })
+            assertEquals(setOf(1), state.value.selectedSpineIndices)
+            assertEquals(3, state.value.selectedChunks.size)
+            assertTrue(state.value.sample!!.htmlChars <= 1_000)
+            assertEquals(
+                state.value.chunks!!.map(io.github.playertwo1.bookconverter.core.translate.Prompt::encode),
+                state.value.encodedChunks,
+            )
+        } finally {
+            scope.cancel()
+        }
+    }
 }

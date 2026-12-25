@@ -5,6 +5,7 @@ import io.github.playertwo1.bookconverter.core.provider.PendingSignIn
 import io.github.playertwo1.bookconverter.core.provider.Provider
 import io.github.playertwo1.bookconverter.core.provider.ProviderClient
 import io.github.playertwo1.bookconverter.core.provider.Translation
+import io.github.playertwo1.bookconverter.data.ProviderTuning
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -31,6 +32,7 @@ class ProvidersViewModelTest {
         private val keys: MutableMap<Provider, String> = mutableMapOf(),
         private val baseUrls: MutableMap<Provider, String> = mutableMapOf(),
         private val verified: MutableMap<Provider, Int> = mutableMapOf(),
+        private val tunings: MutableMap<Provider, ProviderTuning> = mutableMapOf(),
         var tokens: ChatGptTokens? = null,
         var onCall: (String) -> Unit = {},
     ) : ProvidersSettingsGateway {
@@ -96,6 +98,21 @@ class ProvidersViewModelTest {
                 override fun listModels(): List<String> = listOf("gpt-4o-mini")
                 override fun translate(model: String, system: String, text: String, effort: String?): Translation = error("Unused in test")
             }
+        }
+
+        override fun tuning(p: Provider): ProviderTuning {
+            onCall("tuning:$p")
+            return tunings[p]?.clamped() ?: ProviderTuning()
+        }
+
+        override fun setTuning(p: Provider, tuning: ProviderTuning) {
+            onCall("setTuning:$p")
+            tunings[p] = tuning.clamped()
+        }
+
+        override fun resetTuning(p: Provider) {
+            onCall("resetTuning:$p")
+            tunings.remove(p)
         }
     }
 
@@ -251,6 +268,62 @@ class ProvidersViewModelTest {
             assertEquals(1, clearCalls.get())
             assertEquals(1, revokeCalls.get())
             assertNotNull(controller.rows.value.firstOrNull { it.provider == Provider.CHATGPT })
+        } finally {
+            scope.cancel()
+            ioExecutor.shutdownNow()
+        }
+    }
+
+    @Test
+    fun tuningValidationSaveAndResetWorkForApiKeyAndChatGptProviders() = runBlocking {
+        val ioExecutor = Executors.newSingleThreadExecutor { r -> Thread(r, "test-tuning-io") }
+        val ioDispatcher = ioExecutor.asCoroutineDispatcher()
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        try {
+            val recorded = CopyOnWriteArrayList<Pair<String, String>>()
+            val settings = FakeProvidersSettings(
+                onCall = { op -> recorded += op to Thread.currentThread().name },
+            )
+            val controller = createController(scope, settings, ioDispatcher = ioDispatcher)
+            waitUntil { controller.rows.value.size == Provider.entries.size }
+
+            // Validation rejects out-of-range inputs synchronously before touching settings.
+            assertNotNull(controller.save(Provider.GEMINI, "sk-gem", "", "0", "4000", "3000"))
+            assertNotNull(controller.save(Provider.GEMINI, "sk-gem", "", "17", "4000", "3000"))
+            assertNotNull(controller.save(Provider.GEMINI, "sk-gem", "", "1", "60001", "3000"))
+            assertNotNull(controller.save(Provider.GEMINI, "sk-gem", "", "1", "4000", "499"))
+            assertNotNull(controller.saveTuning(Provider.CHATGPT, "4", "0", "20001"))
+
+            // Save custom free-tier tuning on Gemini alongside key.
+            assertNull(controller.save(Provider.GEMINI, "sk-gem", "", "1", "4000", "2500"))
+            waitUntil {
+                val row = controller.rows.value.first { it.provider == Provider.GEMINI }
+                row.hasKey && row.maxConcurrency == 1 && row.requestIntervalMs == 4_000L && row.maxChunkChars == 2_500
+            }
+
+            // Save custom tuning on ChatGPT.
+            assertNull(controller.saveTuning(Provider.CHATGPT, "8", "500", "6000"))
+            waitUntil {
+                val row = controller.rows.value.first { it.provider == Provider.CHATGPT }
+                row.maxConcurrency == 8 && row.requestIntervalMs == 500L && row.maxChunkChars == 6_000
+            }
+
+            // Reset restores defaults without removing keys.
+            controller.resetTuning(Provider.GEMINI)
+            waitUntil {
+                val row = controller.rows.value.first { it.provider == Provider.GEMINI }
+                row.hasKey && row.tuning == ProviderTuning()
+            }
+
+            controller.resetTuning(Provider.CHATGPT)
+            waitUntil {
+                controller.rows.value.first { it.provider == Provider.CHATGPT }.tuning == ProviderTuning()
+            }
+
+            assertTrue(
+                "Expected all provider settings calls on test-tuning-io, got: $recorded",
+                recorded.all { (_, threadName) -> threadName.startsWith("test-tuning-io") },
+            )
         } finally {
             scope.cancel()
             ioExecutor.shutdownNow()
