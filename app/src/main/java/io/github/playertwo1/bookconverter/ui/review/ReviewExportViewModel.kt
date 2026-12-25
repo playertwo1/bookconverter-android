@@ -626,6 +626,13 @@ internal class ReviewFindReplaceController(
                         summary = summary,
                         snapshots = snapshots,
                     )
+                    if (isStillCurrent(generation, targetJobId)) {
+                        emitFeedback(
+                            summary,
+                            false,
+                            ReviewBlockRetryAction.UndoFindAndReplace,
+                        )
+                    }
                     updateStateIfCurrent(generation, targetJobId) {
                         it.copy(
                             findReplace = it.findReplace.copy(
@@ -637,13 +644,6 @@ internal class ReviewFindReplaceController(
                                 canUndoLastApply = true,
                                 lastUndoSummary = summary,
                             ),
-                        )
-                    }
-                    if (isStillCurrent(generation, targetJobId)) {
-                        emitFeedback(
-                            summary,
-                            false,
-                            ReviewBlockRetryAction.UndoFindAndReplace,
                         )
                     }
                 }.onFailure { e ->
