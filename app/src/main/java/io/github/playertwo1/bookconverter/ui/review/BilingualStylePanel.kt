@@ -53,11 +53,14 @@ import io.github.playertwo1.bookconverter.core.epub.BilingualStyleConfig
 import io.github.playertwo1.bookconverter.core.epub.BilingualStyleCss
 import io.github.playertwo1.bookconverter.core.epub.BilingualStylePreset
 import io.github.playertwo1.bookconverter.ui.components.AdaptiveControlsDefaults
+import io.github.playertwo1.bookconverter.ui.components.AdaptiveFormDialog
+import io.github.playertwo1.bookconverter.ui.components.AdaptiveOutlinedButton
 import io.github.playertwo1.bookconverter.ui.components.AdaptiveSelectablePill
 import io.github.playertwo1.bookconverter.ui.components.AdaptiveTwoColumnRow
 import io.github.playertwo1.bookconverter.ui.theme.BookconverterTheme
 import io.github.playertwo1.bookconverter.ui.theme.DarkBookconverterColors
 import io.github.playertwo1.bookconverter.ui.theme.LightBookconverterColors
+import io.github.playertwo1.bookconverter.ui.theme.PrimaryButton
 import io.github.playertwo1.bookconverter.ui.theme.bookconverterTextFieldColors
 import kotlin.math.max
 import kotlin.math.min
@@ -227,6 +230,119 @@ internal fun BilingualStylePreset.displayLabel(): String = when (this) {
     BilingualStylePreset.ITALIC_SUBTLE -> "Itálico"
     BilingualStylePreset.INDENTED_CARD -> "Destaque"
     BilingualStylePreset.MINIMAL -> "Minimal"
+}
+
+internal fun BilingualPlacement.displayLabel(): String = when (this) {
+    BilingualPlacement.BELOW -> "Abaixo do original"
+    BilingualPlacement.ABOVE -> "Acima do original"
+}
+
+internal fun BilingualStyleConfig.summaryLabel(): String {
+    val parts = mutableListOf(
+        preset.displayLabel(),
+        placement.displayLabel(),
+    )
+    val translatedHex = BilingualStyleCss.sanitizeHexColor(translatedColorHex)
+    val originalHex = BilingualStyleCss.sanitizeHexColor(originalColorHex)
+    if (translatedHex != null || originalHex != null) {
+        parts += "Cores personalizadas"
+    }
+    if (customCss.isNotBlank()) {
+        parts += "CSS ativo"
+    }
+    return parts.joinToString(" · ")
+}
+
+@Composable
+internal fun BilingualStyleSummaryRow(
+    style: BilingualStyleConfig,
+    enabled: Boolean,
+    onOpenEditor: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .testTag("bilingual_style_summary_row")
+            .clip(RoundedCornerShape(10.dp))
+            .background(BookconverterTheme.colors.field.copy(alpha = 0.65f))
+            .border(1.dp, BookconverterTheme.colors.stroke, RoundedCornerShape(10.dp))
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = "Estilo do EPUB bilíngue",
+                fontSize = 13.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = BookconverterTheme.colors.textPrimary,
+            )
+            Spacer(Modifier.height(2.dp))
+            Text(
+                text = style.summaryLabel(),
+                fontSize = 12.sp,
+                color = BookconverterTheme.colors.textSecondary,
+            )
+        }
+        AdaptiveOutlinedButton(
+            onClick = onOpenEditor,
+            enabled = enabled,
+            minHeight = AdaptiveControlsDefaults.MinTouchTargetHeight,
+            shape = RoundedCornerShape(8.dp),
+            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+            modifier = Modifier
+                .testTag("bilingual_style_open_button")
+                .semantics { contentDescription = "Personalizar estilo do EPUB bilíngue" },
+        ) {
+            Text(
+                text = "Personalizar",
+                fontSize = 12.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = BookconverterTheme.colors.textPrimary,
+            )
+        }
+    }
+}
+
+@Composable
+internal fun BilingualStyleDialog(
+    style: BilingualStyleConfig,
+    enabled: Boolean,
+    onSelectPlacement: (BilingualPlacement) -> Unit,
+    onSelectPreset: (BilingualStylePreset) -> Unit,
+    onSelectOriginalColor: (String?) -> Unit,
+    onSelectTranslatedColor: (String?) -> Unit,
+    onCustomCssChange: (String) -> Unit,
+    onReset: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    AdaptiveFormDialog(
+        title = "Estilo do EPUB bilíngue",
+        onDismissRequest = onDismiss,
+        confirmButton = {
+            PrimaryButton(
+                onClick = onDismiss,
+                minHeight = AdaptiveControlsDefaults.MinTouchTargetHeight,
+                shape = RoundedCornerShape(8.dp),
+                modifier = Modifier.semantics { contentDescription = "Concluir edição do estilo bilíngue" },
+            ) {
+                Text("Concluir", fontWeight = FontWeight.SemiBold)
+            }
+        },
+        dismissButton = null,
+    ) {
+        BilingualStylePanel(
+            style = style,
+            enabled = enabled,
+            onSelectPlacement = onSelectPlacement,
+            onSelectPreset = onSelectPreset,
+            onSelectOriginalColor = onSelectOriginalColor,
+            onSelectTranslatedColor = onSelectTranslatedColor,
+            onCustomCssChange = onCustomCssChange,
+            onReset = onReset,
+        )
+    }
 }
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -443,7 +559,7 @@ internal fun BilingualStylePanel(
             )
             Spacer(Modifier.height(4.dp))
             Text(
-                text = "Declarações aplicadas apenas em .bc-bilingual-trans, sem alterar o restante do livro.",
+                text = "Declarações aplicadas apenas aos parágrafos traduzidos, sem alterar o restante do livro.",
                 fontSize = 11.sp,
                 color = BookconverterTheme.colors.textTertiary,
             )

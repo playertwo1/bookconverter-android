@@ -10,7 +10,6 @@
     <ID>ComplexCondition:MobiEpubPackager.kt$MobiEpubPackager$href != null &amp;&amp; !href.startsWith("http://") &amp;&amp; !href.startsWith("https://") &amp;&amp; !href.startsWith("../resources/")</ID>
     <ID>ComplexCondition:MobiEpubPackager.kt$MobiEpubPackager$lower.startsWith("http://") || lower.startsWith("https://") || lower.startsWith("mailto:") || lower.startsWith("tel:") || lower.startsWith("data:")</ID>
     <ID>ComplexCondition:MobiEpubPackager.kt$MobiEpubPackager$src != null &amp;&amp; !src.startsWith("http://") &amp;&amp; !src.startsWith("https://") &amp;&amp; !src.startsWith("../resources/")</ID>
-    <ID>ComplexCondition:PdfEpubPackager.kt$PdfEpubPackager$codePoint == 0x9 || codePoint == 0xA || codePoint == 0xD || codePoint in 0x20..0xD7FF || codePoint in 0xE000..0xFFFD || codePoint in 0x10000..0x10FFFF</ID>
     <ID>ComplexCondition:Prompt.kt$Prompt$glossary.isEmpty() &amp;&amp; characters.isEmpty() &amp;&amp; examplePairs.isEmpty() &amp;&amp; styleNotes.isNullOrBlank() &amp;&amp; normalizedCustomInstructions == null &amp;&amp; !hasBookContext</ID>
     <ID>CyclomaticComplexMethod:BatchProviders.kt$GeminiBatchClient$override suspend fun pollBatch(batchId: String): BatchStatus</ID>
     <ID>CyclomaticComplexMethod:BookMetadataModels.kt$fun mergeNamedItems( existing: List&lt;MetadataNamedItem&gt;, incoming: List&lt;MetadataNamedItem&gt;, ): List&lt;MetadataNamedItem&gt;</ID>

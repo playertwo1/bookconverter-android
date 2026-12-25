@@ -132,6 +132,16 @@ object QueueManager {
         )
     }
 
+    suspend fun resumeJobWithBudget(context: Context, jobId: Long, newBudget: Long) {
+        require(newBudget > 0L) { "O novo teto de tokens deve ser maior que zero." }
+        val dao = AppDatabase.get(context).translations()
+        val now = System.currentTimeMillis()
+        resumeJobWith(
+            resumeInStore = { dao.resumeJobWithBudget(jobId, newBudget, now) },
+            enqueue = { enqueue(context) },
+        )
+    }
+
     internal suspend fun resumeJobWith(
         resumeInStore: suspend () -> Unit,
         enqueue: () -> Unit,

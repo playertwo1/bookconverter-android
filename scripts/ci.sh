@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# CI 100% local do BookConverter Android (spotlessCheck + detekt + testes JVM + :app:lintDebug + assembleDebug).
+# CI 100% local do BookConverter Android (spotlessCheck + detekt + testes JVM + :app:lintDebug + :app:lintRelease + assembleDebug + :app:assembleRelease sem assinatura).
 # Nao exige GitHub Actions, chaves de provedores de IA ou keystore de release.
 # Defina CI_KEEP_PROVIDER_KEYS=1 para manter OPENAI_API_KEY/ANTHROPIC_API_KEY/GEMINI_API_KEY.
 
@@ -29,7 +29,7 @@ if [ -z "${ANDROID_HOME:-}" ] && [ -z "${ANDROID_SDK_ROOT:-}" ]; then
 fi
 
 echo "============================================================"
-echo "[ci] BookConverter Android - CI Local (spotlessCheck + detekt + test + :app:lintDebug + assembleDebug)"
+echo "[ci] BookConverter Android - CI Local (spotlessCheck + detekt + test + :app:lintDebug + :app:lintRelease + assembleDebug + :app:assembleRelease)"
 echo "============================================================"
 echo "[ci] Repositorio: $REPO_ROOT"
 if [ -n "${ANDROID_HOME:-}" ]; then
@@ -47,12 +47,14 @@ else
   echo "[ci] Chaves de provedor: mantidas conforme CI_KEEP_PROVIDER_KEYS=1"
 fi
 
+unset KEYSTORE_PATH KEYSTORE_PASSWORD KEY_ALIAS KEY_PASSWORD
+
 START_TS="$(date +%s)"
-echo "[ci] Executando: ./gradlew spotlessCheck detekt test :app:lintDebug assembleDebug --stacktrace $*"
+echo "[ci] Executando: ./gradlew spotlessCheck detekt test :app:lintDebug :app:lintRelease assembleDebug :app:assembleRelease -PallowUnsignedRelease=true --stacktrace $*"
 echo ""
 
 set +e
-"$GRADLEW" spotlessCheck detekt test :app:lintDebug assembleDebug --stacktrace "$@"
+"$GRADLEW" spotlessCheck detekt test :app:lintDebug :app:lintRelease assembleDebug :app:assembleRelease -PallowUnsignedRelease=true --stacktrace "$@"
 EXIT_CODE=$?
 set -e
 
@@ -65,16 +67,24 @@ if [ "$EXIT_CODE" -ne 0 ]; then
   exit "$EXIT_CODE"
 fi
 
-APK_PATH="$REPO_ROOT/app/build/outputs/apk/debug/app-debug.apk"
-if [ ! -f "$APK_PATH" ]; then
+DEBUG_APK_PATH="$REPO_ROOT/app/build/outputs/apk/debug/app-debug.apk"
+if [ ! -f "$DEBUG_APK_PATH" ]; then
   echo ""
-  echo "[ci] FALHOU: APK esperado nao foi encontrado em $APK_PATH" >&2
+  echo "[ci] FALHOU: APK debug esperado nao foi encontrado em $DEBUG_APK_PATH" >&2
+  exit 1
+fi
+
+RELEASE_APK_PATH="$REPO_ROOT/app/build/outputs/apk/release/app-release-unsigned.apk"
+if [ ! -f "$RELEASE_APK_PATH" ]; then
+  echo ""
+  echo "[ci] FALHOU: APK release sem assinatura esperado nao foi encontrado em $RELEASE_APK_PATH" >&2
   exit 1
 fi
 
 echo ""
 echo "============================================================"
 echo "[ci] SUCESSO em ${ELAPSED}s"
-echo "[ci] APK gerado: $APK_PATH"
+echo "[ci] APK debug gerado: $DEBUG_APK_PATH"
+echo "[ci] APK release (sem assinatura) gerado: $RELEASE_APK_PATH"
 echo "============================================================"
 exit 0
