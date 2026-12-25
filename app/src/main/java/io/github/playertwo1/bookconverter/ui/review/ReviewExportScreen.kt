@@ -280,7 +280,11 @@ internal fun ReviewExportContent(
     val snackbarHostState = remember { SnackbarHostState() }
 
     LaunchedEffect(uiState.blockFeedback?.id) {
-        val feedback = uiState.blockFeedback ?: return@LaunchedEffect
+        val feedback = uiState.blockFeedback
+        if (feedback == null) {
+            snackbarHostState.currentSnackbarData?.dismiss()
+            return@LaunchedEffect
+        }
         val actionLabel = when (feedback.retryAction) {
             null -> null
             ReviewBlockRetryAction.UndoFindAndReplace -> "Desfazer"
@@ -323,7 +327,7 @@ internal fun ReviewExportContent(
             chapterLabelFor(spineIdx, uiState.chapterTitlesBySpine)
         }
     }
-    val exportActionsEnabled = !uiState.isExporting && !uiState.batchRetranslate.isRunning
+    val exportActionsEnabled = !uiState.isBusy
 
     AdaptiveInsetContainer(modifier = modifier) {
         LazyColumn(
@@ -885,10 +889,7 @@ internal fun ReviewExportContent(
                                 .semantics { contentDescription = "Buscar blocos por palavra-chave" },
                         )
 
-                        val canModifyBlocks = !uiState.isExporting &&
-                            !uiState.batchRetranslate.isRunning &&
-                            uiState.retranslatingBlockKey == null &&
-                            !uiState.findReplace.isApplying
+                        val canModifyBlocks = !uiState.isBusy
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -1044,10 +1045,7 @@ internal fun ReviewExportContent(
                 if (uiState.totalBlocksCount > 0) {
                     item(key = "filter_summary") {
                         val filteredCount = uiState.filteredBlocks.size
-                        val canStartBatch = filteredCount > 0 &&
-                            !uiState.isExporting &&
-                            !uiState.batchRetranslate.isRunning &&
-                            uiState.retranslatingBlockKey == null
+                        val canStartBatch = filteredCount > 0 && !uiState.isBusy
                         val hasChapterOrSearchFilter = uiState.selectedSpineIndex != null || uiState.searchQuery.isNotBlank()
 
                         Column(
@@ -1136,6 +1134,7 @@ internal fun ReviewExportContent(
                     item(key = "batch_retranslate_banner") {
                         BatchRetranslateBanner(
                             state = batchState,
+                            retryEnabled = !uiState.isBusy,
                             onCancel = onCancelBatchRetranslation,
                             onRetryFailed = onRetryFailedBatchBlocks,
                             onDismiss = onDismissBatchSummary,
@@ -1194,16 +1193,16 @@ internal fun ReviewExportContent(
                         val blockKey = "${blockItem.chunkId}:${blockItem.blockInChunkIndex}"
                         val isBlockRetranslating = uiState.retranslatingBlockKey == blockKey ||
                             uiState.batchRetranslate.activeBlockKey == blockKey
-                        val canRetranslateBlock = !isBlockRetranslating &&
-                            !uiState.batchRetranslate.isRunning &&
-                            !uiState.isExporting &&
-                            uiState.retranslatingBlockKey == null
+                        val canRetranslateBlock = !isBlockRetranslating && !uiState.isBusy
+                        val canEditBlock = !uiState.isBusy
                         ReviewBlockCard(
                             item = blockItem,
                             chapterLabel = chapterLabelFor(blockItem.spineIndex, uiState.chapterTitlesBySpine),
                             isRetranslating = isBlockRetranslating,
+                            editEnabled = canEditBlock,
                             retranslateEnabled = canRetranslateBlock,
                             onEdit = {
+                                if (uiState.isBusy) return@ReviewBlockCard
                                 val draft = createReviewBlockEditDraft(blockItem)
                                 editingChunkId = draft.chunkId
                                 editingBlockIndex = draft.blockInChunkIndex
@@ -1249,10 +1248,7 @@ internal fun ReviewExportContent(
             FindAndReplaceDialog(
                 state = uiState.findReplace,
                 selectedChapterTitle = selectedChapterTitle,
-                canApply = !uiState.isExporting &&
-                    !uiState.batchRetranslate.isRunning &&
-                    uiState.retranslatingBlockKey == null &&
-                    !uiState.findReplace.isApplying &&
+                canApply = !uiState.isBusy &&
                     uiState.findReplace.patternError == null &&
                     uiState.findReplace.affectedBlockCount > 0,
                 chapterTitlesBySpine = uiState.chapterTitlesBySpine,
@@ -1350,9 +1346,11 @@ internal fun ReviewExportContent(
                 confirmButton = {
                     PrimaryButton(
                         onClick = {
+                            if (uiState.isBusy) return@PrimaryButton
                             pendingBatchTargets = null
                             onStartBatchRetranslation(targets)
                         },
+                        enabled = !uiState.isBusy,
                         modifier = Modifier.semantics {
                             contentDescription = "Confirmar retradução em lote de ${targets.size} blocos"
                         },
@@ -1392,12 +1390,14 @@ internal fun ReviewExportContent(
                 confirmButton = {
                     PrimaryButton(
                         onClick = {
+                            if (uiState.isBusy) return@PrimaryButton
                             editingChunkId?.let { chunkId ->
                                 onSaveEditedBlock(chunkId, editingBlockIndex, editingText)
                             }
                             editingChunkId = null
                             showDiscardEditConfirm = false
                         },
+                        enabled = !uiState.isBusy,
                         modifier = Modifier
                             .semantics { contentDescription = "Salvar edição do bloco" },
                         shape = RoundedCornerShape(8.dp),
@@ -1635,6 +1635,7 @@ internal fun missingReviewResourceCopy(
 @Composable
 private fun BatchRetranslateBanner(
     state: BatchRetranslateState,
+    retryEnabled: Boolean,
     onCancel: () -> Unit,
     onRetryFailed: () -> Unit,
     onDismiss: () -> Unit,
@@ -1776,6 +1777,7 @@ private fun BatchRetranslateBanner(
                 if (state.hasFailures) {
                     PrimaryButton(
                         onClick = onRetryFailed,
+                        enabled = retryEnabled,
                         modifier = Modifier
                             .fillMaxWidth()
                             .semantics {
@@ -1801,6 +1803,7 @@ private fun ReviewBlockCard(
     item: ReviewBlockItem,
     chapterLabel: String,
     isRetranslating: Boolean,
+    editEnabled: Boolean,
     retranslateEnabled: Boolean,
     onEdit: () -> Unit,
     onRetranslate: () -> Unit,
@@ -1946,6 +1949,7 @@ private fun ReviewBlockCard(
                 first = { itemModifier ->
                     AdaptiveOutlinedButton(
                         onClick = onEdit,
+                        enabled = editEnabled,
                         modifier = itemModifier
                             .semantics { contentDescription = "Editar bloco #${item.globalIndex}" },
                         minHeight = AdaptiveControlsDefaults.MinTouchTargetHeight,
