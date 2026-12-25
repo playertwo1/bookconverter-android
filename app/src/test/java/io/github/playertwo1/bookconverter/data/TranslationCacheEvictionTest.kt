@@ -281,6 +281,16 @@ class TranslationCacheEvictionTest {
 
         override suspend fun chunkProgressSnapshot(chunkId: Long): ChunkProgressSnapshot? = chunksById[chunkId]
         override suspend fun chunkProgressSnapshots(chunkIds: List<Long>): List<ChunkProgressSnapshot> = chunkIds.mapNotNull { chunksById[it] }
+        override suspend fun chunkReplaceSnapshots(jobId: Long, chunkIds: List<Long>): List<ChunkReplaceSnapshot> = chunkIds.mapNotNull { id ->
+            chunksById[id]?.takeIf { it.jobId == jobId }?.let {
+                ChunkReplaceSnapshot(
+                    id = it.id,
+                    blockCount = it.blockCount,
+                    translatedText = it.translatedText,
+                    status = it.status,
+                )
+            }
+        }
         override suspend fun updateChunkCompleted(chunkId: Long, translatedText: String, inputTokens: Long, outputTokens: Long, updatedAt: Long) {
             chunksById[chunkId]?.let {
                 chunksById[chunkId] = it.copy(status = ChunkStatus.COMPLETED, translatedText = translatedText, inputTokens = inputTokens, outputTokens = outputTokens)
