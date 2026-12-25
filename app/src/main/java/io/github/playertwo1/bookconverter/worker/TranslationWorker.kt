@@ -469,55 +469,68 @@ class TranslationRunner(private val applicationContext: Context) {
         val cacheContext = jobContext.toCacheContext()
         val promptAssembler = jobContext.createPromptAssembler()
 
-        return executeBatchJobStep(
-            job = job,
-            batchClient = batchClient,
-            pendingChunksPage = { afterChunkIndex, limit ->
-                dao.pendingChunksPage(job.id, afterChunkIndex, limit)
-            },
-            failedChunkCount = { dao.countChunksByStatus(job.id, ChunkStatus.FAILED) },
-            totalChunkCount = { dao.countChunksForJob(job.id) },
-            buildRequestItem = createBatchRequestItemBuilder(promptAssembler),
-            batchChunkMeta = { dao.batchChunkMetaForJob(job.id).associateBy { it.id } },
-            applyBatchResults = { completed, failed, commitTime ->
-                dao.applyBatchResultsWindowAndSyncJob(
-                    jobId = job.id,
-                    completed = completed,
-                    failed = failed,
-                    updatedAt = commitTime,
-                    cacheContext = cacheContext,
-                )
-            },
-            loadBatchSummary = { dao.batchApplySummary(job.id) },
-            updateJobStatus = { status, reason, timestamp ->
-                dao.updateJobStatus(job.id, status, reason, timestamp)
-            },
-            updateJobBatchId = { batchId, status, timestamp ->
-                dao.updateJobBatchId(job.id, batchId, status, timestamp)
-            },
-            clearJobBatchIdAndUpdateStatus = { status, reason, timestamp ->
-                dao.clearJobBatchIdAndUpdateStatus(job.id, status, reason, timestamp)
-            },
-            onBatchSubmitted = { itemCount ->
-                val notif = buildNotification(bookTitle, "Lote Batch enviado ($itemCount blocos)", 0, itemCount, job.id, ongoing = false)
-                notificationManager.notify(NOTIFICATION_ID, notif)
-                onDeferredNotification(notif)
-            },
-            onBatchProgress = { doneCount, totalCount ->
-                val notifText = "Lote Batch em processamento ($doneCount/$totalCount)"
-                val notif = buildNotification(bookTitle, notifText, doneCount, totalCount, job.id, ongoing = false)
-                notificationManager.notify(NOTIFICATION_ID, notif)
-                onDeferredNotification(notif)
-            },
-            onBatchCompleted = { totalChunks ->
-                val doneNotif = buildNotification(bookTitle, totalChunks, totalChunks, job.id, ongoing = false)
-                notificationManager.notify(NOTIFICATION_ID, doneNotif)
-                onNonDeferredNotification()
-            },
-            onAutoUpload = {
-                maybeAutoUploadToDrive(job.id, db)
-            },
-        )
+        var committedAnyCompleted = false
+        return try {
+            executeBatchJobStep(
+                job = job,
+                batchClient = batchClient,
+                pendingChunksPage = { afterChunkIndex, limit ->
+                    dao.pendingChunksPage(job.id, afterChunkIndex, limit)
+                },
+                failedChunkCount = { dao.countChunksByStatus(job.id, ChunkStatus.FAILED) },
+                totalChunkCount = { dao.countChunksForJob(job.id) },
+                buildRequestItem = createBatchRequestItemBuilder(promptAssembler),
+                batchChunkMeta = { dao.batchChunkMetaForJob(job.id).associateBy { it.id } },
+                applyBatchResults = { completed, failed, commitTime ->
+                    dao.applyBatchResultsWindowAndSyncJob(
+                        jobId = job.id,
+                        completed = completed,
+                        failed = failed,
+                        updatedAt = commitTime,
+                        cacheContext = cacheContext,
+                        pruneCacheOnCommit = false,
+                    )
+                    if (completed.isNotEmpty()) {
+                        committedAnyCompleted = true
+                    }
+                },
+                loadBatchSummary = { dao.batchApplySummary(job.id) },
+                updateJobStatus = { status, reason, timestamp ->
+                    dao.updateJobStatus(job.id, status, reason, timestamp)
+                },
+                updateJobBatchId = { batchId, status, timestamp ->
+                    dao.updateJobBatchId(job.id, batchId, status, timestamp)
+                },
+                clearJobBatchIdAndUpdateStatus = { status, reason, timestamp ->
+                    dao.clearJobBatchIdAndUpdateStatus(job.id, status, reason, timestamp)
+                },
+                onBatchSubmitted = { itemCount ->
+                    val notif = buildNotification(bookTitle, "Lote Batch enviado ($itemCount blocos)", 0, itemCount, job.id, ongoing = false)
+                    notificationManager.notify(NOTIFICATION_ID, notif)
+                    onDeferredNotification(notif)
+                },
+                onBatchProgress = { doneCount, totalCount ->
+                    val notifText = "Lote Batch em processamento ($doneCount/$totalCount)"
+                    val notif = buildNotification(bookTitle, notifText, doneCount, totalCount, job.id, ongoing = false)
+                    notificationManager.notify(NOTIFICATION_ID, notif)
+                    onDeferredNotification(notif)
+                },
+                onBatchCompleted = { totalChunks ->
+                    val doneNotif = buildNotification(bookTitle, totalChunks, totalChunks, job.id, ongoing = false)
+                    notificationManager.notify(NOTIFICATION_ID, doneNotif)
+                    onNonDeferredNotification()
+                },
+                onAutoUpload = {
+                    maybeAutoUploadToDrive(job.id, db)
+                },
+            )
+        } finally {
+            if (committedAnyCompleted) {
+                withContext(NonCancellable) {
+                    dao.pruneCache(now = System.currentTimeMillis())
+                }
+            }
+        }
     }
 
     private suspend fun handleBatchProviderError(
@@ -789,6 +802,49 @@ class TranslationRunner(private val applicationContext: Context) {
             }
         }
 
+        internal suspend fun drainBatchResults(
+            batchId: String,
+            batchClient: BatchProviderClient,
+            chunksById: Map<Long, BatchChunkMeta>,
+            commitTime: Long,
+            commitWindowSize: Int,
+            applyBatchResults: suspend (List<BatchChunkCompletion>, List<BatchChunkFailure>, Long) -> Unit,
+            pruneCache: suspend (Long) -> Unit = {},
+            nowProvider: () -> Long = { System.currentTimeMillis() },
+        ): Boolean {
+            val accumulator = BatchResultWindowAccumulator(
+                chunksById = chunksById,
+                updatedAt = commitTime,
+                windowSize = commitWindowSize,
+            )
+            var committedAnyCompleted = false
+            try {
+                batchClient.fetchResults(batchId) { item ->
+                    val window = accumulator.accept(item)
+                    if (window != null) {
+                        applyBatchResults(window.completed, window.failed, commitTime)
+                        if (window.completed.isNotEmpty()) {
+                            committedAnyCompleted = true
+                        }
+                    }
+                }
+                val remaining = accumulator.drainRemaining()
+                if (remaining != null) {
+                    applyBatchResults(remaining.completed, remaining.failed, commitTime)
+                    if (remaining.completed.isNotEmpty()) {
+                        committedAnyCompleted = true
+                    }
+                }
+            } finally {
+                if (committedAnyCompleted) {
+                    withContext(NonCancellable) {
+                        pruneCache(nowProvider())
+                    }
+                }
+            }
+            return committedAnyCompleted
+        }
+
         internal suspend fun executeBatchJobStep(
             job: TranslationJob,
             batchClient: BatchProviderClient,
@@ -888,31 +944,17 @@ class TranslationRunner(private val applicationContext: Context) {
                     BatchJobState.COMPLETED -> {
                         val chunksById = batchChunkMeta()
                         val commitTime = nowProvider()
-                        val accumulator = BatchResultWindowAccumulator(
-                            chunksById = chunksById,
-                            updatedAt = commitTime,
-                            windowSize = commitWindowSize,
-                        )
 
                         try {
-                            batchClient.fetchResults(batchId) { item ->
-                                val window = accumulator.accept(item)
-                                if (window != null) {
-                                    applyBatchResults(
-                                        window.completed,
-                                        window.failed,
-                                        commitTime,
-                                    )
-                                }
-                            }
-                            val remaining = accumulator.drainRemaining()
-                            if (remaining != null) {
-                                applyBatchResults(
-                                    remaining.completed,
-                                    remaining.failed,
-                                    commitTime,
-                                )
-                            }
+                            drainBatchResults(
+                                batchId = batchId,
+                                batchClient = batchClient,
+                                chunksById = chunksById,
+                                commitTime = commitTime,
+                                commitWindowSize = commitWindowSize,
+                                applyBatchResults = applyBatchResults,
+                                nowProvider = nowProvider,
+                            )
                         } catch (ce: CancellationException) {
                             throw ce
                         } catch (pe: ProviderError) {

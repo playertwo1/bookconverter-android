@@ -56,8 +56,17 @@ class TranslationDaoQueryContractTest {
             daoSrc.contains("DELETE FROM TranslationCacheEntry WHERE updatedAt < :minUpdatedAt"),
         )
         assertTrue(
-            "Expected cacheStats to sum UTF-8 byte lengths via LENGTH(CAST(translatedText AS BLOB))",
-            daoSrc.contains("LENGTH(CAST(translatedText AS BLOB))"),
+            "Expected upsertCacheEntry to persist UTF-8 byteSize via LENGTH(CAST(:translatedText AS BLOB))",
+            daoSrc.contains("LENGTH(CAST(:translatedText AS BLOB))") &&
+                daoSrc.contains("byteSize = excluded.byteSize"),
+        )
+        assertTrue(
+            "Expected cacheStats to sum persisted byteSize column",
+            daoSrc.contains("COALESCE(SUM(byteSize), 0) AS totalBytes"),
+        )
+        assertTrue(
+            "Expected oldestCacheEntrySizes to select id and persisted byteSize",
+            daoSrc.contains("SELECT id, byteSize FROM TranslationCacheEntry ORDER BY updatedAt ASC, id ASC LIMIT :limit"),
         )
         assertTrue(
             "Expected LRU ordering by updatedAt ASC, id ASC",
@@ -70,7 +79,7 @@ class TranslationDaoQueryContractTest {
     }
 
     @Test
-    fun translationCacheEntityDeclaresUpdatedAtIndexAndMigration9To10Matches() {
+    fun translationCacheEntityDeclaresCoveringIndexAndMigrationsMatch() {
         fun resolveFile(relPath: String): String {
             val candidates = listOf(File("src/main/java/$relPath"), File("app/src/main/java/$relPath"))
             return candidates.firstOrNull { it.isFile }?.readText()
@@ -79,15 +88,20 @@ class TranslationDaoQueryContractTest {
 
         val cacheSrc = resolveFile("io/github/playertwo1/bookconverter/data/TranslationCache.kt")
         assertTrue(
-            "TranslationCacheEntry must declare Index(value = [\"updatedAt\"])",
-            cacheSrc.contains("Index(value = [\"updatedAt\"])"),
+            "TranslationCacheEntry must declare covering Index(value = [\"updatedAt\", \"id\", \"byteSize\"])",
+            cacheSrc.contains("Index(value = [\"updatedAt\", \"id\", \"byteSize\"])"),
         )
 
         val dbSrc = resolveFile("io/github/playertwo1/bookconverter/data/AppDatabase.kt")
         assertTrue(
-            "AppDatabase must define MIGRATION_9_10 creating index_TranslationCacheEntry_updatedAt",
+            "AppDatabase must retain historical MIGRATION_9_10 creating index_TranslationCacheEntry_updatedAt",
             dbSrc.contains("MIGRATION_9_10") &&
                 dbSrc.contains("index_TranslationCacheEntry_updatedAt"),
+        )
+        assertTrue(
+            "AppDatabase must define MIGRATION_10_11 backfilling byteSize and creating index_TranslationCacheEntry_updatedAt_id_byteSize",
+            dbSrc.contains("MIGRATION_10_11") &&
+                dbSrc.contains("index_TranslationCacheEntry_updatedAt_id_byteSize"),
         )
 
         val backupSrc = resolveFile("io/github/playertwo1/bookconverter/data/BackupManager.kt")
