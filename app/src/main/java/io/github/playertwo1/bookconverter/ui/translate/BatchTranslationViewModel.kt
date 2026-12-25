@@ -460,22 +460,7 @@ class BatchTranslationViewModel internal constructor(
                         onStarted()
                     }
                 } else {
-                    val createdIds = result.createdJobs.mapTo(HashSet()) { it.bookId }
-                    val errorSummary = result.failures.take(2).joinToString("; ") { "${it.bookTitle}: ${it.reason}" }
-                    val prefix = if (result.createdJobs.isNotEmpty()) {
-                        "${result.createdJobs.size} enfileirado(s), mas houve falha em ${result.failures.size}: "
-                    } else {
-                        "Falha ao enfileirar: "
-                    }
-                    _state.update { st ->
-                        st.copy(
-                            starting = false,
-                            enqueueProgress = null,
-                            items = st.items.filterNot { it.book.id in createdIds },
-                            lastRemovedItems = emptyList(),
-                            startError = prefix + errorSummary,
-                        )
-                    }
+                    applyEnqueueFailures(result)
                 }
             }.onFailure { e ->
                 _state.update {
@@ -486,6 +471,25 @@ class BatchTranslationViewModel internal constructor(
                     )
                 }
             }
+        }
+    }
+
+    private fun applyEnqueueFailures(result: BatchEnqueueResult) {
+        val createdIds = result.createdJobs.mapTo(HashSet()) { it.bookId }
+        val errorSummary = result.failures.take(2).joinToString("; ") { "${it.bookTitle}: ${it.reason}" }
+        val prefix = if (result.createdJobs.isNotEmpty()) {
+            "${result.createdJobs.size} enfileirado(s), mas houve falha em ${result.failures.size}: "
+        } else {
+            "Falha ao enfileirar: "
+        }
+        _state.update { st ->
+            st.copy(
+                starting = false,
+                enqueueProgress = null,
+                items = st.items.filterNot { it.book.id in createdIds },
+                lastRemovedItems = emptyList(),
+                startError = prefix + errorSummary,
+            )
         }
     }
 }
