@@ -1,0 +1,342 @@
+package io.github.playertwo1.bookconverter.data
+
+import io.github.playertwo1.bookconverter.core.provider.Provider
+import io.github.playertwo1.bookconverter.ui.translate.TranslationJobPreparer
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.runBlocking
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+
+class TranslationCacheEvictionTest {
+
+    @Before
+    fun setUp() {
+        TranslationCacheEvictionCadence.resetForTest()
+    }
+
+    private fun sampleContext(bookId: Long = 1L) = TranslationCacheContext(
+        bookId = bookId,
+        provider = Provider.OPENAI.name,
+        modelId = "gpt-4o",
+        glossarySnapshot = null,
+        styleNotesSnapshot = null,
+        customInstructionsSnapshot = null,
+        bookContext = null,
+    )
+
+    @Test
+    fun findCachedTranslationsBySourceTouchesUpdatedAtForHitsOnly() = runBlocking {
+        val dao = InMemoryCacheTranslationDao()
+        val ctx = sampleContext()
+        val hitParts = ctx.buildKeyParts("⟦1⟧Hello")
+        val blankParts = ctx.buildKeyParts("⟦1⟧Blank")
+        val untouchedParts = ctx.buildKeyParts("⟦1⟧Untouched")
+
+        dao.upsertCacheEntry(hitParts.cacheKey, 1L, hitParts.sourceTextHash, hitParts.contextFingerprint, "⟦1⟧Olá", 1_000L)
+        dao.upsertCacheEntry(blankParts.cacheKey, 1L, blankParts.sourceTextHash, blankParts.contextFingerprint, "   ", 1_000L)
+        dao.upsertCacheEntry(untouchedParts.cacheKey, 1L, untouchedParts.sourceTextHash, untouchedParts.contextFingerprint, "⟦1⟧Intocado", 1_000L)
+
+        val result = TranslationJobPreparer.findCachedTranslationsBySource(
+            translationDao = dao,
+            cacheContext = ctx,
+            encodedSources = listOf("⟦1⟧Hello", "⟦1⟧Blank", "⟦1⟧Miss"),
+            now = 9_000L,
+        )
+
+        assertEquals(mapOf("⟦1⟧Hello" to "⟦1⟧Olá"), result)
+        assertEquals(9_000L, dao.entryByKey(hitParts.cacheKey)?.updatedAt)
+        assertEquals(1_000L, dao.entryByKey(blankParts.cacheKey)?.updatedAt)
+        assertEquals(1_000L, dao.entryByKey(untouchedParts.cacheKey)?.updatedAt)
+        assertEquals(listOf(listOf(hitParts.cacheKey) to 9_000L), dao.touchCalls)
+    }
+
+    @Test
+    fun pruneCacheEvictsExpiredRowsFirstThenLruByCountAndByteBudget() = runBlocking {
+        val dao = InMemoryCacheTranslationDao()
+        val ctx = sampleContext()
+
+        suspend fun put(source: String, translated: String, updatedAt: Long): String {
+            val parts = ctx.buildKeyParts(source)
+            dao.upsertCacheEntry(parts.cacheKey, 1L, parts.sourceTextHash, parts.contextFingerprint, translated, updatedAt)
+            return parts.cacheKey
+        }
+
+        val expiredKey = put("s1", "a".repeat(20), updatedAt = 1_000L)
+        val oldestActiveKey = put("s2", "b".repeat(20), updatedAt = 5_000L)
+        val touchedKey = put("s3", "c".repeat(20), updatedAt = 6_000L)
+        val newestKey = put("s4", "d".repeat(20), updatedAt = 8_000L)
+
+        // Touch s3 so it becomes more recent than s4
+        TranslationJobPreparer.findCachedTranslationsBySource(
+            translationDao = dao,
+            cacheContext = ctx,
+            encodedSources = listOf("s3"),
+            now = 9_500L,
+        )
+
+        // TTL = 5_000 at now = 10_000 -> cutoff = 5_000 (s1 expired, s2/s3/s4 valid)
+        // Byte cap = 40 bytes -> must keep only 2 most recently used (s4 @ 8_000 and s3 @ 9_500)
+        val deleted = dao.pruneCache(
+            now = 10_000L,
+            ttlMs = 5_000L,
+            maxEntries = 10,
+            maxTotalBytes = 40L,
+        )
+
+        assertEquals(2, deleted)
+        assertFalse(dao.containsKey(expiredKey))
+        assertFalse(dao.containsKey(oldestActiveKey))
+        assertTrue(dao.containsKey(touchedKey))
+        assertTrue(dao.containsKey(newestKey))
+    }
+
+    @Test
+    fun pruneCacheEnforcesEntryCountCapInLruOrder() = runBlocking {
+        val dao = InMemoryCacheTranslationDao()
+        val ctx = sampleContext()
+
+        val keys = (1..5).map { idx ->
+            val parts = ctx.buildKeyParts("chunk-$idx")
+            dao.upsertCacheEntry(parts.cacheKey, 1L, parts.sourceTextHash, parts.contextFingerprint, "t-$idx", idx * 100L)
+            parts.cacheKey
+        }
+
+        val deleted = dao.pruneCache(
+            now = 1_000L,
+            ttlMs = 10_000L,
+            maxEntries = 3,
+            maxTotalBytes = 10_000L,
+        )
+
+        assertEquals(2, deleted)
+        assertFalse(dao.containsKey(keys[0]))
+        assertFalse(dao.containsKey(keys[1]))
+        assertTrue(dao.containsKey(keys[2]))
+        assertTrue(dao.containsKey(keys[3]))
+        assertTrue(dao.containsKey(keys[4]))
+    }
+
+    @Test
+    fun singleWriteCadenceAndBatchWritePathsTriggerPruneAppropriately() = runBlocking {
+        val dao = InMemoryCacheTranslationDao()
+        val ctx = sampleContext()
+        dao.seedChunk(id = 1L, jobId = 10L, sourceText = "⟦1⟧One")
+        dao.seedChunk(id = 2L, jobId = 10L, sourceText = "⟦1⟧Two")
+
+        // Single-chunk writes prune only on cadence boundary (every 32 writes)
+        repeat(TranslationCachePolicy.SINGLE_WRITE_PRUNE_CADENCE - 1) { step ->
+            dao.markChunkCompletedAndSyncJob(
+                jobId = 10L,
+                chunkId = 1L,
+                translatedText = "⟦1⟧Um-$step",
+                inputTokens = 1L,
+                outputTokens = 1L,
+                updatedAt = 1_000L + step,
+                cacheContext = ctx,
+            )
+        }
+        assertEquals(0, dao.pruneCallCount)
+
+        dao.saveEditedChunkAndSyncJob(
+            jobId = 10L,
+            chunkId = 1L,
+            translatedText = "⟦1⟧Um-editado",
+            updatedAt = 2_000L,
+            markCompleted = true,
+            cacheContext = ctx,
+        )
+        assertEquals(1, dao.pruneCallCount)
+
+        // Batch window write prunes once at the end of the batch
+        dao.applyBatchResultsWindowAndSyncJob(
+            jobId = 10L,
+            completed = listOf(
+                BatchChunkCompletion(1L, "⟦1⟧Um-b", 1L, 1L, 3_000L),
+                BatchChunkCompletion(2L, "⟦1⟧Dois-b", 1L, 1L, 3_100L),
+            ),
+            failed = emptyList(),
+            updatedAt = 3_000L,
+            cacheContext = ctx,
+        )
+        assertEquals(2, dao.pruneCallCount)
+        assertEquals(3_100L, dao.lastPruneNow)
+
+        // Bulk chunk updates prune once at the end of the bulk transaction
+        dao.applyBulkChunkUpdatesAndSyncJob(
+            jobId = 10L,
+            updates = listOf(
+                BulkChunkUpdate(1L, "⟦1⟧Um-bulk", ChunkStatus.COMPLETED),
+                BulkChunkUpdate(2L, "⟦1⟧Dois-bulk", ChunkStatus.COMPLETED),
+            ),
+            updatedAt = 4_000L,
+            cacheContext = ctx,
+        )
+        assertEquals(3, dao.pruneCallCount)
+        assertEquals(4_000L, dao.lastPruneNow)
+    }
+
+    private class InMemoryCacheTranslationDao : TranslationDao {
+        private var nextEntryId = 1L
+        private val entriesByKey = LinkedHashMap<String, TranslationCacheEntry>()
+        private val chunksById = LinkedHashMap<Long, ChunkProgressSnapshot>()
+        val touchCalls = mutableListOf<Pair<List<String>, Long>>()
+        var pruneCallCount = 0
+        var lastPruneNow: Long? = null
+
+        fun seedChunk(id: Long, jobId: Long, sourceText: String) {
+            chunksById[id] = ChunkProgressSnapshot(
+                id = id,
+                jobId = jobId,
+                status = ChunkStatus.PENDING,
+                blockCount = 1,
+                sourceText = sourceText,
+                translatedText = null,
+                inputTokens = 0L,
+                outputTokens = 0L,
+            )
+        }
+
+        fun entryByKey(key: String): TranslationCacheEntry? = entriesByKey[key]
+        fun containsKey(key: String): Boolean = key in entriesByKey
+
+        override suspend fun pruneCache(
+            now: Long,
+            ttlMs: Long,
+            maxEntries: Int,
+            maxTotalBytes: Long,
+        ): Int {
+            pruneCallCount++
+            lastPruneNow = now
+            return super.pruneCache(now, ttlMs, maxEntries, maxTotalBytes)
+        }
+
+        override suspend fun upsertCacheEntry(
+            cacheKey: String,
+            bookId: Long,
+            sourceTextHash: String,
+            contextFingerprint: String,
+            translatedText: String,
+            updatedAt: Long,
+        ) {
+            val existing = entriesByKey[cacheKey]
+            val id = existing?.id ?: nextEntryId++
+            entriesByKey[cacheKey] = TranslationCacheEntry(
+                id = id,
+                cacheKey = cacheKey,
+                bookId = bookId,
+                sourceTextHash = sourceTextHash,
+                contextFingerprint = contextFingerprint,
+                translatedText = translatedText,
+                updatedAt = updatedAt,
+            )
+        }
+
+        override suspend fun findCacheEntriesByKeys(cacheKeys: List<String>): List<TranslationCacheEntry> = cacheKeys.mapNotNull { entriesByKey[it] }
+
+        override suspend fun touchCacheEntries(cacheKeys: List<String>, updatedAt: Long): Int {
+            touchCalls += cacheKeys.toList() to updatedAt
+            var updated = 0
+            for (key in cacheKeys) {
+                val existing = entriesByKey[key] ?: continue
+                entriesByKey[key] = existing.copy(updatedAt = updatedAt)
+                updated++
+            }
+            return updated
+        }
+
+        override suspend fun deleteExpiredCacheEntries(minUpdatedAt: Long): Int {
+            val expiredKeys = entriesByKey.values.filter { it.updatedAt < minUpdatedAt }.map { it.cacheKey }
+            expiredKeys.forEach { entriesByKey.remove(it) }
+            return expiredKeys.size
+        }
+
+        override suspend fun cacheStats(): TranslationCacheStats {
+            val totalBytes = entriesByKey.values.sumOf { it.translatedText.toByteArray(Charsets.UTF_8).size.toLong() }
+            return TranslationCacheStats(entryCount = entriesByKey.size, totalBytes = totalBytes)
+        }
+
+        override suspend fun deleteOldestCacheEntries(limit: Int): Int {
+            val toDelete = entriesByKey.values
+                .sortedWith(compareBy<TranslationCacheEntry> { it.updatedAt }.thenBy { it.id })
+                .take(limit)
+            toDelete.forEach { entriesByKey.remove(it.cacheKey) }
+            return toDelete.size
+        }
+
+        override suspend fun oldestCacheEntrySizes(limit: Int): List<CacheEntrySize> = entriesByKey.values
+            .sortedWith(compareBy<TranslationCacheEntry> { it.updatedAt }.thenBy { it.id })
+            .take(limit)
+            .map { CacheEntrySize(id = it.id, byteSize = it.translatedText.toByteArray(Charsets.UTF_8).size.toLong()) }
+
+        override suspend fun deleteCacheEntriesByIds(ids: List<Long>): Int {
+            val idSet = ids.toSet()
+            val keys = entriesByKey.values.filter { it.id in idSet }.map { it.cacheKey }
+            keys.forEach { entriesByKey.remove(it) }
+            return keys.size
+        }
+
+        override suspend fun chunkProgressSnapshot(chunkId: Long): ChunkProgressSnapshot? = chunksById[chunkId]
+        override suspend fun chunkProgressSnapshots(chunkIds: List<Long>): List<ChunkProgressSnapshot> = chunkIds.mapNotNull { chunksById[it] }
+        override suspend fun updateChunkCompleted(chunkId: Long, translatedText: String, inputTokens: Long, outputTokens: Long, updatedAt: Long) {
+            chunksById[chunkId]?.let {
+                chunksById[chunkId] = it.copy(status = ChunkStatus.COMPLETED, translatedText = translatedText, inputTokens = inputTokens, outputTokens = outputTokens)
+            }
+        }
+        override suspend fun updateChunkEdited(chunkId: Long, translatedText: String?, updatedAt: Long) {
+            chunksById[chunkId]?.let {
+                chunksById[chunkId] = it.copy(status = ChunkStatus.COMPLETED, translatedText = translatedText)
+            }
+        }
+        override suspend fun updateChunkPartialEdit(chunkId: Long, status: String, translatedText: String?, updatedAt: Long) {
+            chunksById[chunkId]?.let {
+                chunksById[chunkId] = it.copy(status = status, translatedText = translatedText)
+            }
+        }
+
+        override suspend fun insertJob(job: TranslationJob): Long = 1L
+        override suspend fun insertChunks(chunks: List<TranslationChunk>) = Unit
+        override fun observeAllJobsWithBook(): Flow<List<JobWithBook>> = flowOf(emptyList())
+        override suspend fun jobById(jobId: Long): TranslationJob? = null
+        override fun observeJobById(jobId: Long): Flow<TranslationJob?> = flowOf(null)
+        override suspend fun nextRunnableJob(): TranslationJob? = null
+        override suspend fun nextRunnableJobExcludingNonEmpty(excludedIds: Collection<Long>): TranslationJob? = null
+        override suspend fun updateJobStatus(jobId: Long, status: String, failureReason: String?, updatedAt: Long) = Unit
+        override suspend fun updateStatusIfRunning(jobId: Long, status: String, failureReason: String?, updatedAt: Long) = Unit
+        override suspend fun updateJobBatchId(jobId: Long, remoteBatchId: String?, status: String, updatedAt: Long) = Unit
+        override suspend fun clearJobBatchIdAndUpdateStatus(jobId: Long, status: String, failureReason: String?, updatedAt: Long) = Unit
+        override suspend fun updateJobEffort(jobId: Long, effort: String?, updatedAt: Long) = Unit
+        override suspend fun updateJobBudget(jobId: Long, tokenBudget: Long?, updatedAt: Long) = Unit
+        override suspend fun deleteJob(jobId: Long) = Unit
+        override suspend fun cancelActiveJobsForBook(bookId: Long, updatedAt: Long): Int = 0
+        override suspend fun reconcileInProgress(jobId: Long, updatedAt: Long) = Unit
+        override suspend fun reconcileAllInProgress(updatedAt: Long) = Unit
+        override suspend fun nextPendingChunk(jobId: Long): TranslationChunk? = null
+        override suspend fun markChunkInProgress(chunkId: Long, updatedAt: Long) = Unit
+        override suspend fun resetChunkToPending(chunkId: Long, updatedAt: Long) = Unit
+        override suspend fun markChunkFailed(chunkId: Long, attemptCount: Int, errorMessage: String?, updatedAt: Long) = Unit
+        override suspend fun resetFailedChunksToPending(jobId: Long, updatedAt: Long) = Unit
+        override suspend fun batchApplySummary(jobId: Long): BatchApplySummary = BatchApplySummary(0, 0, 0)
+        override suspend fun applyJobProgressDelta(jobId: Long, deltaDone: Int, deltaInputTokens: Long, deltaOutputTokens: Long, updatedAt: Long) = Unit
+        override suspend fun syncJobProgress(jobId: Long, updatedAt: Long) = Unit
+        override fun observeCacheEntryCount(): Flow<Int> = flowOf(entriesByKey.size)
+        override suspend fun countCacheEntries(): Int = entriesByKey.size
+        override fun observeCachedBooks(): Flow<List<CachedBookSummary>> = flowOf(emptyList())
+        override suspend fun clearAllCache(): Int = entriesByKey.size.also { entriesByKey.clear() }
+        override suspend fun clearCacheForBook(bookId: Long): Int = 0
+        override suspend fun countChunksForJob(jobId: Long): Int = 0
+        override suspend fun countChunksByStatus(jobId: Long, status: String): Int = 0
+        override suspend fun countCompletedChunks(jobId: Long): Int = 0
+        override suspend fun batchChunkMetaForJob(jobId: Long): List<BatchChunkMeta> = emptyList()
+        override suspend fun chunksForJob(jobId: Long): List<TranslationChunk> = emptyList()
+        override suspend fun pendingChunksForJob(jobId: Long): List<TranslationChunk> = emptyList()
+        override suspend fun pendingChunksPage(jobId: Long, afterChunkIndex: Int, limit: Int): List<TranslationChunk> = emptyList()
+        override fun observeChunksForJob(jobId: Long): Flow<List<TranslationChunk>> = flowOf(emptyList())
+        override suspend fun chunkById(chunkId: Long): TranslationChunk? = null
+        override fun observeJobsForBook(bookId: Long): Flow<List<TranslationJob>> = flowOf(emptyList())
+        override fun observeBookTranslationSummaries(): Flow<List<BookTranslationSummary>> = flowOf(emptyList())
+    }
+}

@@ -57,6 +57,7 @@ object BackupManager {
             val sDb = db.openHelper.writableDatabase
             sDb.execSQL("VACUUM INTO ?", arrayOf<Any>(snapshotFile.absolutePath))
         },
+        sanitizeSnapshot = ::stripTranslationCacheFromSnapshot,
         readSnapshotMetadata = ::readSnapshotMetadataFromFile,
         openOutputStream = {
             context.contentResolver.openOutputStream(targetUri)
@@ -71,6 +72,7 @@ object BackupManager {
         readSnapshotMetadata: suspend (File) -> SnapshotMetadata,
         openOutputStream: () -> OutputStream,
         nowProvider: () -> Long = { System.currentTimeMillis() },
+        sanitizeSnapshot: suspend (File) -> Unit = {},
     ): BackupSummary = withContext(Dispatchers.IO) {
         if (!cacheDir.exists() && !cacheDir.mkdirs()) {
             throw IOException("Não foi possível criar diretório temporário de cache: ${cacheDir.absolutePath}")
@@ -90,6 +92,8 @@ object BackupManager {
             if (!snapshotFile.exists() || !snapshotFile.isFile) {
                 throw IOException("Snapshot do banco de dados não foi criado em ${snapshotFile.absolutePath}")
             }
+
+            sanitizeSnapshot(snapshotFile)
 
             val metadata = readSnapshotMetadata(snapshotFile)
             val createdAt = nowProvider()
@@ -164,6 +168,17 @@ object BackupManager {
             )
         } finally {
             deleteSqliteFileAndSidecars(snapshotFile)
+        }
+    }
+
+    internal fun stripTranslationCacheFromSnapshot(snapshotFile: File) {
+        SQLiteDatabase.openDatabase(
+            snapshotFile.absolutePath,
+            null,
+            SQLiteDatabase.OPEN_READWRITE,
+        ).use { snapshotDb ->
+            snapshotDb.execSQL("DELETE FROM TranslationCacheEntry")
+            snapshotDb.execSQL("VACUUM")
         }
     }
 

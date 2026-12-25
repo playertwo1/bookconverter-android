@@ -464,4 +464,101 @@ class BackupManagerRestoreTest {
             rootDir.deleteRecursively()
         }
     }
+
+    @Test
+    fun exportBackupRunsSanitizeSnapshotBeforeMetadataAndZipWrite() = runBlocking {
+        val rootDir = Files.createTempDirectory("backup_export_sanitize_order_test").toFile()
+        try {
+            val cacheDir = File(rootDir, "cache").apply { mkdirs() }
+            val booksDir = File(rootDir, "books").apply { mkdirs() }
+            val events = mutableListOf<String>()
+            val outBytes = ByteArrayOutputStream()
+            val sanitizedBytes = validSqliteBytes("sanitized-without-cache")
+
+            BackupManager.exportBackupInternal(
+                cacheDir = cacheDir,
+                booksDir = booksDir,
+                createSnapshot = { snapshotFile ->
+                    events += "createSnapshot"
+                    snapshotFile.writeBytes(validSqliteBytes("raw-with-cache"))
+                },
+                sanitizeSnapshot = { snapshotFile ->
+                    events += "sanitizeSnapshot"
+                    assertTrue(snapshotFile.exists())
+                    snapshotFile.writeBytes(sanitizedBytes)
+                },
+                readSnapshotMetadata = { snapshotFile ->
+                    events += "readSnapshotMetadata"
+                    assertArrayEquals(sanitizedBytes, snapshotFile.readBytes())
+                    SnapshotMetadata(1, 0, 1, 10, emptyList())
+                },
+                openOutputStream = {
+                    events += "openOutputStream"
+                    outBytes
+                },
+            )
+
+            assertEquals(
+                listOf("createSnapshot", "sanitizeSnapshot", "readSnapshotMetadata", "openOutputStream"),
+                events,
+            )
+
+            val entries = mutableMapOf<String, ByteArray>()
+            ZipInputStream(ByteArrayInputStream(outBytes.toByteArray())).use { zipIn ->
+                while (true) {
+                    val entry = zipIn.nextEntry ?: break
+                    entries[entry.name] = zipIn.readBytes()
+                    zipIn.closeEntry()
+                }
+            }
+            assertArrayEquals(sanitizedBytes, entries["database/${AppDatabase.NAME}"])
+            assertTrue("cacheDir must be empty after export", cacheDir.listFiles().orEmpty().isEmpty())
+        } finally {
+            rootDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun exportBackupPropagatesSanitizeErrorAndDeletesTempSnapshot() = runBlocking {
+        val rootDir = Files.createTempDirectory("backup_export_sanitize_err_test").toFile()
+        try {
+            val cacheDir = File(rootDir, "cache").apply { mkdirs() }
+            val booksDir = File(rootDir, "books").apply { mkdirs() }
+            var createdSnapshotFile: File? = null
+            var metadataCalled = false
+            var outputOpened = false
+
+            try {
+                BackupManager.exportBackupInternal(
+                    cacheDir = cacheDir,
+                    booksDir = booksDir,
+                    createSnapshot = { snapshotFile ->
+                        createdSnapshotFile = snapshotFile
+                        snapshotFile.writeBytes(validSqliteBytes("raw-snapshot"))
+                    },
+                    sanitizeSnapshot = {
+                        throw IOException("VACUUM failed on snapshot")
+                    },
+                    readSnapshotMetadata = {
+                        metadataCalled = true
+                        SnapshotMetadata(0, 0, 0, 10, emptyList())
+                    },
+                    openOutputStream = {
+                        outputOpened = true
+                        ByteArrayOutputStream()
+                    },
+                )
+                fail("Expected IOException from sanitizeSnapshot to propagate")
+            } catch (e: IOException) {
+                assertEquals("VACUUM failed on snapshot", e.message)
+            }
+
+            assertFalse("readSnapshotMetadata must not run after sanitize failure", metadataCalled)
+            assertFalse("openOutputStream must not be opened after sanitize failure", outputOpened)
+            assertFalse("Temporary snapshot file must be deleted in finally", createdSnapshotFile!!.exists())
+            assertTrue("cacheDir must be empty after cleanup", cacheDir.listFiles().orEmpty().isEmpty())
+        } finally {
+            rootDir.deleteRecursively()
+        }
+    }
 }

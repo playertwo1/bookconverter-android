@@ -84,6 +84,7 @@ internal object TranslationJobPreparer {
         translationDao: TranslationDao,
         cacheContext: TranslationCacheContext,
         encodedSources: List<String>,
+        now: Long = System.currentTimeMillis(),
     ): Map<String, String> {
         if (encodedSources.isEmpty()) return emptyMap()
         val keyBySource = LinkedHashMap<String, String>(encodedSources.size)
@@ -97,10 +98,15 @@ internal object TranslationJobPreparer {
         }
         val translationByKey = HashMap<String, String>(uniqueKeys.size)
         for (slice in uniqueKeys.chunked(500)) {
+            val hitKeys = ArrayList<String>()
             for (entry in translationDao.findCacheEntriesByKeys(slice)) {
                 if (entry.translatedText.isNotBlank()) {
                     translationByKey[entry.cacheKey] = entry.translatedText
+                    hitKeys += entry.cacheKey
                 }
+            }
+            if (hitKeys.isNotEmpty()) {
+                translationDao.touchCacheEntries(hitKeys, now)
             }
         }
         if (translationByKey.isEmpty()) return emptyMap()
@@ -172,6 +178,7 @@ internal object TranslationJobPreparer {
                 translationDao = translationDao,
                 cacheContext = cacheContext,
                 encodedSources = queuedChunks.map(Prompt::encode),
+                now = now,
             )
         } else {
             emptyMap()
