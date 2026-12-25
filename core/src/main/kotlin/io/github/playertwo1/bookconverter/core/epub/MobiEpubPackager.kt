@@ -742,13 +742,6 @@ ${spineItems.joinToString("\n")}
         }
     }
 
-    private fun escapeXml(text: String): String = text
-        .replace("&", "&amp;")
-        .replace("<", "&lt;")
-        .replace(">", "&gt;")
-        .replace("\"", "&quot;")
-        .replace("'", "&apos;")
-
     private fun mimeTypeOf(path: String): String = when (path.substringAfterLast('.', "").lowercase()) {
         "png" -> "image/png"
         "jpg", "jpeg" -> "image/jpeg"
