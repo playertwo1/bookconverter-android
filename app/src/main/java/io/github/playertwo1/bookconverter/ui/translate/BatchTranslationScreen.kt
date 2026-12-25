@@ -79,6 +79,7 @@ fun BatchTranslationScreen(
     onBack: () -> Unit,
     onOpenProviders: () -> Unit,
     onStarted: () -> Unit = {},
+    onOpenActivity: () -> Unit = onStarted,
 ) {
     val app = LocalContext.current.applicationContext as Application
     val storeKey = remember(bookIds) { "batch-translate-${bookIds.joinToString(",")}" }
@@ -190,12 +191,25 @@ fun BatchTranslationScreen(
                             fontSize = 14.sp,
                             fontWeight = FontWeight.Medium,
                         )
-                        AdaptiveOutlinedButton(
-                            onClick = onBack,
+                        FlowRow(
                             modifier = Modifier.fillMaxWidth(),
-                            shape = RoundedCornerShape(12.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            Text("Voltar", fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                            PrimaryButton(
+                                onClick = vm::loadBooks,
+                                minHeight = AdaptiveControlsDefaults.MinTouchTargetHeight,
+                                shape = RoundedCornerShape(12.dp),
+                            ) {
+                                Text("Tentar novamente", fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                            }
+                            AdaptiveOutlinedButton(
+                                onClick = onBack,
+                                minHeight = AdaptiveControlsDefaults.MinTouchTargetHeight,
+                                shape = RoundedCornerShape(12.dp),
+                            ) {
+                                Text("Voltar", fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                            }
                         }
                     }
                 }
@@ -305,6 +319,16 @@ fun BatchTranslationScreen(
                                 ) {
                                     Text("Voltar à biblioteca", fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
                                 }
+                                if (state.partialEnqueueCreatedCount > 0) {
+                                    AdaptiveOutlinedButton(
+                                        onClick = onOpenActivity,
+                                        enabled = !state.starting,
+                                        minHeight = AdaptiveControlsDefaults.MinTouchTargetHeight,
+                                        shape = RoundedCornerShape(12.dp),
+                                    ) {
+                                        Text("Ver na Atividade", fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                                    }
+                                }
                             }
                         }
                     }
@@ -323,6 +347,11 @@ fun BatchTranslationScreen(
                             )
                         }
                     }
+
+                    BatchQueueScopeCard(
+                        summary = state.scopeSummary,
+                        modifier = Modifier.padding(top = 16.dp),
+                    )
 
                     val controlsEnabled = !state.starting
                     val cardPrimaryTextColor = if (state.starting) {
@@ -420,12 +449,12 @@ fun BatchTranslationScreen(
                         OutlinedTextField(
                             value = state.budget,
                             onValueChange = vm::setBudget,
-                            enabled = !state.starting,
+                            enabled = !state.starting && !state.batchMode,
                             label = { Text("Teto de tokens por livro (opcional)") },
                             supportingText = {
                                 Text(
                                     if (state.batchMode) {
-                                        "O modo econômico (Batch) não aplica o teto."
+                                        "O modo econômico (Batch API) ignora o teto por livro. Seu valor permanece salvo se você voltar ao modo normal."
                                     } else {
                                         "Aplicado individualmente a cada livro da fila."
                                     },
@@ -490,11 +519,13 @@ fun BatchTranslationScreen(
                     }
 
                     if (state.startError != null) {
-                        Text(
-                            text = state.startError.orEmpty(),
-                            color = BookconverterTheme.colors.danger,
-                            fontSize = 13.sp,
-                            modifier = Modifier.padding(top = 12.dp),
+                        BatchEnqueueErrorCard(
+                            errorMessage = state.startError.orEmpty(),
+                            createdCount = state.partialEnqueueCreatedCount,
+                            canRetry = state.canStart,
+                            onOpenActivity = onOpenActivity,
+                            onRetry = onStartClick,
+                            modifier = Modifier.padding(top = 16.dp),
                         )
                     }
 
@@ -640,6 +671,7 @@ private fun BatchBookOrderCard(
                             fontSize = 12.sp,
                         )
                     }
+                    BatchBookScopeLine(scope = item.scope)
                     item.activeJobStatusLabel?.let { statusLabel ->
                         Spacer(Modifier.height(4.dp))
                         Box(
@@ -697,6 +729,191 @@ private fun BatchBookOrderCard(
                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
                 ) {
                     Text("Remover", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                }
+            }
+        }
+    }
+}
+@Composable
+private fun BatchBookScopeLine(scope: BatchBookScope) {
+    val (text, color) = when (scope) {
+        BatchBookScope.Pending, BatchBookScope.Scanning ->
+            "Analisando blocos e caracteres…" to BookconverterTheme.colors.textTertiary
+        is BatchBookScope.Ready -> {
+            val blockWord = if (scope.chunkCount == 1) "bloco" else "blocos"
+            "${count(scope.chunkCount)} $blockWord · ${count(scope.charCount)} caracteres" to
+                BookconverterTheme.colors.textSecondary
+        }
+        is BatchBookScope.Unavailable ->
+            "Escopo indisponível (enfileiramento liberado)" to BookconverterTheme.colors.textTertiary
+    }
+    Text(
+        text = text,
+        color = color,
+        fontSize = 12.sp,
+        modifier = Modifier.padding(top = 2.dp),
+    )
+}
+
+@Composable
+private fun BatchQueueScopeCard(
+    summary: BatchQueueScopeSummary,
+    modifier: Modifier = Modifier,
+) {
+    val bookWord = if (summary.totalBooks == 1) "livro" else "livros"
+    val chunkWord = if (summary.totalChunks == 1) "bloco" else "blocos"
+    M3Surface(
+        modifier = modifier.fillMaxWidth(),
+        color = BookconverterTheme.colors.surface,
+        shape = RoundedCornerShape(16.dp),
+        border = BorderStroke(1.dp, BookconverterTheme.colors.stroke),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Text(
+                    text = "Escopo estimado da fila",
+                    color = BookconverterTheme.colors.textPrimary,
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.weight(1f),
+                )
+                if (summary.isScanning) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(16.dp),
+                        color = BookconverterTheme.colors.accent,
+                        strokeWidth = 2.dp,
+                    )
+                }
+            }
+            if (summary.isScanning) {
+                Text(
+                    text = "Analisando livros (${summary.completedBooks} de ${summary.totalBooks})…",
+                    color = BookconverterTheme.colors.textSecondary,
+                    fontSize = 13.sp,
+                )
+            }
+            if (summary.hasEstimate) {
+                Text(
+                    text = "${count(summary.totalBooks)} $bookWord · ${count(summary.totalChunks)} $chunkWord · ${count(summary.totalChars)} caracteres",
+                    color = BookconverterTheme.colors.textSecondary,
+                    fontSize = 13.sp,
+                )
+                Text(
+                    text = "Estimativa: entre ${count(summary.estimatedTokensLow)} e ${count(summary.estimatedTokensHigh)} tokens",
+                    color = BookconverterTheme.colors.textPrimary,
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                Text(
+                    text = "Faixa aproximada calculada localmente sem chamadas à API.",
+                    color = BookconverterTheme.colors.textTertiary,
+                    fontSize = 12.sp,
+                )
+            } else if (!summary.isScanning) {
+                Text(
+                    text = "Não foi possível estimar o escopo dos livros selecionados.",
+                    color = BookconverterTheme.colors.textSecondary,
+                    fontSize = 13.sp,
+                )
+            }
+            if (summary.unavailableBooks > 0) {
+                val unavailWord = if (summary.unavailableBooks == 1) "livro" else "livros"
+                Text(
+                    text = "Escopo indisponível para ${summary.unavailableBooks} $unavailWord; o enfileiramento continua liberado.",
+                    color = BookconverterTheme.colors.textTertiary,
+                    fontSize = 12.sp,
+                )
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun BatchEnqueueErrorCard(
+    errorMessage: String,
+    createdCount: Int,
+    canRetry: Boolean,
+    onOpenActivity: () -> Unit,
+    onRetry: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val heading = if (createdCount > 0) {
+        val jobWord = if (createdCount == 1) "livro já enfileirado" else "livros já enfileirados"
+        "Falha parcial ($createdCount $jobWord)"
+    } else {
+        "Falha ao enfileirar"
+    }
+    M3Surface(
+        modifier = modifier.fillMaxWidth(),
+        color = BookconverterTheme.colors.dangerSoft,
+        shape = RoundedCornerShape(16.dp),
+        border = BorderStroke(1.dp, BookconverterTheme.colors.danger),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Text(
+                text = heading,
+                color = BookconverterTheme.colors.danger,
+                fontSize = 15.sp,
+                fontWeight = FontWeight.SemiBold,
+            )
+            Text(
+                text = errorMessage,
+                color = BookconverterTheme.colors.textPrimary,
+                fontSize = 13.sp,
+            )
+            if (createdCount > 0 || canRetry) {
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    if (createdCount > 0) {
+                        AdaptiveOutlinedButton(
+                            onClick = onOpenActivity,
+                            minHeight = AdaptiveControlsDefaults.MinTouchTargetHeight,
+                            shape = RoundedCornerShape(12.dp),
+                            border = BorderStroke(1.dp, BookconverterTheme.colors.accent),
+                            colors = ButtonDefaults.outlinedButtonColors(
+                                containerColor = BookconverterTheme.colors.surface,
+                                contentColor = BookconverterTheme.colors.accentText,
+                            ),
+                        ) {
+                            Text("Ver na Atividade", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                        }
+                    }
+                    if (canRetry) {
+                        AdaptiveOutlinedButton(
+                            onClick = onRetry,
+                            minHeight = AdaptiveControlsDefaults.MinTouchTargetHeight,
+                            shape = RoundedCornerShape(12.dp),
+                            border = BorderStroke(1.dp, BookconverterTheme.colors.danger),
+                            colors = ButtonDefaults.outlinedButtonColors(
+                                containerColor = BookconverterTheme.colors.surface,
+                                contentColor = BookconverterTheme.colors.danger,
+                            ),
+                        ) {
+                            Text(
+                                text = if (createdCount > 0) "Tentar restantes" else "Tentar novamente",
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                        }
+                    }
                 }
             }
         }
