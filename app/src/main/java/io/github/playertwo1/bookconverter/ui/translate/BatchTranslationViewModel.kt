@@ -13,6 +13,7 @@ import io.github.playertwo1.bookconverter.data.BookTranslationSummary
 import io.github.playertwo1.bookconverter.data.JobStatus
 import io.github.playertwo1.bookconverter.data.ProviderSettings
 import io.github.playertwo1.bookconverter.data.SeriesSummary
+import io.github.playertwo1.bookconverter.data.maxChunkChars
 import io.github.playertwo1.bookconverter.ui.runSuspendCatching
 import io.github.playertwo1.bookconverter.worker.QueueManager
 import kotlinx.coroutines.CancellationException
@@ -385,6 +386,7 @@ class BatchTranslationViewModel internal constructor(
                     customInstructions = s.normalizedCustomInstructions,
                     useBatchMode = s.batchMode,
                     useTranslationCache = s.useTranslationCache,
+                    maxChunkChars = settings.maxChunkChars(provider),
                 )
                 withContext(Dispatchers.IO) {
                     TranslationJobPreparer.enqueueBooksSequentially(

@@ -49,6 +49,7 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import io.github.playertwo1.bookconverter.core.provider.Provider
+import io.github.playertwo1.bookconverter.data.ProviderTuning
 import io.github.playertwo1.bookconverter.data.defaultBase
 import io.github.playertwo1.bookconverter.data.label
 import io.github.playertwo1.bookconverter.ui.components.AdaptiveControlsDefaults
@@ -209,6 +210,13 @@ private fun ProviderCard(
                 val (line, color) = statusLine(row)
                 Text(line, color = color, fontSize = 13.sp)
                 row.baseUrl?.let { Text("Gateway: $it", color = BookconverterTheme.colors.textTertiary, fontSize = 12.sp) }
+                if (!row.tuning.isDefault) {
+                    Text(
+                        "${row.maxConcurrency} paralelas · ${row.requestIntervalMs} ms · ${row.maxChunkChars} caracteres",
+                        color = BookconverterTheme.colors.textTertiary,
+                        fontSize = 12.sp,
+                    )
+                }
             }
             Spacer(Modifier.width(12.dp))
             Text(
@@ -230,6 +238,11 @@ private fun ProviderCard(
 
 @Composable
 private fun ChatGptFields(row: ProviderRow, vm: ProvidersViewModel, onRequestSignOut: () -> Unit) {
+    var concurrency by remember(row.maxConcurrency) { mutableStateOf(row.maxConcurrency.toString()) }
+    var intervalMs by remember(row.requestIntervalMs) { mutableStateOf(row.requestIntervalMs.toString()) }
+    var chunkChars by remember(row.maxChunkChars) { mutableStateOf(row.maxChunkChars.toString()) }
+    var tuningError by remember { mutableStateOf<String?>(null) }
+
     Spacer(Modifier.height(12.dp))
     Text(
         "Entre com a sua conta do ChatGPT (Go, Plus, Pro ou Business). As traduções usam a cota de Codex/trabalho " +
@@ -269,6 +282,44 @@ private fun ChatGptFields(row: ProviderRow, vm: ProvidersViewModel, onRequestSig
             ) { Text("Sair da conta", fontSize = 15.sp) }
         }
     }
+    ProviderTuningFields(
+        concurrency = concurrency,
+        onConcurrencyChange = {
+            concurrency = it.filter(Char::isDigit).take(2)
+            tuningError = null
+        },
+        intervalMs = intervalMs,
+        onIntervalMsChange = {
+            intervalMs = it.filter(Char::isDigit).take(5)
+            tuningError = null
+        },
+        chunkChars = chunkChars,
+        onChunkCharsChange = {
+            chunkChars = it.filter(Char::isDigit).take(5)
+            tuningError = null
+        },
+    )
+    AdaptiveTwoColumnRow(
+        modifier = Modifier.padding(top = 12.dp),
+        spacing = 8.dp,
+        first = { itemModifier ->
+            AppButton("Salvar ajustes", modifier = itemModifier) {
+                tuningError = vm.saveTuning(Provider.CHATGPT, concurrency, intervalMs, chunkChars)
+            }
+        },
+        second = { itemModifier ->
+            AppButton("Restaurar padrões", modifier = itemModifier, secondary = true) {
+                concurrency = ProviderTuning.DEFAULT_MAX_CONCURRENCY.toString()
+                intervalMs = ProviderTuning.DEFAULT_REQUEST_INTERVAL_MS.toString()
+                chunkChars = ProviderTuning.DEFAULT_MAX_CHUNK_CHARS.toString()
+                tuningError = null
+                vm.resetTuning(Provider.CHATGPT)
+            }
+        },
+    )
+    tuningError?.let {
+        Text(it, color = BookconverterTheme.colors.danger, fontSize = 13.sp, modifier = Modifier.padding(top = 8.dp))
+    }
 }
 
 @Composable
@@ -295,6 +346,9 @@ private fun ProviderFields(row: ProviderRow, vm: ProvidersViewModel, onRequestRe
     // Typed key lives only here: plain remember, never rememberSaveable, so it stays out of saved instance state.
     var key by remember { mutableStateOf("") }
     var url by remember { mutableStateOf(row.baseUrl.orEmpty()) }
+    var concurrency by remember(row.maxConcurrency) { mutableStateOf(row.maxConcurrency.toString()) }
+    var intervalMs by remember(row.requestIntervalMs) { mutableStateOf(row.requestIntervalMs.toString()) }
+    var chunkChars by remember(row.maxChunkChars) { mutableStateOf(row.maxChunkChars.toString()) }
     var error by remember { mutableStateOf<String?>(null) }
 
     Spacer(Modifier.height(16.dp))
@@ -326,12 +380,29 @@ private fun ProviderFields(row: ProviderRow, vm: ProvidersViewModel, onRequestRe
         fontSize = 12.sp,
         modifier = Modifier.padding(top = 4.dp),
     )
+    ProviderTuningFields(
+        concurrency = concurrency,
+        onConcurrencyChange = {
+            concurrency = it.filter(Char::isDigit).take(2)
+            error = null
+        },
+        intervalMs = intervalMs,
+        onIntervalMsChange = {
+            intervalMs = it.filter(Char::isDigit).take(5)
+            error = null
+        },
+        chunkChars = chunkChars,
+        onChunkCharsChange = {
+            chunkChars = it.filter(Char::isDigit).take(5)
+            error = null
+        },
+    )
     AdaptiveTwoColumnRow(
         modifier = Modifier.padding(top = 12.dp),
         spacing = 8.dp,
         first = { itemModifier ->
             AppButton("Salvar", modifier = itemModifier) {
-                val err = vm.save(p, key, url)
+                val err = vm.save(p, key, url, concurrency, intervalMs, chunkChars)
                 error = err
                 if (err == null) key = ""
             }
@@ -346,6 +417,16 @@ private fun ProviderFields(row: ProviderRow, vm: ProvidersViewModel, onRequestRe
         },
     )
     error?.let { Text(it, color = BookconverterTheme.colors.danger, fontSize = 13.sp, modifier = Modifier.padding(top = 8.dp)) }
+    TextButton(
+        onClick = {
+            concurrency = ProviderTuning.DEFAULT_MAX_CONCURRENCY.toString()
+            intervalMs = ProviderTuning.DEFAULT_REQUEST_INTERVAL_MS.toString()
+            chunkChars = ProviderTuning.DEFAULT_MAX_CHUNK_CHARS.toString()
+            error = null
+            vm.resetTuning(p)
+        },
+        modifier = Modifier.defaultMinSize(minHeight = AdaptiveControlsDefaults.MinTouchTargetHeight),
+    ) { Text("Restaurar padrões", color = BookconverterTheme.colors.textSecondary, fontSize = 15.sp) }
     if (row.hasKey) {
         TextButton(
             onClick = onRequestRemoveKey,
@@ -353,6 +434,63 @@ private fun ProviderFields(row: ProviderRow, vm: ProvidersViewModel, onRequestRe
             colors = ButtonDefaults.textButtonColors(contentColor = BookconverterTheme.colors.danger),
         ) { Text("Remover chave", fontSize = 15.sp) }
     }
+}
+
+@Composable
+private fun ProviderTuningFields(
+    concurrency: String,
+    onConcurrencyChange: (String) -> Unit,
+    intervalMs: String,
+    onIntervalMsChange: (String) -> Unit,
+    chunkChars: String,
+    onChunkCharsChange: (String) -> Unit,
+) {
+    Spacer(Modifier.height(16.dp))
+    Text(
+        "Desempenho e ritmo",
+        color = BookconverterTheme.colors.textPrimary,
+        fontSize = 15.sp,
+        fontWeight = FontWeight.SemiBold,
+    )
+    Text(
+        "Use 1 paralela e intervalo positivo em planos gratuitos para evitar limites de taxa; aumente para endpoints pagos ou locais. O tamanho do bloco vale para novas traduções.",
+        color = BookconverterTheme.colors.textTertiary,
+        fontSize = 12.sp,
+        modifier = Modifier.padding(top = 4.dp),
+    )
+    Spacer(Modifier.height(8.dp))
+    OutlinedTextField(
+        value = concurrency,
+        onValueChange = onConcurrencyChange,
+        label = { Text("Requisições paralelas (${ProviderTuning.MIN_CONCURRENCY}–${ProviderTuning.MAX_CONCURRENCY})") },
+        placeholder = { Text(ProviderTuning.DEFAULT_MAX_CONCURRENCY.toString()) },
+        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+        singleLine = true,
+        colors = bookconverterTextFieldColors(),
+        modifier = Modifier.fillMaxWidth(),
+    )
+    Spacer(Modifier.height(8.dp))
+    OutlinedTextField(
+        value = intervalMs,
+        onValueChange = onIntervalMsChange,
+        label = { Text("Intervalo entre requisições (ms, ${ProviderTuning.MIN_REQUEST_INTERVAL_MS}–${ProviderTuning.MAX_REQUEST_INTERVAL_MS})") },
+        placeholder = { Text(ProviderTuning.DEFAULT_REQUEST_INTERVAL_MS.toString()) },
+        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+        singleLine = true,
+        colors = bookconverterTextFieldColors(),
+        modifier = Modifier.fillMaxWidth(),
+    )
+    Spacer(Modifier.height(8.dp))
+    OutlinedTextField(
+        value = chunkChars,
+        onValueChange = onChunkCharsChange,
+        label = { Text("Tamanho do bloco (${ProviderTuning.MIN_CHUNK_CHARS}–${ProviderTuning.MAX_CHUNK_CHARS} caracteres)") },
+        placeholder = { Text(ProviderTuning.DEFAULT_MAX_CHUNK_CHARS.toString()) },
+        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+        singleLine = true,
+        colors = bookconverterTextFieldColors(),
+        modifier = Modifier.fillMaxWidth(),
+    )
 }
 
 @Composable

@@ -5,7 +5,9 @@ import android.content.pm.PackageManager
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import androidx.room.withTransaction
+import io.github.playertwo1.bookconverter.core.epub.Block
 import io.github.playertwo1.bookconverter.core.epub.Epub
+import io.github.playertwo1.bookconverter.core.epub.TocEntry
 import io.github.playertwo1.bookconverter.core.metadata.AggregatedSearchResponse
 import io.github.playertwo1.bookconverter.core.metadata.BookMetadataAggregator
 import io.github.playertwo1.bookconverter.core.metadata.BookMetadataQuery
@@ -31,10 +33,12 @@ import io.github.playertwo1.bookconverter.data.BookContextBuilder
 import io.github.playertwo1.bookconverter.data.BookMetadataReviewSelection
 import io.github.playertwo1.bookconverter.data.MemoryCategory
 import io.github.playertwo1.bookconverter.data.ProviderSettings
+import io.github.playertwo1.bookconverter.data.ProviderTuning
 import io.github.playertwo1.bookconverter.data.SeriesSummary
 import io.github.playertwo1.bookconverter.data.applyMetadataToBook
 import io.github.playertwo1.bookconverter.data.buildNewGlossaryEntries
 import io.github.playertwo1.bookconverter.data.defaultAppliedFields
+import io.github.playertwo1.bookconverter.data.maxChunkChars
 import io.github.playertwo1.bookconverter.ui.runSuspendCatching
 import io.github.playertwo1.bookconverter.ui.series.BookMetadataLookupUiState
 import io.github.playertwo1.bookconverter.ui.series.buildMetadataLookupUiState
@@ -133,6 +137,7 @@ data class NewTranslationState(
     val metadataFetch: BookMetadataFetchState = BookMetadataFetchState.Idle,
     val showMetadataLookup: Boolean = false,
     val metadataLookup: BookMetadataLookupUiState = BookMetadataLookupUiState(),
+    val maxChunkChars: Int = ProviderTuning.DEFAULT_MAX_CHUNK_CHARS,
 ) {
     val supportsBatch: Boolean
         get() = when (provider) {
@@ -224,7 +229,7 @@ data class NewTranslationState(
         get() = chapters.isNotEmpty() && selectedChapterCount == chapters.size
     val isPartialSelection: Boolean
         get() = chapters.isNotEmpty() && selectedChapterCount in 1 until chapters.size
-    val sample: Chunk? get() = selectedChunks.let { if (it.isEmpty()) null else sampleChunk(it) }
+    val sample: Chunk? get() = selectedChunks.let { if (it.isEmpty()) null else sampleChunk(it, maxChunkChars) }
     val bookChars: Int get() = selectedChunks.sumOf { it.htmlChars }
     val canPreview: Boolean get() = provider != null && model != null && sample != null && preview != PreviewState.Running
     val canStart: Boolean get() = provider != null && model != null && selectedChunks.isNotEmpty() && preview != PreviewState.Running && !starting && !batchCeilingConflict
@@ -256,6 +261,63 @@ data class NewTranslationState(
         val nextEstimate = if (uncached.isEmpty()) null else estimate(done.result, uncached, normalizedCustomInstructions)
         return copy(preview = done.copy(estimate = nextEstimate))
     }
+
+    internal fun withRechunkedData(data: RechunkedBookData): NewTranslationState {
+        val validSpineIndices = data.chapters.mapTo(linkedSetOf()) { it.spineIndex }
+        val preservedSelection = selectedSpineIndices?.filterTo(linkedSetOf()) { it in validSpineIndices }
+            ?: validSpineIndices
+        return copy(
+            chunks = data.chunks,
+            encodedChunks = data.encodedChunks,
+            metadataAndTocChunks = data.metadataAndTocChunks,
+            encodedMetadataAndTocChunks = data.encodedMetadataAndTocChunks,
+            chapters = data.chapters,
+            selectedSpineIndices = preservedSelection,
+            maxChunkChars = data.maxChunkChars,
+            preview = PreviewState.Idle,
+        )
+    }
+}
+
+internal data class RawBookBlocks(
+    val spineBlocks: List<Block>,
+    val metadataAndTocBlocks: List<Block>,
+    val spine: List<String>,
+    val toc: List<TocEntry>,
+)
+
+internal data class RechunkedBookData(
+    val chunks: List<Chunk>,
+    val encodedChunks: List<String>,
+    val metadataAndTocChunks: List<Chunk>,
+    val encodedMetadataAndTocChunks: List<String>,
+    val chapters: List<TranslationChapter>,
+    val maxChunkChars: Int,
+)
+
+internal fun rechunkRawBookBlocks(
+    rawBlocks: RawBookBlocks,
+    maxChunkChars: Int,
+): RechunkedBookData {
+    val clampedMaxChars = maxChunkChars.coerceIn(
+        ProviderTuning.MIN_CHUNK_CHARS,
+        ProviderTuning.MAX_CHUNK_CHARS,
+    )
+    val chunks = chunk(rawBlocks.spineBlocks, clampedMaxChars)
+    val metadataAndTocChunks = chunk(rawBlocks.metadataAndTocBlocks, clampedMaxChars)
+    val chapters = buildTranslationChapters(
+        spine = rawBlocks.spine,
+        toc = rawBlocks.toc,
+        chunks = chunks,
+    )
+    return RechunkedBookData(
+        chunks = chunks,
+        encodedChunks = chunks.map(Prompt::encode),
+        metadataAndTocChunks = metadataAndTocChunks,
+        encodedMetadataAndTocChunks = metadataAndTocChunks.map(Prompt::encode),
+        chapters = chapters,
+        maxChunkChars = clampedMaxChars,
+    )
 }
 
 internal data class LoadedBookContent(
@@ -265,6 +327,8 @@ internal data class LoadedBookContent(
     val metadataAndTocChunks: List<Chunk> = emptyList(),
     val encodedChunks: List<String> = emptyList(),
     val encodedMetadataAndTocChunks: List<String> = emptyList(),
+    val rawBlocks: RawBookBlocks? = null,
+    val chunkedMaxChars: Int = ProviderTuning.DEFAULT_MAX_CHUNK_CHARS,
 )
 
 internal const val CACHE_INSTRUCTIONS_DEBOUNCE_MS = 300L
@@ -344,9 +408,13 @@ internal class BookLoadRunner(
     private val loadContentAction: (suspend () -> LoadedBookContent)? = null,
 ) {
     private var loadJob: Job? = null
+    private var rechunkJob: Job? = null
+    private var loadedRawBlocks: RawBookBlocks? = null
 
     fun loadBook() {
         loadJob?.cancel()
+        rechunkJob?.cancel()
+        loadedRawBlocks = null
         state.update {
             it.copy(
                 loadError = null,
@@ -399,22 +467,42 @@ internal class BookLoadRunner(
                 }
             }
             loaded.onSuccess { content ->
-                val (book, chunks, chapters, metadataAndTocChunks, encodedChunks, encodedMetadataAndTocChunks) = content
                 if (state.value.loadError != null) return@onSuccess
+                loadedRawBlocks = content.rawBlocks
+                val targetMaxChars = state.value.maxChunkChars.coerceIn(
+                    ProviderTuning.MIN_CHUNK_CHARS,
+                    ProviderTuning.MAX_CHUNK_CHARS,
+                )
+                val finalData = if (content.rawBlocks != null && content.chunkedMaxChars != targetMaxChars) {
+                    withContext(ioDispatcher) {
+                        rechunkRawBookBlocks(content.rawBlocks, targetMaxChars)
+                    }
+                } else {
+                    RechunkedBookData(
+                        chunks = content.chunks,
+                        encodedChunks = content.encodedChunks,
+                        metadataAndTocChunks = content.metadataAndTocChunks,
+                        encodedMetadataAndTocChunks = content.encodedMetadataAndTocChunks,
+                        chapters = content.chapters,
+                        maxChunkChars = content.chunkedMaxChars,
+                    )
+                }
+                val book = content.book
                 val alreadyEnriched = book.hasEnrichedMetadata()
-                val defaultSelection = chapters.mapTo(linkedSetOf()) { it.spineIndex }
+                val defaultSelection = finalData.chapters.mapTo(linkedSetOf()) { it.spineIndex }
                 state.update { st ->
                     val selectedId = if (!st.seriesSelectionInitialized) book.seriesId else st.selectedSeriesId
                     st.copy(
                         book = book,
-                        chunks = chunks,
-                        encodedChunks = encodedChunks,
-                        metadataAndTocChunks = metadataAndTocChunks,
-                        encodedMetadataAndTocChunks = encodedMetadataAndTocChunks,
-                        chapters = chapters,
+                        chunks = finalData.chunks,
+                        encodedChunks = finalData.encodedChunks,
+                        metadataAndTocChunks = finalData.metadataAndTocChunks,
+                        encodedMetadataAndTocChunks = finalData.encodedMetadataAndTocChunks,
+                        chapters = finalData.chapters,
                         selectedSpineIndices = defaultSelection,
                         selectedSeriesId = selectedId,
                         seriesSelectionInitialized = true,
+                        maxChunkChars = finalData.maxChunkChars,
                         metadataFetch = if (alreadyEnriched) {
                             BookMetadataFetchState.Ready(autoApplied = false)
                         } else {
@@ -427,6 +515,28 @@ internal class BookLoadRunner(
                 }
             }.onFailure { e ->
                 state.update { it.copy(loadError = "Falha ao ler o livro: " + (e.message ?: e.javaClass.simpleName)) }
+            }
+        }
+    }
+
+    fun rechunkIfLoaded(maxChunkChars: Int) {
+        val targetMaxChars = maxChunkChars.coerceIn(
+            ProviderTuning.MIN_CHUNK_CHARS,
+            ProviderTuning.MAX_CHUNK_CHARS,
+        )
+        state.update { it.copy(maxChunkChars = targetMaxChars) }
+        val rawBlocks = loadedRawBlocks ?: return
+        rechunkJob?.cancel()
+        rechunkJob = scope.launch {
+            val rechunked = withContext(ioDispatcher) {
+                rechunkRawBookBlocks(rawBlocks, targetMaxChars)
+            }
+            state.update { st ->
+                if (st.book == null || st.maxChunkChars != targetMaxChars) {
+                    st
+                } else {
+                    st.withRechunkedData(rechunked)
+                }
             }
         }
     }
@@ -503,32 +613,46 @@ class NewTranslationViewModel internal constructor(
         onLoadedNeedingMetadata = ::autoFetchBookMetadata,
         loadContentAction = {
             val book = db.books().byId(bookId) ?: throw Exception("Livro não encontrado")
+            val targetMaxChars = _state.value.maxChunkChars.coerceIn(
+                ProviderTuning.MIN_CHUNK_CHARS,
+                ProviderTuning.MAX_CHUNK_CHARS,
+            )
             Epub.open(File(book.privatePath)).use { epub ->
-                val blocks = epub.blocks()
-                val chunks = chunk(blocks)
-                val metadataAndTocChunks = chunk(epub.metadataAndTocBlocks())
-                val chapters = buildTranslationChapters(
+                val rawBlocks = RawBookBlocks(
+                    spineBlocks = epub.blocks(),
+                    metadataAndTocBlocks = epub.metadataAndTocBlocks(),
                     spine = epub.spine,
                     toc = epub.toc,
-                    chunks = chunks,
                 )
+                val rechunked = rechunkRawBookBlocks(rawBlocks, targetMaxChars)
                 LoadedBookContent(
                     book = book,
-                    chunks = chunks,
-                    chapters = chapters,
-                    metadataAndTocChunks = metadataAndTocChunks,
+                    chunks = rechunked.chunks,
+                    chapters = rechunked.chapters,
+                    metadataAndTocChunks = rechunked.metadataAndTocChunks,
+                    encodedChunks = rechunked.encodedChunks,
+                    encodedMetadataAndTocChunks = rechunked.encodedMetadataAndTocChunks,
+                    rawBlocks = rawBlocks,
+                    chunkedMaxChars = rechunked.maxChunkChars,
                 )
             }
         },
     )
 
     init {
-        loadBook()
-
         val available = Provider.entries.filter(settings::hasKey)
         val defaultUseCache = settings.useTranslationCacheByDefault
-        _state.update { it.copy(available = available, useTranslationCache = defaultUseCache) }
-        (settings.lastProvider?.takeIf { it in available } ?: available.firstOrNull())?.let(::selectProvider)
+        val initialProvider = settings.lastProvider?.takeIf { it in available } ?: available.firstOrNull()
+        val initialMaxChunkChars = initialProvider?.let(settings::maxChunkChars) ?: ProviderTuning.DEFAULT_MAX_CHUNK_CHARS
+        _state.update {
+            it.copy(
+                available = available,
+                useTranslationCache = defaultUseCache,
+                maxChunkChars = initialMaxChunkChars,
+            )
+        }
+        loadBook()
+        initialProvider?.let(::selectProvider)
 
         viewModelScope.launch {
             var previousSig: CacheLookupSignature? = null
@@ -616,7 +740,7 @@ class NewTranslationViewModel internal constructor(
         bookLoadRunner.retryLoadBook()
     }
 
-    /** Call when returning from the providers screen: a key may have been added or removed. */
+    /** Call when returning from the providers screen: a key or chunk size may have changed. */
     fun refreshProviders() {
         val available = Provider.entries.filter(settings::hasKey)
         val current = _state.value.provider
@@ -624,12 +748,32 @@ class NewTranslationViewModel internal constructor(
         if (current == null || current !in available) {
             (available.firstOrNull())?.let(::selectProvider)
                 ?: _state.update { it.copy(provider = null, models = Models.Idle, model = null) }
+        } else {
+            val updatedMaxChunkChars = settings.maxChunkChars(current)
+            if (updatedMaxChunkChars != _state.value.maxChunkChars) {
+                bookLoadRunner.rechunkIfLoaded(updatedMaxChunkChars)
+            }
         }
     }
 
     fun selectProvider(p: Provider) {
         settings.lastProvider = p
-        _state.update { it.copy(provider = p, models = Models.Loading, model = null, effort = "medium", rejectedEfforts = emptySet(), preview = PreviewState.Idle) }
+        val providerMaxChunkChars = settings.maxChunkChars(p)
+        val chunkSizeChanged = providerMaxChunkChars != _state.value.maxChunkChars
+        _state.update {
+            it.copy(
+                provider = p,
+                models = Models.Loading,
+                model = null,
+                effort = "medium",
+                rejectedEfforts = emptySet(),
+                preview = PreviewState.Idle,
+                maxChunkChars = providerMaxChunkChars,
+            )
+        }
+        if (chunkSizeChanged) {
+            bookLoadRunner.rechunkIfLoaded(providerMaxChunkChars)
+        }
         loadModels(p)
     }
 
