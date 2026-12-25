@@ -454,29 +454,7 @@ class BatchTranslationViewModel internal constructor(
                     )
                 }
             }.onSuccess { result ->
-                if (result.failures.isEmpty()) {
-                    _state.update { it.copy(starting = false, enqueueProgress = null) }
-                    withContext(Dispatchers.Main) {
-                        onStarted()
-                    }
-                } else {
-                    val createdIds = result.createdJobs.mapTo(HashSet()) { it.bookId }
-                    val errorSummary = result.failures.take(2).joinToString("; ") { "${it.bookTitle}: ${it.reason}" }
-                    val prefix = if (result.createdJobs.isNotEmpty()) {
-                        "${result.createdJobs.size} enfileirado(s), mas houve falha em ${result.failures.size}: "
-                    } else {
-                        "Falha ao enfileirar: "
-                    }
-                    _state.update { st ->
-                        st.copy(
-                            starting = false,
-                            enqueueProgress = null,
-                            items = st.items.filterNot { it.book.id in createdIds },
-                            lastRemovedItems = emptyList(),
-                            startError = prefix + errorSummary,
-                        )
-                    }
-                }
+                handleEnqueueSuccess(result, onStarted)
             }.onFailure { e ->
                 _state.update {
                     it.copy(
@@ -486,6 +464,32 @@ class BatchTranslationViewModel internal constructor(
                     )
                 }
             }
+        }
+    }
+
+    private suspend fun handleEnqueueSuccess(result: BatchEnqueueResult, onStarted: () -> Unit) {
+        if (result.failures.isEmpty()) {
+            _state.update { it.copy(starting = false, enqueueProgress = null) }
+            withContext(Dispatchers.Main) {
+                onStarted()
+            }
+            return
+        }
+        val createdIds = result.createdJobs.mapTo(HashSet()) { it.bookId }
+        val errorSummary = result.failures.take(2).joinToString("; ") { "${it.bookTitle}: ${it.reason}" }
+        val prefix = if (result.createdJobs.isNotEmpty()) {
+            "${result.createdJobs.size} enfileirado(s), mas houve falha em ${result.failures.size}: "
+        } else {
+            "Falha ao enfileirar: "
+        }
+        _state.update { st ->
+            st.copy(
+                starting = false,
+                enqueueProgress = null,
+                items = st.items.filterNot { it.book.id in createdIds },
+                lastRemovedItems = emptyList(),
+                startError = prefix + errorSummary,
+            )
         }
     }
 }
