@@ -138,6 +138,52 @@ class KeystorePrefsCipherTest {
         }
     }
 
+    @Test
+    fun secretKeyIsResolvedOncePerCipherInstanceAcrossRepeatedEncryptAndDecryptCalls() {
+        val prefs = InMemorySharedPreferences()
+        val keyStore = InMemoryKeyStore()
+        val resolutions = AtomicInteger(0)
+        val cipher = KeystorePrefsCipher(
+            prefs = prefs,
+            alias = "cached-alias",
+            keyProvider = { alias ->
+                resolutions.incrementAndGet()
+                keyStore.getOrCreate(alias)
+            },
+            encodeBase64 = { Base64.getEncoder().encodeToString(it) },
+            decodeBase64 = { Base64.getDecoder().decode(it) },
+        )
+
+        repeat(5) { idx ->
+            val encrypted = cipher.encrypt("payload-$idx")
+            prefs.edit().putString("k.$idx", encrypted).apply()
+            assertEquals("payload-$idx", cipher.decrypt("k.$idx"))
+        }
+
+        assertEquals(1, resolutions.get())
+    }
+
+    @Test
+    fun transientKeystoreErrorDoesNotDeleteValidPreference() {
+        val prefs = InMemorySharedPreferences()
+        val keyStore = InMemoryKeyStore()
+        val writer = newCipher(prefs, "transient-alias", keyStore)
+        val encrypted = writer.encrypt("keep-this-secret")
+        prefs.edit().putString("entry", encrypted).apply()
+
+        val failingReader = KeystorePrefsCipher(
+            prefs = prefs,
+            alias = "transient-alias",
+            keyProvider = { throw IllegalStateException("Keystore temporarily unavailable") },
+            encodeBase64 = { Base64.getEncoder().encodeToString(it) },
+            decodeBase64 = { Base64.getDecoder().decode(it) },
+        )
+
+        assertNull(failingReader.decrypt("entry"))
+        assertTrue("Transient Keystore error must not remove valid entry", prefs.contains("entry"))
+        assertEquals("keep-this-secret", writer.decrypt("entry"))
+    }
+
     private fun newCipher(
         prefs: SharedPreferences,
         alias: String,

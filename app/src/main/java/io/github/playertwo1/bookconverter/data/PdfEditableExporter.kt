@@ -51,7 +51,9 @@ object PdfEditableExporter {
         title: String,
         output: File,
         textLayerVerificationSupported: Boolean = isTextLayerVerificationSupported(),
-        pdfWriter: (text: String, out: OutputStream, title: String?) -> Unit = PdfExporter::writeTo,
+        pdfWriter: (text: String, out: OutputStream, title: String?) -> Unit = { body, out, docTitle ->
+            PdfExporter.writeTo(body, out, docTitle, maxPages = MAX_PAGES)
+        },
         textLayerVerifier: (file: File, expectedTexts: List<String>) -> Unit = { file, expected ->
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.VANILLA_ICE_CREAM &&
                 SdkExtensions.getExtensionVersion(Build.VERSION_CODES.S) >= REQUIRED_S_EXTENSION_VERSION
@@ -74,23 +76,8 @@ object PdfEditableExporter {
         }
         require(!output.exists()) { "O destino já existe; escolha outro nome para preservar o arquivo existente" }
 
-        var totalBytes = 0L
-        val text = buildString {
-            pages.forEach { page ->
-                val content = page.text.trim()
-                val marker = page.unreadableMarker?.trim().orEmpty()
-                require(content.isNotEmpty() || marker.isNotEmpty()) { "Página ${page.sourcePage} sem texto ou marcador de trecho ilegível" }
-                totalBytes += content.toByteArray(Charsets.UTF_8).size + marker.toByteArray(Charsets.UTF_8).size
-                require(totalBytes <= MAX_REVIEWED_TEXT_BYTES) { "Transcrição revisada ultrapassa 4 MiB" }
-                if (isNotEmpty()) append("\n\n")
-                append("Página ").append(page.sourcePage).append('\n')
-                if (content.isNotEmpty()) append(content)
-                if (marker.isNotEmpty()) append("\n[").append(marker).append(']')
-            }
-        }
-        if (text.isBlank()) throw IOException("Nenhum texto revisado foi informado")
-
-        output.parentFile?.let { parent -> if (!parent.exists() && !parent.mkdirs()) throw IOException("Não foi possível criar a pasta de saída") }
+        val (text, totalBytes) = assembleReviewedText(pages)
+        ensureOutputDirectory(output)
         val staged = File.createTempFile(".editable-pdf-", ".pdf", output.absoluteFile.parentFile)
         try {
             staged.outputStream().use { outStream ->
@@ -108,6 +95,33 @@ object PdfEditableExporter {
         } catch (error: Throwable) {
             staged.delete()
             throw error
+        }
+    }
+
+    private fun assembleReviewedText(pages: List<ReviewedPdfPage>): Pair<String, Long> {
+        var totalBytes = 0L
+        val text = buildString {
+            pages.forEach { page ->
+                val content = page.text.trim()
+                val marker = page.unreadableMarker?.trim().orEmpty()
+                require(content.isNotEmpty() || marker.isNotEmpty()) { "Página ${page.sourcePage} sem texto ou marcador de trecho ilegível" }
+                totalBytes += content.toByteArray(Charsets.UTF_8).size + marker.toByteArray(Charsets.UTF_8).size
+                require(totalBytes <= MAX_REVIEWED_TEXT_BYTES) { "Transcrição revisada ultrapassa 4 MiB" }
+                if (isNotEmpty()) append("\n\n")
+                append("Página ").append(page.sourcePage).append('\n')
+                if (content.isNotEmpty()) append(content)
+                if (marker.isNotEmpty()) append("\n[").append(marker).append(']')
+            }
+        }
+        if (text.isBlank()) throw IOException("Nenhum texto revisado foi informado")
+        return text to totalBytes
+    }
+
+    private fun ensureOutputDirectory(output: File) {
+        output.parentFile?.let { parent ->
+            if (!parent.exists() && !parent.mkdirs()) {
+                throw IOException("Não foi possível criar a pasta de saída")
+            }
         }
     }
 
