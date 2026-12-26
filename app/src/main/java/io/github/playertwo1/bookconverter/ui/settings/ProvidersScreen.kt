@@ -3,7 +3,9 @@ package io.github.playertwo1.bookconverter.ui.settings
 import android.app.Application
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -18,6 +20,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ButtonDefaults
@@ -33,17 +36,22 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -55,18 +63,32 @@ import io.github.playertwo1.bookconverter.data.label
 import io.github.playertwo1.bookconverter.ui.components.AdaptiveControlsDefaults
 import io.github.playertwo1.bookconverter.ui.components.AdaptiveInsetContainer
 import io.github.playertwo1.bookconverter.ui.components.AdaptiveTwoColumnRow
+import io.github.playertwo1.bookconverter.ui.components.SecretTextField
 import io.github.playertwo1.bookconverter.ui.count
+import io.github.playertwo1.bookconverter.ui.theme.BookconverterColors
 import io.github.playertwo1.bookconverter.ui.theme.BookconverterTheme
 import io.github.playertwo1.bookconverter.ui.theme.DestructiveConfirmDialog
 import io.github.playertwo1.bookconverter.ui.theme.PrimaryButton
 import io.github.playertwo1.bookconverter.ui.theme.bookconverterTextFieldColors
 import androidx.compose.material3.Surface as M3Surface
 
+internal fun providerStatusDotColor(
+    row: ProviderRow,
+    colors: BookconverterColors,
+): Color = when {
+    row.check is Check.Ok -> colors.positive
+    row.check is Check.Failed -> colors.danger
+    row.signingIn || row.check is Check.Running || row.hasKey -> colors.accent
+    else -> colors.textTertiary
+}
+
 @Composable
 fun ProvidersScreen(onBack: () -> Unit) {
     val app = LocalContext.current.applicationContext as Application
     val vm: ProvidersViewModel = viewModel { ProvidersViewModel(app) }
     val rows by vm.rows.collectAsStateWithLifecycle()
+    val validationErrors by vm.validationErrors.collectAsStateWithLifecycle()
+    val saveConfirmations by vm.saveConfirmations.collectAsStateWithLifecycle()
     // Stores the provider name only, so the open card survives recreation without holding any key.
     var expanded by rememberSaveable { mutableStateOf<String?>(null) }
     var confirmChatGptSignOut by rememberSaveable { mutableStateOf(false) }
@@ -94,14 +116,30 @@ fun ProvidersScreen(onBack: () -> Unit) {
             }
             Spacer(Modifier.height(16.dp))
             rows.forEach { row ->
-                val open = expanded == row.provider.name
+                val p = row.provider
+                val open = expanded == p.name
                 ProviderCard(
                     row = row,
                     open = open,
-                    onToggle = { expanded = if (open) null else row.provider.name },
-                    vm = vm,
+                    validationError = validationErrors[p],
+                    saveConfirmation = saveConfirmations[p],
+                    onToggle = { expanded = if (open) null else p.name },
+                    onSave = { key, url, concurrency, intervalMs, chunkChars, updateBaseUrl ->
+                        vm.save(p, key, url, concurrency, intervalMs, chunkChars, updateBaseUrl)
+                    },
+                    onSaveTuning = { concurrency, intervalMs, chunkChars ->
+                        vm.saveTuning(p, concurrency, intervalMs, chunkChars)
+                    },
+                    onResetTuning = { vm.resetTuning(p) },
+                    onClearFeedback = {
+                        vm.clearValidationError(p)
+                        vm.clearSaveConfirmation(p)
+                    },
+                    onVerify = { vm.verify(p) },
+                    onSignInChatGpt = vm::signInChatGpt,
+                    onCancelSignIn = vm::cancelSignIn,
                     onRequestSignOutChatGpt = { confirmChatGptSignOut = true },
-                    onRequestRemoveKey = { providerNameToRemoveKey = it.name },
+                    onRequestRemoveKey = { providerNameToRemoveKey = p.name },
                 )
             }
             Card(Modifier.padding(bottom = 8.dp)) {
@@ -179,15 +217,31 @@ fun ProvidersScreen(onBack: () -> Unit) {
 }
 
 @Composable
-private fun ProviderCard(
+internal fun ProviderCard(
     row: ProviderRow,
     open: Boolean,
+    validationError: ProviderValidationError?,
+    saveConfirmation: ProviderSaveConfirmation?,
     onToggle: () -> Unit,
-    vm: ProvidersViewModel,
+    onSave: (
+        key: String,
+        url: String,
+        concurrency: String,
+        intervalMs: String,
+        chunkChars: String,
+        updateBaseUrl: Boolean,
+    ) -> String?,
+    onSaveTuning: (concurrency: String, intervalMs: String, chunkChars: String) -> String?,
+    onResetTuning: () -> Unit,
+    onClearFeedback: () -> Unit,
+    onVerify: () -> Unit,
+    onSignInChatGpt: () -> Unit,
+    onCancelSignIn: () -> Unit,
     onRequestSignOutChatGpt: () -> Unit,
-    onRequestRemoveKey: (Provider) -> Unit,
+    onRequestRemoveKey: () -> Unit,
 ) {
     val p = row.provider
+    val dotColor = providerStatusDotColor(row, BookconverterTheme.colors)
     Card(Modifier.padding(bottom = 8.dp)) {
         Row(
             Modifier
@@ -203,12 +257,17 @@ private fun ProviderCard(
                 ),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Box(Modifier.size(8.dp).clip(CircleShape).background(if (row.check is Check.Ok) BookconverterTheme.colors.positive else BookconverterTheme.colors.accent))
+            Box(Modifier.size(8.dp).clip(CircleShape).background(dotColor))
             Spacer(Modifier.width(16.dp))
             Column(Modifier.weight(1f)) {
                 Text(p.label, color = BookconverterTheme.colors.textPrimary, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
                 val (line, color) = statusLine(row)
-                Text(line, color = color, fontSize = 13.sp)
+                Text(
+                    text = line,
+                    color = color,
+                    fontSize = 13.sp,
+                    modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                )
                 row.baseUrl?.let { Text("Gateway: $it", color = BookconverterTheme.colors.textTertiary, fontSize = 12.sp) }
                 if (!row.tuning.isDefault) {
                     Text(
@@ -228,20 +287,63 @@ private fun ProviderCard(
         }
         if (open) {
             if (p == Provider.CHATGPT) {
-                ChatGptFields(row, vm, onRequestSignOut = onRequestSignOutChatGpt)
+                ChatGptFields(
+                    row = row,
+                    validationError = validationError,
+                    saveConfirmation = saveConfirmation,
+                    onSaveTuning = onSaveTuning,
+                    onResetTuning = onResetTuning,
+                    onClearFeedback = onClearFeedback,
+                    onVerify = onVerify,
+                    onSignIn = onSignInChatGpt,
+                    onCancelSignIn = onCancelSignIn,
+                    onRequestSignOut = onRequestSignOutChatGpt,
+                )
             } else {
-                ProviderFields(row, vm, onRequestRemoveKey = { onRequestRemoveKey(p) })
+                ProviderFields(
+                    row = row,
+                    validationError = validationError,
+                    saveConfirmation = saveConfirmation,
+                    onSave = onSave,
+                    onResetTuning = onResetTuning,
+                    onClearFeedback = onClearFeedback,
+                    onVerify = onVerify,
+                    onRequestRemoveKey = onRequestRemoveKey,
+                )
             }
         }
     }
 }
 
 @Composable
-private fun ChatGptFields(row: ProviderRow, vm: ProvidersViewModel, onRequestSignOut: () -> Unit) {
+internal fun ChatGptFields(
+    row: ProviderRow,
+    validationError: ProviderValidationError?,
+    saveConfirmation: ProviderSaveConfirmation?,
+    onSaveTuning: (concurrency: String, intervalMs: String, chunkChars: String) -> String?,
+    onResetTuning: () -> Unit,
+    onClearFeedback: () -> Unit,
+    onVerify: () -> Unit,
+    onSignIn: () -> Unit,
+    onCancelSignIn: () -> Unit,
+    onRequestSignOut: () -> Unit,
+) {
     var concurrency by remember(row.maxConcurrency) { mutableStateOf(row.maxConcurrency.toString()) }
     var intervalMs by remember(row.requestIntervalMs) { mutableStateOf(row.requestIntervalMs.toString()) }
     var chunkChars by remember(row.maxChunkChars) { mutableStateOf(row.maxChunkChars.toString()) }
-    var tuningError by remember { mutableStateOf<String?>(null) }
+    var tuningExpanded by remember(row.provider) { mutableStateOf(!row.tuning.isDefault) }
+    var tuningToggledByUser by remember(row.provider) { mutableStateOf(false) }
+
+    if (!tuningToggledByUser && !row.tuning.isDefault && !tuningExpanded) {
+        tuningExpanded = true
+    }
+    if (validationError?.isTuningError == true && !tuningExpanded) {
+        tuningExpanded = true
+    }
+
+    val submitTuning: () -> Unit = {
+        onSaveTuning(concurrency, intervalMs, chunkChars)
+    }
 
     Spacer(Modifier.height(12.dp))
     Text(
@@ -253,13 +355,18 @@ private fun ChatGptFields(row: ProviderRow, vm: ProvidersViewModel, onRequestSig
     Spacer(Modifier.height(12.dp))
     when {
         row.signingIn -> {
-            Text("Aguardando o login no navegador…", color = BookconverterTheme.colors.textPrimary, fontSize = 15.sp)
+            Text(
+                "Aguardando o login no navegador…",
+                color = BookconverterTheme.colors.textPrimary,
+                fontSize = 15.sp,
+                modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+            )
             TextButton(
-                onClick = vm::cancelSignIn,
+                onClick = onCancelSignIn,
                 modifier = Modifier.defaultMinSize(minHeight = AdaptiveControlsDefaults.MinTouchTargetHeight),
             ) { Text("Cancelar", color = BookconverterTheme.colors.textSecondary, fontSize = 15.sp) }
         }
-        !row.hasKey -> AppButton("Entrar com ChatGPT", modifier = Modifier.fillMaxWidth()) { vm.signInChatGpt() }
+        !row.hasKey -> AppButton("Entrar com ChatGPT", modifier = Modifier.fillMaxWidth()) { onSignIn() }
         else -> {
             AdaptiveTwoColumnRow(
                 spacing = 8.dp,
@@ -269,10 +376,10 @@ private fun ChatGptFields(row: ProviderRow, vm: ProvidersViewModel, onRequestSig
                         modifier = itemModifier,
                         enabled = row.check !is Check.Running,
                         secondary = true,
-                    ) { vm.verify(Provider.CHATGPT) }
+                    ) { onVerify() }
                 },
                 second = { itemModifier ->
-                    AppButton("Entrar de novo", modifier = itemModifier, secondary = true) { vm.signInChatGpt() }
+                    AppButton("Entrar de novo", modifier = itemModifier, secondary = true) { onSignIn() }
                 },
             )
             TextButton(
@@ -282,44 +389,55 @@ private fun ChatGptFields(row: ProviderRow, vm: ProvidersViewModel, onRequestSig
             ) { Text("Sair da conta", fontSize = 15.sp) }
         }
     }
-    ProviderTuningFields(
+    CollapsibleProviderTuningSection(
+        row = row,
+        expanded = tuningExpanded,
+        onToggleExpanded = {
+            tuningToggledByUser = true
+            tuningExpanded = !tuningExpanded
+        },
         concurrency = concurrency,
         onConcurrencyChange = {
             concurrency = it.filter(Char::isDigit).take(2)
-            tuningError = null
+            onClearFeedback()
         },
         intervalMs = intervalMs,
         onIntervalMsChange = {
             intervalMs = it.filter(Char::isDigit).take(5)
-            tuningError = null
+            onClearFeedback()
         },
         chunkChars = chunkChars,
         onChunkCharsChange = {
             chunkChars = it.filter(Char::isDigit).take(5)
-            tuningError = null
+            onClearFeedback()
+        },
+        errorTarget = validationError?.target,
+        onDone = submitTuning,
+        actionsContent = {
+            AdaptiveTwoColumnRow(
+                modifier = Modifier.padding(top = 12.dp),
+                spacing = 8.dp,
+                first = { itemModifier ->
+                    AppButton("Salvar ajustes", modifier = itemModifier) {
+                        submitTuning()
+                    }
+                },
+                second = { itemModifier ->
+                    AppButton("Restaurar padrões", modifier = itemModifier, secondary = true) {
+                        concurrency = ProviderTuning.DEFAULT_MAX_CONCURRENCY.toString()
+                        intervalMs = ProviderTuning.DEFAULT_REQUEST_INTERVAL_MS.toString()
+                        chunkChars = ProviderTuning.DEFAULT_MAX_CHUNK_CHARS.toString()
+                        onClearFeedback()
+                        onResetTuning()
+                    }
+                },
+            )
         },
     )
-    AdaptiveTwoColumnRow(
-        modifier = Modifier.padding(top = 12.dp),
-        spacing = 8.dp,
-        first = { itemModifier ->
-            AppButton("Salvar ajustes", modifier = itemModifier) {
-                tuningError = vm.saveTuning(Provider.CHATGPT, concurrency, intervalMs, chunkChars)
-            }
-        },
-        second = { itemModifier ->
-            AppButton("Restaurar padrões", modifier = itemModifier, secondary = true) {
-                concurrency = ProviderTuning.DEFAULT_MAX_CONCURRENCY.toString()
-                intervalMs = ProviderTuning.DEFAULT_REQUEST_INTERVAL_MS.toString()
-                chunkChars = ProviderTuning.DEFAULT_MAX_CHUNK_CHARS.toString()
-                tuningError = null
-                vm.resetTuning(Provider.CHATGPT)
-            }
-        },
+    ProviderFeedbackLine(
+        validationError = validationError,
+        saveConfirmation = saveConfirmation,
     )
-    tuningError?.let {
-        Text(it, color = BookconverterTheme.colors.danger, fontSize = 13.sp, modifier = Modifier.padding(top = 8.dp))
-    }
 }
 
 @Composable
@@ -341,35 +459,96 @@ private fun statusLine(row: ProviderRow): Pair<String, Color> = when {
 }
 
 @Composable
-private fun ProviderFields(row: ProviderRow, vm: ProvidersViewModel, onRequestRemoveKey: () -> Unit) {
+internal fun ProviderFields(
+    row: ProviderRow,
+    validationError: ProviderValidationError?,
+    saveConfirmation: ProviderSaveConfirmation?,
+    onSave: (
+        key: String,
+        url: String,
+        concurrency: String,
+        intervalMs: String,
+        chunkChars: String,
+        updateBaseUrl: Boolean,
+    ) -> String?,
+    onResetTuning: () -> Unit,
+    onClearFeedback: () -> Unit,
+    onVerify: () -> Unit,
+    onRequestRemoveKey: () -> Unit,
+) {
     val p = row.provider
+    val focusManager = LocalFocusManager.current
     // Typed key lives only here: plain remember, never rememberSaveable, so it stays out of saved instance state.
-    var key by remember { mutableStateOf("") }
-    var url by remember { mutableStateOf(row.baseUrl.orEmpty()) }
+    var key by remember(p) { mutableStateOf("") }
+    var url by remember(p) { mutableStateOf(row.baseUrl.orEmpty()) }
+    var urlDirty by remember(p) { mutableStateOf(false) }
+    var syncedBaseUrl by remember(p) { mutableStateOf(row.baseUrl) }
+    if (row.baseUrl != syncedBaseUrl) {
+        syncedBaseUrl = row.baseUrl
+        if (!urlDirty) {
+            url = row.baseUrl.orEmpty()
+        }
+    }
+
     var concurrency by remember(row.maxConcurrency) { mutableStateOf(row.maxConcurrency.toString()) }
     var intervalMs by remember(row.requestIntervalMs) { mutableStateOf(row.requestIntervalMs.toString()) }
     var chunkChars by remember(row.maxChunkChars) { mutableStateOf(row.maxChunkChars.toString()) }
-    var error by remember { mutableStateOf<String?>(null) }
+    var tuningExpanded by remember(p) { mutableStateOf(!row.tuning.isDefault) }
+    var tuningToggledByUser by remember(p) { mutableStateOf(false) }
+
+    if (!tuningToggledByUser && !row.tuning.isDefault && !tuningExpanded) {
+        tuningExpanded = true
+    }
+    if (validationError?.isTuningError == true && !tuningExpanded) {
+        tuningExpanded = true
+    }
+
+    val submit: () -> Unit = {
+        val updateBaseUrl = row.loaded || urlDirty || url.isNotBlank()
+        val err = onSave(key, url, concurrency, intervalMs, chunkChars, updateBaseUrl)
+        if (err == null) {
+            key = ""
+            urlDirty = false
+        }
+    }
 
     Spacer(Modifier.height(16.dp))
-    OutlinedTextField(
+    SecretTextField(
         value = key,
-        onValueChange = { key = it },
-        label = { Text("Chave de API") },
-        placeholder = { Text(if (row.hasKey) "Salva — deixe em branco para manter" else "Cole sua chave") },
-        visualTransformation = PasswordVisualTransformation(),
-        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false),
-        singleLine = true,
-        colors = bookconverterTextFieldColors(),
-        modifier = Modifier.fillMaxWidth(),
+        onValueChange = {
+            key = it
+            onClearFeedback()
+        },
+        label = "Chave de API",
+        placeholder = if (row.hasKey) "Salva — deixe em branco para manter" else "Cole sua chave",
+        isError = validationError?.target == ProviderFieldErrorTarget.API_KEY,
+        imeAction = ImeAction.Next,
+        keyboardActions = KeyboardActions(
+            onNext = { focusManager.moveFocus(FocusDirection.Down) },
+        ),
     )
     Spacer(Modifier.height(8.dp))
     OutlinedTextField(
         value = url,
-        onValueChange = { url = it },
+        onValueChange = {
+            url = it
+            urlDirty = true
+            onClearFeedback()
+        },
         label = { Text("URL base (opcional)") },
         placeholder = { Text(p.defaultBase) },
-        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
+        isError = validationError?.target == ProviderFieldErrorTarget.BASE_URL,
+        keyboardOptions = KeyboardOptions(
+            keyboardType = KeyboardType.Uri,
+            imeAction = if (tuningExpanded) ImeAction.Next else ImeAction.Done,
+        ),
+        keyboardActions = KeyboardActions(
+            onNext = { focusManager.moveFocus(FocusDirection.Down) },
+            onDone = {
+                focusManager.clearFocus()
+                submit()
+            },
+        ),
         singleLine = true,
         colors = bookconverterTextFieldColors(),
         modifier = Modifier.fillMaxWidth(),
@@ -380,21 +559,43 @@ private fun ProviderFields(row: ProviderRow, vm: ProvidersViewModel, onRequestRe
         fontSize = 12.sp,
         modifier = Modifier.padding(top = 4.dp),
     )
-    ProviderTuningFields(
+    CollapsibleProviderTuningSection(
+        row = row,
+        expanded = tuningExpanded,
+        onToggleExpanded = {
+            tuningToggledByUser = true
+            tuningExpanded = !tuningExpanded
+        },
         concurrency = concurrency,
         onConcurrencyChange = {
             concurrency = it.filter(Char::isDigit).take(2)
-            error = null
+            onClearFeedback()
         },
         intervalMs = intervalMs,
         onIntervalMsChange = {
             intervalMs = it.filter(Char::isDigit).take(5)
-            error = null
+            onClearFeedback()
         },
         chunkChars = chunkChars,
         onChunkCharsChange = {
             chunkChars = it.filter(Char::isDigit).take(5)
-            error = null
+            onClearFeedback()
+        },
+        errorTarget = validationError?.target,
+        onDone = submit,
+        actionsContent = {
+            TextButton(
+                onClick = {
+                    concurrency = ProviderTuning.DEFAULT_MAX_CONCURRENCY.toString()
+                    intervalMs = ProviderTuning.DEFAULT_REQUEST_INTERVAL_MS.toString()
+                    chunkChars = ProviderTuning.DEFAULT_MAX_CHUNK_CHARS.toString()
+                    onClearFeedback()
+                    onResetTuning()
+                },
+                modifier = Modifier
+                    .padding(top = 4.dp)
+                    .defaultMinSize(minHeight = AdaptiveControlsDefaults.MinTouchTargetHeight),
+            ) { Text("Restaurar padrões", color = BookconverterTheme.colors.textSecondary, fontSize = 15.sp) }
         },
     )
     AdaptiveTwoColumnRow(
@@ -402,9 +603,8 @@ private fun ProviderFields(row: ProviderRow, vm: ProvidersViewModel, onRequestRe
         spacing = 8.dp,
         first = { itemModifier ->
             AppButton("Salvar", modifier = itemModifier) {
-                val err = vm.save(p, key, url, concurrency, intervalMs, chunkChars)
-                error = err
-                if (err == null) key = ""
+                focusManager.clearFocus()
+                submit()
             }
         },
         second = { itemModifier ->
@@ -413,26 +613,158 @@ private fun ProviderFields(row: ProviderRow, vm: ProvidersViewModel, onRequestRe
                 modifier = itemModifier,
                 enabled = row.hasKey && row.check !is Check.Running,
                 secondary = true,
-            ) { vm.verify(p) }
+            ) { onVerify() }
         },
     )
-    error?.let { Text(it, color = BookconverterTheme.colors.danger, fontSize = 13.sp, modifier = Modifier.padding(top = 8.dp)) }
-    TextButton(
-        onClick = {
-            concurrency = ProviderTuning.DEFAULT_MAX_CONCURRENCY.toString()
-            intervalMs = ProviderTuning.DEFAULT_REQUEST_INTERVAL_MS.toString()
-            chunkChars = ProviderTuning.DEFAULT_MAX_CHUNK_CHARS.toString()
-            error = null
-            vm.resetTuning(p)
-        },
-        modifier = Modifier.defaultMinSize(minHeight = AdaptiveControlsDefaults.MinTouchTargetHeight),
-    ) { Text("Restaurar padrões", color = BookconverterTheme.colors.textSecondary, fontSize = 15.sp) }
+    ProviderFeedbackLine(
+        validationError = validationError,
+        saveConfirmation = saveConfirmation,
+    )
     if (row.hasKey) {
         TextButton(
             onClick = onRequestRemoveKey,
-            modifier = Modifier.defaultMinSize(minHeight = AdaptiveControlsDefaults.MinTouchTargetHeight),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(top = 4.dp)
+                .defaultMinSize(minHeight = AdaptiveControlsDefaults.MinTouchTargetHeight),
             colors = ButtonDefaults.textButtonColors(contentColor = BookconverterTheme.colors.danger),
         ) { Text("Remover chave", fontSize = 15.sp) }
+    }
+}
+
+@Composable
+private fun ProviderFeedbackLine(
+    validationError: ProviderValidationError?,
+    saveConfirmation: ProviderSaveConfirmation?,
+) {
+    when {
+        validationError != null -> {
+            Text(
+                text = validationError.message,
+                color = BookconverterTheme.colors.danger,
+                fontSize = 13.sp,
+                modifier = Modifier
+                    .padding(top = 8.dp)
+                    .semantics { liveRegion = LiveRegionMode.Polite },
+            )
+        }
+        saveConfirmation != null -> {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 10.dp)
+                    .semantics(mergeDescendants = true) { liveRegion = LiveRegionMode.Polite },
+                horizontalArrangement = Arrangement.Center,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = "✓",
+                    color = BookconverterTheme.colors.positive,
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.clearAndSetSemantics {},
+                )
+                Spacer(Modifier.width(6.dp))
+                Text(
+                    text = saveConfirmation.message,
+                    color = BookconverterTheme.colors.positive,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.SemiBold,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun CollapsibleProviderTuningSection(
+    row: ProviderRow,
+    expanded: Boolean,
+    onToggleExpanded: () -> Unit,
+    concurrency: String,
+    onConcurrencyChange: (String) -> Unit,
+    intervalMs: String,
+    onIntervalMsChange: (String) -> Unit,
+    chunkChars: String,
+    onChunkCharsChange: (String) -> Unit,
+    errorTarget: ProviderFieldErrorTarget?,
+    onDone: () -> Unit,
+    actionsContent: @Composable () -> Unit,
+) {
+    val shape = RoundedCornerShape(12.dp)
+    val subtitle = if (row.tuning.isDefault) {
+        "Padrões ativos"
+    } else {
+        "${row.maxConcurrency} paralelas · ${row.requestIntervalMs} ms · ${row.maxChunkChars} caracteres"
+    }
+
+    Spacer(Modifier.height(12.dp))
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(shape)
+            .background(BookconverterTheme.colors.field)
+            .border(1.dp, BookconverterTheme.colors.stroke, shape),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .defaultMinSize(minHeight = 56.dp)
+                .clip(shape)
+                .semantics {
+                    stateDescription = if (expanded) "Expandido" else "Recolhido"
+                }
+                .clickable(
+                    role = Role.Button,
+                    onClickLabel = if (expanded) "Recolher" else "Expandir",
+                    onClick = onToggleExpanded,
+                )
+                .padding(horizontal = 14.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(Modifier.weight(1f)) {
+                Text(
+                    text = "Desempenho e ritmo",
+                    color = BookconverterTheme.colors.textPrimary,
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                Text(
+                    text = subtitle,
+                    color = BookconverterTheme.colors.textTertiary,
+                    fontSize = 12.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(top = 2.dp),
+                )
+            }
+            Spacer(Modifier.width(12.dp))
+            Text(
+                text = if (expanded) "▴" else "▾",
+                color = BookconverterTheme.colors.textSecondary,
+                fontSize = 16.sp,
+                modifier = Modifier.clearAndSetSemantics {},
+            )
+        }
+        if (expanded) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 14.dp, end = 14.dp, bottom = 14.dp),
+            ) {
+                ProviderTuningFields(
+                    concurrency = concurrency,
+                    onConcurrencyChange = onConcurrencyChange,
+                    intervalMs = intervalMs,
+                    onIntervalMsChange = onIntervalMsChange,
+                    chunkChars = chunkChars,
+                    onChunkCharsChange = onChunkCharsChange,
+                    errorTarget = errorTarget,
+                    onDone = onDone,
+                )
+                actionsContent()
+            }
+        }
     }
 }
 
@@ -444,19 +776,14 @@ private fun ProviderTuningFields(
     onIntervalMsChange: (String) -> Unit,
     chunkChars: String,
     onChunkCharsChange: (String) -> Unit,
+    errorTarget: ProviderFieldErrorTarget?,
+    onDone: () -> Unit,
 ) {
-    Spacer(Modifier.height(16.dp))
-    Text(
-        "Desempenho e ritmo",
-        color = BookconverterTheme.colors.textPrimary,
-        fontSize = 15.sp,
-        fontWeight = FontWeight.SemiBold,
-    )
+    val focusManager = LocalFocusManager.current
     Text(
         "Use 1 paralela e intervalo positivo em planos gratuitos para evitar limites de taxa; aumente para endpoints pagos ou locais. O tamanho do bloco vale para novas traduções.",
         color = BookconverterTheme.colors.textTertiary,
         fontSize = 12.sp,
-        modifier = Modifier.padding(top = 4.dp),
     )
     Spacer(Modifier.height(8.dp))
     OutlinedTextField(
@@ -464,7 +791,9 @@ private fun ProviderTuningFields(
         onValueChange = onConcurrencyChange,
         label = { Text("Requisições paralelas (${ProviderTuning.MIN_CONCURRENCY}–${ProviderTuning.MAX_CONCURRENCY})") },
         placeholder = { Text(ProviderTuning.DEFAULT_MAX_CONCURRENCY.toString()) },
-        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+        isError = errorTarget == ProviderFieldErrorTarget.CONCURRENCY,
+        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, imeAction = ImeAction.Next),
+        keyboardActions = KeyboardActions(onNext = { focusManager.moveFocus(FocusDirection.Down) }),
         singleLine = true,
         colors = bookconverterTextFieldColors(),
         modifier = Modifier.fillMaxWidth(),
@@ -475,7 +804,9 @@ private fun ProviderTuningFields(
         onValueChange = onIntervalMsChange,
         label = { Text("Intervalo entre requisições (ms, ${ProviderTuning.MIN_REQUEST_INTERVAL_MS}–${ProviderTuning.MAX_REQUEST_INTERVAL_MS})") },
         placeholder = { Text(ProviderTuning.DEFAULT_REQUEST_INTERVAL_MS.toString()) },
-        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+        isError = errorTarget == ProviderFieldErrorTarget.INTERVAL_MS,
+        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, imeAction = ImeAction.Next),
+        keyboardActions = KeyboardActions(onNext = { focusManager.moveFocus(FocusDirection.Down) }),
         singleLine = true,
         colors = bookconverterTextFieldColors(),
         modifier = Modifier.fillMaxWidth(),
@@ -486,7 +817,14 @@ private fun ProviderTuningFields(
         onValueChange = onChunkCharsChange,
         label = { Text("Tamanho do bloco (${ProviderTuning.MIN_CHUNK_CHARS}–${ProviderTuning.MAX_CHUNK_CHARS} caracteres)") },
         placeholder = { Text(ProviderTuning.DEFAULT_MAX_CHUNK_CHARS.toString()) },
-        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+        isError = errorTarget == ProviderFieldErrorTarget.CHUNK_CHARS,
+        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, imeAction = ImeAction.Done),
+        keyboardActions = KeyboardActions(
+            onDone = {
+                focusManager.clearFocus()
+                onDone()
+            },
+        ),
         singleLine = true,
         colors = bookconverterTextFieldColors(),
         modifier = Modifier.fillMaxWidth(),

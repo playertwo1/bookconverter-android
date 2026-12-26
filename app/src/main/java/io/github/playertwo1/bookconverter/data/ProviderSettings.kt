@@ -17,6 +17,7 @@ import io.github.playertwo1.bookconverter.core.provider.ProviderClient
 import io.github.playertwo1.bookconverter.core.provider.ProviderError
 import io.github.playertwo1.bookconverter.core.provider.providerClient
 import io.github.playertwo1.bookconverter.core.translate.TranslationEngine
+import java.lang.ref.WeakReference
 import java.util.UUID
 import io.github.playertwo1.bookconverter.core.provider.resolveModel as resolveProviderModel
 import io.github.playertwo1.bookconverter.core.translate.MAX_CHUNK_CHARS as CORE_DEFAULT_MAX_CHUNK_CHARS
@@ -56,9 +57,19 @@ data class ProviderTuning(
  * Per-provider settings. API keys are AES-GCM encrypted with a non-exportable Android Keystore key and kept
  * in private SharedPreferences, never in Room and never logged. Everything else here is not secret.
  */
-class ProviderSettings(context: Context) {
-    internal val prefs: SharedPreferences = context.applicationContext.getSharedPreferences("providers", Context.MODE_PRIVATE)
-    private val cipher = KeystorePrefsCipher(prefs, ALIAS)
+class ProviderSettings internal constructor(
+    internal val prefs: SharedPreferences,
+    private val cipher: KeystorePrefsCipher,
+    private val refreshTokens: (ChatGptTokens) -> ChatGptTokens = { ChatGptAuth().refresh(it) },
+) {
+    constructor(context: Context) : this(
+        prefs = context.applicationContext.getSharedPreferences("providers", Context.MODE_PRIVATE),
+    )
+
+    private constructor(prefs: SharedPreferences) : this(
+        prefs = prefs,
+        cipher = KeystorePrefsCipher(prefs, ALIAS),
+    )
 
     /** "Usable": an API key, or for CHATGPT a signed-in session. */
     fun hasKey(p: Provider) = prefs.contains(if (p == Provider.CHATGPT) OAUTH else "key.$p")
@@ -89,14 +100,35 @@ class ProviderSettings(context: Context) {
         }
     }
 
-    fun chatGptTokens(): ChatGptTokens? = cipher.decrypt(OAUTH)?.let { runCatching { ChatGptTokens.fromJson(it) }.getOrNull() }
+    fun chatGptTokens(): ChatGptTokens? {
+        val raw = prefs.getString(OAUTH, null)
+        if (raw == null) {
+            clearCachedOAuthIfMatches(prefs)
+            return null
+        }
+        val cached = cachedOAuth
+        if (cached != null && cached.matches(prefs, raw)) {
+            return cached.tokens
+        }
+        val decrypted = cipher.decrypt(OAUTH)
+        val parsed = decrypted?.let { runCatching { ChatGptTokens.fromJson(it) }.getOrNull() }
+        if (parsed == null) {
+            if (decrypted == null) clearCachedOAuthIfMatches(prefs)
+            return null
+        }
+        cachedOAuth = CachedOAuthTokens(WeakReference(prefs), raw, parsed)
+        return parsed
+    }
 
     fun setChatGptTokens(t: ChatGptTokens?) {
         // commit(): a rotated refresh token must reach disk before the old one is forgotten.
         if (t == null) {
+            clearCachedOAuthIfMatches(prefs)
             prefs.edit().remove(OAUTH).remove("ok.${Provider.CHATGPT}").commit()
         } else {
-            prefs.edit().putString(OAUTH, cipher.encrypt(t.toJson())).commit()
+            val encrypted = cipher.encrypt(t.toJson())
+            prefs.edit().putString(OAUTH, encrypted).commit()
+            cachedOAuth = CachedOAuthTokens(WeakReference(prefs), encrypted, t)
         }
     }
 
@@ -110,14 +142,20 @@ class ProviderSettings(context: Context) {
         set(v) = prefs.edit().putString("chatgpt.client", v).apply()
 
     /** Access token for the next request, refreshed (and persisted) when about to expire. */
-    fun chatGptAccessToken(): String = synchronized(REFRESH_LOCK) {
-        val t = chatGptTokens() ?: throw ProviderError(401, "Sem sessão do ChatGPT", ErrorKind.SIGNED_OUT)
-        if (!t.expiresSoon()) return t.accessToken
-        try {
-            ChatGptAuth().refresh(t).also(::setChatGptTokens).accessToken
-        } catch (e: ProviderError) {
-            if (e.kind == ErrorKind.SIGNED_OUT) setChatGptTokens(null) // terminal refresh error: sign in again
-            throw e
+    fun chatGptAccessToken(): String {
+        val cached = chatGptTokens()
+        if (cached != null && !cached.expiresSoon()) {
+            return cached.accessToken
+        }
+        return synchronized(REFRESH_LOCK) {
+            val t = chatGptTokens() ?: throw ProviderError(401, "Sem sessão do ChatGPT", ErrorKind.SIGNED_OUT)
+            if (!t.expiresSoon()) return@synchronized t.accessToken
+            try {
+                refreshTokens(t).also(::setChatGptTokens).accessToken
+            } catch (e: ProviderError) {
+                if (e.kind == ErrorKind.SIGNED_OUT) setChatGptTokens(null) // terminal refresh error: sign in again
+                throw e
+            }
         }
     }
 
@@ -206,6 +244,16 @@ class ProviderSettings(context: Context) {
         -> key(p)?.let { providerClient(p, it, baseUrl(p)) }
     }
 
+    private class CachedOAuthTokens(
+        private val prefsRef: WeakReference<SharedPreferences>,
+        val rawCiphertext: String,
+        val tokens: ChatGptTokens,
+    ) {
+        fun matches(prefs: SharedPreferences, raw: String): Boolean = prefsRef.get() === prefs && rawCiphertext == raw
+
+        fun belongsTo(prefs: SharedPreferences): Boolean = prefsRef.get() === prefs
+    }
+
     private companion object {
         const val ALIAS = "provider-api-keys"
         const val OAUTH = "oauth.CHATGPT"
@@ -213,6 +261,15 @@ class ProviderSettings(context: Context) {
 
         /** One refresh at a time: the refresh token rotates, a parallel refresh would burn it. */
         val REFRESH_LOCK = Any()
+
+        @Volatile
+        var cachedOAuth: CachedOAuthTokens? = null
+
+        fun clearCachedOAuthIfMatches(prefs: SharedPreferences) {
+            if (cachedOAuth?.belongsTo(prefs) == true) {
+                cachedOAuth = null
+            }
+        }
     }
 }
 

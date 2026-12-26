@@ -1,5 +1,7 @@
 package io.github.playertwo1.bookconverter.core.epub
 
+import org.jsoup.Jsoup
+import org.jsoup.nodes.TextNode
 import java.io.File
 
 /**
@@ -8,6 +10,40 @@ import java.io.File
  * reading order.
  */
 object BookTextAssembler {
+    private val INLINE_SPACES_REGEX = Regex("[ \\t\\u00A0]+")
+
+    /**
+     * Converts an inline HTML fragment (such as `<i>`, `<em>`, `<span>`, `<a>`, `<br>`, and HTML
+     * entities) into clean plain text while preserving `<br>` line breaks.
+     */
+    fun htmlToPlainText(raw: String): String {
+        if (raw.indexOf('<') < 0 && raw.indexOf('&') < 0) {
+            return raw.trim()
+        }
+        val doc = Jsoup.parseBodyFragment(raw)
+        val body = doc.body()
+        val breakMarker = uniqueBreakMarker(raw)
+        for (br in body.select("br")) {
+            br.replaceWith(TextNode(breakMarker))
+        }
+        val extracted = body.text()
+        if (extracted.isBlank()) return ""
+        val lines = extracted.split(breakMarker).map { line ->
+            line.replace(INLINE_SPACES_REGEX, " ").trim()
+        }
+        val firstNonEmpty = lines.indexOfFirst { it.isNotEmpty() }
+        if (firstNonEmpty < 0) return ""
+        val lastNonEmpty = lines.indexOfLast { it.isNotEmpty() }
+        return lines.subList(firstNonEmpty, lastNonEmpty + 1).joinToString("\n")
+    }
+
+    private fun uniqueBreakMarker(raw: String): String {
+        var marker = "\uE000"
+        while (raw.contains(marker)) {
+            marker += "\uE001"
+        }
+        return marker
+    }
 
     /**
      * Opens [originalFile] as an EPUB (without modifying it on disk), reads all unfiltered spine
@@ -39,6 +75,7 @@ object BookTextAssembler {
         for (block in sourceBlocks) {
             val translated = decodedBySpine[block.spineIndex]
                 ?.get(block.index)
+                ?.let(::htmlToPlainText)
                 ?.takeIf { it.isNotBlank() }
             val text = (translated ?: block.text).trim()
             if (text.isNotEmpty()) {

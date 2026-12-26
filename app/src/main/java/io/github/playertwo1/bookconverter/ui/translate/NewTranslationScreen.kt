@@ -563,10 +563,16 @@ fun NewTranslationScreen(
         ContentFilterSheet(
             rules = state.contentFilterRules,
             stats = state.contentFilterStats,
+            previewState = state.contentFilterPreview,
+            onPreviewDraftRules = vm::previewContentFilterRules,
+            onCancelPreview = vm::cancelContentFilterPreview,
             onApply = { rules, saveAsDefault ->
                 vm.applyContentFilterRules(rules, saveAsDefault = saveAsDefault)
             },
-            onDismiss = { showContentFilterSheet = false },
+            onDismiss = {
+                vm.cancelContentFilterPreview()
+                showContentFilterSheet = false
+            },
         )
     }
 

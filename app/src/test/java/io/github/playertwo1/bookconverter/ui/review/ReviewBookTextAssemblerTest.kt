@@ -294,4 +294,87 @@ class ReviewBookTextAssemblerTest {
         val result = assembleFullBookText(missingFile, emptyList(), loadedBlocks)
         assertEquals("Corpo traduzido", result)
     }
+
+    @Test
+    fun fallbackAssemblersStripInlineHtmlDecodeEntitiesAndHandleMarkupOnlyBlocks() {
+        val missingFile = File(tmp.root, "missing-html.epub")
+        val chunks = listOf(
+            TranslationChunk(
+                id = 10L,
+                jobId = 30L,
+                chunkIndex = 0,
+                spineIndex = 0,
+                startBlockIndex = 0,
+                endBlockIndex = 2,
+                blockCount = 3,
+                sourceText = EpubExporter.encodeEditedBlocks(
+                    listOf(
+                        "Source <i>one</i> &amp; more",
+                        "Fallback <b>source</b>",
+                        "Untranslated <em>source</em><br/>line 2",
+                    ),
+                ),
+                translatedText = EpubExporter.encodeEditedBlocks(
+                    listOf(
+                        "Texto <i>um</i> &amp; <a href=\"#ref\">mais</a>",
+                        "<br/><span class=\"blank\"> </span>",
+                        "   ",
+                    ),
+                ),
+                status = ChunkStatus.COMPLETED,
+                updatedAt = 1L,
+            ),
+        )
+
+        val expectedFromChunks = listOf(
+            "Texto um & mais",
+            "Fallback source",
+            "Untranslated source\nline 2",
+        ).joinToString("\n\n")
+        assertEquals(expectedFromChunks, assembleFullBookText(missingFile, chunks, emptyList()))
+
+        val loadedBlocks = listOf(
+            ReviewBlockItem(
+                chunkId = 10L,
+                chunkIndex = 0,
+                spineIndex = 0,
+                blockInChunkIndex = 0,
+                globalIndex = 1,
+                originalText = "Original <i>text</i>",
+                translatedText = "Traduzido <em>com</em><br/>quebra &amp; entidade",
+                status = ChunkStatus.COMPLETED,
+            ),
+            ReviewBlockItem(
+                chunkId = 10L,
+                chunkIndex = 0,
+                spineIndex = 0,
+                blockInChunkIndex = 1,
+                globalIndex = 2,
+                originalText = "<span></span>",
+                translatedText = "<br/>",
+                status = ChunkStatus.COMPLETED,
+            ),
+            ReviewBlockItem(
+                chunkId = 10L,
+                chunkIndex = 0,
+                spineIndex = 0,
+                blockInChunkIndex = 2,
+                globalIndex = 3,
+                originalText = "Mantém <span class=\"x\">fonte</span>",
+                translatedText = "<span></span>",
+                status = ChunkStatus.COMPLETED,
+            ),
+        )
+
+        val expectedFromLoaded = listOf(
+            "Traduzido com\nquebra & entidade",
+            "Mantém fonte",
+        ).joinToString("\n\n")
+        assertEquals(expectedFromLoaded, assembleFullBookText(missingFile, emptyList(), loadedBlocks))
+
+        val docxXml = extractDocxXml(TextExporter.toDocx(expectedFromLoaded, "Teste HTML"))
+        assertFalse(docxXml.contains("&lt;em&gt;"))
+        assertFalse(docxXml.contains("&lt;br"))
+        assertTrue(docxXml.contains("quebra &amp; entidade"))
+    }
 }

@@ -25,6 +25,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
@@ -46,15 +47,19 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -69,6 +74,7 @@ import io.github.playertwo1.bookconverter.ui.components.AdaptiveInsetContainer
 import io.github.playertwo1.bookconverter.ui.components.AdaptiveSelectableOptionRow
 import io.github.playertwo1.bookconverter.ui.components.AdaptiveSwitchRow
 import io.github.playertwo1.bookconverter.ui.components.AdaptiveTwoColumnRow
+import io.github.playertwo1.bookconverter.ui.components.SecretTextField
 import io.github.playertwo1.bookconverter.ui.theme.AppThemeMode
 import io.github.playertwo1.bookconverter.ui.theme.BookconverterTheme
 import io.github.playertwo1.bookconverter.ui.theme.DangerButton
@@ -336,6 +342,7 @@ private fun HardcoverSettingsCard(
 ) {
     // Plain remember (never rememberSaveable) so typed tokens never enter savedInstanceState.
     var hardcoverTokenInput by remember { mutableStateOf("") }
+    val focusManager = LocalFocusManager.current
 
     Column(
         Modifier
@@ -368,21 +375,23 @@ private fun HardcoverSettingsCard(
             fontSize = 12.sp,
             modifier = Modifier.padding(bottom = 10.dp),
         )
-        OutlinedTextField(
+        SecretTextField(
             value = hardcoverTokenInput,
             onValueChange = {
                 hardcoverTokenInput = it
                 onClearStatus()
             },
-            label = { Text("Token da API Hardcover (opcional)") },
-            placeholder = { Text("Cole o token de hardcover.app/account/api") },
-            visualTransformation = PasswordVisualTransformation(),
-            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false),
-            singleLine = true,
-            colors = bookconverterTextFieldColors(),
-            modifier = Modifier
-                .fillMaxWidth()
-                .defaultMinSize(minHeight = 48.dp),
+            label = "Token da API Hardcover (opcional)",
+            placeholder = "Cole o token de hardcover.app/account/api",
+            imeAction = ImeAction.Done,
+            keyboardActions = KeyboardActions(
+                onDone = {
+                    focusManager.clearFocus()
+                    if (hardcoverTokenInput.isNotBlank() && onSaveToken(hardcoverTokenInput)) {
+                        hardcoverTokenInput = ""
+                    }
+                },
+            ),
         )
         Spacer(Modifier.height(10.dp))
         if (hasHardcoverToken) {
@@ -430,7 +439,12 @@ private fun HardcoverSettingsCard(
         }
         statusMessage?.let { msg ->
             Spacer(Modifier.height(10.dp))
-            Text(msg, color = BookconverterTheme.colors.positive, fontSize = 12.sp)
+            Text(
+                text = msg,
+                color = BookconverterTheme.colors.positive,
+                fontSize = 12.sp,
+                modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+            )
         }
     }
 }
@@ -491,6 +505,7 @@ private fun GoogleDriveSettingsCard(
 ) {
     // Plain remember (never rememberSaveable) so typed secrets stay out of savedInstanceState.
     var driveClientSecret by remember { mutableStateOf("") }
+    val focusManager = LocalFocusManager.current
 
     Column(
         Modifier
@@ -526,32 +541,32 @@ private fun GoogleDriveSettingsCard(
                     placeholder = { Text("xxxxxx.apps.googleusercontent.com") },
                     singleLine = true,
                     colors = bookconverterTextFieldColors(),
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Ascii, autoCorrectEnabled = false),
+                    keyboardOptions = KeyboardOptions(
+                        keyboardType = KeyboardType.Ascii,
+                        autoCorrectEnabled = false,
+                        imeAction = ImeAction.Next,
+                    ),
+                    keyboardActions = KeyboardActions(
+                        onNext = { focusManager.moveFocus(FocusDirection.Down) },
+                    ),
                     modifier = Modifier
                         .fillMaxWidth()
                         .defaultMinSize(minHeight = 48.dp),
                 )
 
-                OutlinedTextField(
+                SecretTextField(
                     value = driveClientSecret,
                     onValueChange = { driveClientSecret = it },
-                    label = { Text("Client Secret (opcional)") },
-                    placeholder = {
-                        Text(
-                            if (state.hasDriveClientSecret) {
-                                "Salvo — deixe em branco para manter"
-                            } else {
-                                "Opcional"
-                            },
-                        )
+                    label = "Client Secret (opcional)",
+                    placeholder = if (state.hasDriveClientSecret) {
+                        "Salvo — deixe em branco para manter"
+                    } else {
+                        "Opcional"
                     },
-                    visualTransformation = PasswordVisualTransformation(),
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false),
-                    singleLine = true,
-                    colors = bookconverterTextFieldColors(),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .defaultMinSize(minHeight = 48.dp),
+                    imeAction = ImeAction.Done,
+                    keyboardActions = KeyboardActions(
+                        onDone = { focusManager.clearFocus() },
+                    ),
                 )
 
                 Text(

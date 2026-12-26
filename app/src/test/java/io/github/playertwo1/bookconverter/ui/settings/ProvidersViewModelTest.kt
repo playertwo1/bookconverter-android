@@ -6,6 +6,8 @@ import io.github.playertwo1.bookconverter.core.provider.Provider
 import io.github.playertwo1.bookconverter.core.provider.ProviderClient
 import io.github.playertwo1.bookconverter.core.provider.Translation
 import io.github.playertwo1.bookconverter.data.ProviderTuning
+import io.github.playertwo1.bookconverter.ui.theme.DarkBookconverterColors
+import io.github.playertwo1.bookconverter.ui.theme.LightBookconverterColors
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -15,10 +17,12 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.File
 import java.net.ServerSocket
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
@@ -328,5 +332,178 @@ class ProvidersViewModelTest {
             scope.cancel()
             ioExecutor.shutdownNow()
         }
+    }
+
+    @Test
+    fun blankKeyOnUnconfiguredProviderReturnsErrorAndSetsApiKeyTarget() = runBlocking {
+        val ioExecutor = Executors.newSingleThreadExecutor { r -> Thread(r, "test-blank-key-io") }
+        val ioDispatcher = ioExecutor.asCoroutineDispatcher()
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        try {
+            val recorded = CopyOnWriteArrayList<String>()
+            val settings = FakeProvidersSettings(
+                onCall = { op -> recorded += op },
+            )
+            val controller = createController(scope, settings, ioDispatcher = ioDispatcher)
+            waitUntil { controller.rows.value.all { it.loaded } }
+            recorded.clear()
+
+            val err = controller.save(Provider.OPENAI, "   ", "https://gateway.example.com/v1")
+            assertEquals("Informe uma chave de API para salvar.", err)
+            assertEquals(
+                ProviderValidationError(ProviderFieldErrorTarget.API_KEY, "Informe uma chave de API para salvar."),
+                controller.validationErrors.value[Provider.OPENAI],
+            )
+            assertNull(controller.saveConfirmations.value[Provider.OPENAI])
+            assertTrue("Validation failure must not touch settings, got: $recorded", recorded.isEmpty())
+
+            // Clearing feedback resets the validation error.
+            controller.clearValidationError(Provider.OPENAI)
+            assertNull(controller.validationErrors.value[Provider.OPENAI])
+
+            // Saving a valid key succeeds and allows subsequent blank-key URL updates.
+            assertNull(controller.save(Provider.OPENAI, "sk-valid", "https://gateway.example.com/v1"))
+            waitUntil {
+                controller.rows.value.first { it.provider == Provider.OPENAI }.hasKey &&
+                    controller.saveConfirmations.value[Provider.OPENAI]?.message == "Configurações salvas"
+            }
+
+            assertNull(controller.save(Provider.OPENAI, "", "https://gateway2.example.com/v1"))
+            waitUntil {
+                controller.rows.value.first { it.provider == Provider.OPENAI }.baseUrl == "https://gateway2.example.com/v1"
+            }
+        } finally {
+            scope.cancel()
+            ioExecutor.shutdownNow()
+        }
+    }
+
+    @Test
+    fun saveWithUpdateBaseUrlFalsePreservesPersistedGatewayUrlBeforeLoadCompletes() = runBlocking {
+        val ioExecutor = Executors.newSingleThreadExecutor { r -> Thread(r, "test-url-guard-io") }
+        val ioDispatcher = ioExecutor.asCoroutineDispatcher()
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        try {
+            val releaseInitialLoad = CountDownLatch(1)
+            val enteredInitialLoad = CountDownLatch(1)
+            val settings = FakeProvidersSettings(
+                baseUrls = mutableMapOf(Provider.OPENAI to "https://gateway.ai.cloudflare.com/v1"),
+                onCall = { op ->
+                    if (op == "tuning:CHATGPT" && enteredInitialLoad.count > 0) {
+                        enteredInitialLoad.countDown()
+                        releaseInitialLoad.await(3, TimeUnit.SECONDS)
+                    }
+                },
+            )
+            val controller = createController(scope, settings, ioDispatcher = ioDispatcher)
+            assertTrue(enteredInitialLoad.await(3, TimeUnit.SECONDS))
+            assertFalse(controller.rows.value.first { it.provider == Provider.OPENAI }.loaded)
+
+            // Saving before initial load completes with updateBaseUrl = false must not wipe the persisted URL.
+            assertNull(controller.save(Provider.OPENAI, "sk-new-key", "", updateBaseUrl = false))
+            releaseInitialLoad.countDown()
+
+            waitUntil {
+                val row = controller.rows.value.first { it.provider == Provider.OPENAI }
+                row.loaded && row.hasKey && row.baseUrl == "https://gateway.ai.cloudflare.com/v1"
+            }
+        } finally {
+            scope.cancel()
+            ioExecutor.shutdownNow()
+        }
+    }
+
+    @Test
+    fun saveAndSaveTuningEmitStructuredConfirmationsAndTargets() = runBlocking {
+        val ioExecutor = Executors.newSingleThreadExecutor { r -> Thread(r, "test-confirm-io") }
+        val ioDispatcher = ioExecutor.asCoroutineDispatcher()
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        try {
+            val settings = FakeProvidersSettings()
+            val controller = createController(scope, settings, ioDispatcher = ioDispatcher)
+            waitUntil { controller.rows.value.all { it.loaded } }
+
+            // Each tuning field reports its specific validation target.
+            assertNotNull(controller.saveTuning(Provider.CHATGPT, "0", "0", "3000"))
+            assertEquals(ProviderFieldErrorTarget.CONCURRENCY, controller.validationErrors.value[Provider.CHATGPT]?.target)
+            assertTrue(controller.validationErrors.value[Provider.CHATGPT]?.isTuningError == true)
+
+            assertNotNull(controller.saveTuning(Provider.CHATGPT, "4", "99999", "3000"))
+            assertEquals(ProviderFieldErrorTarget.INTERVAL_MS, controller.validationErrors.value[Provider.CHATGPT]?.target)
+
+            assertNotNull(controller.saveTuning(Provider.CHATGPT, "4", "0", "100"))
+            assertEquals(ProviderFieldErrorTarget.CHUNK_CHARS, controller.validationErrors.value[Provider.CHATGPT]?.target)
+
+            // Valid saveTuning clears validation error and emits structured confirmation.
+            assertNull(controller.saveTuning(Provider.CHATGPT, "2", "1000", "4000"))
+            assertNull(controller.validationErrors.value[Provider.CHATGPT])
+            waitUntil { controller.saveConfirmations.value[Provider.CHATGPT]?.message == "Ajustes salvos" }
+            val firstSeq = controller.saveConfirmations.value[Provider.CHATGPT]!!.sequence
+
+            // Valid save on API-key provider emits structured confirmation with strictly increasing sequence.
+            assertNull(controller.save(Provider.ANTHROPIC, "sk-ant-123", ""))
+            waitUntil { controller.saveConfirmations.value[Provider.ANTHROPIC]?.message == "Configurações salvas" }
+            val secondSeq = controller.saveConfirmations.value[Provider.ANTHROPIC]!!.sequence
+            assertTrue(secondSeq > firstSeq)
+
+            // Resetting tuning clears confirmation.
+            controller.resetTuning(Provider.CHATGPT)
+            assertNull(controller.saveConfirmations.value[Provider.CHATGPT])
+        } finally {
+            scope.cancel()
+            ioExecutor.shutdownNow()
+        }
+    }
+
+    @Test
+    fun providerStatusDotColorMapsAllFourSemanticStatesInDarkAndLightThemes() {
+        for (colors in listOf(DarkBookconverterColors, LightBookconverterColors)) {
+            val verified = ProviderRow(Provider.OPENAI, hasKey = true, baseUrl = null, check = Check.Ok(5))
+            val failed = ProviderRow(Provider.ANTHROPIC, hasKey = true, baseUrl = null, check = Check.Failed("Erro"))
+            val configuredIdle = ProviderRow(Provider.OPENAI, hasKey = true, baseUrl = null, check = Check.Idle)
+            val running = ProviderRow(Provider.OPENAI, hasKey = true, baseUrl = null, check = Check.Running)
+            val signingIn = ProviderRow(Provider.CHATGPT, hasKey = false, baseUrl = null, check = Check.Idle, signingIn = true)
+            val unconfigured = ProviderRow(Provider.GEMINI, hasKey = false, baseUrl = null, check = Check.Idle)
+
+            assertEquals(colors.positive, providerStatusDotColor(verified, colors))
+            assertEquals(colors.danger, providerStatusDotColor(failed, colors))
+            assertEquals(colors.accent, providerStatusDotColor(configuredIdle, colors))
+            assertEquals(colors.accent, providerStatusDotColor(running, colors))
+            assertEquals(colors.accent, providerStatusDotColor(signingIn, colors))
+            assertEquals(colors.textTertiary, providerStatusDotColor(unconfigured, colors))
+        }
+    }
+
+    @Test
+    fun secretInputsUseSharedSecretTextFieldWithoutRememberSaveable() {
+        val candidates = listOf(
+            File("src/main/java/io/github/playertwo1/bookconverter/ui"),
+            File("app/src/main/java/io/github/playertwo1/bookconverter/ui"),
+        )
+        val uiRoot = candidates.firstOrNull { it.isDirectory }
+            ?: error("ui directory not found from working directory ${File(".").absolutePath}")
+
+        val providersSrc = File(uiRoot, "settings/ProvidersScreen.kt").readText()
+        val settingsSrc = File(uiRoot, "settings/SettingsScreen.kt").readText()
+        val secretFieldSrc = File(uiRoot, "components/SecretTextField.kt").readText()
+
+        assertTrue("ProvidersScreen must use SecretTextField", providersSrc.contains("SecretTextField("))
+        assertFalse(
+            "ProvidersScreen must not use PasswordVisualTransformation directly",
+            providersSrc.contains("PasswordVisualTransformation"),
+        )
+        assertTrue("SettingsScreen must use SecretTextField", settingsSrc.contains("SecretTextField("))
+        assertFalse(
+            "SettingsScreen must not use PasswordVisualTransformation directly",
+            settingsSrc.contains("PasswordVisualTransformation"),
+        )
+        assertFalse(
+            "SecretTextField must never use rememberSaveable for visibility or secret state",
+            Regex("""(?:by|=)\s+rememberSaveable\b""").containsMatchIn(secretFieldSrc),
+        )
+        assertFalse(
+            "ProvidersScreen key state must never use rememberSaveable",
+            Regex("""var\s+key\s+by\s+rememberSaveable""").containsMatchIn(providersSrc),
+        )
     }
 }

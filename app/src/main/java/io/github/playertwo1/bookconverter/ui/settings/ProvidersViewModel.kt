@@ -55,6 +55,7 @@ data class ProviderRow(
     val maxConcurrency: Int = ProviderTuning.DEFAULT_MAX_CONCURRENCY,
     val requestIntervalMs: Long = ProviderTuning.DEFAULT_REQUEST_INTERVAL_MS,
     val maxChunkChars: Int = ProviderTuning.DEFAULT_MAX_CHUNK_CHARS,
+    val loaded: Boolean = false,
 ) {
     val tuning: ProviderTuning
         get() = ProviderTuning(
@@ -64,6 +65,30 @@ data class ProviderRow(
         )
 }
 
+enum class ProviderFieldErrorTarget {
+    API_KEY,
+    BASE_URL,
+    CONCURRENCY,
+    INTERVAL_MS,
+    CHUNK_CHARS,
+}
+
+data class ProviderValidationError(
+    val target: ProviderFieldErrorTarget,
+    val message: String,
+) {
+    val isTuningError: Boolean
+        get() = target == ProviderFieldErrorTarget.CONCURRENCY ||
+            target == ProviderFieldErrorTarget.INTERVAL_MS ||
+            target == ProviderFieldErrorTarget.CHUNK_CHARS
+}
+
+data class ProviderSaveConfirmation(
+    val provider: Provider,
+    val message: String,
+    val sequence: Long,
+)
+
 internal fun isValidProviderBaseUrl(url: String?): Boolean {
     val u = url?.trim()?.trimEnd('/').orEmpty()
     return u.isEmpty() || (u.startsWith("https://") && u.length > "https://".length)
@@ -71,7 +96,10 @@ internal fun isValidProviderBaseUrl(url: String?): Boolean {
 
 internal sealed interface ProviderTuningValidation {
     data class Valid(val tuning: ProviderTuning) : ProviderTuningValidation
-    data class Invalid(val message: String) : ProviderTuningValidation
+    data class Invalid(
+        val message: String,
+        val target: ProviderFieldErrorTarget = ProviderFieldErrorTarget.CONCURRENCY,
+    ) : ProviderTuningValidation
 }
 
 internal fun validateProviderTuning(
@@ -82,19 +110,22 @@ internal fun validateProviderTuning(
     val concurrency = concurrencyInput.trim().toIntOrNull()
     if (concurrency == null || concurrency !in ProviderTuning.MIN_CONCURRENCY..ProviderTuning.MAX_CONCURRENCY) {
         return ProviderTuningValidation.Invalid(
-            "A concorrência deve ficar entre ${ProviderTuning.MIN_CONCURRENCY} e ${ProviderTuning.MAX_CONCURRENCY}.",
+            message = "A concorrência deve ficar entre ${ProviderTuning.MIN_CONCURRENCY} e ${ProviderTuning.MAX_CONCURRENCY}.",
+            target = ProviderFieldErrorTarget.CONCURRENCY,
         )
     }
     val intervalMs = intervalMsInput.trim().toLongOrNull()
     if (intervalMs == null || intervalMs !in ProviderTuning.MIN_REQUEST_INTERVAL_MS..ProviderTuning.MAX_REQUEST_INTERVAL_MS) {
         return ProviderTuningValidation.Invalid(
-            "O intervalo entre requisições deve ficar entre ${ProviderTuning.MIN_REQUEST_INTERVAL_MS} e ${ProviderTuning.MAX_REQUEST_INTERVAL_MS} ms.",
+            message = "O intervalo entre requisições deve ficar entre ${ProviderTuning.MIN_REQUEST_INTERVAL_MS} e ${ProviderTuning.MAX_REQUEST_INTERVAL_MS} ms.",
+            target = ProviderFieldErrorTarget.INTERVAL_MS,
         )
     }
     val chunkChars = chunkCharsInput.trim().toIntOrNull()
     if (chunkChars == null || chunkChars !in ProviderTuning.MIN_CHUNK_CHARS..ProviderTuning.MAX_CHUNK_CHARS) {
         return ProviderTuningValidation.Invalid(
-            "O tamanho do bloco deve ficar entre ${ProviderTuning.MIN_CHUNK_CHARS} e ${ProviderTuning.MAX_CHUNK_CHARS} caracteres.",
+            message = "O tamanho do bloco deve ficar entre ${ProviderTuning.MIN_CHUNK_CHARS} e ${ProviderTuning.MAX_CHUNK_CHARS} caracteres.",
+            target = ProviderFieldErrorTarget.CHUNK_CHARS,
         )
     }
     return ProviderTuningValidation.Valid(
@@ -152,7 +183,14 @@ internal class ProvidersController(
     )
     val rows: StateFlow<List<ProviderRow>> = _rows.asStateFlow()
 
+    private val _validationErrors = MutableStateFlow<Map<Provider, ProviderValidationError>>(emptyMap())
+    val validationErrors: StateFlow<Map<Provider, ProviderValidationError>> = _validationErrors.asStateFlow()
+
+    private val _saveConfirmations = MutableStateFlow<Map<Provider, ProviderSaveConfirmation>>(emptyMap())
+    val saveConfirmations: StateFlow<Map<Provider, ProviderSaveConfirmation>> = _saveConfirmations.asStateFlow()
+
     private val dirtyProviders = mutableSetOf<Provider>()
+    private var confirmationSequence = 0L
     private var signIn: Job? = null
     private var signOut: Job? = null
 
@@ -192,6 +230,7 @@ internal class ProvidersController(
             maxConcurrency = tuning.maxConcurrency,
             requestIntervalMs = tuning.requestIntervalMs,
             maxChunkChars = tuning.maxChunkChars,
+            loaded = true,
         )
     }
 
@@ -203,7 +242,34 @@ internal class ProvidersController(
         _rows.update { rows -> rows.map { if (it.provider == p) transform(it) else it } }
     }
 
-    /** Blank [key] keeps the saved key (so the user can change only the URL or tuning). Returns an error message or null. */
+    private fun recordValidationError(p: Provider, target: ProviderFieldErrorTarget, message: String): String {
+        _saveConfirmations.update { it - p }
+        _validationErrors.update { it + (p to ProviderValidationError(target = target, message = message)) }
+        return message
+    }
+
+    private fun emitSaveConfirmation(p: Provider, message: String) {
+        confirmationSequence += 1L
+        val confirmation = ProviderSaveConfirmation(
+            provider = p,
+            message = message,
+            sequence = confirmationSequence,
+        )
+        _saveConfirmations.update { it + (p to confirmation) }
+    }
+
+    fun clearValidationError(p: Provider) {
+        _validationErrors.update { if (p in it) it - p else it }
+    }
+
+    fun clearSaveConfirmation(p: Provider) {
+        _saveConfirmations.update { if (p in it) it - p else it }
+    }
+
+    /**
+     * Blank [key] keeps the saved key when the provider already has one (so the user can change only the URL or tuning),
+     * and returns a validation error when no key is saved yet.
+     */
     fun save(
         p: Provider,
         key: String,
@@ -211,25 +277,45 @@ internal class ProvidersController(
         concurrencyInput: String? = null,
         intervalMsInput: String? = null,
         chunkCharsInput: String? = null,
+        updateBaseUrl: Boolean = true,
     ): String? {
-        if (!isValidProviderBaseUrl(baseUrl)) return "A URL base precisa começar com https://"
+        val currentRow = _rows.value.firstOrNull { it.provider == p }
+        if (currentRow != null && !currentRow.hasKey && key.isBlank()) {
+            return recordValidationError(
+                p = p,
+                target = ProviderFieldErrorTarget.API_KEY,
+                message = "Informe uma chave de API para salvar.",
+            )
+        }
+        if (updateBaseUrl && !isValidProviderBaseUrl(baseUrl)) {
+            return recordValidationError(
+                p = p,
+                target = ProviderFieldErrorTarget.BASE_URL,
+                message = "A URL base precisa começar com https://",
+            )
+        }
         val validatedTuning = if (concurrencyInput != null && intervalMsInput != null && chunkCharsInput != null) {
             when (val validation = validateProviderTuning(concurrencyInput, intervalMsInput, chunkCharsInput)) {
-                is ProviderTuningValidation.Invalid -> return validation.message
+                is ProviderTuningValidation.Invalid -> {
+                    return recordValidationError(p = p, target = validation.target, message = validation.message)
+                }
                 is ProviderTuningValidation.Valid -> validation.tuning
             }
         } else {
             null
         }
+        clearValidationError(p)
+        clearSaveConfirmation(p)
         dirtyProviders += p
         scope.launch {
             val updated = withContext(ioDispatcher) {
-                settings.setBaseUrl(p, baseUrl)
+                if (updateBaseUrl) settings.setBaseUrl(p, baseUrl)
                 if (key.isNotBlank()) settings.setKey(p, key)
                 if (validatedTuning != null) settings.setTuning(p, validatedTuning)
                 readRow(p)
             }
             updateRow(updated)
+            emitSaveConfirmation(p, "Configurações salvas")
         }
         return null
     }
@@ -241,9 +327,13 @@ internal class ProvidersController(
         chunkCharsInput: String,
     ): String? {
         val validatedTuning = when (val validation = validateProviderTuning(concurrencyInput, intervalMsInput, chunkCharsInput)) {
-            is ProviderTuningValidation.Invalid -> return validation.message
+            is ProviderTuningValidation.Invalid -> {
+                return recordValidationError(p = p, target = validation.target, message = validation.message)
+            }
             is ProviderTuningValidation.Valid -> validation.tuning
         }
+        clearValidationError(p)
+        clearSaveConfirmation(p)
         dirtyProviders += p
         scope.launch {
             val updated = withContext(ioDispatcher) {
@@ -251,11 +341,14 @@ internal class ProvidersController(
                 readRow(p)
             }
             updateRow(updated)
+            emitSaveConfirmation(p, "Ajustes salvos")
         }
         return null
     }
 
     fun resetTuning(p: Provider) {
+        clearValidationError(p)
+        clearSaveConfirmation(p)
         dirtyProviders += p
         scope.launch {
             val updated = withContext(ioDispatcher) {
@@ -267,6 +360,8 @@ internal class ProvidersController(
     }
 
     fun removeKey(p: Provider) {
+        clearValidationError(p)
+        clearSaveConfirmation(p)
         dirtyProviders += p
         scope.launch {
             val updated = withContext(ioDispatcher) {
@@ -279,6 +374,7 @@ internal class ProvidersController(
 
     /** "Verificar conexão": lists models; a cheap call that sends no book text. */
     fun verify(p: Provider) {
+        clearSaveConfirmation(p)
         dirtyProviders += p
         updateRowInPlace(p) { it.copy(check = Check.Running) }
         scope.launch {
@@ -468,6 +564,8 @@ class ProvidersViewModel(private val app: Application) : AndroidViewModel(app) {
     )
 
     val rows: StateFlow<List<ProviderRow>> = controller.rows
+    val validationErrors: StateFlow<Map<Provider, ProviderValidationError>> = controller.validationErrors
+    val saveConfirmations: StateFlow<Map<Provider, ProviderSaveConfirmation>> = controller.saveConfirmations
 
     fun save(
         p: Provider,
@@ -476,13 +574,16 @@ class ProvidersViewModel(private val app: Application) : AndroidViewModel(app) {
         concurrencyInput: String? = null,
         intervalMsInput: String? = null,
         chunkCharsInput: String? = null,
-    ): String? = controller.save(p, key, baseUrl, concurrencyInput, intervalMsInput, chunkCharsInput)
+        updateBaseUrl: Boolean = true,
+    ): String? = controller.save(p, key, baseUrl, concurrencyInput, intervalMsInput, chunkCharsInput, updateBaseUrl)
     fun saveTuning(
         p: Provider,
         concurrencyInput: String,
         intervalMsInput: String,
         chunkCharsInput: String,
     ): String? = controller.saveTuning(p, concurrencyInput, intervalMsInput, chunkCharsInput)
+    fun clearValidationError(p: Provider) = controller.clearValidationError(p)
+    fun clearSaveConfirmation(p: Provider) = controller.clearSaveConfirmation(p)
     fun resetTuning(p: Provider) = controller.resetTuning(p)
     fun removeKey(p: Provider) = controller.removeKey(p)
     fun verify(p: Provider) = controller.verify(p)
