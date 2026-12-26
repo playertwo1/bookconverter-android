@@ -264,4 +264,75 @@ class BookTextAssemblerTest {
         assertFalse(assembled.contains("Guia Técnico"))
         assertFalse(assembled.contains("Capítulo 1"))
     }
+
+    @Test
+    fun htmlToPlainTextStripsInlineTagsDecodesEntitiesAndPreservesLineBreaks() {
+        assertEquals(
+            "Texto simples sem marcação.",
+            BookTextAssembler.htmlToPlainText("  Texto simples sem marcação.  "),
+        )
+        assertEquals(
+            "Ele disse: “olá & bem-vindo” — em itálico e link.",
+            BookTextAssembler.htmlToPlainText(
+                "Ele disse: &ldquo;olá &amp; bem-vindo&rdquo; &mdash; em <i>itálico</i> e <a href=\"#n1\"><span class=\"ref\">link</span></a>.",
+            ),
+        )
+        assertEquals(
+            "Primeira linha\nSegunda linha com ênfase\nTerceira linha",
+            BookTextAssembler.htmlToPlainText(
+                "Primeira linha<br/>  Segunda   linha com <em>ênfase</em><br>Terceira&nbsp;&nbsp;linha",
+            ),
+        )
+        assertEquals("", BookTextAssembler.htmlToPlainText("<br/>"))
+        assertEquals("", BookTextAssembler.htmlToPlainText("<span class=\"empty\">  &nbsp; </span>"))
+    }
+
+    @Test
+    fun assembleFromEpubStripsInlineHtmlInTranslationsAndPreservesCodeBlocksWithAngleBrackets() {
+        val epubFile = tmp.newFile("inline_html.epub")
+        buildEpub(
+            epubFile,
+            listOf(
+                "Chapter 1" to """
+                    <p>Hello <i>world</i> &amp; friends.</p>
+                    <div><pre><code>if (a &lt; b &amp;&amp; c &gt; d) { run() }</code></pre></div>
+                    <p>Line one<br/>Line two.</p>
+                    <p>Markup only fallback.</p>
+                """.trimIndent(),
+            ),
+        )
+
+        val translations = listOf(
+            ChunkTranslationInput(
+                spineIndex = 0,
+                startBlockIndex = 0,
+                endBlockIndex = 0,
+                blockCount = 1,
+                translatedText = EpubExporter.encodeEditedBlocks(
+                    listOf("Olá <em>mundo</em> &amp; <span class=\"hi\">amigos</span>."),
+                ),
+            ),
+            ChunkTranslationInput(
+                spineIndex = 0,
+                startBlockIndex = 2,
+                endBlockIndex = 3,
+                blockCount = 2,
+                translatedText = EpubExporter.encodeEditedBlocks(
+                    listOf("Linha um<br/>Linha dois.", "<span class=\"empty\"></span><br/>"),
+                ),
+            ),
+        )
+
+        val assembled = BookTextAssembler.assembleFromEpub(epubFile, translations)
+
+        assertEquals(
+            listOf(
+                "Olá mundo & amigos.",
+                "if (a < b && c > d) { run() }",
+                "Linha um\nLinha dois.",
+                "Markup only fallback.",
+            ).joinToString("\n\n"),
+            assembled,
+        )
+    }
 }

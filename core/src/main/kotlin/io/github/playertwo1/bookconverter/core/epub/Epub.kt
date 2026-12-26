@@ -358,6 +358,41 @@ class Epub private constructor(
     }
 
     /**
+     * Computes [ContentFilterStats] for [filterRules] without allocating [Block] instances or
+     * retaining parsed spine documents in memory.
+     */
+    fun previewFilterStats(filterRules: ContentFilterRules = ContentFilterRules.DEFAULT): ContentFilterStats {
+        val evaluator = ContentFilterEvaluator.compile(filterRules)
+        var totalBlocks = 0
+        var retainedBlocks = 0
+        var excludedBlocks = 0
+        var retainedChars = 0
+        var excludedChars = 0
+        for (i in spine.indices) {
+            val body = bodyOf(parse(spine[i])) ?: continue
+            forEachLeafBlock(body) { el, text ->
+                totalBlocks++
+                val charCount = el.html().length
+                if (evaluator.shouldExclude(el, text)) {
+                    excludedBlocks++
+                    excludedChars += charCount
+                } else {
+                    retainedBlocks++
+                    retainedChars += charCount
+                }
+            }
+        }
+        return ContentFilterStats(
+            totalBlocks = totalBlocks,
+            retainedBlocks = retainedBlocks,
+            excludedBlocks = excludedBlocks,
+            totalChars = retainedChars + excludedChars,
+            retainedChars = retainedChars,
+            excludedChars = excludedChars,
+        )
+    }
+
+    /**
      * Extracts translatable OPF metadata fields (`dc:title` and `dc:description`) in document order
      * using [METADATA_SPINE_INDEX].
      */

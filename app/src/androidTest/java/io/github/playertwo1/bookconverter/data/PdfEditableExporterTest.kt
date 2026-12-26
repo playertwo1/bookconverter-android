@@ -50,4 +50,26 @@ class PdfEditableExporterTest {
             output.delete()
         }
     }
+
+    @Test
+    fun pdfExporterAbortsBeforeExceedingMaxPagesAndWritesZeroBytes() {
+        val output = File(context.cacheDir, "max-pages-abort-${System.nanoTime()}.pdf")
+        val multiPageText = (1..200).joinToString("\n\n") { idx ->
+            "Parágrafo $idx com texto em português acentuado para ultrapassar facilmente o limite de duas páginas A4."
+        }
+        try {
+            var caught: java.io.IOException? = null
+            try {
+                output.outputStream().use { out ->
+                    PdfExporter.writeTo(multiPageText, out, title = "Limite de Páginas", maxPages = 2)
+                }
+            } catch (e: java.io.IOException) {
+                caught = e
+            }
+            assertTrue("Expected IOException when exceeding maxPages", caught != null)
+            assertEquals("Stream must receive zero bytes on early abort", 0L, output.length())
+        } finally {
+            output.delete()
+        }
+    }
 }
