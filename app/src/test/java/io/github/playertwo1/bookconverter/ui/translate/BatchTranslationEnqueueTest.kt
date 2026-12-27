@@ -135,6 +135,8 @@ class BatchTranslationEnqueueTest {
             insertedChunksByJob[jobId] = chunks
         }
 
+        override suspend fun chunkSourceWindowRowsForJob(jobId: Long): List<io.github.playertwo1.bookconverter.data.ChunkSourceWindowRow> = emptyList()
+
         override fun observeAllJobsWithBook(): Flow<List<JobWithBook>> = flowOf(emptyList())
         override suspend fun jobById(jobId: Long): TranslationJob? = insertedJobs.firstOrNull { it.id == jobId }
         override fun observeJobById(jobId: Long): Flow<TranslationJob?> = flowOf(null)
@@ -727,5 +729,48 @@ class BatchTranslationEnqueueTest {
             }
         }
         return file
+    }
+
+    @Test
+    fun tryClaimBatchEnqueueOnlyAllowsOneConcurrentClaimAndGuardsScreenCallbacks() {
+        val stateFlow = kotlinx.coroutines.flow.MutableStateFlow(
+            BatchTranslationState(
+                items = listOf(BatchBookItem(sampleBook(1L, "Dune")), BatchBookItem(sampleBook(2L, "Dune Messiah"))),
+                provider = Provider.OPENAI,
+                model = "gpt-4o-mini",
+                starting = false,
+            ),
+        )
+
+        val firstClaim = tryClaimBatchEnqueue(stateFlow)
+        val secondClaim = tryClaimBatchEnqueue(stateFlow)
+
+        assertTrue("First call must claim batch enqueue", firstClaim != null)
+        assertNull("Second back-to-back call must be rejected synchronously", secondClaim)
+        assertTrue(stateFlow.value.starting)
+        assertEquals(BatchEnqueueProgress(1, 2, "Dune"), stateFlow.value.enqueueProgress)
+
+        // Resetting starting allows a subsequent claim (e.g., retry after failure/cancellation).
+        stateFlow.value = stateFlow.value.copy(starting = false, enqueueProgress = null)
+        assertTrue(tryClaimBatchEnqueue(stateFlow) != null)
+    }
+
+    @Test
+    fun batchTranslationScreenGuardsConsentAndNotificationCallbacksWhenStarting() {
+        val candidates = listOf(
+            File("src/main/java/io/github/playertwo1/bookconverter/ui/translate/BatchTranslationScreen.kt"),
+            File("app/src/main/java/io/github/playertwo1/bookconverter/ui/translate/BatchTranslationScreen.kt"),
+        )
+        val src = candidates.first { it.isFile }.readText()
+
+        assertTrue(
+            "Consent confirm button must be disabled while state.starting is true",
+            src.contains("enabled = !state.starting"),
+        )
+        val permissionBlock = src.substringAfter("ActivityResultContracts.RequestPermission()").substringBefore("val checkNotificationAndStart")
+        assertTrue(
+            "Notification permission callback must check !state.starting before calling enqueueAll",
+            permissionBlock.contains("if (!state.starting)"),
+        )
     }
 }

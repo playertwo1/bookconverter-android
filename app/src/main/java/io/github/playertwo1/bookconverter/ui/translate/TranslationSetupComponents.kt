@@ -584,3 +584,81 @@ internal fun TranslationSeriesPickerSheet(
         }
     }
 }
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun TranslationSlidingWindowSection(
+    enabled: Boolean,
+    paragraphLimit: Int,
+    onToggle: (Boolean) -> Unit,
+    onSelectParagraphLimit: (Int) -> Unit,
+    interactive: Boolean = true,
+) {
+    val primaryColor = if (interactive) BookconverterTheme.colors.textPrimary else BookconverterTheme.colors.textTertiary
+    M3Surface(
+        modifier = Modifier
+            .padding(top = 12.dp)
+            .fillMaxWidth(),
+        color = BookconverterTheme.colors.surface,
+        shape = RoundedCornerShape(16.dp),
+        border = BorderStroke(1.dp, BookconverterTheme.colors.stroke),
+    ) {
+        Column(Modifier.fillMaxWidth()) {
+            AdaptiveSwitchRow(
+                checked = enabled,
+                onCheckedChange = onToggle,
+                enabled = interactive,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .defaultMinSize(minHeight = 64.dp)
+                    .clip(RoundedCornerShape(16.dp)),
+                contentPadding = PaddingValues(16.dp),
+                spacing = 12.dp,
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        "Contexto do trecho anterior",
+                        color = primaryColor,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    Text(
+                        "Envia os últimos parágrafos do bloco anterior como referência de continuidade (sem cruzar capítulos).",
+                        color = BookconverterTheme.colors.textSecondary,
+                        fontSize = 12.sp,
+                        modifier = Modifier.padding(top = 4.dp),
+                    )
+                }
+            }
+            if (enabled) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 16.dp, end = 16.dp, bottom = 14.dp),
+                ) {
+                    Text(
+                        "Parágrafos de contexto anterior",
+                        color = BookconverterTheme.colors.textSecondary,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium,
+                        modifier = Modifier.padding(bottom = 8.dp),
+                    )
+                    FlowRow(
+                        modifier = Modifier.selectableGroup(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        for (countOption in 1..6) {
+                            TranslationChoiceChip(
+                                label = "$countOption",
+                                selected = paragraphLimit == countOption,
+                                enabled = interactive,
+                                onClick = { onSelectParagraphLimit(countOption) },
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

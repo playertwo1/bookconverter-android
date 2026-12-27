@@ -157,6 +157,7 @@ fun AppScaffold(
                             openBookId = null
                             tab = Tab.Ajustes
                         },
+                        onOpenProviders = { showProviders = true },
                     )
                 }
             }

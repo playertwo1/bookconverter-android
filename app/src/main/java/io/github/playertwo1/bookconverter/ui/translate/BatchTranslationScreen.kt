@@ -111,26 +111,32 @@ fun BatchTranslationScreen(
     val notificationPermissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission(),
     ) { _ ->
-        vm.enqueueAll(onStarted = onStarted)
-    }
-
-    val checkNotificationAndStart = {
-        val granted = ContextCompat.checkSelfPermission(
-            context,
-            Manifest.permission.POST_NOTIFICATIONS,
-        ) == PackageManager.PERMISSION_GRANTED
-        if (!granted) {
-            notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-        } else {
+        if (!state.starting) {
             vm.enqueueAll(onStarted = onStarted)
         }
     }
 
+    val checkNotificationAndStart = {
+        if (!state.starting) {
+            val granted = ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.POST_NOTIFICATIONS,
+            ) == PackageManager.PERMISSION_GRANTED
+            if (!granted) {
+                notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+            } else {
+                vm.enqueueAll(onStarted = onStarted)
+            }
+        }
+    }
+
     val onStartClick = {
-        if (vm.needsConsent()) {
-            vm.requestConsent()
-        } else {
-            checkNotificationAndStart()
+        if (!state.starting) {
+            if (vm.needsConsent()) {
+                vm.requestConsent()
+            } else {
+                checkNotificationAndStart()
+            }
         }
     }
 
@@ -446,6 +452,14 @@ fun BatchTranslationScreen(
                             }
                         }
 
+                        TranslationSlidingWindowSection(
+                            enabled = state.useSlidingWindowContext,
+                            paragraphLimit = state.slidingWindowParagraphLimit,
+                            onToggle = vm::setUseSlidingWindowContext,
+                            onSelectParagraphLimit = vm::setSlidingWindowParagraphLimit,
+                            interactive = !state.starting,
+                        )
+
                         OutlinedTextField(
                             value = state.budget,
                             onValueChange = vm::setBudget,
@@ -554,9 +568,12 @@ fun BatchTranslationScreen(
                             onDismissRequest = vm::dismissConsent,
                             confirmButton = {
                                 TextButton(
+                                    enabled = !state.starting,
                                     onClick = {
-                                        vm.acceptConsent()
-                                        checkNotificationAndStart()
+                                        if (!state.starting) {
+                                            vm.acceptConsent()
+                                            checkNotificationAndStart()
+                                        }
                                     },
                                     modifier = Modifier.defaultMinSize(
                                         minHeight = AdaptiveControlsDefaults.MinTouchTargetHeight,

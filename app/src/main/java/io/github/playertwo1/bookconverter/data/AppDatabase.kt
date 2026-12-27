@@ -94,7 +94,7 @@ interface BookDao {
         SeriesMemoryEntry::class,
         TranslationCacheEntry::class,
     ],
-    version = 11,
+    version = 12,
     exportSchema = true,
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -306,6 +306,13 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_11_12 = object : Migration(11, 12) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE `TranslationJob` ADD COLUMN `useSlidingWindowContext` INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE `TranslationJob` ADD COLUMN `slidingWindowParagraphLimit` INTEGER NOT NULL DEFAULT 3")
+            }
+        }
+
         @Volatile
         private var instance: AppDatabase? = null
 
@@ -322,6 +329,7 @@ abstract class AppDatabase : RoomDatabase() {
                     MIGRATION_8_9,
                     MIGRATION_9_10,
                     MIGRATION_10_11,
+                    MIGRATION_11_12,
                 )
                 .build()
                 .also { instance = it }

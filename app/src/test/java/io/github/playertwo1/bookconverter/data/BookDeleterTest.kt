@@ -107,11 +107,11 @@ class BookDeleterTest {
     }
 
     @Test
-    fun bookDaoDeleteByIdAndCascadeForeignKeysRemainAtVersion11() {
+    fun bookDaoDeleteByIdAndCascadeForeignKeysRemainAtVersion12() {
         val appDbSrc = resolveSource("io/github/playertwo1/bookconverter/data/AppDatabase.kt")
         assertTrue(
-            "AppDatabase must be at version = 11",
-            Regex("""version\s*=\s*11\b""").containsMatchIn(appDbSrc),
+            "AppDatabase must be at version = 12",
+            Regex("""version\s*=\s*12\b""").containsMatchIn(appDbSrc),
         )
 
         val cacheSrc = resolveSource("io/github/playertwo1/bookconverter/data/TranslationCache.kt")

@@ -426,4 +426,115 @@ class ContentFilterReloadGuardTest {
             scope.cancel()
         }
     }
+
+    @Test
+    fun applyRulesReconcilesStaleMaxChunkCharsWhenChangedWhileSuspended() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        val initialRules = ContentFilterRules.DEFAULT
+        val updatedRules = ContentFilterRules(excludeFootnotes = true)
+        val state = MutableStateFlow(readyState(rules = initialRules).copy(maxChunkChars = 3_000))
+        val reloadStarted = CompletableDeferred<Unit>()
+        val reloadGate = CompletableDeferred<Unit>()
+        val spineBlocks = (0 until 6).map { blockIndex ->
+            val text = "Filtered paragraph ${blockIndex + 1}: " + "c".repeat(360)
+            Block(
+                spineIndex = 0,
+                index = blockIndex,
+                html = "<p>$text</p>",
+                text = text,
+            )
+        }
+        val rawBlocks = RawBookBlocks(
+            spineBlocks = spineBlocks,
+            metadataAndTocBlocks = emptyList(),
+            spine = listOf("ch1.xhtml"),
+            toc = emptyList(),
+        )
+        var rawBlocksUpdatedCount = 0
+
+        try {
+            val coordinator = ContentFilterReloadCoordinator(
+                scope = scope,
+                state = state,
+                ioDispatcher = Dispatchers.IO,
+                onRawBlocksUpdated = { rawBlocksUpdatedCount++ },
+                reloadAction = { _, _ ->
+                    val initialChunked = rechunkRawBookBlocks(rawBlocks, 3_000)
+                    reloadStarted.complete(Unit)
+                    reloadGate.await()
+                    FilteredBookContent(
+                        chunks = initialChunked.chunks,
+                        encodedChunks = initialChunked.encodedChunks,
+                        chapters = initialChunked.chapters,
+                        stats = ContentFilterStats(totalBlocks = 6, retainedBlocks = 6, excludedBlocks = 0),
+                        metadataAndTocChunks = initialChunked.metadataAndTocChunks,
+                        encodedMetadataAndTocChunks = initialChunked.encodedMetadataAndTocChunks,
+                        rawBlocks = rawBlocks,
+                        chunkedMaxChars = initialChunked.maxChunkChars,
+                    )
+                },
+            )
+
+            coordinator.applyRules(updatedRules)
+            reloadStarted.await()
+
+            state.value = state.value.copy(maxChunkChars = 1_000)
+            reloadGate.complete(Unit)
+            waitUntil { !state.value.contentFilterReloading }
+
+            assertEquals(1, rawBlocksUpdatedCount)
+            assertEquals(1_000, state.value.maxChunkChars)
+            assertEquals(3, state.value.chunks!!.size)
+            assertEquals(listOf(3), state.value.chapters.map { it.chunkCount })
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun applyRulesPreservesNullableFilteredBookContentFallbacksWhenRawBlocksIsNull() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        val initialRules = ContentFilterRules.DEFAULT
+        val updatedRules = ContentFilterRules(excludeTables = true)
+        val existingMetaChunks = sampleChunks("Metadata title")
+        val existingEncodedMeta = existingMetaChunks.map(Prompt::encode)
+        val state = MutableStateFlow(
+            readyState(rules = initialRules).copy(
+                maxChunkChars = 2_400,
+                metadataAndTocChunks = existingMetaChunks,
+                encodedMetadataAndTocChunks = existingEncodedMeta,
+            ),
+        )
+        val newChunks = sampleChunks("Filtered prose only.")
+
+        try {
+            val coordinator = ContentFilterReloadCoordinator(
+                scope = scope,
+                state = state,
+                ioDispatcher = Dispatchers.IO,
+                reloadAction = { _, _ ->
+                    FilteredBookContent(
+                        chunks = newChunks,
+                        encodedChunks = newChunks.map(Prompt::encode),
+                        chapters = sampleChapters(newChunks),
+                        stats = ContentFilterStats(totalBlocks = 2, retainedBlocks = 1, excludedBlocks = 1),
+                        metadataAndTocChunks = null,
+                        encodedMetadataAndTocChunks = null,
+                        rawBlocks = null,
+                        chunkedMaxChars = null,
+                    )
+                },
+            )
+
+            coordinator.applyRules(updatedRules)
+            waitUntil { !state.value.contentFilterReloading }
+
+            assertEquals(newChunks, state.value.chunks)
+            assertEquals(existingMetaChunks, state.value.metadataAndTocChunks)
+            assertEquals(existingEncodedMeta, state.value.encodedMetadataAndTocChunks)
+            assertEquals(2_400, state.value.maxChunkChars)
+        } finally {
+            scope.cancel()
+        }
+    }
 }

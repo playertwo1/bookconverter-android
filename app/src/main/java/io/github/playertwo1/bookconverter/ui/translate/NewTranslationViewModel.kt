@@ -22,11 +22,16 @@ import io.github.playertwo1.bookconverter.core.provider.Provider
 import io.github.playertwo1.bookconverter.core.provider.ProviderError
 import io.github.playertwo1.bookconverter.core.provider.translationModels
 import io.github.playertwo1.bookconverter.core.translate.Chunk
+import io.github.playertwo1.bookconverter.core.translate.DEFAULT_SLIDING_WINDOW_ENABLED
+import io.github.playertwo1.bookconverter.core.translate.DEFAULT_SLIDING_WINDOW_PARAGRAPHS
 import io.github.playertwo1.bookconverter.core.translate.Estimate
 import io.github.playertwo1.bookconverter.core.translate.GlossaryTerm
 import io.github.playertwo1.bookconverter.core.translate.PreviewResult
 import io.github.playertwo1.bookconverter.core.translate.Prompt
+import io.github.playertwo1.bookconverter.core.translate.averagePrecedingContextChars
 import io.github.playertwo1.bookconverter.core.translate.chunk
+import io.github.playertwo1.bookconverter.core.translate.clampSlidingWindowParagraphs
+import io.github.playertwo1.bookconverter.core.translate.computePrecedingContextsForChunks
 import io.github.playertwo1.bookconverter.core.translate.estimate
 import io.github.playertwo1.bookconverter.core.translate.preview
 import io.github.playertwo1.bookconverter.core.translate.sampleChunk
@@ -141,6 +146,8 @@ data class NewTranslationState(
     val customInstructions: String = "",
     val useBatchMode: Boolean = false,
     val useTranslationCache: Boolean = true,
+    val useSlidingWindowContext: Boolean = DEFAULT_SLIDING_WINDOW_ENABLED,
+    val slidingWindowParagraphLimit: Int = DEFAULT_SLIDING_WINDOW_PARAGRAPHS,
     /** Encoded source texts of chunks that already match a cached translation for the current settings. */
     val cachedChunkSources: Set<String> = emptySet(),
     /** Ceiling the user expressly chose to send in Batch without; null = not confirmed. */
@@ -279,10 +286,29 @@ data class NewTranslationState(
         return copy(customInstructions = clamped, preview = PreviewState.Idle)
     }
 
+    fun averagePrecedingContextCharsFor(targetChunks: List<Chunk>): Int {
+        if (!useSlidingWindowContext || targetChunks.isEmpty()) return 0
+        val contexts = computePrecedingContextsForChunks(
+            chunks = targetChunks,
+            enabled = true,
+            paragraphLimit = slidingWindowParagraphLimit,
+        )
+        return averagePrecedingContextChars(contexts)
+    }
+
     fun withRecalculatedPreview(): NewTranslationState {
         val done = preview as? PreviewState.Done ?: return this
         val uncached = uncachedQueuedChunks
-        val nextEstimate = if (uncached.isEmpty()) null else estimate(done.result, uncached, normalizedCustomInstructions)
+        val nextEstimate = if (uncached.isEmpty()) {
+            null
+        } else {
+            estimate(
+                result = done.result,
+                chunks = uncached,
+                customInstructions = normalizedCustomInstructions,
+                averagePrecedingContextChars = averagePrecedingContextCharsFor(uncached),
+            )
+        }
         return copy(preview = done.copy(estimate = nextEstimate))
     }
 
@@ -319,14 +345,55 @@ internal data class RechunkedBookData(
     val maxChunkChars: Int,
 )
 
+private fun clampChunkChars(maxChunkChars: Int): Int = maxChunkChars.coerceIn(
+    ProviderTuning.MIN_CHUNK_CHARS,
+    ProviderTuning.MAX_CHUNK_CHARS,
+)
+
+private data class PreparedEpubBook(
+    val rawBlocks: RawBookBlocks,
+    val rechunked: RechunkedBookData,
+    val filterStats: ContentFilterStats,
+)
+
+private fun prepareEpubBook(
+    book: Book,
+    filterRules: ContentFilterRules,
+    maxChunkChars: Int,
+): PreparedEpubBook = Epub.open(File(book.privatePath)).use { epub ->
+    val extracted = epub.extractBlocks(filterRules)
+    val rawBlocks = RawBookBlocks(
+        spineBlocks = extracted.blocks,
+        metadataAndTocBlocks = epub.metadataAndTocBlocks(),
+        spine = epub.spine,
+        toc = epub.toc,
+    )
+    val rechunked = rechunkRawBookBlocks(rawBlocks, maxChunkChars)
+    PreparedEpubBook(
+        rawBlocks = rawBlocks,
+        rechunked = rechunked,
+        filterStats = extracted.stats,
+    )
+}
+
+private suspend fun reconcileStaleChunking(
+    rawBlocks: RawBookBlocks?,
+    chunkedMaxChars: Int?,
+    latestMaxChunkChars: Int,
+    ioDispatcher: CoroutineDispatcher,
+): RechunkedBookData? {
+    val targetMaxChars = clampChunkChars(latestMaxChunkChars)
+    if (rawBlocks == null || chunkedMaxChars == targetMaxChars) return null
+    return withContext(ioDispatcher) {
+        rechunkRawBookBlocks(rawBlocks, targetMaxChars)
+    }
+}
+
 internal fun rechunkRawBookBlocks(
     rawBlocks: RawBookBlocks,
     maxChunkChars: Int,
 ): RechunkedBookData {
-    val clampedMaxChars = maxChunkChars.coerceIn(
-        ProviderTuning.MIN_CHUNK_CHARS,
-        ProviderTuning.MAX_CHUNK_CHARS,
-    )
+    val clampedMaxChars = clampChunkChars(maxChunkChars)
     val chunks = chunk(rawBlocks.spineBlocks, clampedMaxChars)
     val metadataAndTocChunks = chunk(rawBlocks.metadataAndTocBlocks, clampedMaxChars)
     val chapters = buildTranslationChapters(
@@ -382,10 +449,14 @@ internal fun isPreviewResponseStale(
     model: String,
     customInstructions: String?,
     filterRules: ContentFilterRules,
+    useSlidingWindowContext: Boolean = state.useSlidingWindowContext,
+    slidingWindowParagraphLimit: Int = state.slidingWindowParagraphLimit,
 ): Boolean = state.provider != provider ||
     state.model != model ||
     state.normalizedCustomInstructions != customInstructions ||
     state.contentFilterRules != filterRules ||
+    state.useSlidingWindowContext != useSlidingWindowContext ||
+    state.slidingWindowParagraphLimit != slidingWindowParagraphLimit ||
     state.contentFilterReloading
 
 internal const val CACHE_INSTRUCTIONS_DEBOUNCE_MS = 300L
@@ -404,7 +475,18 @@ internal data class CacheLookupSignature(
     val styleNotes: String?,
     val customInstructions: String?,
     val useCache: Boolean,
+    val useSlidingWindowContext: Boolean = false,
+    val slidingWindowParagraphLimit: Int = DEFAULT_SLIDING_WINDOW_PARAGRAPHS,
 ) {
+    fun resolveQueuedChunks(): List<Chunk> {
+        val all = chunks ?: return emptyList()
+        val selected = selectedSpineIndices
+        if (selected != null && selected.isEmpty()) return emptyList()
+        val selectedMain = if (selected == null) all else all.filter { it.blocks.first().spineIndex in selected }
+        if (selectedMain.isEmpty()) return emptyList()
+        return if (metadataAndTocChunks.isEmpty()) selectedMain else metadataAndTocChunks + selectedMain
+    }
+
     fun resolveQueuedEncodedSources(): List<String> {
         val all = chunks ?: return emptyList()
         val selected = selectedSpineIndices
@@ -446,6 +528,8 @@ internal fun cacheLookupSignatureFrom(st: NewTranslationState): CacheLookupSigna
         styleNotes = selectedSeries?.styleNotes,
         customInstructions = st.normalizedCustomInstructions,
         useCache = st.useTranslationCache,
+        useSlidingWindowContext = st.useSlidingWindowContext,
+        slidingWindowParagraphLimit = st.slidingWindowParagraphLimit,
     )
 }
 
@@ -528,24 +612,19 @@ internal class BookLoadRunner(
             loaded.onSuccess { content ->
                 if (state.value.loadError != null) return@onSuccess
                 loadedRawBlocks = content.rawBlocks
-                val targetMaxChars = state.value.maxChunkChars.coerceIn(
-                    ProviderTuning.MIN_CHUNK_CHARS,
-                    ProviderTuning.MAX_CHUNK_CHARS,
+                val finalData = reconcileStaleChunking(
+                    rawBlocks = content.rawBlocks,
+                    chunkedMaxChars = content.chunkedMaxChars,
+                    latestMaxChunkChars = state.value.maxChunkChars,
+                    ioDispatcher = ioDispatcher,
+                ) ?: RechunkedBookData(
+                    chunks = content.chunks,
+                    encodedChunks = content.encodedChunks,
+                    metadataAndTocChunks = content.metadataAndTocChunks,
+                    encodedMetadataAndTocChunks = content.encodedMetadataAndTocChunks,
+                    chapters = content.chapters,
+                    maxChunkChars = content.chunkedMaxChars,
                 )
-                val finalData = if (content.rawBlocks != null && content.chunkedMaxChars != targetMaxChars) {
-                    withContext(ioDispatcher) {
-                        rechunkRawBookBlocks(content.rawBlocks, targetMaxChars)
-                    }
-                } else {
-                    RechunkedBookData(
-                        chunks = content.chunks,
-                        encodedChunks = content.encodedChunks,
-                        metadataAndTocChunks = content.metadataAndTocChunks,
-                        encodedMetadataAndTocChunks = content.encodedMetadataAndTocChunks,
-                        chapters = content.chapters,
-                        maxChunkChars = content.chunkedMaxChars,
-                    )
-                }
                 val book = content.book
                 val alreadyEnriched = book.hasEnrichedMetadata()
                 val defaultSelection = finalData.chapters.mapTo(linkedSetOf()) { it.spineIndex }
@@ -583,10 +662,7 @@ internal class BookLoadRunner(
     }
 
     fun rechunkIfLoaded(maxChunkChars: Int) {
-        val targetMaxChars = maxChunkChars.coerceIn(
-            ProviderTuning.MIN_CHUNK_CHARS,
-            ProviderTuning.MAX_CHUNK_CHARS,
-        )
+        val targetMaxChars = clampChunkChars(maxChunkChars)
         state.update { it.copy(maxChunkChars = targetMaxChars) }
         val rawBlocks = loadedRawBlocks ?: return
         rechunkJob?.cancel()
@@ -680,17 +756,12 @@ internal class ContentFilterReloadCoordinator(
             result.onSuccess { content ->
                 lastAppliedRules = filterRules
                 content.rawBlocks?.let(onRawBlocksUpdated)
-                val latestMaxChars = state.value.maxChunkChars.coerceIn(
-                    ProviderTuning.MIN_CHUNK_CHARS,
-                    ProviderTuning.MAX_CHUNK_CHARS,
+                val rechunked = reconcileStaleChunking(
+                    rawBlocks = content.rawBlocks,
+                    chunkedMaxChars = content.chunkedMaxChars,
+                    latestMaxChunkChars = state.value.maxChunkChars,
+                    ioDispatcher = ioDispatcher,
                 )
-                val rechunked = if (content.rawBlocks != null && content.chunkedMaxChars != latestMaxChars) {
-                    withContext(ioDispatcher) {
-                        rechunkRawBookBlocks(content.rawBlocks, latestMaxChars)
-                    }
-                } else {
-                    null
-                }
                 val finalChunks = rechunked?.chunks ?: content.chunks
                 val finalEncodedChunks = rechunked?.encodedChunks ?: content.encodedChunks
                 val finalChapters = rechunked?.chapters ?: content.chapters
@@ -888,30 +959,21 @@ class NewTranslationViewModel internal constructor(
         onCancelPreview = { previewJob?.cancel() },
         onRawBlocksUpdated = { bookLoadRunner.updateLoadedRawBlocks(it) },
         reloadAction = { book, filterRules ->
-            val targetMaxChars = _state.value.maxChunkChars.coerceIn(
-                ProviderTuning.MIN_CHUNK_CHARS,
-                ProviderTuning.MAX_CHUNK_CHARS,
+            val prepared = prepareEpubBook(
+                book = book,
+                filterRules = filterRules,
+                maxChunkChars = _state.value.maxChunkChars,
             )
-            Epub.open(File(book.privatePath)).use { epub ->
-                val extracted = epub.extractBlocks(filterRules)
-                val rawBlocks = RawBookBlocks(
-                    spineBlocks = extracted.blocks,
-                    metadataAndTocBlocks = epub.metadataAndTocBlocks(),
-                    spine = epub.spine,
-                    toc = epub.toc,
-                )
-                val rechunked = rechunkRawBookBlocks(rawBlocks, targetMaxChars)
-                FilteredBookContent(
-                    chunks = rechunked.chunks,
-                    encodedChunks = rechunked.encodedChunks,
-                    chapters = rechunked.chapters,
-                    stats = extracted.stats,
-                    metadataAndTocChunks = rechunked.metadataAndTocChunks,
-                    encodedMetadataAndTocChunks = rechunked.encodedMetadataAndTocChunks,
-                    rawBlocks = rawBlocks,
-                    chunkedMaxChars = rechunked.maxChunkChars,
-                )
-            }
+            FilteredBookContent(
+                chunks = prepared.rechunked.chunks,
+                encodedChunks = prepared.rechunked.encodedChunks,
+                chapters = prepared.rechunked.chapters,
+                stats = prepared.filterStats,
+                metadataAndTocChunks = prepared.rechunked.metadataAndTocChunks,
+                encodedMetadataAndTocChunks = prepared.rechunked.encodedMetadataAndTocChunks,
+                rawBlocks = prepared.rawBlocks,
+                chunkedMaxChars = prepared.rechunked.maxChunkChars,
+            )
         },
     )
     private val bookLoadRunner: BookLoadRunner = BookLoadRunner(
@@ -922,38 +984,31 @@ class NewTranslationViewModel internal constructor(
         loadContentAction = {
             val book = db.books().byId(bookId) ?: throw Exception("Livro não encontrado")
             val filterRules = _state.value.contentFilterRules
-            val targetMaxChars = _state.value.maxChunkChars.coerceIn(
-                ProviderTuning.MIN_CHUNK_CHARS,
-                ProviderTuning.MAX_CHUNK_CHARS,
+            val prepared = prepareEpubBook(
+                book = book,
+                filterRules = filterRules,
+                maxChunkChars = _state.value.maxChunkChars,
             )
-            Epub.open(File(book.privatePath)).use { epub ->
-                val extracted = epub.extractBlocks(filterRules)
-                val rawBlocks = RawBookBlocks(
-                    spineBlocks = extracted.blocks,
-                    metadataAndTocBlocks = epub.metadataAndTocBlocks(),
-                    spine = epub.spine,
-                    toc = epub.toc,
-                )
-                val rechunked = rechunkRawBookBlocks(rawBlocks, targetMaxChars)
-                LoadedBookContent(
-                    book = book,
-                    chunks = rechunked.chunks,
-                    chapters = rechunked.chapters,
-                    metadataAndTocChunks = rechunked.metadataAndTocChunks,
-                    encodedChunks = rechunked.encodedChunks,
-                    encodedMetadataAndTocChunks = rechunked.encodedMetadataAndTocChunks,
-                    contentFilterStats = extracted.stats,
-                    rawBlocks = rawBlocks,
-                    chunkedMaxChars = rechunked.maxChunkChars,
-                    contentFilterRules = filterRules,
-                )
-            }
+            LoadedBookContent(
+                book = book,
+                chunks = prepared.rechunked.chunks,
+                chapters = prepared.rechunked.chapters,
+                metadataAndTocChunks = prepared.rechunked.metadataAndTocChunks,
+                encodedChunks = prepared.rechunked.encodedChunks,
+                encodedMetadataAndTocChunks = prepared.rechunked.encodedMetadataAndTocChunks,
+                contentFilterStats = prepared.filterStats,
+                rawBlocks = prepared.rawBlocks,
+                chunkedMaxChars = prepared.rechunked.maxChunkChars,
+                contentFilterRules = filterRules,
+            )
         },
     )
 
     init {
         val available = Provider.entries.filter(settings::hasKey)
         val defaultUseCache = settings.useTranslationCacheByDefault
+        val defaultUseSlidingWindow = settings.useSlidingWindowContextByDefault
+        val defaultSlidingWindowLimit = settings.slidingWindowParagraphLimit
         val defaultFilterRules = settings.contentFilterRules
         val initialProvider = settings.lastProvider?.takeIf { it in available } ?: available.firstOrNull()
         val initialMaxChunkChars = initialProvider?.let(settings::maxChunkChars) ?: ProviderTuning.DEFAULT_MAX_CHUNK_CHARS
@@ -962,6 +1017,8 @@ class NewTranslationViewModel internal constructor(
             it.copy(
                 available = available,
                 useTranslationCache = defaultUseCache,
+                useSlidingWindowContext = defaultUseSlidingWindow,
+                slidingWindowParagraphLimit = defaultSlidingWindowLimit,
                 contentFilterRules = defaultFilterRules,
                 maxChunkChars = initialMaxChunkChars,
             )
@@ -994,6 +1051,15 @@ class NewTranslationViewModel internal constructor(
                             if (encodedSources.isEmpty()) {
                                 emptySet()
                             } else {
+                                val precedingContexts = if (sig.useSlidingWindowContext) {
+                                    computePrecedingContextsForChunks(
+                                        chunks = sig.resolveQueuedChunks(),
+                                        enabled = true,
+                                        paragraphLimit = sig.slidingWindowParagraphLimit,
+                                    )
+                                } else {
+                                    emptyList()
+                                }
                                 lookupCachedSourceTexts(
                                     book = sig.book,
                                     seriesId = sig.seriesId,
@@ -1001,6 +1067,9 @@ class NewTranslationViewModel internal constructor(
                                     model = sig.model,
                                     customInstructions = sig.customInstructions,
                                     encodedSources = encodedSources,
+                                    useSlidingWindowContext = sig.useSlidingWindowContext,
+                                    slidingWindowParagraphLimit = sig.slidingWindowParagraphLimit,
+                                    precedingContexts = precedingContexts,
                                 ).keys
                             }
                         }
@@ -1029,6 +1098,33 @@ class NewTranslationViewModel internal constructor(
         }
     }
 
+    fun setUseSlidingWindowContext(enabled: Boolean) {
+        _state.update { st ->
+            if (st.useSlidingWindowContext == enabled) {
+                st
+            } else {
+                st.copy(
+                    useSlidingWindowContext = enabled,
+                    preview = PreviewState.Idle,
+                )
+            }
+        }
+    }
+
+    fun setSlidingWindowParagraphLimit(limit: Int) {
+        val clamped = clampSlidingWindowParagraphs(limit)
+        _state.update { st ->
+            if (st.slidingWindowParagraphLimit == clamped) {
+                st
+            } else {
+                st.copy(
+                    slidingWindowParagraphLimit = clamped,
+                    preview = PreviewState.Idle,
+                )
+            }
+        }
+    }
+
     private suspend fun lookupCachedSourceTexts(
         book: Book,
         seriesId: Long?,
@@ -1036,15 +1132,23 @@ class NewTranslationViewModel internal constructor(
         model: String,
         customInstructions: String?,
         encodedSources: List<String>,
+        useSlidingWindowContext: Boolean = false,
+        slidingWindowParagraphLimit: Int = DEFAULT_SLIDING_WINDOW_PARAGRAPHS,
+        precedingContexts: List<String?> = emptyList(),
     ): Map<String, String> = TranslationJobPreparer.lookupCachedSourceTexts(
-        book = book,
-        seriesId = seriesId,
-        provider = provider,
-        model = model,
-        customInstructions = customInstructions,
+        query = TranslationJobPreparer.CacheLookupQuery(
+            book = book,
+            seriesId = seriesId,
+            provider = provider,
+            model = model,
+            customInstructions = customInstructions,
+            useSlidingWindowContext = useSlidingWindowContext,
+            slidingWindowParagraphLimit = slidingWindowParagraphLimit,
+        ),
         encodedSources = encodedSources,
         seriesDao = db.series(),
         translationDao = db.translations(),
+        precedingContexts = precedingContexts,
     )
 
     private fun loadBook() {
@@ -1507,7 +1611,24 @@ class NewTranslationViewModel internal constructor(
         val queuedChunks = s.queuedChunks
         val customInstructions = s.normalizedCustomInstructions
         val filterRules = s.contentFilterRules
+        val useSlidingWindow = s.useSlidingWindowContext
+        val slidingWindowLimit = s.slidingWindowParagraphLimit
         if (queuedChunks.isEmpty() || !s.canPreview) return
+        val samplePrecedingContext = if (useSlidingWindow) {
+            val contexts = computePrecedingContextsForChunks(
+                chunks = queuedChunks,
+                enabled = true,
+                paragraphLimit = slidingWindowLimit,
+            )
+            val sampleIndex = queuedChunks.indexOfFirst { it === sample }.takeIf { it >= 0 }
+                ?: queuedChunks.indexOfFirst {
+                    it.blocks.firstOrNull()?.spineIndex == sample.blocks.firstOrNull()?.spineIndex &&
+                        it.blocks.firstOrNull()?.index == sample.blocks.firstOrNull()?.index
+                }
+            if (sampleIndex >= 0) contexts.getOrNull(sampleIndex) else null
+        } else {
+            null
+        }
         previewJob?.cancel()
         _state.update { it.copy(preview = PreviewState.Running) }
         previewJob = viewModelScope.launch {
@@ -1549,10 +1670,23 @@ class NewTranslationViewModel internal constructor(
                         examplePairs = examplePairs,
                         bookContext = bookContext,
                         customInstructions = customInstructions,
+                        precedingContext = samplePrecedingContext,
                     )
                     if (r.effortRejected && s.effort != null) settings.rejectEffort(p, model, s.effort)
                     val uncached = s.uncachedQueuedChunks
-                    PreviewState.Done(r, if (uncached.isEmpty()) null else estimate(r, uncached, customInstructions))
+                    PreviewState.Done(
+                        r,
+                        if (uncached.isEmpty()) {
+                            null
+                        } else {
+                            estimate(
+                                result = r,
+                                chunks = uncached,
+                                customInstructions = customInstructions,
+                                averagePrecedingContextChars = s.averagePrecedingContextCharsFor(uncached),
+                            )
+                        },
+                    )
                 }.getOrElse { e ->
                     when (e) {
                         is ProviderError -> PreviewState.Failed(e.userMessage)
@@ -1561,13 +1695,33 @@ class NewTranslationViewModel internal constructor(
                 }
             }
             _state.update { st ->
-                // Selection, instructions, or filter rules changed while waiting: drop the stale answer.
-                if (isPreviewResponseStale(st, p, model, customInstructions, filterRules)) return@update st
+                // Selection, instructions, filter rules, or context window changed while waiting: drop the stale answer.
+                if (isPreviewResponseStale(
+                        state = st,
+                        provider = p,
+                        model = model,
+                        customInstructions = customInstructions,
+                        filterRules = filterRules,
+                        useSlidingWindowContext = useSlidingWindow,
+                        slidingWindowParagraphLimit = slidingWindowLimit,
+                    )
+                ) {
+                    return@update st
+                }
                 val done = next as? PreviewState.Done
                 val recalculated = if (done != null) {
                     val currentUncached = st.uncachedQueuedChunks
                     done.copy(
-                        estimate = if (currentUncached.isEmpty()) null else estimate(done.result, currentUncached, st.normalizedCustomInstructions),
+                        estimate = if (currentUncached.isEmpty()) {
+                            null
+                        } else {
+                            estimate(
+                                result = done.result,
+                                chunks = currentUncached,
+                                customInstructions = st.normalizedCustomInstructions,
+                                averagePrecedingContextChars = st.averagePrecedingContextCharsFor(currentUncached),
+                            )
+                        },
                     )
                 } else {
                     next
@@ -1613,6 +1767,8 @@ class NewTranslationViewModel internal constructor(
                             customInstructions = s.normalizedCustomInstructions,
                             useBatchMode = s.batchMode,
                             useTranslationCache = s.useTranslationCache,
+                            useSlidingWindowContext = s.useSlidingWindowContext,
+                            slidingWindowParagraphLimit = s.slidingWindowParagraphLimit,
                         ),
                         seriesSnapshot = seriesSnapshot,
                         now = now,

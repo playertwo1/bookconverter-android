@@ -30,6 +30,7 @@ fun preview(
     examplePairs: List<GlossaryTerm> = emptyList(),
     bookContext: BookContext? = null,
     customInstructions: String? = null,
+    precedingContext: String? = null,
 ): PreviewResult {
     val request = Prompt.encode(sample)
     val promptAssembler = TranslationPromptAssembler(
@@ -43,6 +44,7 @@ fun preview(
     val system = promptAssembler.systemPromptFor(
         sourceText = request,
         filterTermsToSource = false,
+        precedingContext = precedingContext,
     )
     var rejected = false
     val t = try {
@@ -75,11 +77,13 @@ fun estimate(
     result: PreviewResult,
     chunks: List<Chunk>,
     customInstructions: String? = null,
+    averagePrecedingContextChars: Int = 0,
 ): Estimate? {
     val input = result.inputTokens ?: return null
     val output = result.outputTokens ?: return null
     val ratio = chunks.sumOf { it.htmlChars }.toDouble() / result.sample.htmlChars
-    val fixedPromptChars = Prompt.systemPrompt(customInstructions = customInstructions).length
+    val fixedPromptChars = Prompt.systemPrompt(customInstructions = customInstructions).length +
+        averagePrecedingContextChars.coerceAtLeast(0)
     val fixed = minOf(input, (fixedPromptChars / CHARS_PER_TOKEN).toLong())
     return Estimate(
         calls = chunks.size,

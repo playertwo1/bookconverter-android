@@ -6,6 +6,9 @@ import androidx.room.ForeignKey
 import androidx.room.Index
 import androidx.room.PrimaryKey
 import io.github.playertwo1.bookconverter.core.translate.BookContext
+import io.github.playertwo1.bookconverter.core.translate.DEFAULT_SLIDING_WINDOW_PARAGRAPHS
+import io.github.playertwo1.bookconverter.core.translate.clampSlidingWindowParagraphs
+import io.github.playertwo1.bookconverter.core.translate.normalizePrecedingContext
 import java.security.MessageDigest
 import java.util.concurrent.atomic.AtomicInteger
 
@@ -80,9 +83,10 @@ internal suspend fun upsertChunkCacheIfEligible(
     sourceText: String,
     translatedText: String?,
     updatedAt: Long,
+    precedingContext: String? = null,
 ): Boolean {
     if (cacheContext == null || translatedText.isNullOrBlank()) return false
-    val parts = cacheContext.buildKeyParts(sourceText)
+    val parts = cacheContext.buildKeyParts(sourceText, precedingContext)
     dao.upsertCacheEntry(
         cacheKey = parts.cacheKey,
         bookId = cacheContext.bookId,
@@ -153,6 +157,8 @@ data class TranslationCacheContext(
     val styleNotesSnapshot: String?,
     val customInstructionsSnapshot: String?,
     val bookContext: BookContext?,
+    val useSlidingWindowContext: Boolean = false,
+    val slidingWindowParagraphLimit: Int = DEFAULT_SLIDING_WINDOW_PARAGRAPHS,
 ) {
     val contextFingerprint: String by lazy {
         TranslationCacheKey.computeContextFingerprint(
@@ -162,10 +168,19 @@ data class TranslationCacheContext(
             styleNotesSnapshot = styleNotesSnapshot,
             customInstructionsSnapshot = customInstructionsSnapshot,
             bookContext = bookContext,
+            useSlidingWindowContext = useSlidingWindowContext,
+            slidingWindowParagraphLimit = slidingWindowParagraphLimit,
         )
     }
 
-    fun buildKeyParts(sourceText: String): TranslationCacheKeyParts = TranslationCacheKey.build(sourceText = sourceText, contextFingerprint = contextFingerprint)
+    fun buildKeyParts(
+        sourceText: String,
+        precedingContext: String? = null,
+    ): TranslationCacheKeyParts = TranslationCacheKey.build(
+        sourceText = sourceText,
+        contextFingerprint = contextFingerprint,
+        precedingContext = if (useSlidingWindowContext) precedingContext else null,
+    )
 
     companion object {
         fun fromJob(
@@ -194,6 +209,8 @@ data class TranslationCacheContext(
             styleNotesSnapshot = job.styleNotesSnapshot,
             customInstructionsSnapshot = job.customInstructionsSnapshot,
             bookContext = bookContext,
+            useSlidingWindowContext = job.useSlidingWindowContext,
+            slidingWindowParagraphLimit = job.slidingWindowParagraphLimit,
         )
     }
 }
@@ -225,6 +242,8 @@ object TranslationCacheKey {
         styleNotesSnapshot: String?,
         customInstructionsSnapshot: String?,
         bookContext: BookContext?,
+        useSlidingWindowContext: Boolean = false,
+        slidingWindowParagraphLimit: Int = DEFAULT_SLIDING_WINDOW_PARAGRAPHS,
     ): String {
         val sb = StringBuilder()
         appendField(sb, "version", KEY_VERSION)
@@ -244,12 +263,26 @@ object TranslationCacheKey {
         val locations = bookContext?.locations.orEmpty()
             .joinToString("\n") { "${it.name}\u001F${it.note.orEmpty()}" }
         appendField(sb, "bookLocations", locations)
+        if (useSlidingWindowContext) {
+            appendField(sb, "slidingWindowEnabled", "1")
+            appendField(sb, "slidingWindowParagraphs", clampSlidingWindowParagraphs(slidingWindowParagraphLimit).toString())
+        }
         return sha256Hex(sb.toString())
     }
 
-    fun build(sourceText: String, contextFingerprint: String): TranslationCacheKeyParts {
+    fun build(
+        sourceText: String,
+        contextFingerprint: String,
+        precedingContext: String? = null,
+    ): TranslationCacheKeyParts {
         val sourceHash = sha256Hex(sourceText)
-        val cacheKey = sha256Hex("$KEY_VERSION|$sourceHash|$contextFingerprint")
+        val normalizedPreceding = normalizePrecedingContext(precedingContext)
+        val cacheKey = if (normalizedPreceding != null) {
+            val precedingHash = sha256Hex(normalizedPreceding)
+            sha256Hex("$KEY_VERSION|$sourceHash|$contextFingerprint|prev:$precedingHash")
+        } else {
+            sha256Hex("$KEY_VERSION|$sourceHash|$contextFingerprint")
+        }
         return TranslationCacheKeyParts(
             cacheKey = cacheKey,
             sourceTextHash = sourceHash,

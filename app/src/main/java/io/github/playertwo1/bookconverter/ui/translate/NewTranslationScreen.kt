@@ -383,6 +383,14 @@ fun NewTranslationScreen(
                             }
                         }
                     }
+
+                    TranslationSlidingWindowSection(
+                        enabled = state.useSlidingWindowContext,
+                        paragraphLimit = state.slidingWindowParagraphLimit,
+                        onToggle = vm::setUseSlidingWindowContext,
+                        onSelectParagraphLimit = vm::setSlidingWindowParagraphLimit,
+                        interactive = !state.starting && !state.contentFilterReloading,
+                    )
                 }
 
                 TranslationSectionTitle("Prévia e custo estimado")
