@@ -289,4 +289,44 @@ class ContentFilterTest {
             assertEquals(1, allBlocks.count { it.text == "npm install" })
         }
     }
+
+    @Test
+    fun previewFilterStatsMatchesExtractBlocksStatsAcrossRuleSets() {
+        val epubFile = tmp.newFile("preview_stats.epub")
+        buildEpub(
+            epubFile,
+            listOf(
+                "Chapter 1" to """
+                    <h1>Chapter 1</h1>
+                    <p>Regular paragraph one.</p>
+                    <pre><code>fun demo() = 42</code></pre>
+                    <aside epub:type="footnote"><p>Footnote text here.</p></aside>
+                    <table><tr><td>Cell A</td><td>Cell B</td></tr></table>
+                    <div class="copyright"><p>All rights reserved 2026.</p></div>
+                    <p>Regular paragraph two.</p>
+                """.trimIndent(),
+            ),
+        )
+
+        val ruleSets = listOf(
+            ContentFilterRules.NONE,
+            ContentFilterRules.DEFAULT,
+            ContentFilterRules(
+                excludeCodeBlocks = true,
+                excludeFootnotes = true,
+                excludeTables = true,
+                customIgnoreSelectors = listOf(".copyright"),
+            ),
+        )
+
+        Epub.open(epubFile).use { epub ->
+            for (rules in ruleSets) {
+                assertEquals(
+                    "previewFilterStats must match extractBlocks stats for $rules",
+                    epub.extractBlocks(rules).stats,
+                    epub.previewFilterStats(rules),
+                )
+            }
+        }
+    }
 }

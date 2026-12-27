@@ -51,6 +51,7 @@ import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -90,6 +91,13 @@ sealed interface BookMetadataFetchState {
     data class Ready(val autoApplied: Boolean = false, val note: String? = null) : BookMetadataFetchState
     data class NotFound(val message: String) : BookMetadataFetchState
     data class Failed(val message: String) : BookMetadataFetchState
+}
+
+sealed interface ContentFilterPreviewState {
+    data object Idle : ContentFilterPreviewState
+    data object Computing : ContentFilterPreviewState
+    data class Ready(val rules: ContentFilterRules, val stats: ContentFilterStats) : ContentFilterPreviewState
+    data class Error(val message: String) : ContentFilterPreviewState
 }
 
 fun Book.hasEnrichedMetadata(): Boolean = !metadataSourcesJson.isNullOrBlank() ||
@@ -142,6 +150,7 @@ data class NewTranslationState(
     val metadataLookup: BookMetadataLookupUiState = BookMetadataLookupUiState(),
     val contentFilterRules: ContentFilterRules = ContentFilterRules.DEFAULT,
     val contentFilterStats: ContentFilterStats = ContentFilterStats(),
+    val contentFilterPreview: ContentFilterPreviewState = ContentFilterPreviewState.Idle,
     val contentFilterReloading: Boolean = false,
     val contentFilterError: String? = null,
     val maxChunkChars: Int = ProviderTuning.DEFAULT_MAX_CHUNK_CHARS,
@@ -725,6 +734,81 @@ internal class ContentFilterReloadCoordinator(
     }
 }
 
+internal const val CONTENT_FILTER_PREVIEW_DEBOUNCE_MS = 300L
+
+internal class ContentFilterPreviewCoordinator(
+    private val scope: CoroutineScope,
+    private val state: MutableStateFlow<NewTranslationState>,
+    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+    private val debounceMs: Long = CONTENT_FILTER_PREVIEW_DEBOUNCE_MS,
+    private val previewAction: suspend (Book, ContentFilterRules) -> ContentFilterStats,
+) {
+    private var filterPreviewJob: Job? = null
+
+    fun previewDraftRules(draftRules: ContentFilterRules) {
+        filterPreviewJob?.cancel()
+        val normalized = draftRules.normalized()
+        if (!ContentFilterEvaluator.validate(normalized).isValid) {
+            state.update { it.copy(contentFilterPreview = ContentFilterPreviewState.Idle) }
+            return
+        }
+        val current = state.value
+        if (normalized == current.contentFilterRules) {
+            state.update {
+                it.copy(
+                    contentFilterPreview = ContentFilterPreviewState.Ready(
+                        rules = normalized,
+                        stats = current.contentFilterStats,
+                    ),
+                )
+            }
+            return
+        }
+        val book = current.book
+        if (book == null) {
+            state.update { it.copy(contentFilterPreview = ContentFilterPreviewState.Idle) }
+            return
+        }
+        state.update { it.copy(contentFilterPreview = ContentFilterPreviewState.Computing) }
+        filterPreviewJob = scope.launch {
+            if (debounceMs > 0L) {
+                delay(debounceMs)
+            }
+            val result = withContext(ioDispatcher) {
+                runSuspendCatching {
+                    previewAction(book, normalized)
+                }
+            }
+            if (state.value.book?.id != book.id) return@launch
+            result.onSuccess { stats ->
+                state.update {
+                    it.copy(
+                        contentFilterPreview = ContentFilterPreviewState.Ready(
+                            rules = normalized,
+                            stats = stats,
+                        ),
+                    )
+                }
+            }.onFailure { error ->
+                state.update {
+                    it.copy(
+                        contentFilterPreview = ContentFilterPreviewState.Error(
+                            "Não foi possível calcular o impacto dos filtros: " +
+                                (error.message ?: error.javaClass.simpleName),
+                        ),
+                    )
+                }
+            }
+        }
+    }
+
+    fun cancelAndReset() {
+        filterPreviewJob?.cancel()
+        filterPreviewJob = null
+        state.update { it.copy(contentFilterPreview = ContentFilterPreviewState.Idle) }
+    }
+}
+
 class NewTranslationViewModel internal constructor(
     app: Application,
     private val bookId: Long,
@@ -787,6 +871,15 @@ class NewTranslationViewModel internal constructor(
     private var autoMetadataJob: Job? = null
     private var manualMetadataJob: Job? = null
     private var metadataReviewBook: Book? = null
+    private val contentFilterPreviewCoordinator: ContentFilterPreviewCoordinator = ContentFilterPreviewCoordinator(
+        scope = viewModelScope,
+        state = _state,
+        previewAction = { book, filterRules ->
+            Epub.open(File(book.privatePath)).use { epub ->
+                epub.previewFilterStats(filterRules)
+            }
+        },
+    )
     private val contentFilterReloadCoordinator: ContentFilterReloadCoordinator = ContentFilterReloadCoordinator(
         scope = viewModelScope,
         state = _state,
@@ -1042,7 +1135,16 @@ class NewTranslationViewModel internal constructor(
         _state.update { it.withCustomInstructions(text) }
     }
 
+    fun previewContentFilterRules(rules: ContentFilterRules) {
+        contentFilterPreviewCoordinator.previewDraftRules(rules)
+    }
+
+    fun cancelContentFilterPreview() {
+        contentFilterPreviewCoordinator.cancelAndReset()
+    }
+
     fun applyContentFilterRules(rules: ContentFilterRules, saveAsDefault: Boolean = false) {
+        contentFilterPreviewCoordinator.cancelAndReset()
         contentFilterReloadCoordinator.applyRules(rules, saveAsDefault = saveAsDefault)
     }
 
@@ -1199,6 +1301,7 @@ class NewTranslationViewModel internal constructor(
         autoMetadataJob?.cancel()
         manualMetadataJob?.cancel()
         previewJob?.cancel()
+        contentFilterPreviewCoordinator.cancelAndReset()
         contentFilterReloadCoordinator.cancel()
         metadataReviewBook = null
         _state.update {

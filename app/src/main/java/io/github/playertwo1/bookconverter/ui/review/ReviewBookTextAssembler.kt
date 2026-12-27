@@ -47,9 +47,13 @@ internal fun buildFullBookTextFromChunks(chunks: List<TranslationChunk>): String
         val translatedBlocks = EpubExporter.decodeChunkBlocks(chunk.translatedText, chunk.blockCount)
         val count = maxOf(1, chunk.blockCount)
         for (blockIndex in 0 until count) {
-            val original = sourceBlocks?.getOrNull(blockIndex) ?: chunk.sourceText
+            val original = BookTextAssembler.htmlToPlainText(
+                sourceBlocks?.getOrNull(blockIndex) ?: chunk.sourceText,
+            )
             val translated = translatedBlocks?.getOrNull(blockIndex)
-            val text = (translated?.takeIf { it.isNotBlank() } ?: original).trim()
+                ?.let(BookTextAssembler::htmlToPlainText)
+                ?.takeIf { it.isNotBlank() }
+            val text = translated ?: original
             if (text.isNotEmpty()) {
                 parts.add(text)
             }

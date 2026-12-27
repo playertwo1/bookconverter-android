@@ -8,6 +8,7 @@ import androidx.lifecycle.viewModelScope
 import io.github.playertwo1.bookconverter.core.epub.BilingualPlacement
 import io.github.playertwo1.bookconverter.core.epub.BilingualStyleConfig
 import io.github.playertwo1.bookconverter.core.epub.BilingualStylePreset
+import io.github.playertwo1.bookconverter.core.epub.BookTextAssembler
 import io.github.playertwo1.bookconverter.core.epub.Epub
 import io.github.playertwo1.bookconverter.core.epub.EpubExportMode
 import io.github.playertwo1.bookconverter.core.epub.EpubExporter
@@ -1303,10 +1304,16 @@ internal fun filterReviewBlocks(
 }
 
 internal fun buildFullBookText(blocks: List<ReviewBlockItem>): String = blocks
+    .asSequence()
     .filter { it.spineIndex >= 0 }
-    .joinToString("\n\n") { item ->
-        (item.translatedText?.takeIf { it.isNotBlank() } ?: item.originalText).trim()
+    .mapNotNull { item ->
+        val translated = item.translatedText
+            ?.let(BookTextAssembler::htmlToPlainText)
+            ?.takeIf { it.isNotBlank() }
+        val text = translated ?: BookTextAssembler.htmlToPlainText(item.originalText)
+        text.takeIf { it.isNotEmpty() }
     }
+    .joinToString("\n\n")
 
 @OptIn(FlowPreview::class)
 internal class ReviewFilterController(

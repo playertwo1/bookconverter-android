@@ -91,4 +91,102 @@ class PdfExporterTest {
         assertNotNull(capturedFile)
         assertFalse("Temp PDF must be deleted when block fails", capturedFile!!.exists())
     }
+
+    @Test
+    fun splitTextIntoParagraphChunksSplitsParagraphsAndCapsOversizedParagraphsAtWordBoundaries() {
+        val multiPara = "Primeiro parágrafo.\n\nSegundo parágrafo.\r\nTerceiro parágrafo."
+        assertEquals(
+            listOf("Primeiro parágrafo.", "", "Segundo parágrafo.", "Terceiro parágrafo."),
+            PdfExporter.splitTextIntoParagraphChunks(multiPara, maxChunkChars = 100),
+        )
+
+        val longParagraph = "palavra ".repeat(40).trim()
+        val chunks = PdfExporter.splitTextIntoParagraphChunks(longParagraph, maxChunkChars = 50)
+        assertTrue("Oversized paragraph must be split into multiple chunks", chunks.size > 1)
+        assertTrue("Every chunk must respect maxChunkChars", chunks.all { it.length <= 50 })
+        assertEquals(longParagraph, chunks.joinToString(" "))
+
+        val unbrokenToken = "a".repeat(120)
+        val hardChunks = PdfExporter.splitTextIntoParagraphChunks(unbrokenToken, maxChunkChars = 50)
+        assertEquals(listOf("a".repeat(50), "a".repeat(50), "a".repeat(20)), hardChunks)
+    }
+
+    @Test
+    fun paginateTextSplitsParagraphsAcrossPagesAndNeverBuildsSingleLayoutForWholeInput() {
+        val laidOutChunks = mutableListOf<String>()
+        val startedPages = mutableListOf<Int>()
+        val drawnSlices = mutableListOf<Triple<Int, Int, Int>>() // (pageNumber, startLine, endLine)
+        var currentPage = 0
+
+        val text = (1..4).joinToString("\n") { "Parágrafo $it" }
+        val pageCount = PdfExporter.paginateText(
+            text = text,
+            titleHeight = 20f,
+            hasTitle = true,
+            maxPages = null,
+            layoutFactory = { chunk ->
+                laidOutChunks.add(chunk)
+                // 30 lines of 20pt each = 600pt per paragraph (> half an A4 usable height of 746pt)
+                FakeChunkLayout(lineCount = 30, lineHeight = 20)
+            },
+            pageSink = object : PdfExporter.PdfPageSink {
+                override fun startPage(pageNumber: Int, drawTitle: Boolean) {
+                    currentPage = pageNumber
+                    startedPages.add(pageNumber)
+                }
+
+                override fun drawSlice(layout: PdfExporter.ChunkLayout, startLine: Int, endLine: Int, topY: Float) {
+                    drawnSlices.add(Triple(currentPage, startLine, endLine))
+                }
+
+                override fun finishPage() = Unit
+            },
+        )
+
+        assertEquals(4, laidOutChunks.size)
+        assertTrue("Multi-paragraph input must span multiple pages", pageCount >= 3)
+        assertEquals((1..pageCount).toList(), startedPages)
+        val totalRenderedLines = drawnSlices.sumOf { (_, start, end) -> end - start }
+        assertEquals(4 * 30, totalRenderedLines)
+    }
+
+    @Test
+    fun paginateTextAbortsBeforeCreatingPageAboveMaxPages() {
+        val startedPages = mutableListOf<Int>()
+        val text = (1..5).joinToString("\n") { "Parágrafo $it" }
+        var caught: IOException? = null
+
+        try {
+            PdfExporter.paginateText(
+                text = text,
+                titleHeight = 0f,
+                hasTitle = false,
+                maxPages = 2,
+                layoutFactory = { FakeChunkLayout(lineCount = 40, lineHeight = 20) },
+                pageSink = object : PdfExporter.PdfPageSink {
+                    override fun startPage(pageNumber: Int, drawTitle: Boolean) {
+                        startedPages.add(pageNumber)
+                    }
+
+                    override fun drawSlice(layout: PdfExporter.ChunkLayout, startLine: Int, endLine: Int, topY: Float) = Unit
+
+                    override fun finishPage() = Unit
+                },
+            )
+        } catch (e: IOException) {
+            caught = e
+        }
+
+        assertNotNull("Expected IOException when exceeding maxPages", caught)
+        assertTrue(caught!!.message.orEmpty().contains("2"))
+        assertEquals(listOf(1, 2), startedPages)
+    }
+
+    private class FakeChunkLayout(
+        override val lineCount: Int,
+        private val lineHeight: Int,
+    ) : PdfExporter.ChunkLayout {
+        override fun lineTop(line: Int): Int = line * lineHeight
+        override fun lineBottom(line: Int): Int = (line + 1) * lineHeight
+    }
 }

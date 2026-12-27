@@ -26,6 +26,8 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -34,7 +36,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.playertwo1.bookconverter.core.epub.ContentFilterEvaluator
@@ -160,6 +164,9 @@ internal fun ContentFilterCard(
 internal fun ContentFilterSheet(
     rules: ContentFilterRules,
     stats: ContentFilterStats,
+    previewState: ContentFilterPreviewState = ContentFilterPreviewState.Idle,
+    onPreviewDraftRules: (ContentFilterRules) -> Unit = {},
+    onCancelPreview: () -> Unit = {},
     onApply: (ContentFilterRules, Boolean) -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -170,6 +177,9 @@ internal fun ContentFilterSheet(
         ContentFilterSheetContent(
             initialRules = rules,
             stats = stats,
+            previewState = previewState,
+            onPreviewDraftRules = onPreviewDraftRules,
+            onCancelPreview = onCancelPreview,
             onApply = onApply,
             onDismiss = onDismiss,
         )
@@ -181,6 +191,9 @@ internal fun ContentFilterSheet(
 internal fun ContentFilterSheetContent(
     initialRules: ContentFilterRules,
     stats: ContentFilterStats,
+    previewState: ContentFilterPreviewState = ContentFilterPreviewState.Idle,
+    onPreviewDraftRules: (ContentFilterRules) -> Unit = {},
+    onCancelPreview: () -> Unit = {},
     onApply: (ContentFilterRules, Boolean) -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -196,6 +209,7 @@ internal fun ContentFilterSheetContent(
     var regexesText by remember(initialRules) {
         mutableStateOf(initialRules.customRegexPatterns.joinToString("\n"))
     }
+    var advancedExpanded by remember(initialRules) { mutableStateOf(false) }
 
     val draftRules = remember(
         excludeCodeBlocks,
@@ -215,6 +229,27 @@ internal fun ContentFilterSheetContent(
         )
     }
     val validation = remember(draftRules) { ContentFilterEvaluator.validate(draftRules) }
+    val hasCustomValidationError = validation.invalidTags.isNotEmpty() ||
+        validation.invalidSelectors.isNotEmpty() ||
+        validation.invalidRegexes.isNotEmpty()
+
+    LaunchedEffect(hasCustomValidationError) {
+        if (hasCustomValidationError) {
+            advancedExpanded = true
+        }
+    }
+
+    LaunchedEffect(draftRules, validation.isValid) {
+        if (validation.isValid) {
+            onPreviewDraftRules(draftRules)
+        }
+    }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            onCancelPreview()
+        }
+    }
 
     Column(
         modifier = Modifier
@@ -246,14 +281,11 @@ internal fun ContentFilterSheetContent(
             }
         }
 
-        Text(
-            text = formatFilterImpactSummary(initialRules, stats),
-            color = if (stats.excludedBlocks > 0) {
-                BookconverterTheme.colors.accent
-            } else {
-                BookconverterTheme.colors.textSecondary
-            },
-            fontSize = 13.sp,
+        FilterImpactPreviewBanner(
+            initialRules = initialRules,
+            committedStats = stats,
+            draftRules = draftRules,
+            previewState = previewState,
         )
         Text(
             text = "Blocos ignorados não são enviados à IA e permanecem intactos no EPUB exportado.",
@@ -266,83 +298,42 @@ internal fun ContentFilterSheetContent(
 
         FilterPresetSwitchCard(
             title = "Ignorar blocos de código",
-            subtitle = "Ignora <pre>, <code> e blocos compostos apenas por <code>, <kbd> ou <samp>.",
+            subtitle = "Mantém trechos de programação e comandos no idioma original.",
             checked = excludeCodeBlocks,
             onCheckedChange = { excludeCodeBlocks = it },
         )
         Spacer(Modifier.height(10.dp))
         FilterPresetSwitchCard(
             title = "Ignorar notas de rodapé",
-            subtitle = "Ignora elementos com epub:type, role ou classes de notas (footnote/endnote).",
+            subtitle = "Mantém notas de rodapé e referências no idioma original.",
             checked = excludeFootnotes,
             onCheckedChange = { excludeFootnotes = it },
         )
         Spacer(Modifier.height(10.dp))
         FilterPresetSwitchCard(
             title = "Ignorar tabelas",
-            subtitle = "Ignora células e conteúdo dentro de elementos <table>.",
+            subtitle = "Mantém tabelas e seus dados no idioma original.",
             checked = excludeTables,
             onCheckedChange = { excludeTables = it },
         )
 
         Spacer(Modifier.height(16.dp))
 
-        OutlinedTextField(
-            value = tagsText,
-            onValueChange = { tagsText = it },
-            modifier = Modifier.fillMaxWidth(),
-            label = { Text("Tags HTML ignoradas") },
-            placeholder = { Text("Ex.: aside, figure, figcaption") },
-            isError = validation.invalidTags.isNotEmpty(),
-            supportingText = {
-                RuleFieldSupportingText(
-                    errors = validation.invalidTags,
-                    helper = "Separe por vírgula ou quebra de linha.",
-                )
-            },
-            minLines = 1,
-            maxLines = 3,
-            colors = bookconverterTextFieldColors(),
-        )
-
-        Spacer(Modifier.height(10.dp))
-
-        OutlinedTextField(
-            value = selectorsText,
-            onValueChange = { selectorsText = it },
-            modifier = Modifier.fillMaxWidth(),
-            label = { Text("Seletores CSS ignorados (Jsoup)") },
-            placeholder = { Text("Ex.: .copyright\n#toc\ndiv.nota") },
-            isError = validation.invalidSelectors.isNotEmpty(),
-            supportingText = {
-                RuleFieldSupportingText(
-                    errors = validation.invalidSelectors,
-                    helper = "Um seletor CSS por linha.",
-                )
-            },
-            minLines = 2,
-            maxLines = 4,
-            colors = bookconverterTextFieldColors(),
-        )
-
-        Spacer(Modifier.height(10.dp))
-
-        OutlinedTextField(
-            value = regexesText,
-            onValueChange = { regexesText = it },
-            modifier = Modifier.fillMaxWidth(),
-            label = { Text("Padrões Regex ignorados") },
-            placeholder = { Text("Ex.: ^https?://\\S+$\n^Copyright \\d{4}") },
-            isError = validation.invalidRegexes.isNotEmpty(),
-            supportingText = {
-                RuleFieldSupportingText(
-                    errors = validation.invalidRegexes,
-                    helper = "Uma expressão regular por linha (ignora maiúsculas/minúsculas).",
-                )
-            },
-            minLines = 2,
-            maxLines = 4,
-            colors = bookconverterTextFieldColors(),
+        AdvancedFilterRulesCard(
+            expanded = advancedExpanded,
+            onToggleExpanded = { advancedExpanded = !advancedExpanded },
+            activeCustomRuleCount = draftRules.customExcludedTags.size +
+                draftRules.customIgnoreSelectors.size +
+                draftRules.customRegexPatterns.size,
+            tagsText = tagsText,
+            onTagsTextChange = { tagsText = it },
+            selectorsText = selectorsText,
+            onSelectorsTextChange = { selectorsText = it },
+            regexesText = regexesText,
+            onRegexesTextChange = { regexesText = it },
+            invalidTags = validation.invalidTags,
+            invalidSelectors = validation.invalidSelectors,
+            invalidRegexes = validation.invalidRegexes,
         )
 
         Spacer(Modifier.height(16.dp))
@@ -388,6 +379,205 @@ internal fun ContentFilterSheetContent(
                 contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
             ) {
                 Text("Restaurar padrão", fontSize = 13.sp)
+            }
+        }
+    }
+}
+
+@Composable
+private fun FilterImpactPreviewBanner(
+    initialRules: ContentFilterRules,
+    committedStats: ContentFilterStats,
+    draftRules: ContentFilterRules,
+    previewState: ContentFilterPreviewState,
+) {
+    when (previewState) {
+        ContentFilterPreviewState.Computing -> {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(14.dp),
+                    color = BookconverterTheme.colors.accent,
+                    strokeWidth = 2.dp,
+                )
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    text = "Calculando impacto dos filtros…",
+                    color = BookconverterTheme.colors.textSecondary,
+                    fontSize = 13.sp,
+                )
+            }
+        }
+        is ContentFilterPreviewState.Error -> {
+            Text(
+                text = previewState.message,
+                color = BookconverterTheme.colors.danger,
+                fontSize = 13.sp,
+            )
+        }
+        is ContentFilterPreviewState.Ready -> {
+            val usePreview = previewState.rules == draftRules.normalized()
+            val displayRules = if (usePreview) previewState.rules else initialRules
+            val displayStats = if (usePreview) previewState.stats else committedStats
+            Text(
+                text = formatFilterImpactSummary(displayRules, displayStats),
+                color = if (displayStats.excludedBlocks > 0) {
+                    BookconverterTheme.colors.accent
+                } else {
+                    BookconverterTheme.colors.textSecondary
+                },
+                fontSize = 13.sp,
+            )
+        }
+        ContentFilterPreviewState.Idle -> {
+            Text(
+                text = formatFilterImpactSummary(initialRules, committedStats),
+                color = if (committedStats.excludedBlocks > 0) {
+                    BookconverterTheme.colors.accent
+                } else {
+                    BookconverterTheme.colors.textSecondary
+                },
+                fontSize = 13.sp,
+            )
+        }
+    }
+}
+
+@Composable
+private fun AdvancedFilterRulesCard(
+    expanded: Boolean,
+    onToggleExpanded: () -> Unit,
+    activeCustomRuleCount: Int,
+    tagsText: String,
+    onTagsTextChange: (String) -> Unit,
+    selectorsText: String,
+    onSelectorsTextChange: (String) -> Unit,
+    regexesText: String,
+    onRegexesTextChange: (String) -> Unit,
+    invalidTags: List<ContentFilterRuleError>,
+    invalidSelectors: List<ContentFilterRuleError>,
+    invalidRegexes: List<ContentFilterRuleError>,
+) {
+    val shape = RoundedCornerShape(16.dp)
+    val hasCustomRules = activeCustomRuleCount > 0
+    val collapsedSubtitle = if (hasCustomRules) {
+        val ruleWord = if (activeCustomRuleCount == 1) "regra personalizada ativa" else "regras personalizadas ativas"
+        "$activeCustomRuleCount $ruleWord"
+    } else {
+        "Opcional · filtros por tag, seletor CSS ou expressão regular"
+    }
+
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        color = BookconverterTheme.colors.surface,
+        shape = shape,
+        border = BorderStroke(1.dp, BookconverterTheme.colors.stroke),
+    ) {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .defaultMinSize(minHeight = 64.dp)
+                    .clip(shape)
+                    .clickable(
+                        role = Role.Button,
+                        onClickLabel = if (expanded) "Recolher regras avançadas" else "Expandir regras avançadas",
+                        onClick = onToggleExpanded,
+                    )
+                    .padding(16.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        text = "Regras avançadas",
+                        color = BookconverterTheme.colors.textPrimary,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    Text(
+                        text = collapsedSubtitle,
+                        color = if (hasCustomRules) {
+                            BookconverterTheme.colors.accent
+                        } else {
+                            BookconverterTheme.colors.textSecondary
+                        },
+                        fontSize = 12.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(top = 2.dp),
+                    )
+                }
+                Spacer(Modifier.width(12.dp))
+                Text(
+                    text = if (expanded) "▴" else "▾",
+                    color = BookconverterTheme.colors.textSecondary,
+                    fontSize = 17.sp,
+                    modifier = Modifier.clearAndSetSemantics {},
+                )
+            }
+
+            if (expanded) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 16.dp, end = 16.dp, bottom = 16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    OutlinedTextField(
+                        value = tagsText,
+                        onValueChange = onTagsTextChange,
+                        modifier = Modifier.fillMaxWidth(),
+                        label = { Text("Tags HTML ignoradas") },
+                        placeholder = { Text("Ex.: aside, figure, figcaption") },
+                        isError = invalidTags.isNotEmpty(),
+                        supportingText = {
+                            RuleFieldSupportingText(
+                                errors = invalidTags,
+                                helper = "Separe por vírgula ou quebra de linha.",
+                            )
+                        },
+                        minLines = 1,
+                        maxLines = 3,
+                        colors = bookconverterTextFieldColors(),
+                    )
+
+                    OutlinedTextField(
+                        value = selectorsText,
+                        onValueChange = onSelectorsTextChange,
+                        modifier = Modifier.fillMaxWidth(),
+                        label = { Text("Seletores CSS ignorados") },
+                        placeholder = { Text("Ex.: .copyright\n#toc\ndiv.nota") },
+                        isError = invalidSelectors.isNotEmpty(),
+                        supportingText = {
+                            RuleFieldSupportingText(
+                                errors = invalidSelectors,
+                                helper = "Um seletor CSS por linha.",
+                            )
+                        },
+                        minLines = 2,
+                        maxLines = 4,
+                        colors = bookconverterTextFieldColors(),
+                    )
+
+                    OutlinedTextField(
+                        value = regexesText,
+                        onValueChange = onRegexesTextChange,
+                        modifier = Modifier.fillMaxWidth(),
+                        label = { Text("Padrões Regex ignorados") },
+                        placeholder = { Text("Ex.: ^https?://\\S+$\n^Copyright \\d{4}") },
+                        isError = invalidRegexes.isNotEmpty(),
+                        supportingText = {
+                            RuleFieldSupportingText(
+                                errors = invalidRegexes,
+                                helper = "Uma expressão regular por linha (ignora maiúsculas/minúsculas).",
+                            )
+                        },
+                        minLines = 2,
+                        maxLines = 4,
+                        colors = bookconverterTextFieldColors(),
+                    )
+                }
             }
         }
     }

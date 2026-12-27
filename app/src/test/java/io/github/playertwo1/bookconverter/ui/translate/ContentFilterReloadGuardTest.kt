@@ -326,4 +326,104 @@ class ContentFilterReloadGuardTest {
             scope.cancel()
         }
     }
+
+    @Test
+    fun previewCoordinatorShortCircuitsMatchingCommittedRulesWithoutDiskIo() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        val committedRules = ContentFilterRules.DEFAULT
+        val committedStats = ContentFilterStats(totalBlocks = 10, retainedBlocks = 8, excludedBlocks = 2, totalChars = 500, retainedChars = 400, excludedChars = 100)
+        val state = MutableStateFlow(readyState(rules = committedRules, stats = committedStats))
+        val previewCalls = AtomicInteger(0)
+
+        try {
+            val coordinator = ContentFilterPreviewCoordinator(
+                scope = scope,
+                state = state,
+                ioDispatcher = Dispatchers.IO,
+                debounceMs = 50L,
+                previewAction = { _, _ ->
+                    previewCalls.incrementAndGet()
+                    error("previewAction should not run when draft matches committed rules")
+                },
+            )
+
+            coordinator.previewDraftRules(committedRules)
+
+            assertEquals(0, previewCalls.get())
+            assertEquals(
+                ContentFilterPreviewState.Ready(committedRules, committedStats),
+                state.value.contentFilterPreview,
+            )
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun previewCoordinatorDebouncesRapidEditsCancelsStaleJobsAndPreservesCommittedState() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        val committedRules = ContentFilterRules.DEFAULT
+        val initialChunks = sampleChunks("Committed prose.")
+        val state = MutableStateFlow(readyState(chunks = initialChunks, rules = committedRules))
+        val previewCalls = AtomicInteger(0)
+        val finalRules = ContentFilterRules(excludeCodeBlocks = true, excludeTables = true)
+        val expectedStats = ContentFilterStats(totalBlocks = 8, retainedBlocks = 5, excludedBlocks = 3, totalChars = 400, retainedChars = 250, excludedChars = 150)
+
+        try {
+            val coordinator = ContentFilterPreviewCoordinator(
+                scope = scope,
+                state = state,
+                ioDispatcher = Dispatchers.IO,
+                debounceMs = 80L,
+                previewAction = { _, rules ->
+                    previewCalls.incrementAndGet()
+                    assertEquals(finalRules, rules)
+                    expectedStats
+                },
+            )
+
+            coordinator.previewDraftRules(ContentFilterRules(excludeCodeBlocks = true, excludeFootnotes = true))
+            assertEquals(ContentFilterPreviewState.Computing, state.value.contentFilterPreview)
+            coordinator.previewDraftRules(finalRules)
+
+            waitUntil { state.value.contentFilterPreview is ContentFilterPreviewState.Ready }
+
+            assertEquals(1, previewCalls.get())
+            assertEquals(ContentFilterPreviewState.Ready(finalRules, expectedStats), state.value.contentFilterPreview)
+            // Committed state must remain untouched during draft preview
+            assertEquals(committedRules, state.value.contentFilterRules)
+            assertEquals(initialChunks, state.value.chunks)
+
+            coordinator.cancelAndReset()
+            assertEquals(ContentFilterPreviewState.Idle, state.value.contentFilterPreview)
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun previewCoordinatorReportsErrorWithoutMutatingCommittedState() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        val committedRules = ContentFilterRules.DEFAULT
+        val state = MutableStateFlow(readyState(rules = committedRules))
+
+        try {
+            val coordinator = ContentFilterPreviewCoordinator(
+                scope = scope,
+                state = state,
+                ioDispatcher = Dispatchers.IO,
+                debounceMs = 10L,
+                previewAction = { _, _ -> throw IOException("Falha ao abrir EPUB") },
+            )
+
+            coordinator.previewDraftRules(ContentFilterRules(excludeCodeBlocks = true, excludeFootnotes = true))
+            waitUntil { state.value.contentFilterPreview is ContentFilterPreviewState.Error }
+
+            val errorState = state.value.contentFilterPreview as ContentFilterPreviewState.Error
+            assertTrue(errorState.message.contains("Falha ao abrir EPUB"))
+            assertEquals(committedRules, state.value.contentFilterRules)
+        } finally {
+            scope.cancel()
+        }
+    }
 }

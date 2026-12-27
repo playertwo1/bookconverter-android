@@ -232,4 +232,36 @@ class PdfEditableExporterTest {
             elapsedMillis < 5_000L,
         )
     }
+
+    @Test
+    fun writeDeletesStagedFileAndSkipsPostWriteValidationWhenWriterAbortsEarlyAtPageLimit() {
+        val outDir = tmp.newFolder("early-limit-abort")
+        val output = File(outDir, "oversized.pdf")
+        var structuralCalled = false
+        var textLayerVerifierCalled = false
+        var caught: IOException? = null
+
+        try {
+            PdfEditableExporter.writeInternal(
+                sourcePageCount = 2,
+                pages = samplePages(),
+                title = "Livro Grande",
+                output = output,
+                textLayerVerificationSupported = false,
+                pdfWriter = { _, _, _ ->
+                    throw IOException("PDF ultrapassa o limite de ${PdfEditableExporter.MAX_PAGES} páginas")
+                },
+                textLayerVerifier = { _, _ -> textLayerVerifierCalled = true },
+                structuralValidator = { structuralCalled = true },
+            )
+        } catch (e: IOException) {
+            caught = e
+        }
+
+        assertTrue("Expected IOException from early page-limit abort", caught != null)
+        assertFalse(structuralCalled)
+        assertFalse(textLayerVerifierCalled)
+        assertFalse(output.exists())
+        assertTrue("Staged temp file must be deleted on early abort", outDir.listFiles().orEmpty().isEmpty())
+    }
 }

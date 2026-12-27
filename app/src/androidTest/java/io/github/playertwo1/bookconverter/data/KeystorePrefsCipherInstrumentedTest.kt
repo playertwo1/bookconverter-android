@@ -66,7 +66,10 @@ class KeystorePrefsCipherInstrumentedTest {
             settings.tokens = tokens
             settings.clientSecret = " test-client-secret-NOT-REAL "
 
-            assertEquals(tokens, GoogleDriveSettings(context).tokens)
+            val otherInstance = GoogleDriveSettings(context)
+            assertTrue(otherInstance.isConnected)
+            assertEquals("reader@example.com", otherInstance.tokens?.email)
+            assertEquals(tokens, otherInstance.tokens)
             assertEquals("test-client-secret-NOT-REAL", GoogleDriveSettings(context).clientSecret)
 
             val prefsFile = File(context.dataDir, "shared_prefs/google_drive.xml")
