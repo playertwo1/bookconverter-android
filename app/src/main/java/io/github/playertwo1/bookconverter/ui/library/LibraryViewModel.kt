@@ -16,8 +16,10 @@ import io.github.playertwo1.bookconverter.data.JobStatus
 import io.github.playertwo1.bookconverter.data.ProviderSettings
 import io.github.playertwo1.bookconverter.data.importEpub
 import io.github.playertwo1.bookconverter.ui.components.formatBookDeletedMessage
+import io.github.playertwo1.bookconverter.ui.runSuspendCatching
 import io.github.playertwo1.bookconverter.worker.QueueManager
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -371,9 +373,8 @@ internal class LibraryDeleteController(
     val deletingBookId: StateFlow<Long?> = _deletingBookId.asStateFlow()
 
     fun deleteBook(bookId: Long, onFinished: () -> Unit = {}) {
-        if (_deletingBookId.value != null) return
+        if (!_deletingBookId.compareAndSet(null, bookId)) return
         scope.launch {
-            _deletingBookId.value = bookId
             try {
                 when (val result = deleteAction(bookId)) {
                     is BookDeleteResult.Deleted -> {
@@ -390,6 +391,106 @@ internal class LibraryDeleteController(
             } finally {
                 _deletingBookId.value = null
                 onFinished()
+            }
+        }
+    }
+}
+
+internal class LibraryImportController<T>(
+    private val scope: CoroutineScope,
+    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+    private val displayNameOf: (T) -> String,
+    private val importOne: suspend (T) -> ImportResult,
+    private val onMessage: (String, LibraryBannerSeverity) -> Unit,
+    private val onActivateSelection: (List<Long>) -> Unit,
+) {
+    private val _importing = MutableStateFlow(false)
+    val importing: StateFlow<Boolean> = _importing.asStateFlow()
+
+    private val _importProgress = MutableStateFlow<BatchImportProgress?>(null)
+    val importProgress: StateFlow<BatchImportProgress?> = _importProgress.asStateFlow()
+
+    private val _importActivatedSelection = MutableStateFlow(false)
+    val importActivatedSelection: StateFlow<Boolean> = _importActivatedSelection.asStateFlow()
+
+    fun clearActivatedSelection() {
+        _importActivatedSelection.value = false
+    }
+
+    fun import(item: T, onImported: (Long) -> Unit) {
+        if (!_importing.compareAndSet(false, true)) return
+        scope.launch {
+            _importProgress.value = null
+            _importActivatedSelection.value = false
+            try {
+                runSuspendCatching { importOne(item) }
+                    .onSuccess { result ->
+                        val message = when {
+                            result.alreadyInLibrary -> "“${result.book.title}” já está na biblioteca"
+                            result.linkedSeriesName != null -> "“${result.book.title}” importado · série “${result.linkedSeriesName}”"
+                            else -> "“${result.book.title}” importado"
+                        }
+                        val severity = if (result.alreadyInLibrary) {
+                            LibraryBannerSeverity.WARNING
+                        } else {
+                            LibraryBannerSeverity.SUCCESS
+                        }
+                        onMessage(message, severity)
+                        if (!result.alreadyInLibrary) onImported(result.book.id)
+                    }
+                    .onFailure { e ->
+                        val message = if (e is EpubException) {
+                            e.message ?: "Falha ao importar"
+                        } else {
+                            "Falha ao importar: " + (e.message ?: e.javaClass.simpleName)
+                        }
+                        onMessage(message, LibraryBannerSeverity.ERROR)
+                    }
+            } finally {
+                _importing.value = false
+                _importProgress.value = null
+            }
+        }
+    }
+
+    fun importMultiple(items: List<T>, onSingleImported: (Long) -> Unit) {
+        if (items.isEmpty()) return
+        if (items.size == 1) {
+            import(items.first(), onSingleImported)
+            return
+        }
+        if (!_importing.compareAndSet(false, true)) return
+        scope.launch {
+            _importActivatedSelection.value = false
+            _importProgress.value = BatchImportProgress(
+                currentIndex = 1,
+                total = items.size,
+                currentName = "",
+            )
+            try {
+                runSuspendCatching {
+                    withContext(ioDispatcher) {
+                        importMultipleSequentially(
+                            items = items,
+                            displayNameOf = displayNameOf,
+                            importOne = importOne,
+                            onFileProgress = { progress ->
+                                _importProgress.value = progress
+                            },
+                        )
+                    }
+                }.onSuccess { summary ->
+                    onMessage(formatBatchImportSummary(summary), resolveBatchImportSeverity(summary))
+                    if (summary.importedBookIds.isNotEmpty()) {
+                        onActivateSelection(summary.importedBookIds)
+                        _importActivatedSelection.value = true
+                    }
+                }.onFailure { e ->
+                    onMessage("Falha ao importar: " + (e.message ?: e.javaClass.simpleName), LibraryBannerSeverity.ERROR)
+                }
+            } finally {
+                _importing.value = false
+                _importProgress.value = null
             }
         }
     }
@@ -448,17 +549,27 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
     private val _messageSeverity = MutableStateFlow(LibraryBannerSeverity.SUCCESS)
     val messageSeverity: StateFlow<LibraryBannerSeverity> = _messageSeverity.asStateFlow()
 
-    private val _importing = MutableStateFlow(false)
-    val importing: StateFlow<Boolean> = _importing.asStateFlow()
-
-    private val _importProgress = MutableStateFlow<BatchImportProgress?>(null)
-    val importProgress: StateFlow<BatchImportProgress?> = _importProgress.asStateFlow()
-
-    private val _importActivatedSelection = MutableStateFlow(false)
-    val importActivatedSelection: StateFlow<Boolean> = _importActivatedSelection.asStateFlow()
-
     private val _selection = MutableStateFlow(LibrarySelectionState())
     val selection: StateFlow<LibrarySelectionState> = _selection.asStateFlow()
+
+    private val importController = LibraryImportController<Uri>(
+        scope = viewModelScope,
+        displayNameOf = ::resolveDisplayName,
+        importOne = ::importSingleUri,
+        onMessage = { text, severity ->
+            _message.value = text
+            _messageSeverity.value = severity
+        },
+        onActivateSelection = { importedBookIds ->
+            _selection.value = LibrarySelectionState(
+                active = true,
+                selectedBookIds = importedBookIds,
+            )
+        },
+    )
+    val importing: StateFlow<Boolean> = importController.importing
+    val importProgress: StateFlow<BatchImportProgress?> = importController.importProgress
+    val importActivatedSelection: StateFlow<Boolean> = importController.importActivatedSelection
 
     private val deleteController = LibraryDeleteController(
         scope = viewModelScope,
@@ -492,7 +603,7 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun toggleSelectionMode() {
-        _importActivatedSelection.value = false
+        importController.clearActivatedSelection()
         _selection.update { if (it.active) it.exit() else it.enter() }
     }
 
@@ -509,7 +620,7 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun clearSelection() {
-        _importActivatedSelection.value = false
+        importController.clearActivatedSelection()
         _selection.value = LibrarySelectionState()
     }
 
@@ -540,85 +651,15 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun import(uri: Uri, onImported: (Long) -> Unit) {
-        viewModelScope.launch {
-            _importing.value = true
-            _importProgress.value = null
-            _importActivatedSelection.value = false
-            try {
-                val result = importSingleUri(uri)
-                _message.value = when {
-                    result.alreadyInLibrary -> "“${result.book.title}” já está na biblioteca"
-                    result.linkedSeriesName != null -> "“${result.book.title}” importado · série “${result.linkedSeriesName}”"
-                    else -> "“${result.book.title}” importado"
-                }
-                _messageSeverity.value = if (result.alreadyInLibrary) {
-                    LibraryBannerSeverity.WARNING
-                } else {
-                    LibraryBannerSeverity.SUCCESS
-                }
-                if (!result.alreadyInLibrary) onImported(result.book.id)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: EpubException) {
-                _message.value = e.message
-                _messageSeverity.value = LibraryBannerSeverity.ERROR
-            } catch (e: Exception) {
-                _message.value = "Falha ao importar: " + (e.message ?: e.javaClass.simpleName)
-                _messageSeverity.value = LibraryBannerSeverity.ERROR
-            } finally {
-                _importing.value = false
-            }
-        }
+        importController.import(uri, onImported)
     }
 
     fun importMultiple(uris: List<Uri>, onSingleImported: (Long) -> Unit) {
-        if (uris.isEmpty()) return
-        if (uris.size == 1) {
-            import(uris.first(), onSingleImported)
-            return
-        }
-        viewModelScope.launch {
-            _importing.value = true
-            _importActivatedSelection.value = false
-            _importProgress.value = BatchImportProgress(
-                currentIndex = 1,
-                total = uris.size,
-                currentName = "",
-            )
-            try {
-                val summary = withContext(Dispatchers.IO) {
-                    importMultipleSequentially(
-                        items = uris,
-                        displayNameOf = ::resolveDisplayName,
-                        importOne = ::importSingleUri,
-                        onFileProgress = { progress ->
-                            _importProgress.value = progress
-                        },
-                    )
-                }
-                _message.value = formatBatchImportSummary(summary)
-                _messageSeverity.value = resolveBatchImportSeverity(summary)
-                if (summary.importedBookIds.isNotEmpty()) {
-                    _selection.value = LibrarySelectionState(
-                        active = true,
-                        selectedBookIds = summary.importedBookIds,
-                    )
-                    _importActivatedSelection.value = true
-                }
-            } catch (ce: CancellationException) {
-                throw ce
-            } catch (e: Exception) {
-                _message.value = "Falha ao importar: " + (e.message ?: e.javaClass.simpleName)
-                _messageSeverity.value = LibraryBannerSeverity.ERROR
-            } finally {
-                _importing.value = false
-                _importProgress.value = null
-            }
-        }
+        importController.importMultiple(uris, onSingleImported)
     }
 
     fun clearMessage() {
         _message.value = null
-        _importActivatedSelection.value = false
+        importController.clearActivatedSelection()
     }
 }

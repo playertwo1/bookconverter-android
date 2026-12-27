@@ -79,9 +79,11 @@ fun buildTranslationChunkEntities(
     chunks: List<Chunk>,
     now: Long,
     cachedTranslationsBySource: Map<String, String> = emptyMap(),
+    cachedTranslationsByIndex: Map<Int, String> = emptyMap(),
 ): List<TranslationChunk> = chunks.mapIndexed { index, chunk ->
     val sourceText = Prompt.encode(chunk)
-    val cachedTranslation = cachedTranslationsBySource[sourceText]?.takeIf { it.isNotBlank() }
+    val cachedTranslation = (cachedTranslationsByIndex[index] ?: cachedTranslationsBySource[sourceText])
+        ?.takeIf { it.isNotBlank() }
     TranslationChunk(
         jobId = 0,
         chunkIndex = index,

@@ -196,6 +196,25 @@ class ProviderSettings internal constructor(
         get() = prefs.getBoolean("translation.cache.default_enabled", true)
         set(value) = prefs.edit().putBoolean("translation.cache.default_enabled", value).apply()
 
+    var useSlidingWindowContextByDefault: Boolean
+        get() = prefs.getBoolean(
+            "translation.sliding_window.default_enabled",
+            io.github.playertwo1.bookconverter.core.translate.DEFAULT_SLIDING_WINDOW_ENABLED,
+        )
+        set(value) = prefs.edit().putBoolean("translation.sliding_window.default_enabled", value).apply()
+
+    var slidingWindowParagraphLimit: Int
+        get() = io.github.playertwo1.bookconverter.core.translate.clampSlidingWindowParagraphs(
+            prefs.getInt(
+                "translation.sliding_window.paragraph_limit",
+                io.github.playertwo1.bookconverter.core.translate.DEFAULT_SLIDING_WINDOW_PARAGRAPHS,
+            ),
+        )
+        set(value) = prefs.edit().putInt(
+            "translation.sliding_window.paragraph_limit",
+            io.github.playertwo1.bookconverter.core.translate.clampSlidingWindowParagraphs(value),
+        ).apply()
+
     var bilingualStyleConfig: BilingualStyleConfig
         get() = BilingualStylePreferencesCodec.read { key -> prefs.getString(key, null) }
         set(value) {

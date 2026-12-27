@@ -362,6 +362,8 @@ class TranslationCacheEvictionTest {
         fun entryByKey(key: String): TranslationCacheEntry? = entriesByKey[key]
         fun containsKey(key: String): Boolean = key in entriesByKey
 
+        override suspend fun chunkSourceWindowRowsForJob(jobId: Long): List<ChunkSourceWindowRow> = emptyList()
+
         override suspend fun pruneCache(
             now: Long,
             ttlMs: Long,

@@ -49,6 +49,7 @@ data class StoredChunk(
     val blockCount: Int,
     val sourceText: String,
     val attemptCount: Int,
+    val precedingContext: String? = null,
 )
 
 data class JobProgress(
@@ -537,7 +538,10 @@ class TranslationEngine(
 
             suspend fun run(workerScope: CoroutineScope) {
                 try {
-                    val promptToSend = promptAssembler.systemPromptFor(chunk.sourceText)
+                    val promptToSend = promptAssembler.systemPromptFor(
+                        sourceText = chunk.sourceText,
+                        precedingContext = chunk.precedingContext,
+                    )
                     while (runAttempt(workerScope, promptToSend) == AttemptResult.CONTINUE) {
                         // Retry loop driven by runAttempt result.
                     }
