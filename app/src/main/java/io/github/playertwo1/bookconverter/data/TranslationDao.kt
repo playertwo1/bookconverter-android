@@ -414,8 +414,15 @@ interface TranslationDao {
     suspend fun resetFailedChunksToPending(jobId: Long, updatedAt: Long)
 
     @Transaction
-    suspend fun resumeJob(jobId: Long, clearBudget: Boolean, updatedAt: Long) {
-        resetFailedChunksToPending(jobId, updatedAt)
+    suspend fun resumeJob(
+        jobId: Long,
+        clearBudget: Boolean,
+        updatedAt: Long,
+        retryFailed: Boolean = false,
+    ) {
+        if (retryFailed || countChunksByStatus(jobId, ChunkStatus.PENDING) == 0) {
+            resetFailedChunksToPending(jobId, updatedAt)
+        }
         if (clearBudget) {
             updateJobBudget(jobId, null, updatedAt)
         }
@@ -423,8 +430,15 @@ interface TranslationDao {
     }
 
     @Transaction
-    suspend fun resumeJobWithBudget(jobId: Long, newBudget: Long, updatedAt: Long) {
-        resetFailedChunksToPending(jobId, updatedAt)
+    suspend fun resumeJobWithBudget(
+        jobId: Long,
+        newBudget: Long,
+        updatedAt: Long,
+        retryFailed: Boolean = false,
+    ) {
+        if (retryFailed || countChunksByStatus(jobId, ChunkStatus.PENDING) == 0) {
+            resetFailedChunksToPending(jobId, updatedAt)
+        }
         updateJobBudget(jobId, newBudget, updatedAt)
         updateJobStatus(jobId, JobStatus.QUEUED, null, updatedAt)
     }
@@ -783,8 +797,11 @@ interface TranslationDao {
         updatedAt: Long,
     )
 
-    @Query("SELECT * FROM TranslationCacheEntry WHERE cacheKey IN (:cacheKeys)")
-    suspend fun findCacheEntriesByKeys(cacheKeys: List<String>): List<TranslationCacheEntry>
+    @Query("SELECT * FROM TranslationCacheEntry WHERE cacheKey IN (:cacheKeys) AND updatedAt >= :minUpdatedAt")
+    suspend fun findCacheEntriesByKeys(
+        cacheKeys: List<String>,
+        minUpdatedAt: Long = 0L,
+    ): List<TranslationCacheEntry>
 
     @Query("UPDATE TranslationCacheEntry SET updatedAt = :updatedAt WHERE cacheKey IN (:cacheKeys)")
     suspend fun touchCacheEntries(cacheKeys: List<String>, updatedAt: Long): Int

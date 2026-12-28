@@ -6,6 +6,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
@@ -24,6 +25,7 @@ import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -34,8 +36,11 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.playertwo1.bookconverter.core.provider.EFFORT_LEVELS
@@ -47,6 +52,7 @@ import io.github.playertwo1.bookconverter.ui.components.AdaptiveControlsDefaults
 import io.github.playertwo1.bookconverter.ui.components.AdaptiveSwitchRow
 import io.github.playertwo1.bookconverter.ui.count
 import io.github.playertwo1.bookconverter.ui.theme.BookconverterTheme
+import io.github.playertwo1.bookconverter.ui.theme.PrimaryButton
 import io.github.playertwo1.bookconverter.ui.theme.Serif
 import androidx.compose.material3.Surface as M3Surface
 
@@ -658,6 +664,150 @@ internal fun TranslationSlidingWindowSection(
                         }
                     }
                 }
+            }
+        }
+    }
+}
+
+internal fun buildTranslationAdvancedOptionsSummary(
+    seriesName: String? = null,
+    hasActiveContentFilters: Boolean = false,
+    hasCustomInstructions: Boolean = false,
+    effort: String? = null,
+    batchMode: Boolean = false,
+    useTranslationCache: Boolean = true,
+    useSlidingWindowContext: Boolean = false,
+    budgetText: String = "",
+    needsMetadataReview: Boolean = false,
+): String {
+    val active = mutableListOf<String>()
+    if (!seriesName.isNullOrBlank()) active += "Série: $seriesName"
+    if (hasActiveContentFilters) active += "Filtros"
+    if (hasCustomInstructions) active += "Instruções"
+    if (effort != null) active += "Esforço: ${translationEffortLabel(effort)}"
+    if (batchMode) active += "Batch API"
+    if (!useTranslationCache) active += "Cache desligado"
+    if (useSlidingWindowContext) active += "Contexto anterior"
+    if (budgetText.isNotBlank()) active += "Teto: $budgetText"
+    if (needsMetadataReview) active += "Revisar metadados"
+    return if (active.isEmpty()) "Padrões ativos" else active.joinToString(" · ")
+}
+
+@Composable
+internal fun CollapsibleTranslationOptionsSection(
+    title: String,
+    summary: String,
+    expanded: Boolean,
+    onToggleExpanded: () -> Unit,
+    modifier: Modifier = Modifier,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    val shape = RoundedCornerShape(16.dp)
+    M3Surface(
+        modifier = modifier.fillMaxWidth(),
+        color = BookconverterTheme.colors.surface,
+        shape = shape,
+        border = BorderStroke(1.dp, BookconverterTheme.colors.stroke),
+    ) {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .defaultMinSize(minHeight = 56.dp)
+                    .clip(shape)
+                    .semantics {
+                        stateDescription = if (expanded) "Expandido" else "Recolhido"
+                    }
+                    .clickable(
+                        role = Role.Button,
+                        onClickLabel = if (expanded) "Recolher" else "Expandir",
+                        onClick = onToggleExpanded,
+                    )
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        text = title,
+                        color = BookconverterTheme.colors.textPrimary,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    Text(
+                        text = summary,
+                        color = BookconverterTheme.colors.textSecondary,
+                        fontSize = 12.sp,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(top = 2.dp),
+                    )
+                }
+                Spacer(Modifier.width(12.dp))
+                Text(
+                    text = if (expanded) "▴" else "▾",
+                    color = BookconverterTheme.colors.textSecondary,
+                    fontSize = 16.sp,
+                    modifier = Modifier.clearAndSetSemantics {},
+                )
+            }
+
+            if (expanded) {
+                HorizontalDivider(color = BookconverterTheme.colors.stroke)
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                    content = content,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+internal fun TranslationStartFooter(
+    caption: String?,
+    ctaLabel: String,
+    ctaEnabled: Boolean,
+    onCtaClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    blockingContent: (@Composable ColumnScope.() -> Unit)? = null,
+) {
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .background(BookconverterTheme.colors.background),
+    ) {
+        HorizontalDivider(color = BookconverterTheme.colors.stroke)
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 24.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            blockingContent?.invoke(this)
+            if (!caption.isNullOrBlank()) {
+                Text(
+                    text = caption,
+                    color = BookconverterTheme.colors.textSecondary,
+                    fontSize = 12.sp,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            PrimaryButton(
+                onClick = onCtaClick,
+                enabled = ctaEnabled,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .defaultMinSize(minHeight = 52.dp),
+                shape = RoundedCornerShape(14.dp),
+            ) {
+                Text(
+                    text = ctaLabel,
+                    fontSize = 16.sp,
+                    fontWeight = FontWeight.SemiBold,
+                )
             }
         }
     }

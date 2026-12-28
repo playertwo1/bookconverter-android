@@ -4,8 +4,6 @@ import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import io.github.playertwo1.bookconverter.core.provider.Provider
-import io.github.playertwo1.bookconverter.core.provider.ProviderError
-import io.github.playertwo1.bookconverter.core.provider.translationModels
 import io.github.playertwo1.bookconverter.core.translate.CHARS_PER_TOKEN
 import io.github.playertwo1.bookconverter.core.translate.Chunk
 import io.github.playertwo1.bookconverter.core.translate.DEFAULT_SLIDING_WINDOW_ENABLED
@@ -194,15 +192,12 @@ data class BatchTranslationState(
     val partialEnqueueCreatedCount: Int = 0,
 ) {
     val supportsBatch: Boolean
-        get() = when (provider) {
-            Provider.OPENAI, Provider.ANTHROPIC, Provider.GEMINI -> true
-            Provider.CHATGPT, Provider.OPENROUTER, null -> false
-        }
+        get() = provider.supportsBatchTranslation()
 
     val batchMode: Boolean get() = useBatchMode && supportsBatch
 
     val batchCeilingConflict: Boolean
-        get() = batchMode && (budget.toLongOrNull() ?: 0L) > 0L && batchWithoutCeilingFor != budget
+        get() = hasBatchCeilingConflict(batchMode, budget, batchWithoutCeilingFor)
 
     val selectedSeries: SeriesSummary?
         get() = seriesList.firstOrNull { it.series.id == selectedSeriesId }
@@ -354,8 +349,41 @@ class BatchTranslationViewModel internal constructor(
         initialValue = BatchTranslationState(),
     )
 
-    private var modelsJob: Job? = null
     private var scopeScanJob: Job? = null
+    private val providerModelCoordinator = ProviderModelSelectionCoordinator(
+        scope = viewModelScope,
+        store = settings.asSelectionStore(),
+        callbacks = ProviderSelectionCallbacks(
+            currentProvider = { _state.value.provider },
+            currentRejectedEfforts = { _state.value.rejectedEfforts },
+            onAvailableProvidersUpdated = { available -> _state.update { it.copy(available = available) } },
+            onNoProviderAvailable = { _state.update { it.copy(provider = null, models = Models.Idle, model = null) } },
+            onProviderSelected = { p ->
+                _state.update {
+                    val next = it.copy(
+                        provider = p,
+                        models = Models.Loading,
+                        model = null,
+                        effort = "medium",
+                        rejectedEfforts = emptySet(),
+                    )
+                    if (next.batchMode) next.copy(batchWithoutCeilingFor = next.budget) else next
+                }
+            },
+            onModelsStateChanged = { result -> _state.update { it.copy(models = result) } },
+            onModelSelected = { id, rejected ->
+                _state.update {
+                    it.copy(
+                        model = id,
+                        rejectedEfforts = rejected,
+                        effort = resolveEffortForModel(it.effort, rejected),
+                    )
+                }
+            },
+            onEffortSelected = { effort -> _state.update { it.copy(effort = effort) } },
+        ),
+        canMutate = { !_state.value.starting },
+    )
 
     init {
         loadBooks()
@@ -453,80 +481,15 @@ class BatchTranslationViewModel internal constructor(
         }
     }
 
-    fun refreshProviders() {
-        val available = Provider.entries.filter(settings::hasKey)
-        val current = _state.value.provider
-        _state.update { it.copy(available = available) }
-        if (current == null || current !in available) {
-            available.firstOrNull()?.let(::selectProvider)
-                ?: _state.update { it.copy(provider = null, models = Models.Idle, model = null) }
-        }
-    }
+    fun refreshProviders() = providerModelCoordinator.refreshProviders()
 
-    fun selectProvider(p: Provider) {
-        if (_state.value.starting) return
-        settings.lastProvider = p
-        _state.update {
-            val next = it.copy(
-                provider = p,
-                models = Models.Loading,
-                model = null,
-                effort = "medium",
-                rejectedEfforts = emptySet(),
-            )
-            if (next.batchMode) next.copy(batchWithoutCeilingFor = next.budget) else next
-        }
-        loadModels(p)
-    }
+    fun selectProvider(p: Provider) = providerModelCoordinator.selectProvider(p)
 
-    fun retryModels() {
-        if (_state.value.starting) return
-        _state.value.provider?.let(::loadModels)
-    }
+    fun retryModels() = providerModelCoordinator.retryModels()
 
-    private fun loadModels(p: Provider) {
-        modelsJob?.cancel()
-        modelsJob = viewModelScope.launch {
-            _state.update { it.copy(models = Models.Loading) }
-            val result = withContext(Dispatchers.IO) {
-                runSuspendCatching {
-                    val client = settings.client(p)
-                        ?: return@withContext Models.Failed("Chave não encontrada. Salve a chave de novo em Ajustes.")
-                    Models.Ready(translationModels(client.listModels()))
-                }.getOrElse { e ->
-                    when (e) {
-                        is ProviderError -> Models.Failed(e.userMessage)
-                        else -> Models.Failed("Falha ao listar modelos: " + (e.message ?: e.javaClass.simpleName))
-                    }
-                }
-            }
-            if (_state.value.provider != p) return@launch
-            _state.update { it.copy(models = result) }
-            if (result is Models.Ready) {
-                settings.lastModel(p)?.takeIf { it in result.ids }?.let(::selectModel)
-            }
-        }
-    }
+    fun selectModel(id: String) = providerModelCoordinator.selectModel(id)
 
-    fun selectModel(id: String) {
-        if (_state.value.starting) return
-        val p = _state.value.provider ?: return
-        settings.setLastModel(p, id)
-        val rejected = settings.rejectedEfforts(p, id)
-        _state.update {
-            it.copy(
-                model = id,
-                rejectedEfforts = rejected,
-                effort = (it.effort ?: "medium").takeUnless { e -> e in rejected },
-            )
-        }
-    }
-
-    fun selectEffort(effort: String?) {
-        if (_state.value.starting) return
-        if (effort != null && effort in _state.value.rejectedEfforts) return
-        _state.update { it.copy(effort = effort) }
-    }
+    fun selectEffort(effort: String?) = providerModelCoordinator.selectEffort(effort)
 
     fun selectSeries(seriesId: Long?) {
         if (_state.value.starting) return

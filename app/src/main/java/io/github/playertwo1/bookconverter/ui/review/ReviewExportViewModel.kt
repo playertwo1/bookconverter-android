@@ -116,6 +116,7 @@ data class ReviewBlockItem(
     val originalText: String,
     val translatedText: String?,
     val status: String,
+    val errorMessage: String? = null,
 )
 
 enum class ReviewFilter {

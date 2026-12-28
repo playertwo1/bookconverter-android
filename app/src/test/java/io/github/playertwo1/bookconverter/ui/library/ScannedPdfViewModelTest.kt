@@ -1,5 +1,6 @@
 package io.github.playertwo1.bookconverter.ui.library
 
+import android.graphics.Bitmap
 import io.github.playertwo1.bookconverter.core.provider.ErrorKind
 import io.github.playertwo1.bookconverter.core.provider.ProviderError
 import io.github.playertwo1.bookconverter.data.ChatGptPdfImageTranscriber
@@ -49,6 +50,7 @@ import org.junit.Assert.fail
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
+import java.io.Closeable
 import java.io.File
 import java.io.IOException
 import java.util.concurrent.ConcurrentHashMap
@@ -2618,6 +2620,201 @@ class ScannedPdfViewModelTest {
 
     private fun extractPageNumberFromPrompt(prompt: String): Int = Regex("""página (\d+)""").find(prompt)?.groupValues?.get(1)?.toInt()
         ?: error("Page number not found in prompt: $prompt")
+
+    @Test
+    fun previewSessionHolderReusesSessionAcrossPagesAndReopensOnFileChange() = runBlocking {
+        val openCalls = mutableListOf<File>()
+        val closedFiles = mutableListOf<File>()
+        val renderedPages = mutableListOf<Pair<File, Int>>()
+
+        class FakeSession(val file: File) : Closeable {
+            var closed = false
+            override fun close() {
+                closed = true
+                closedFiles += file
+            }
+        }
+
+        val holder = ScannedPdfPreviewSessionHolder<FakeSession, String>(
+            openSession = { file ->
+                openCalls += file
+                FakeSession(file)
+            },
+            renderPage = { session, pageNumber ->
+                renderedPages += session.file to pageNumber
+                "${session.file.name}:$pageNumber"
+            },
+        )
+
+        val fileA = File(tempFolder.root, "a.pdf")
+        val fileB = File(tempFolder.root, "b.pdf")
+
+        assertEquals("a.pdf:1", holder.renderPage(fileA, 1))
+        assertEquals("a.pdf:2", holder.renderPage(fileA, 2))
+        assertEquals("a.pdf:3", holder.renderPage(fileA, 3))
+        assertEquals(listOf(fileA), openCalls)
+        assertTrue(closedFiles.isEmpty())
+
+        assertEquals("b.pdf:1", holder.renderPage(fileB, 1))
+        assertEquals(listOf(fileA, fileB), openCalls)
+        assertEquals(listOf(fileA), closedFiles)
+
+        holder.close()
+        assertEquals(listOf(fileA, fileB), closedFiles)
+    }
+
+    @Test
+    fun previewSessionHolderClearsSessionOnRenderFailureAndCloseIsIdempotent() = runBlocking {
+        val openCount = AtomicInteger(0)
+        val closeCount = AtomicInteger(0)
+        val failNext = AtomicBoolean(true)
+
+        class FakeSession : Closeable {
+            override fun close() {
+                closeCount.incrementAndGet()
+            }
+        }
+
+        val holder = ScannedPdfPreviewSessionHolder<FakeSession, Int>(
+            openSession = {
+                openCount.incrementAndGet()
+                FakeSession()
+            },
+            renderPage = { _, page ->
+                if (failNext.compareAndSet(true, false)) {
+                    throw IOException("render failed")
+                }
+                page
+            },
+        )
+
+        val file = File(tempFolder.root, "broken.pdf")
+        try {
+            holder.renderPage(file, 1)
+            fail("Expected IOException")
+        } catch (_: IOException) {
+            // Expected
+        }
+        assertEquals(1, openCount.get())
+        assertEquals(1, closeCount.get())
+
+        // Next render reopens a fresh session
+        assertEquals(2, holder.renderPage(file, 2))
+        assertEquals(2, openCount.get())
+
+        holder.close()
+        holder.close()
+        assertEquals(2, closeCount.get())
+    }
+
+    @Test
+    fun loadScannedPreviewStateRecyclesUnpublishedBitmapOnStaleGenerationAndCancellation() = runBlocking {
+        val state = MutableStateFlow<ScannedPreviewState>(ScannedPreviewState.Idle)
+        val activeGen = AtomicLong(1L)
+        val recycled = CopyOnWriteArrayList<Bitmap>()
+        val staleBitmap = allocateTestBitmap()
+
+        // Case 1: generation advances while render is in-flight -> bitmap is recycled and not published
+        loadScannedPreviewState(
+            target = state,
+            pageNumber = 1,
+            generation = 1L,
+            activeGeneration = activeGen,
+            renderBitmap = {
+                activeGen.set(2L)
+                staleBitmap
+            },
+            recycleBitmap = { recycled += it },
+        )
+        assertEquals(listOf(staleBitmap), recycled)
+        assertEquals(ScannedPreviewState.Loading(1), state.value)
+
+        // Case 2: coroutine cancelled right after render completes -> bitmap is recycled
+        recycled.clear()
+        val cancelBitmap = allocateTestBitmap()
+        val renderedLatch = CountDownLatch(1)
+        val releaseRender = CountDownLatch(1)
+        val job = launch(Dispatchers.IO) {
+            loadScannedPreviewState(
+                target = state,
+                pageNumber = 2,
+                generation = 2L,
+                activeGeneration = activeGen,
+                renderBitmap = {
+                    renderedLatch.countDown()
+                    releaseRender.await(5, TimeUnit.SECONDS)
+                    cancelBitmap
+                },
+                recycleBitmap = { recycled += it },
+            )
+        }
+        assertTrue(renderedLatch.await(5, TimeUnit.SECONDS))
+        job.cancel()
+        releaseRender.countDown()
+        job.join()
+        assertEquals(listOf(cancelBitmap), recycled)
+    }
+
+    @Test
+    fun loadScannedPreviewStateDoesNotRecyclePublishedReadyBitmap() = runBlocking {
+        val state = MutableStateFlow<ScannedPreviewState>(ScannedPreviewState.Idle)
+        val activeGen = AtomicLong(1L)
+        val recycled = CopyOnWriteArrayList<Bitmap>()
+        val readyBitmap = allocateTestBitmap()
+
+        loadScannedPreviewState(
+            target = state,
+            pageNumber = 3,
+            generation = 1L,
+            activeGeneration = activeGen,
+            renderBitmap = { readyBitmap },
+            recycleBitmap = { recycled += it },
+        )
+
+        val ready = state.value as? ScannedPreviewState.Ready
+        assertNotNull(ready)
+        assertEquals(3, ready!!.pageNumber)
+        assertTrue(ready.bitmap === readyBitmap)
+        assertTrue(recycled.isEmpty())
+    }
+
+    @Test
+    fun performScannedPdfImportClosesPreviewSessionBeforeCommit() = runBlocking {
+        val events = CopyOnWriteArrayList<String>()
+        val activeGen = AtomicLong(1L)
+        val stagedFile = File(tempFolder.root, "staged.pdf")
+        val staged = StagedScannedPdf(
+            docHash = "hash-1",
+            displayName = "book.pdf",
+            stagedFile = stagedFile,
+            byteSize = 1024L,
+            pageCount = 2,
+        )
+        performScannedPdfImport(
+            generation = 1L,
+            activeGeneration = activeGen,
+            previousJobs = ScannedPdfPreviousJobs(),
+            callbacks = ScannedPdfImportCallbacks(
+                flushPendingSave = {},
+                stageAndInspect = { staged },
+                loadOrCreateSession = { sampleSession(docHash = "hash-1") },
+                currentDocHash = { null },
+                cleanupStaged = { events += "cleanup" },
+                closePreviewSession = { events += "close-preview" },
+                onCommit = { _, _ -> events += "commit" },
+                onFailure = { throw AssertionError("Unexpected failure", it) },
+            ),
+            ioDispatcher = Dispatchers.IO,
+        )
+        assertEquals(listOf("close-preview", "commit"), events)
+    }
+
+    private fun allocateTestBitmap(): Bitmap {
+        val field = sun.misc.Unsafe::class.java.getDeclaredField("theUnsafe")
+        field.isAccessible = true
+        val unsafe = field.get(null) as sun.misc.Unsafe
+        return unsafe.allocateInstance(Bitmap::class.java) as Bitmap
+    }
 
     private suspend fun awaitCondition(timeoutMs: Long = 3_000L, predicate: () -> Boolean) {
         val deadline = System.currentTimeMillis() + timeoutMs

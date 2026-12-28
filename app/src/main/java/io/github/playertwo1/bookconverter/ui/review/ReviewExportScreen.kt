@@ -81,6 +81,7 @@ import io.github.playertwo1.bookconverter.core.epub.BilingualPlacement
 import io.github.playertwo1.bookconverter.core.epub.BilingualStylePreset
 import io.github.playertwo1.bookconverter.core.epub.EpubExportMode
 import io.github.playertwo1.bookconverter.core.provider.Provider
+import io.github.playertwo1.bookconverter.core.translate.ChunkStatus
 import io.github.playertwo1.bookconverter.data.EpubExportPipeline
 import io.github.playertwo1.bookconverter.data.label
 import io.github.playertwo1.bookconverter.ui.components.AdaptiveControlsDefaults
@@ -2322,6 +2323,20 @@ private fun ReviewBlockCard(
                             fontWeight = FontWeight.Medium,
                         )
                     }
+                } else if (item.status == ChunkStatus.FAILED.name) {
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(BookconverterTheme.colors.dangerSoft)
+                            .padding(horizontal = 8.dp, vertical = 3.dp),
+                    ) {
+                        Text(
+                            text = "Falhou",
+                            fontSize = 11.sp,
+                            color = BookconverterTheme.colors.danger,
+                            fontWeight = FontWeight.Medium,
+                        )
+                    }
                 } else {
                     Box(
                         modifier = Modifier
@@ -2390,6 +2405,13 @@ private fun ReviewBlockCard(
                         text = item.translatedText.orEmpty(),
                         fontSize = 13.sp,
                         color = BookconverterTheme.colors.textPrimary,
+                        lineHeight = 18.sp,
+                    )
+                } else if (!item.errorMessage.isNullOrBlank()) {
+                    Text(
+                        text = "Falha na tradução: ${item.errorMessage}",
+                        fontSize = 13.sp,
+                        color = BookconverterTheme.colors.danger,
                         lineHeight = 18.sp,
                     )
                 } else {

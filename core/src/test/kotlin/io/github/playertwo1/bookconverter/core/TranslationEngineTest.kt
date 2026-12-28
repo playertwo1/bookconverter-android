@@ -112,6 +112,8 @@ class TranslationEngineTest {
             c.errorMessage = errorMessage
         }
 
+        override suspend fun failedChunkCount(jobId: Long): Int = chunks.count { it.status == ChunkStatus.FAILED }
+
         override suspend fun currentProgress(jobId: Long): JobProgress {
             val done = chunks.count { it.status == ChunkStatus.COMPLETED }
             val total = chunks.size
@@ -1231,5 +1233,100 @@ class TranslationEngineTest {
         assertEquals(JobOutcome.Completed, outcome)
         assertEquals(1, maxObservedDuringFirstChunk.get())
         assertEquals(6, store.chunks.count { it.status == ChunkStatus.COMPLETED })
+    }
+
+    @Test
+    fun chunkScopedRefusedBadOutputAndServerFailuresSkipIsolatedChunksAndCompleteRest() = runBlocking {
+        val store = FakeTranslationStore()
+        for (i in 0 until 6) {
+            store.addChunk(id = (i + 1).toLong(), chunkIndex = i, blockCount = 1, sourceText = "⟦1⟧\nChunk $i")
+        }
+
+        val client = FakeClient { model, _, text, _ ->
+            when {
+                text.contains("Chunk 1") -> throw ProviderError(400, "Recusado pela política", ErrorKind.REFUSED)
+                text.contains("Chunk 2") -> throw ProviderError(null, "Formato inválido", ErrorKind.BAD_OUTPUT)
+                text.contains("Chunk 4") -> throw ProviderError(500, "Erro interno", ErrorKind.SERVER)
+                else -> Translation("⟦1⟧\nTraduzido", model, 10L, 10L)
+            }
+        }
+
+        val outcome = TranslationEngine(delayFn = {}).runJob(
+            jobId = 106L,
+            client = client,
+            model = "m",
+            store = store,
+            maxConcurrency = 2,
+        )
+
+        assertTrue("Expected JobOutcome.Failed summarizing failed chunks, got $outcome", outcome is JobOutcome.Failed)
+        assertTrue((outcome as JobOutcome.Failed).message.contains("3 bloco(s) com falha"))
+        assertEquals(3, store.chunks.count { it.status == ChunkStatus.COMPLETED })
+        assertEquals(3, store.chunks.count { it.status == ChunkStatus.FAILED })
+        assertEquals(0, store.chunks.count { it.status == ChunkStatus.PENDING })
+        assertTrue(store.chunks[1].errorMessage.orEmpty().isNotBlank())
+        assertTrue(store.chunks[2].errorMessage.orEmpty().isNotBlank())
+        assertTrue(store.chunks[4].errorMessage.orEmpty().isNotBlank())
+    }
+
+    @Test
+    fun consecutiveChunkFailuresTriggerCircuitBreakerAndSuccessResetsCounter() = runBlocking {
+        val store = FakeTranslationStore()
+        // Chunks 0, 1 fail (2 consecutive), chunk 2 succeeds (resets counter to 0),
+        // chunks 3, 4, 5 fail (hits limit=3), chunk 6 should remain PENDING.
+        for (i in 0 until 7) {
+            store.addChunk(id = (i + 1).toLong(), chunkIndex = i, blockCount = 1, sourceText = "⟦1⟧\nChunk $i")
+        }
+
+        val client = FakeClient { model, _, text, _ ->
+            if (text.contains("Chunk 2")) {
+                Translation("⟦1⟧\nOk 2", model, 10L, 10L)
+            } else {
+                throw ProviderError(400, "Recusado", ErrorKind.REFUSED)
+            }
+        }
+
+        val outcome = TranslationEngine(delayFn = {}, maxConsecutiveChunkFailures = 3).runJob(
+            jobId = 107L,
+            client = client,
+            model = "m",
+            store = store,
+            maxConcurrency = 1,
+        )
+
+        assertTrue("Expected circuit breaker Failed outcome, got $outcome", outcome is JobOutcome.Failed)
+        assertTrue((outcome as JobOutcome.Failed).message.contains("3"))
+        assertEquals(ChunkStatus.FAILED, store.chunks[0].status)
+        assertEquals(ChunkStatus.FAILED, store.chunks[1].status)
+        assertEquals(ChunkStatus.COMPLETED, store.chunks[2].status)
+        assertEquals(ChunkStatus.FAILED, store.chunks[3].status)
+        assertEquals(ChunkStatus.FAILED, store.chunks[4].status)
+        assertEquals(ChunkStatus.FAILED, store.chunks[5].status)
+        assertEquals(ChunkStatus.PENDING, store.chunks[6].status)
+    }
+
+    @Test
+    fun jobLevelAuthErrorStillAbortsImmediatelyAndResetsChunkToPending() = runBlocking {
+        val store = FakeTranslationStore()
+        for (i in 0 until 3) {
+            store.addChunk(id = (i + 1).toLong(), chunkIndex = i, blockCount = 1, sourceText = "⟦1⟧\nChunk $i")
+        }
+
+        val authError = ProviderError(401, "Chave inválida", ErrorKind.INVALID_KEY)
+        val client = FakeClient { _, _, _, _ ->
+            throw authError
+        }
+
+        val outcome = TranslationEngine(delayFn = {}).runJob(
+            jobId = 108L,
+            client = client,
+            model = "m",
+            store = store,
+            maxConcurrency = 1,
+        )
+
+        assertEquals(JobOutcome.Failed(authError.userMessage), outcome)
+        assertEquals(3, store.chunks.count { it.status == ChunkStatus.PENDING })
+        assertEquals(0, store.chunks.count { it.status == ChunkStatus.FAILED })
     }
 }

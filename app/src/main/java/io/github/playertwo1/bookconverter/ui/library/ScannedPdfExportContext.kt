@@ -33,6 +33,7 @@ internal data class ScannedPdfImportCallbacks(
     val loadOrCreateSession: (StagedScannedPdf) -> ScannedPdfSession,
     val currentDocHash: () -> String?,
     val cleanupStaged: (String?) -> Unit,
+    val closePreviewSession: suspend () -> Unit = {},
     val onCommit: (StagedScannedPdf, ScannedPdfSession) -> Unit,
     val onFailure: (Exception) -> Unit,
 )
@@ -88,6 +89,9 @@ internal suspend fun performScannedPdfImport(
             }
 
             val replacedDocHash = callbacks.currentDocHash()
+            withContext(NonCancellable + ioDispatcher) {
+                runCatching { callbacks.closePreviewSession() }
+            }
             stagedForCleanup.set(null)
             callbacks.onCommit(staged, session)
 

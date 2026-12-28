@@ -386,4 +386,91 @@ class QuickTranslateViewModelTest {
             ioExecutor.shutdownNow()
         }
     }
+
+    @Test
+    fun unsavedTranslationSetsShouldConfirmExitAndClearsOnSaveOrExport() = runBlocking {
+        val ioExecutor = Executors.newSingleThreadExecutor { r -> Thread(r, "test-quick-exit-io") }
+        val ioDispatcher = ioExecutor.asCoroutineDispatcher()
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+
+        try {
+            val state = MutableStateFlow(QuickTranslateUiState(sourceText = "Hello world"))
+            val controller = createController(
+                scope = scope,
+                state = state,
+                settings = FakeSettingsGateway(),
+                ioDispatcher = ioDispatcher,
+                createDriveGateway = { FakeDriveGateway(connected = true, folderName = "Pasta") },
+            )
+
+            assertFalse(state.value.shouldConfirmExit)
+
+            controller.translate()
+            awaitCondition { !state.value.isTranslating && state.value.translatedText.isNotBlank() }
+            assertTrue(state.value.hasUnsavedTranslation)
+            assertTrue(state.value.shouldConfirmExit)
+
+            controller.markTranslationSaved()
+            assertFalse(state.value.hasUnsavedTranslation)
+            assertFalse(state.value.shouldConfirmExit)
+
+            controller.setTranslatedText("Texto editado")
+            assertTrue(state.value.hasUnsavedTranslation)
+            assertTrue(state.value.shouldConfirmExit)
+
+            controller.uploadToDrive(ExportFormat.TXT)
+            awaitCondition { !state.value.isUploadingToDrive && state.value.statusMessage != null }
+            assertFalse(state.value.hasUnsavedTranslation)
+            assertFalse(state.value.shouldConfirmExit)
+        } finally {
+            scope.cancel()
+            ioDispatcher.close()
+            ioExecutor.shutdownNow()
+        }
+    }
+
+    @Test
+    fun cancelAllActiveWorkCancelsInFlightDriveUploadAndResetsBusyFlags() = runBlocking {
+        val ioExecutor = Executors.newSingleThreadExecutor { r -> Thread(r, "test-quick-cancel-all-io") }
+        val ioDispatcher = ioExecutor.asCoroutineDispatcher()
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        val uploadStarted = CountDownLatch(1)
+        val releaseUpload = CountDownLatch(1)
+
+        try {
+            val state = MutableStateFlow(QuickTranslateUiState(translatedText = "Traduzido"))
+            val controller = createController(
+                scope = scope,
+                state = state,
+                settings = FakeSettingsGateway(),
+                ioDispatcher = ioDispatcher,
+                createDriveGateway = {
+                    FakeDriveGateway(
+                        connected = true,
+                        onUpload = { name, _ ->
+                            uploadStarted.countDown()
+                            releaseUpload.await(5, TimeUnit.SECONDS)
+                            DriveUploadedFile(id = "1", name = name, webViewLink = null)
+                        },
+                    )
+                },
+            )
+
+            val job = controller.uploadToDrive(ExportFormat.TXT)
+            assertTrue(uploadStarted.await(5, TimeUnit.SECONDS))
+            assertTrue(state.value.isUploadingToDrive)
+            assertTrue(state.value.shouldConfirmExit)
+
+            controller.cancelAllActiveWork()
+            assertTrue(job?.isCancelled == true)
+            assertFalse(state.value.isUploadingToDrive)
+            assertFalse(state.value.isTranslating)
+            assertFalse(state.value.isExporting)
+        } finally {
+            releaseUpload.countDown()
+            scope.cancel()
+            ioDispatcher.close()
+            ioExecutor.shutdownNow()
+        }
+    }
 }

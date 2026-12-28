@@ -20,7 +20,6 @@ import io.github.playertwo1.bookconverter.core.metadata.OpenLibraryMetadataProvi
 import io.github.playertwo1.bookconverter.core.metadata.WikidataMetadataProvider
 import io.github.playertwo1.bookconverter.core.provider.Provider
 import io.github.playertwo1.bookconverter.core.provider.ProviderError
-import io.github.playertwo1.bookconverter.core.provider.translationModels
 import io.github.playertwo1.bookconverter.core.translate.Chunk
 import io.github.playertwo1.bookconverter.core.translate.DEFAULT_SLIDING_WINDOW_ENABLED
 import io.github.playertwo1.bookconverter.core.translate.DEFAULT_SLIDING_WINDOW_PARAGRAPHS
@@ -163,10 +162,7 @@ data class NewTranslationState(
     val maxChunkChars: Int = ProviderTuning.DEFAULT_MAX_CHUNK_CHARS,
 ) {
     val supportsBatch: Boolean
-        get() = when (provider) {
-            Provider.OPENAI, Provider.ANTHROPIC, Provider.GEMINI -> true
-            Provider.CHATGPT, Provider.OPENROUTER, null -> false
-        }
+        get() = provider.supportsBatchTranslation()
     val selectedSeries: SeriesSummary?
         get() = seriesList.firstOrNull { it.series.id == selectedSeriesId }
     val effectiveSelectedSpineIndices: Set<Int>
@@ -268,7 +264,7 @@ data class NewTranslationState(
 
     /** Batch sends every pending block at once and cannot stop at the ceiling: the user must choose. */
     val batchCeilingConflict: Boolean
-        get() = batchMode && (budget.toLongOrNull() ?: 0L) > 0L && batchWithoutCeilingFor != budget
+        get() = hasBatchCeilingConflict(batchMode, budget, batchWithoutCeilingFor)
 
     /** Upper estimate above the ceiling: the screen warns before the user starts. */
     val overBudget: Boolean
@@ -937,11 +933,56 @@ class NewTranslationViewModel internal constructor(
         started = SharingStarted.WhileSubscribed(5_000),
         initialValue = NewTranslationState(),
     )
-    private var modelsJob: Job? = null
     private var previewJob: Job? = null
     private var autoMetadataJob: Job? = null
     private var manualMetadataJob: Job? = null
     private var metadataReviewBook: Book? = null
+    private val providerModelCoordinator: ProviderModelSelectionCoordinator = ProviderModelSelectionCoordinator(
+        scope = viewModelScope,
+        store = settings.asSelectionStore(),
+        callbacks = ProviderSelectionCallbacks(
+            currentProvider = { _state.value.provider },
+            currentRejectedEfforts = { _state.value.rejectedEfforts },
+            onAvailableProvidersUpdated = { available -> _state.update { it.copy(available = available) } },
+            onNoProviderAvailable = { _state.update { it.copy(provider = null, models = Models.Idle, model = null) } },
+            onActiveProviderRetained = { current ->
+                val updatedMaxChunkChars = settings.maxChunkChars(current)
+                if (updatedMaxChunkChars != _state.value.maxChunkChars) {
+                    bookLoadRunner.rechunkIfLoaded(updatedMaxChunkChars)
+                }
+            },
+            onProviderSelected = { p ->
+                val providerMaxChunkChars = settings.maxChunkChars(p)
+                val chunkSizeChanged = providerMaxChunkChars != _state.value.maxChunkChars
+                _state.update {
+                    it.copy(
+                        provider = p,
+                        models = Models.Loading,
+                        model = null,
+                        effort = "medium",
+                        rejectedEfforts = emptySet(),
+                        preview = PreviewState.Idle,
+                        maxChunkChars = providerMaxChunkChars,
+                    )
+                }
+                if (chunkSizeChanged) {
+                    bookLoadRunner.rechunkIfLoaded(providerMaxChunkChars)
+                }
+            },
+            onModelsStateChanged = { result -> _state.update { it.copy(models = result) } },
+            onModelSelected = { id, rejected ->
+                _state.update {
+                    it.copy(
+                        model = id,
+                        rejectedEfforts = rejected,
+                        effort = resolveEffortForModel(it.effort, rejected),
+                        preview = PreviewState.Idle,
+                    )
+                }
+            },
+            onEffortSelected = { effort -> _state.update { it.copy(effort = effort, preview = PreviewState.Idle) } },
+        ),
+    )
     private val contentFilterPreviewCoordinator: ContentFilterPreviewCoordinator = ContentFilterPreviewCoordinator(
         scope = viewModelScope,
         state = _state,
@@ -1160,76 +1201,15 @@ class NewTranslationViewModel internal constructor(
     }
 
     /** Call when returning from the providers screen: a key or chunk size may have changed. */
-    fun refreshProviders() {
-        val available = Provider.entries.filter(settings::hasKey)
-        val current = _state.value.provider
-        _state.update { it.copy(available = available) }
-        if (current == null || current !in available) {
-            (available.firstOrNull())?.let(::selectProvider)
-                ?: _state.update { it.copy(provider = null, models = Models.Idle, model = null) }
-        } else {
-            val updatedMaxChunkChars = settings.maxChunkChars(current)
-            if (updatedMaxChunkChars != _state.value.maxChunkChars) {
-                bookLoadRunner.rechunkIfLoaded(updatedMaxChunkChars)
-            }
-        }
-    }
+    fun refreshProviders() = providerModelCoordinator.refreshProviders()
 
-    fun selectProvider(p: Provider) {
-        settings.lastProvider = p
-        val providerMaxChunkChars = settings.maxChunkChars(p)
-        val chunkSizeChanged = providerMaxChunkChars != _state.value.maxChunkChars
-        _state.update {
-            it.copy(
-                provider = p,
-                models = Models.Loading,
-                model = null,
-                effort = "medium",
-                rejectedEfforts = emptySet(),
-                preview = PreviewState.Idle,
-                maxChunkChars = providerMaxChunkChars,
-            )
-        }
-        if (chunkSizeChanged) {
-            bookLoadRunner.rechunkIfLoaded(providerMaxChunkChars)
-        }
-        loadModels(p)
-    }
+    fun selectProvider(p: Provider) = providerModelCoordinator.selectProvider(p)
 
-    fun retryModels() = _state.value.provider?.let(::loadModels)
+    fun retryModels() = providerModelCoordinator.retryModels()
 
-    private fun loadModels(p: Provider) {
-        modelsJob?.cancel()
-        modelsJob = viewModelScope.launch {
-            _state.update { it.copy(models = Models.Loading) }
-            val result = withContext(Dispatchers.IO) {
-                runSuspendCatching {
-                    val client = settings.client(p) ?: return@withContext Models.Failed("Chave não encontrada. Salve a chave de novo em Ajustes.")
-                    Models.Ready(translationModels(client.listModels()))
-                }.getOrElse { e ->
-                    when (e) {
-                        is ProviderError -> Models.Failed(e.userMessage)
-                        else -> Models.Failed("Falha ao listar modelos: " + (e.message ?: e.javaClass.simpleName))
-                    }
-                }
-            }
-            if (_state.value.provider != p) return@launch
-            _state.update { it.copy(models = result) }
-            if (result is Models.Ready) settings.lastModel(p)?.takeIf { it in result.ids }?.let(::selectModel)
-        }
-    }
+    fun selectModel(id: String) = providerModelCoordinator.selectModel(id)
 
-    fun selectModel(id: String) {
-        val p = _state.value.provider ?: return
-        settings.setLastModel(p, id)
-        val rejected = settings.rejectedEfforts(p, id)
-        _state.update { it.copy(model = id, rejectedEfforts = rejected, effort = (it.effort ?: "medium").takeUnless { e -> e in rejected }, preview = PreviewState.Idle) }
-    }
-
-    fun selectEffort(effort: String?) {
-        if (effort != null && effort in _state.value.rejectedEfforts) return
-        _state.update { it.copy(effort = effort, preview = PreviewState.Idle) }
-    }
+    fun selectEffort(effort: String?) = providerModelCoordinator.selectEffort(effort)
 
     fun selectSeries(seriesId: Long?) {
         _state.update { it.copy(selectedSeriesId = seriesId, seriesSelectionInitialized = true) }
