@@ -17,7 +17,6 @@ import io.github.playertwo1.bookconverter.core.provider.ProviderClient
 import io.github.playertwo1.bookconverter.core.provider.ProviderError
 import io.github.playertwo1.bookconverter.core.provider.providerClient
 import io.github.playertwo1.bookconverter.core.translate.TranslationEngine
-import java.lang.ref.WeakReference
 import java.util.UUID
 import io.github.playertwo1.bookconverter.core.provider.resolveModel as resolveProviderModel
 import io.github.playertwo1.bookconverter.core.translate.MAX_CHUNK_CHARS as CORE_DEFAULT_MAX_CHUNK_CHARS
@@ -100,35 +99,12 @@ class ProviderSettings internal constructor(
         }
     }
 
-    fun chatGptTokens(): ChatGptTokens? {
-        val raw = prefs.getString(OAUTH, null)
-        if (raw == null) {
-            clearCachedOAuthIfMatches(prefs)
-            return null
-        }
-        val cached = cachedOAuth
-        if (cached != null && cached.matches(prefs, raw)) {
-            return cached.tokens
-        }
-        val decrypted = cipher.decrypt(OAUTH)
-        val parsed = decrypted?.let { runCatching { ChatGptTokens.fromJson(it) }.getOrNull() }
-        if (parsed == null) {
-            if (decrypted == null) clearCachedOAuthIfMatches(prefs)
-            return null
-        }
-        cachedOAuth = CachedOAuthTokens(WeakReference(prefs), raw, parsed)
-        return parsed
-    }
+    fun chatGptTokens(): ChatGptTokens? = OAUTH_CACHE.get(prefs, cipher)
 
     fun setChatGptTokens(t: ChatGptTokens?) {
         // commit(): a rotated refresh token must reach disk before the old one is forgotten.
-        if (t == null) {
-            clearCachedOAuthIfMatches(prefs)
-            prefs.edit().remove(OAUTH).remove("ok.${Provider.CHATGPT}").commit()
-        } else {
-            val encrypted = cipher.encrypt(t.toJson())
-            prefs.edit().putString(OAUTH, encrypted).commit()
-            cachedOAuth = CachedOAuthTokens(WeakReference(prefs), encrypted, t)
+        OAUTH_CACHE.set(prefs, cipher, t) {
+            remove("ok.${Provider.CHATGPT}")
         }
     }
 
@@ -142,22 +118,21 @@ class ProviderSettings internal constructor(
         set(v) = prefs.edit().putString("chatgpt.client", v).apply()
 
     /** Access token for the next request, refreshed (and persisted) when about to expire. */
-    fun chatGptAccessToken(): String {
-        val cached = chatGptTokens()
-        if (cached != null && !cached.expiresSoon()) {
-            return cached.accessToken
-        }
-        return synchronized(REFRESH_LOCK) {
-            val t = chatGptTokens() ?: throw ProviderError(401, "Sem sessão do ChatGPT", ErrorKind.SIGNED_OUT)
-            if (!t.expiresSoon()) return@synchronized t.accessToken
+    fun chatGptAccessToken(): String = OAUTH_CACHE.withFreshValue(
+        prefs = prefs,
+        cipher = cipher,
+        isFresh = { !it.expiresSoon() },
+        onMissing = { throw ProviderError(401, "Sem sessão do ChatGPT", ErrorKind.SIGNED_OUT) },
+        onFresh = { it.accessToken },
+        refresh = { t ->
             try {
                 refreshTokens(t).also(::setChatGptTokens).accessToken
             } catch (e: ProviderError) {
                 if (e.kind == ErrorKind.SIGNED_OUT) setChatGptTokens(null) // terminal refresh error: sign in again
                 throw e
             }
-        }
-    }
+        },
+    )
 
     /** Gateway base URL (e.g. Cloudflare AI Gateway); null = the provider's own endpoint. */
     fun baseUrl(p: Provider): String? = prefs.getString("base.$p", null)
@@ -195,6 +170,25 @@ class ProviderSettings internal constructor(
     var useTranslationCacheByDefault: Boolean
         get() = prefs.getBoolean("translation.cache.default_enabled", true)
         set(value) = prefs.edit().putBoolean("translation.cache.default_enabled", value).apply()
+
+    var useSlidingWindowContextByDefault: Boolean
+        get() = prefs.getBoolean(
+            "translation.sliding_window.default_enabled",
+            io.github.playertwo1.bookconverter.core.translate.DEFAULT_SLIDING_WINDOW_ENABLED,
+        )
+        set(value) = prefs.edit().putBoolean("translation.sliding_window.default_enabled", value).apply()
+
+    var slidingWindowParagraphLimit: Int
+        get() = io.github.playertwo1.bookconverter.core.translate.clampSlidingWindowParagraphs(
+            prefs.getInt(
+                "translation.sliding_window.paragraph_limit",
+                io.github.playertwo1.bookconverter.core.translate.DEFAULT_SLIDING_WINDOW_PARAGRAPHS,
+            ),
+        )
+        set(value) = prefs.edit().putInt(
+            "translation.sliding_window.paragraph_limit",
+            io.github.playertwo1.bookconverter.core.translate.clampSlidingWindowParagraphs(value),
+        ).apply()
 
     var bilingualStyleConfig: BilingualStyleConfig
         get() = BilingualStylePreferencesCodec.read { key -> prefs.getString(key, null) }
@@ -244,32 +238,17 @@ class ProviderSettings internal constructor(
         -> key(p)?.let { providerClient(p, it, baseUrl(p)) }
     }
 
-    private class CachedOAuthTokens(
-        private val prefsRef: WeakReference<SharedPreferences>,
-        val rawCiphertext: String,
-        val tokens: ChatGptTokens,
-    ) {
-        fun matches(prefs: SharedPreferences, raw: String): Boolean = prefsRef.get() === prefs && rawCiphertext == raw
-
-        fun belongsTo(prefs: SharedPreferences): Boolean = prefsRef.get() === prefs
-    }
-
     private companion object {
         const val ALIAS = "provider-api-keys"
         const val OAUTH = "oauth.CHATGPT"
         const val HARDCOVER_TOKEN = "token.HARDCOVER"
 
         /** One refresh at a time: the refresh token rotates, a parallel refresh would burn it. */
-        val REFRESH_LOCK = Any()
-
-        @Volatile
-        var cachedOAuth: CachedOAuthTokens? = null
-
-        fun clearCachedOAuthIfMatches(prefs: SharedPreferences) {
-            if (cachedOAuth?.belongsTo(prefs) == true) {
-                cachedOAuth = null
-            }
-        }
+        val OAUTH_CACHE = EncryptedPrefsCache(
+            key = OAUTH,
+            serialize = ChatGptTokens::toJson,
+            deserialize = ChatGptTokens::fromJson,
+        )
     }
 }
 

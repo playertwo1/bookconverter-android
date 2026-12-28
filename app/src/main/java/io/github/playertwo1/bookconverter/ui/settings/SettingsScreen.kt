@@ -172,6 +172,13 @@ fun SettingsScreen(
                 onRequestClearAll = { showClearAllCacheDialog = true },
             )
 
+            SlidingWindowSettingsCard(
+                useByDefault = state.useSlidingWindowContextByDefault,
+                paragraphLimit = state.slidingWindowParagraphLimit,
+                onToggleDefault = vm::setUseSlidingWindowContextByDefault,
+                onSelectParagraphLimit = vm::setSlidingWindowParagraphLimit,
+            )
+
             BackupSettingsCard(
                 isLoading = state.isBackupLoading,
                 loadingMessage = state.backupLoadingMessage,
@@ -929,6 +936,99 @@ private fun TranslationCacheSettingsCard(
         statusMessage?.let { msg ->
             Spacer(Modifier.height(12.dp))
             StatusBanner(text = msg, color = BookconverterTheme.colors.positive)
+        }
+    }
+}
+
+@Composable
+private fun SlidingWindowSettingsCard(
+    useByDefault: Boolean,
+    paragraphLimit: Int,
+    onToggleDefault: (Boolean) -> Unit,
+    onSelectParagraphLimit: (Int) -> Unit,
+) {
+    Column(
+        Modifier
+            .padding(top = 16.dp)
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
+            .background(BookconverterTheme.colors.surface)
+            .border(1.dp, BookconverterTheme.colors.stroke, RoundedCornerShape(16.dp))
+            .padding(16.dp),
+    ) {
+        Text(
+            "Contexto entre blocos",
+            color = BookconverterTheme.colors.textPrimary,
+            fontSize = 17.sp,
+            fontWeight = FontWeight.SemiBold,
+        )
+        Text(
+            "Inclui os últimos parágrafos do bloco anterior do mesmo capítulo como referência somente leitura para melhorar continuidade de pronomes e tom.",
+            color = BookconverterTheme.colors.textSecondary,
+            fontSize = 13.sp,
+            modifier = Modifier.padding(top = 4.dp, bottom = 12.dp),
+        )
+
+        AdaptiveSwitchRow(
+            checked = useByDefault,
+            onCheckedChange = onToggleDefault,
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(12.dp))
+                .background(BookconverterTheme.colors.field),
+            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
+            spacing = 12.dp,
+        ) {
+            Column(Modifier.weight(1f)) {
+                Text(
+                    "Ativar por padrão em novas traduções",
+                    color = BookconverterTheme.colors.textPrimary,
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.Medium,
+                )
+                Text(
+                    "Você pode ligar ou desligar por livro antes de iniciar.",
+                    color = BookconverterTheme.colors.textSecondary,
+                    fontSize = 12.sp,
+                )
+            }
+        }
+
+        if (useByDefault) {
+            Spacer(Modifier.height(12.dp))
+            Text(
+                "Quantidade padrão de parágrafos anteriores (1 a 6)",
+                color = BookconverterTheme.colors.textSecondary,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Medium,
+            )
+            Spacer(Modifier.height(8.dp))
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .selectableGroup(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                for (option in 1..6) {
+                    val selected = paragraphLimit == option
+                    androidx.compose.foundation.layout.Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .defaultMinSize(minHeight = 48.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(if (selected) BookconverterTheme.colors.accentSoft else BookconverterTheme.colors.field)
+                            .clickable(role = Role.RadioButton) { onSelectParagraphLimit(option) },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = "$option",
+                            color = if (selected) BookconverterTheme.colors.textPrimary else BookconverterTheme.colors.textSecondary,
+                            fontSize = 14.sp,
+                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                        )
+                    }
+                }
+            }
         }
     }
 }

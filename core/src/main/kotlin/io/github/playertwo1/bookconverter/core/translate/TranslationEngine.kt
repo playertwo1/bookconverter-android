@@ -49,6 +49,7 @@ data class StoredChunk(
     val blockCount: Int,
     val sourceText: String,
     val attemptCount: Int,
+    val precedingContext: String? = null,
 )
 
 data class JobProgress(
@@ -96,9 +97,11 @@ class TranslationEngine(
     private val delayFn: suspend (Long) -> Unit = { kotlinx.coroutines.delay(it) },
     private val workerDispatcher: CoroutineDispatcher = Dispatchers.IO,
     private val nowMs: () -> Long = { System.nanoTime() / 1_000_000L },
+    private val maxConsecutiveChunkFailures: Int = DEFAULT_MAX_CONSECUTIVE_CHUNK_FAILURES,
 ) {
     companion object {
         const val DEFAULT_MAX_CONCURRENCY = 4
+        const val DEFAULT_MAX_CONSECUTIVE_CHUNK_FAILURES = 10
         private val RATE_LIMIT_DELAYS_MS = listOf(1000L, 2000L, 4000L)
         private val SERVER_RETRY_DELAYS_MS = listOf(500L, 1000L)
         private const val MAX_BAD_OUTPUT_RETRIES = 2
@@ -111,6 +114,11 @@ class TranslationEngine(
             override val chunkId: Long,
             val tokensUsed: Long,
             val progress: JobProgress?,
+        ) : WorkerEvent
+
+        data class ChunkFailed(
+            override val chunkId: Long,
+            val message: String,
         ) : WorkerEvent
 
         data class Terminal(
@@ -302,6 +310,8 @@ class TranslationEngine(
         private var currentEffort: Effort? = config.initialEffort
         private var effortVerified = (config.initialEffort == null)
         private var completedChunksCount = 0
+        private var failedChunksThisRun = 0
+        private var consecutiveChunkFailures = 0
         private var observedMaxChunkTokens = 0L
         private var lastReportedDone = -1
 
@@ -415,7 +425,10 @@ class TranslationEngine(
         }
 
         private suspend fun checkAllDoneOutcome(): JobOutcome {
-            val failedCount = storeMutex.withLock { store.failedChunkCount(jobId) }
+            val failedCount = maxOf(
+                storeMutex.withLock { store.failedChunkCount(jobId) },
+                failedChunksThisRun,
+            )
             return if (failedCount > 0) {
                 JobOutcome.Failed("Tradução incompleta: $failedCount bloco(s) com falha restante(s).")
             } else {
@@ -501,12 +514,25 @@ class TranslationEngine(
             when (event) {
                 is WorkerEvent.Completed -> {
                     completedChunksCount++
+                    consecutiveChunkFailures = 0
                     if (event.tokensUsed > observedMaxChunkTokens) {
                         observedMaxChunkTokens = event.tokensUsed
                     }
                     effortVerified = true
                     if (event.progress != null && !stopping.get()) {
                         reportProgress(event.progress)
+                    }
+                }
+                is WorkerEvent.ChunkFailed -> {
+                    failedChunksThisRun++
+                    consecutiveChunkFailures++
+                    val circuitBreakerLimit = maxConsecutiveChunkFailures.coerceAtLeast(1)
+                    if (consecutiveChunkFailures >= circuitBreakerLimit) {
+                        requestStop(
+                            JobOutcome.Failed(
+                                "Muitos blocos falharam em sequência ($consecutiveChunkFailures): ${event.message}",
+                            ),
+                        )
                     }
                 }
                 is WorkerEvent.Terminal -> requestStop(event.outcome)
@@ -537,7 +563,10 @@ class TranslationEngine(
 
             suspend fun run(workerScope: CoroutineScope) {
                 try {
-                    val promptToSend = promptAssembler.systemPromptFor(chunk.sourceText)
+                    val promptToSend = promptAssembler.systemPromptFor(
+                        sourceText = chunk.sourceText,
+                        precedingContext = chunk.precedingContext,
+                    )
                     while (runAttempt(workerScope, promptToSend) == AttemptResult.CONTINUE) {
                         // Retry loop driven by runAttempt result.
                     }
@@ -615,11 +644,14 @@ class TranslationEngine(
                         completions.trySend(WorkerEvent.Terminal(chunk.id, JobOutcome.WaitingNetwork(error.userMessage)))
                         AttemptResult.DONE
                     }
+                    ErrorKind.REFUSED -> {
+                        failChunkNonCancellable(error.userMessage)
+                        AttemptResult.DONE
+                    }
                     ErrorKind.INVALID_KEY,
                     ErrorKind.SIGNED_OUT,
                     ErrorKind.PLAN_UNAVAILABLE,
                     ErrorKind.MODEL_UNAVAILABLE,
-                    ErrorKind.REFUSED,
                     ErrorKind.OTHER,
                     -> {
                         resetChunkNonCancellable()
@@ -691,7 +723,7 @@ class TranslationEngine(
                         inFlightChunks.remove(chunk.id)
                     }
                 }
-                completions.trySend(WorkerEvent.Terminal(chunk.id, JobOutcome.Failed(message)))
+                completions.trySend(WorkerEvent.ChunkFailed(chunk.id, message))
             }
 
             private suspend fun cancelIfStopping(): Boolean {

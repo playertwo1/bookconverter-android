@@ -51,79 +51,105 @@ object Prompt {
         examplePairs: List<GlossaryTerm> = emptyList(),
         bookContext: BookContext? = null,
         customInstructions: String? = null,
+        precedingContext: String? = null,
     ): String {
-        val hasBookContext = bookContext != null && !bookContext.isEmpty
         val normalizedCustomInstructions = normalizeCustomInstructions(customInstructions)
-        if (glossary.isEmpty() && characters.isEmpty() && examplePairs.isEmpty() && styleNotes.isNullOrBlank() && normalizedCustomInstructions == null && !hasBookContext) {
+        val normalizedPrecedingContext = normalizePrecedingContext(precedingContext)
+        val hasSeriesData = glossary.isNotEmpty() || characters.isNotEmpty() || examplePairs.isNotEmpty() || !styleNotes.isNullOrBlank()
+        val hasExtraContext = (bookContext != null && !bookContext.isEmpty) ||
+            normalizedCustomInstructions != null ||
+            normalizedPrecedingContext != null
+        if (!hasSeriesData && !hasExtraContext) {
             return basePrompt
         }
         val sb = StringBuilder(basePrompt)
         if (bookContext != null && !bookContext.isEmpty) {
-            sb.append("\n\nContexto do livro:\n")
-            bookContext.title?.trim()?.takeIf { it.isNotEmpty() }?.let {
-                sb.append("- Título: $it\n")
-            }
-            bookContext.author?.trim()?.takeIf { it.isNotEmpty() }?.let {
-                sb.append("- Autor: $it\n")
-            }
-            bookContext.seriesName?.trim()?.takeIf { it.isNotEmpty() }?.let { series ->
-                val pos = bookContext.seriesPosition?.trim()?.takeIf { it.isNotEmpty() }
-                val seriesLine = if (pos != null) "$series (Volume $pos)" else series
-                sb.append("- Série: $seriesLine\n")
-            }
-            bookContext.summary?.trim()?.takeIf { it.isNotEmpty() }?.let { rawSummary ->
-                val trimmedSummary = if (rawSummary.length > MAX_BOOK_SUMMARY_CHARS) {
-                    rawSummary.take(MAX_BOOK_SUMMARY_CHARS - 3).trimEnd() + "..."
-                } else {
-                    rawSummary
-                }
-                sb.append("- Sinopse: $trimmedSummary\n")
-            }
-            val validChars = bookContext.characters.filter { it.name.isNotBlank() }.take(MAX_BOOK_CONTEXT_ITEMS)
-            if (validChars.isNotEmpty()) {
-                sb.append("- Personagens conhecidos:\n")
-                validChars.forEach { item ->
-                    val note = item.note?.trim()?.takeIf { it.isNotEmpty() }
-                    val suffix = if (note != null) " ($note)" else ""
-                    sb.append("  • ${item.name.trim()}$suffix\n")
-                }
-            }
-            val validLocations = bookContext.locations.filter { it.name.isNotBlank() }.take(MAX_BOOK_CONTEXT_ITEMS)
-            if (validLocations.isNotEmpty()) {
-                sb.append("- Locais conhecidos:\n")
-                validLocations.forEach { item ->
-                    val note = item.note?.trim()?.takeIf { it.isNotEmpty() }
-                    val suffix = if (note != null) " ($note)" else ""
-                    sb.append("  • ${item.name.trim()}$suffix\n")
-                }
-            }
+            appendBookContext(sb, bookContext)
         }
+        appendSeriesContext(sb, glossary, characters, examplePairs, styleNotes)
+        if (normalizedCustomInstructions != null) {
+            sb.append("\n\nInstruções personalizadas para esta tradução:\n").append(normalizedCustomInstructions)
+        }
+        if (normalizedPrecedingContext != null) {
+            sb.append(
+                "\n\nContexto imediatamente anterior (apenas referência de continuidade — NÃO traduza, NÃO repita e NÃO numere este trecho):\n" +
+                    "<contexto_anterior>\n" +
+                    normalizedPrecedingContext +
+                    "\n</contexto_anterior>",
+            )
+        }
+        return sb.toString().trimEnd()
+    }
+
+    private fun appendBookContext(sb: StringBuilder, bookContext: BookContext) {
+        sb.append("\n\nContexto do livro:\n")
+        bookContext.title?.trim()?.takeIf { it.isNotEmpty() }?.let {
+            sb.append("- Título: $it\n")
+        }
+        bookContext.author?.trim()?.takeIf { it.isNotEmpty() }?.let {
+            sb.append("- Autor: $it\n")
+        }
+        bookContext.seriesName?.trim()?.takeIf { it.isNotEmpty() }?.let { series ->
+            val pos = bookContext.seriesPosition?.trim()?.takeIf { it.isNotEmpty() }
+            val seriesLine = if (pos != null) "$series (Volume $pos)" else series
+            sb.append("- Série: $seriesLine\n")
+        }
+        bookContext.summary?.trim()?.takeIf { it.isNotEmpty() }?.let { rawSummary ->
+            val trimmedSummary = if (rawSummary.length > MAX_BOOK_SUMMARY_CHARS) {
+                rawSummary.take(MAX_BOOK_SUMMARY_CHARS - 3).trimEnd() + "..."
+            } else {
+                rawSummary
+            }
+            sb.append("- Sinopse: $trimmedSummary\n")
+        }
+        appendNamedContextItems(sb, "- Personagens conhecidos:\n", bookContext.characters)
+        appendNamedContextItems(sb, "- Locais conhecidos:\n", bookContext.locations)
+    }
+
+    private fun appendNamedContextItems(
+        sb: StringBuilder,
+        header: String,
+        items: List<BookContextItem>,
+    ) {
+        val validItems = items.filter { it.name.isNotBlank() }.take(MAX_BOOK_CONTEXT_ITEMS)
+        if (validItems.isEmpty()) return
+        sb.append(header)
+        for (item in validItems) {
+            val note = item.note?.trim()?.takeIf { it.isNotEmpty() }
+            val suffix = if (note != null) " ($note)" else ""
+            sb.append("  • ${item.name.trim()}$suffix\n")
+        }
+    }
+
+    private fun appendSeriesContext(
+        sb: StringBuilder,
+        glossary: List<GlossaryTerm>,
+        characters: List<GlossaryTerm>,
+        examplePairs: List<GlossaryTerm>,
+        styleNotes: String?,
+    ) {
         if (glossary.isNotEmpty()) {
             sb.append("\n\nGlossário obrigatório (use exatamente estas traduções):\n")
-            glossary.forEach { term ->
+            for (term in glossary) {
                 sb.append("- ${term.source} → ${term.target}\n")
             }
         }
         if (characters.isNotEmpty()) {
             sb.append("\n\nPersonagens da série:\n")
-            characters.forEach { char ->
+            for (char in characters) {
                 val noteSuffix = if (!char.notes.isNullOrBlank()) " (${char.notes.trim()})" else ""
                 sb.append("- ${char.source} → ${char.target}$noteSuffix\n")
             }
         }
         if (examplePairs.isNotEmpty()) {
             sb.append("\n\nExemplos de estilo EN↔PT:\n")
-            examplePairs.forEach { pair ->
+            for (pair in examplePairs) {
                 sb.append("- \"${pair.source}\" → \"${pair.target}\"\n")
             }
         }
         if (!styleNotes.isNullOrBlank()) {
             sb.append("\n\nNotas de estilo da série:\n").append(styleNotes.trim())
         }
-        if (normalizedCustomInstructions != null) {
-            sb.append("\n\nInstruções personalizadas para esta tradução:\n").append(normalizedCustomInstructions)
-        }
-        return sb.toString().trimEnd()
     }
 
     fun encode(chunk: Chunk): String = chunk.blocks.mapIndexed { i, b -> "⟦${i + 1}⟧\n${b.html}" }.joinToString("\n\n")

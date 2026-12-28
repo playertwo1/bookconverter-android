@@ -34,9 +34,11 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Snackbar
 import androidx.compose.material3.SnackbarDuration
@@ -78,7 +80,10 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import io.github.playertwo1.bookconverter.core.epub.BilingualPlacement
 import io.github.playertwo1.bookconverter.core.epub.BilingualStylePreset
 import io.github.playertwo1.bookconverter.core.epub.EpubExportMode
+import io.github.playertwo1.bookconverter.core.provider.Provider
+import io.github.playertwo1.bookconverter.core.translate.ChunkStatus
 import io.github.playertwo1.bookconverter.data.EpubExportPipeline
+import io.github.playertwo1.bookconverter.data.label
 import io.github.playertwo1.bookconverter.ui.components.AdaptiveControlsDefaults
 import io.github.playertwo1.bookconverter.ui.components.AdaptiveFilterPill
 import io.github.playertwo1.bookconverter.ui.components.AdaptiveFormDialog
@@ -89,7 +94,14 @@ import io.github.playertwo1.bookconverter.ui.components.AdaptiveToggleChip
 import io.github.playertwo1.bookconverter.ui.components.AdaptiveTwoColumnRow
 import io.github.playertwo1.bookconverter.ui.theme.BookconverterTheme
 import io.github.playertwo1.bookconverter.ui.theme.PrimaryButton
+import io.github.playertwo1.bookconverter.ui.theme.Serif
 import io.github.playertwo1.bookconverter.ui.theme.bookconverterTextFieldColors
+import io.github.playertwo1.bookconverter.ui.translate.Models
+import io.github.playertwo1.bookconverter.ui.translate.ProviderPrivacyNotice
+import io.github.playertwo1.bookconverter.ui.translate.TranslationEffortSection
+import io.github.playertwo1.bookconverter.ui.translate.TranslationModelPickerSheet
+import io.github.playertwo1.bookconverter.ui.translate.TranslationModelSection
+import io.github.playertwo1.bookconverter.ui.translate.TranslationProviderSection
 import kotlinx.coroutines.launch
 import androidx.compose.material3.Surface as M3Surface
 
@@ -133,6 +145,7 @@ fun ReviewExportScreen(
     jobId: Long,
     onBack: () -> Unit,
     onOpenSettings: () -> Unit = {},
+    onOpenProviders: () -> Unit = onOpenSettings,
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
@@ -149,6 +162,7 @@ fun ReviewExportScreen(
 
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
         vm.refreshDriveConnectionStatus()
+        vm.refreshRetranslationProviders()
     }
 
     val uiState by vm.uiState.collectAsStateWithLifecycle()
@@ -185,6 +199,7 @@ fun ReviewExportScreen(
         uiState = uiState,
         onBack = onBack,
         onOpenSettings = onOpenSettings,
+        onOpenProviders = onOpenProviders,
         onSetExportMode = vm::setExportMode,
         onSetBilingualPlacement = vm::setBilingualPlacement,
         onSetBilingualPreset = vm::setBilingualPreset,
@@ -245,6 +260,14 @@ fun ReviewExportScreen(
         onFindScopeChange = vm::setFindScope,
         onApplyFindAndReplace = vm::applyFindAndReplace,
         onUndoFindAndReplace = vm::undoLastFindAndReplace,
+        onOpenRetranslationEnginePicker = vm::openRetranslationEnginePicker,
+        onSelectRetranslationProvider = vm::selectRetranslationProvider,
+        onRetryRetranslationModels = vm::retryRetranslationModels,
+        onSelectRetranslationModel = vm::selectRetranslationModel,
+        onSelectRetranslationEffort = vm::selectRetranslationEffort,
+        onResetRetranslationEngine = vm::resetRetranslationEngineToJobDefault,
+        onAcceptRetranslationConsent = vm::acceptRetranslationConsent,
+        onDismissRetranslationConsent = vm::dismissRetranslationConsent,
         modifier = modifier,
     )
 }
@@ -255,6 +278,7 @@ internal fun ReviewExportContent(
     uiState: ReviewExportUiState,
     onBack: () -> Unit,
     onOpenSettings: () -> Unit = {},
+    onOpenProviders: () -> Unit = onOpenSettings,
     onSetExportMode: (EpubExportMode) -> Unit = {},
     onSetBilingualPlacement: (BilingualPlacement) -> Unit = {},
     onSetBilingualPreset: (BilingualStylePreset) -> Unit = {},
@@ -291,6 +315,14 @@ internal fun ReviewExportContent(
     onFindScopeChange: (FindReplaceScope) -> Unit = {},
     onApplyFindAndReplace: () -> Unit = {},
     onUndoFindAndReplace: () -> Unit = {},
+    onOpenRetranslationEnginePicker: () -> Unit = {},
+    onSelectRetranslationProvider: (Provider) -> Unit = {},
+    onRetryRetranslationModels: () -> Unit = {},
+    onSelectRetranslationModel: (String) -> Unit = {},
+    onSelectRetranslationEffort: (String?) -> Unit = {},
+    onResetRetranslationEngine: () -> Unit = {},
+    onAcceptRetranslationConsent: () -> Unit = {},
+    onDismissRetranslationConsent: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val snackbarHostState = remember { SnackbarHostState() }
@@ -330,6 +362,7 @@ internal fun ReviewExportContent(
     var filtersExpanded by rememberSaveable { mutableStateOf(false) }
     var showBilingualStyleDialog by rememberSaveable { mutableStateOf(false) }
     var showChapterDialog by rememberSaveable { mutableStateOf(false) }
+    var showEnginePickerSheet by rememberSaveable { mutableStateOf(false) }
     var pendingBatchTargets by remember { mutableStateOf<List<ReviewBlockKey>?>(null) }
 
     var editingChunkId by rememberSaveable { mutableStateOf<Long?>(null) }
@@ -439,6 +472,12 @@ internal fun ReviewExportContent(
                             onOpenChapterDialog = { showChapterDialog = true },
                             onOpenFindAndReplace = onOpenFindAndReplace,
                             onUndoFindAndReplace = onUndoFindAndReplace,
+                            onOpenEnginePicker = {
+                                if (!uiState.isBusy) {
+                                    onOpenRetranslationEnginePicker()
+                                    showEnginePickerSheet = true
+                                }
+                            },
                         )
 
                         HorizontalDivider(color = BookconverterTheme.colors.stroke)
@@ -779,6 +818,7 @@ internal fun ReviewExportContent(
                     )
                 },
                 text = {
+                    val engine = uiState.retranslationEngine
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text(
                             text = "Escopo ativo: $scopeDescription",
@@ -786,8 +826,58 @@ internal fun ReviewExportContent(
                             fontSize = 14.sp,
                             fontWeight = FontWeight.Medium,
                         )
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(
+                                    if (engine.isOverridden) BookconverterTheme.colors.accentSoft else BookconverterTheme.colors.field,
+                                )
+                                .border(
+                                    1.dp,
+                                    if (engine.isOverridden) BookconverterTheme.colors.accent else BookconverterTheme.colors.stroke,
+                                    RoundedCornerShape(10.dp),
+                                )
+                                .padding(horizontal = 10.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = if (engine.isOverridden) "Motor personalizado" else "Motor da tradução",
+                                    color = BookconverterTheme.colors.textTertiary,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                                Text(
+                                    text = engine.compactLabel(),
+                                    color = BookconverterTheme.colors.textPrimary,
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            TextButton(
+                                onClick = {
+                                    if (!uiState.isBusy) {
+                                        onOpenRetranslationEnginePicker()
+                                        showEnginePickerSheet = true
+                                    }
+                                },
+                                enabled = !uiState.isBusy,
+                                modifier = Modifier.defaultMinSize(minHeight = AdaptiveControlsDefaults.MinTouchTargetHeight),
+                            ) {
+                                Text(
+                                    text = "Alterar",
+                                    color = BookconverterTheme.colors.accentText,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                            }
+                        }
                         Text(
-                            text = "Os ${targets.size} blocos serão retraduzidos em sequência usando o provedor configurado. Cada bloco concluído é salvo automaticamente e você pode cancelar a qualquer momento.",
+                            text = "Os ${targets.size} blocos serão retraduzidos em sequência. Cada bloco concluído é salvo automaticamente e você pode cancelar a qualquer momento.",
                             color = BookconverterTheme.colors.textSecondary,
                             fontSize = 13.sp,
                         )
@@ -815,6 +905,68 @@ internal fun ReviewExportContent(
                         modifier = Modifier
                             .defaultMinSize(minHeight = AdaptiveControlsDefaults.MinTouchTargetHeight)
                             .semantics { contentDescription = "Cancelar confirmação de retradução em lote" },
+                    ) {
+                        Text("Cancelar", color = BookconverterTheme.colors.textSecondary)
+                    }
+                },
+            )
+        }
+
+        // Retranslation Engine Picker Sheet
+        if (showEnginePickerSheet && !isReviewResourceMissing(uiState)) {
+            RetranslationEnginePickerSheet(
+                engine = uiState.retranslationEngine,
+                enabled = !uiState.isBusy,
+                onSelectProvider = onSelectRetranslationProvider,
+                onRetryModels = onRetryRetranslationModels,
+                onSelectModel = onSelectRetranslationModel,
+                onSelectEffort = onSelectRetranslationEffort,
+                onResetToJobDefault = onResetRetranslationEngine,
+                onOpenProviders = {
+                    showEnginePickerSheet = false
+                    onOpenProviders()
+                },
+                onDismiss = { showEnginePickerSheet = false },
+            )
+        }
+
+        // Provider privacy consent dialog when switching to an unconsented provider
+        uiState.retranslationEngine.pendingConsentProvider?.let { consentProvider ->
+            AlertDialog(
+                onDismissRequest = onDismissRetranslationConsent,
+                containerColor = BookconverterTheme.colors.surface,
+                titleContentColor = BookconverterTheme.colors.textPrimary,
+                textContentColor = BookconverterTheme.colors.textSecondary,
+                shape = RoundedCornerShape(16.dp),
+                title = {
+                    Text(
+                        text = "Enviar trechos para ${consentProvider.label}?",
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 18.sp,
+                    )
+                },
+                text = {
+                    Column {
+                        Text(
+                            text = "Os blocos selecionados serão enviados diretamente para ${consentProvider.label} para retradução. O BookConverter não armazena nem intermedeia seu texto.",
+                            fontSize = 14.sp,
+                            color = BookconverterTheme.colors.textSecondary,
+                        )
+                        ProviderPrivacyNotice(provider = consentProvider)
+                    }
+                },
+                confirmButton = {
+                    PrimaryButton(
+                        onClick = onAcceptRetranslationConsent,
+                        shape = RoundedCornerShape(8.dp),
+                    ) {
+                        Text("Continuar", fontWeight = FontWeight.SemiBold)
+                    }
+                },
+                dismissButton = {
+                    TextButton(
+                        onClick = onDismissRetranslationConsent,
+                        modifier = Modifier.defaultMinSize(minHeight = AdaptiveControlsDefaults.MinTouchTargetHeight),
                     ) {
                         Text("Cancelar", color = BookconverterTheme.colors.textSecondary)
                     }
@@ -1092,6 +1244,7 @@ private fun ReviewPinnedToolbar(
     onOpenChapterDialog: () -> Unit,
     onOpenFindAndReplace: () -> Unit,
     onUndoFindAndReplace: () -> Unit,
+    onOpenEnginePicker: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val canModifyBlocks = !uiState.isBusy
@@ -1190,6 +1343,43 @@ private fun ReviewPinnedToolbar(
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
+            }
+
+            val engine = uiState.retranslationEngine
+            val engineLabel = engine.compactLabel()
+            AdaptiveOutlinedButton(
+                onClick = onOpenEnginePicker,
+                enabled = canModifyBlocks,
+                modifier = Modifier
+                    .widthIn(max = 240.dp)
+                    .testTag("review_engine_picker_button")
+                    .semantics {
+                        contentDescription = if (engine.isOverridden) {
+                            "Motor de retradução personalizado: $engineLabel. Toque para alterar"
+                        } else {
+                            "Motor de retradução: $engineLabel. Toque para alterar"
+                        }
+                    },
+                minHeight = AdaptiveControlsDefaults.MinTouchTargetHeight,
+                shape = RoundedCornerShape(10.dp),
+                border = BorderStroke(
+                    1.dp,
+                    if (engine.isOverridden) BookconverterTheme.colors.accent else BookconverterTheme.colors.stroke,
+                ),
+                colors = ButtonDefaults.outlinedButtonColors(
+                    containerColor = if (engine.isOverridden) BookconverterTheme.colors.accentSoft else BookconverterTheme.colors.field,
+                    contentColor = if (engine.isOverridden) BookconverterTheme.colors.accentText else BookconverterTheme.colors.textPrimary,
+                ),
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+            ) {
+                Text(
+                    text = "$engineLabel ▾",
+                    color = if (engine.isOverridden) BookconverterTheme.colors.accentText else BookconverterTheme.colors.textSecondary,
+                    fontSize = 12.sp,
+                    fontWeight = if (engine.isOverridden) FontWeight.SemiBold else FontWeight.Medium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
             }
 
             AdaptiveOutlinedButton(
@@ -2133,6 +2323,20 @@ private fun ReviewBlockCard(
                             fontWeight = FontWeight.Medium,
                         )
                     }
+                } else if (item.status == ChunkStatus.FAILED.name) {
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(BookconverterTheme.colors.dangerSoft)
+                            .padding(horizontal = 8.dp, vertical = 3.dp),
+                    ) {
+                        Text(
+                            text = "Falhou",
+                            fontSize = 11.sp,
+                            color = BookconverterTheme.colors.danger,
+                            fontWeight = FontWeight.Medium,
+                        )
+                    }
                 } else {
                     Box(
                         modifier = Modifier
@@ -2201,6 +2405,13 @@ private fun ReviewBlockCard(
                         text = item.translatedText.orEmpty(),
                         fontSize = 13.sp,
                         color = BookconverterTheme.colors.textPrimary,
+                        lineHeight = 18.sp,
+                    )
+                } else if (!item.errorMessage.isNullOrBlank()) {
+                    Text(
+                        text = "Falha na tradução: ${item.errorMessage}",
+                        fontSize = 13.sp,
+                        color = BookconverterTheme.colors.danger,
                         lineHeight = 18.sp,
                     )
                 } else {
@@ -2513,5 +2724,116 @@ private fun FindAndReplaceDialog(
                 }
             }
         }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun RetranslationEnginePickerSheet(
+    engine: ReviewRetranslationEngineState,
+    enabled: Boolean,
+    onSelectProvider: (Provider) -> Unit,
+    onRetryModels: () -> Unit,
+    onSelectModel: (String) -> Unit,
+    onSelectEffort: (String?) -> Unit,
+    onResetToJobDefault: () -> Unit,
+    onOpenProviders: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    var showModelPicker by rememberSaveable { mutableStateOf(false) }
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        containerColor = BookconverterTheme.colors.surface,
+    ) {
+        LazyColumn(
+            modifier = Modifier.fillMaxWidth(),
+            contentPadding = PaddingValues(start = 24.dp, end = 24.dp, bottom = 28.dp),
+        ) {
+            item(key = "engine_picker_content") {
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    Text(
+                        text = "Motor de retradução",
+                        color = BookconverterTheme.colors.textPrimary,
+                        fontSize = 22.sp,
+                        fontFamily = Serif,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    Text(
+                        text = "Aplica-se apenas às retraduções desta sessão de revisão, sem alterar o histórico da tradução original.",
+                        color = BookconverterTheme.colors.textSecondary,
+                        fontSize = 13.sp,
+                        modifier = Modifier.padding(top = 4.dp),
+                    )
+
+                    TranslationProviderSection(
+                        availableProviders = engine.availableProviders,
+                        selectedProvider = engine.activeProvider,
+                        onSelectProvider = onSelectProvider,
+                        onOpenProviders = onOpenProviders,
+                        enabled = enabled,
+                    )
+
+                    if (engine.activeProvider != null) {
+                        TranslationModelSection(
+                            models = engine.models,
+                            selectedModel = engine.activeModel,
+                            onRetryModels = onRetryModels,
+                            onOpenModelPicker = { showModelPicker = true },
+                            enabled = enabled,
+                        )
+
+                        TranslationEffortSection(
+                            selectedEffort = engine.activeEffort,
+                            rejectedEfforts = engine.rejectedEfforts,
+                            onSelectEffort = onSelectEffort,
+                            enabled = enabled,
+                            helperText = "Se o modelo rejeitar o esforço escolhido, a retradução tenta novamente automaticamente sem esse parâmetro.",
+                        )
+                    }
+
+                    if (engine.isOverridden) {
+                        Spacer(Modifier.height(16.dp))
+                        AdaptiveOutlinedButton(
+                            onClick = onResetToJobDefault,
+                            enabled = enabled,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("review_engine_reset_default_button"),
+                            minHeight = AdaptiveControlsDefaults.MinTouchTargetHeight,
+                            shape = RoundedCornerShape(12.dp),
+                            border = BorderStroke(1.dp, BookconverterTheme.colors.accent),
+                            colors = ButtonDefaults.outlinedButtonColors(
+                                containerColor = BookconverterTheme.colors.accentSoft,
+                                contentColor = BookconverterTheme.colors.accentText,
+                            ),
+                        ) {
+                            Text(
+                                text = "Restaurar padrão da tradução",
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                        }
+                    }
+
+                    Spacer(Modifier.height(16.dp))
+                    PrimaryButton(
+                        onClick = onDismiss,
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(12.dp),
+                    ) {
+                        Text("Concluir", fontWeight = FontWeight.SemiBold)
+                    }
+                }
+            }
+        }
+    }
+
+    if (showModelPicker && engine.models is Models.Ready) {
+        TranslationModelPickerSheet(
+            modelIds = engine.models.ids,
+            selectedModel = engine.activeModel,
+            onSelectModel = onSelectModel,
+            onDismiss = { showModelPicker = false },
+        )
     }
 }

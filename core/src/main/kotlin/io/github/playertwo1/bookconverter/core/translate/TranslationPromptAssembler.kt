@@ -107,6 +107,7 @@ class TranslationPromptAssembler internal constructor(
     fun systemPromptFor(
         sourceText: String,
         filterTermsToSource: Boolean = true,
+        precedingContext: String? = null,
     ): String {
         val selectedGlossary = if (filterTermsToSource) {
             glossaryIndex?.matchTerms(sourceText).orEmpty()
@@ -127,6 +128,7 @@ class TranslationPromptAssembler internal constructor(
             examplePairs = rankedPairs,
             bookContext = context.bookContext,
             customInstructions = context.customInstructions,
+            precedingContext = precedingContext,
         )
     }
 

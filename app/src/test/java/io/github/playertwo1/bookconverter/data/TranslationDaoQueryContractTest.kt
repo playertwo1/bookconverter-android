@@ -48,6 +48,10 @@ class TranslationDaoQueryContractTest {
     fun translationCacheTouchAndEvictionQueriesUseUpdatedAtAndByteSize() {
         val daoSrc = resolveDaoSource()
         assertTrue(
+            "Expected findCacheEntriesByKeys query filtering by updatedAt >= :minUpdatedAt",
+            daoSrc.contains("SELECT * FROM TranslationCacheEntry WHERE cacheKey IN (:cacheKeys) AND updatedAt >= :minUpdatedAt"),
+        )
+        assertTrue(
             "Expected touchCacheEntries query updating updatedAt by cacheKey IN (:cacheKeys)",
             daoSrc.contains("UPDATE TranslationCacheEntry SET updatedAt = :updatedAt WHERE cacheKey IN (:cacheKeys)"),
         )

@@ -15,6 +15,9 @@ import io.github.playertwo1.bookconverter.core.provider.GoogleDriveAuth
 import io.github.playertwo1.bookconverter.core.provider.GoogleDriveTokens
 import io.github.playertwo1.bookconverter.core.provider.PendingGoogleSignIn
 import io.github.playertwo1.bookconverter.core.provider.ProviderError
+import io.github.playertwo1.bookconverter.core.translate.DEFAULT_SLIDING_WINDOW_ENABLED
+import io.github.playertwo1.bookconverter.core.translate.DEFAULT_SLIDING_WINDOW_PARAGRAPHS
+import io.github.playertwo1.bookconverter.core.translate.clampSlidingWindowParagraphs
 import io.github.playertwo1.bookconverter.core.update.GitHubUpdateChecker
 import io.github.playertwo1.bookconverter.core.update.UpdateCheckResult
 import io.github.playertwo1.bookconverter.data.AppDatabase
@@ -81,6 +84,8 @@ data class SettingsUiState(
     val isCheckingUpdate: Boolean = false,
     val updateResult: UpdateCheckResult? = null,
     val useTranslationCacheByDefault: Boolean = true,
+    val useSlidingWindowContextByDefault: Boolean = DEFAULT_SLIDING_WINDOW_ENABLED,
+    val slidingWindowParagraphLimit: Int = DEFAULT_SLIDING_WINDOW_PARAGRAPHS,
     val cachedEntriesCount: Int = 0,
     val cachedBooks: List<CachedBookSummary> = emptyList(),
     val isClearingCache: Boolean = false,
@@ -128,6 +133,12 @@ internal interface UpdateGateway {
 
 internal interface TranslationCacheGateway {
     var useCacheByDefault: Boolean
+    var useSlidingWindowByDefault: Boolean
+        get() = DEFAULT_SLIDING_WINDOW_ENABLED
+        set(_) {}
+    var slidingWindowParagraphLimit: Int
+        get() = DEFAULT_SLIDING_WINDOW_PARAGRAPHS
+        set(_) {}
     fun observeEntryCount(): Flow<Int>
     fun observeCachedBooks(): Flow<List<CachedBookSummary>>
     suspend fun clearAll()
@@ -164,6 +175,8 @@ internal class SettingsController(
         val driveClientId: String,
         val hasDriveClientSecret: Boolean,
         val useTranslationCacheByDefault: Boolean,
+        val useSlidingWindowContextByDefault: Boolean,
+        val slidingWindowParagraphLimit: Int,
     )
 
     private val _uiState = MutableStateFlow(SettingsUiState(appVersion = appVersion))
@@ -185,6 +198,8 @@ internal class SettingsController(
     private var driveAutoUploadDirty = false
     private var driveFolderDirty = false
     private var cacheDefaultDirty = false
+    private var slidingWindowDefaultDirty = false
+    private var slidingWindowLimitDirty = false
 
     init {
         scope.launch {
@@ -199,6 +214,8 @@ internal class SettingsController(
                     driveClientId = driveStore.clientId,
                     hasDriveClientSecret = driveStore.hasClientSecret,
                     useTranslationCacheByDefault = translationCache.useCacheByDefault,
+                    useSlidingWindowContextByDefault = translationCache.useSlidingWindowByDefault,
+                    slidingWindowParagraphLimit = translationCache.slidingWindowParagraphLimit,
                 )
             }
             _uiState.update { state ->
@@ -211,6 +228,8 @@ internal class SettingsController(
                     driveClientId = if (driveClientIdDirty) state.driveClientId else loaded.driveClientId,
                     hasDriveClientSecret = if (driveAuthDirty) state.hasDriveClientSecret else loaded.hasDriveClientSecret,
                     useTranslationCacheByDefault = if (cacheDefaultDirty) state.useTranslationCacheByDefault else loaded.useTranslationCacheByDefault,
+                    useSlidingWindowContextByDefault = if (slidingWindowDefaultDirty) state.useSlidingWindowContextByDefault else loaded.useSlidingWindowContextByDefault,
+                    slidingWindowParagraphLimit = if (slidingWindowLimitDirty) state.slidingWindowParagraphLimit else loaded.slidingWindowParagraphLimit,
                 )
             }
         }
@@ -679,6 +698,19 @@ internal class SettingsController(
         }
     }
 
+    fun setUseSlidingWindowContextByDefault(enabled: Boolean) {
+        slidingWindowDefaultDirty = true
+        translationCache.useSlidingWindowByDefault = enabled
+        _uiState.update { it.copy(useSlidingWindowContextByDefault = enabled) }
+    }
+
+    fun setSlidingWindowParagraphLimit(limit: Int) {
+        val clamped = clampSlidingWindowParagraphs(limit)
+        slidingWindowLimitDirty = true
+        translationCache.slidingWindowParagraphLimit = clamped
+        _uiState.update { it.copy(slidingWindowParagraphLimit = clamped) }
+    }
+
     fun clearAllTranslationCache() {
         if (_uiState.value.isClearingCache) return
         scope.launch {
@@ -814,6 +846,18 @@ class SettingsViewModel(private val app: Application) : AndroidViewModel(app) {
                     providerSettings.useTranslationCacheByDefault = value
                 }
 
+            override var useSlidingWindowByDefault: Boolean
+                get() = providerSettings.useSlidingWindowContextByDefault
+                set(value) {
+                    providerSettings.useSlidingWindowContextByDefault = value
+                }
+
+            override var slidingWindowParagraphLimit: Int
+                get() = providerSettings.slidingWindowParagraphLimit
+                set(value) {
+                    providerSettings.slidingWindowParagraphLimit = value
+                }
+
             override fun observeEntryCount(): Flow<Int> = translationDao.observeCacheEntryCount()
 
             override fun observeCachedBooks(): Flow<List<CachedBookSummary>> = translationDao.observeCachedBooks()
@@ -862,6 +906,8 @@ class SettingsViewModel(private val app: Application) : AndroidViewModel(app) {
     fun openExternalUrl(url: String) = controller.openExternalUrl(url)
 
     fun setUseTranslationCacheByDefault(enabled: Boolean) = controller.setUseTranslationCacheByDefault(enabled)
+    fun setUseSlidingWindowContextByDefault(enabled: Boolean) = controller.setUseSlidingWindowContextByDefault(enabled)
+    fun setSlidingWindowParagraphLimit(limit: Int) = controller.setSlidingWindowParagraphLimit(limit)
     fun clearAllTranslationCache() = controller.clearAllTranslationCache()
     fun clearTranslationCacheForBook(bookId: Long, bookTitle: String) = controller.clearTranslationCacheForBook(bookId, bookTitle)
 

@@ -5,11 +5,14 @@ import io.github.playertwo1.bookconverter.core.epub.EpubException
 import io.github.playertwo1.bookconverter.core.epub.Verification
 import io.github.playertwo1.bookconverter.data.Book
 import io.github.playertwo1.bookconverter.data.ImportResult
+import kotlinx.coroutines.asCoroutineDispatcher
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.util.concurrent.Executors
 
 class LibraryBatchImportAndSelectionTest {
 
@@ -216,5 +219,108 @@ class LibraryBatchImportAndSelectionTest {
             failures = listOf(BatchImportFailure("bad.epub", "Arquivo corrompido")),
         )
         assertEquals(LibraryBannerSeverity.ERROR, resolveBatchImportSeverity(allFailed))
+    }
+
+    @Test
+    fun libraryDeleteControllerRejectsBackToBackDeletesBeforeCoroutineStarts() = runBlocking {
+        val executor = Executors.newSingleThreadExecutor()
+        val dispatcher = executor.asCoroutineDispatcher()
+        val scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + dispatcher)
+        val deleteStarted = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val deleteGate = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val invocations = java.util.concurrent.atomic.AtomicInteger(0)
+        val messages = mutableListOf<String>()
+
+        try {
+            val controller = LibraryDeleteController(
+                scope = scope,
+                deleteAction = { bookId ->
+                    invocations.incrementAndGet()
+                    deleteStarted.complete(Unit)
+                    deleteGate.await()
+                    io.github.playertwo1.bookconverter.data.BookDeleteResult.Deleted(
+                        bookId = bookId,
+                        bookTitle = "Livro $bookId",
+                        sizeBytes = 1024L,
+                        fileDeleted = true,
+                    )
+                },
+                onMessage = { messages += it },
+            )
+
+            controller.deleteBook(10L)
+            // Synchronous second call before coroutine finishes (or even starts) must be ignored.
+            controller.deleteBook(20L)
+            assertEquals(10L, controller.deletingBookId.value)
+
+            deleteStarted.await()
+            deleteGate.complete(Unit)
+
+            val deadline = System.currentTimeMillis() + 3_000L
+            while (controller.deletingBookId.value != null && System.currentTimeMillis() < deadline) {
+                kotlinx.coroutines.delay(10L)
+            }
+
+            assertEquals(1, invocations.get())
+            assertEquals(null, controller.deletingBookId.value)
+            assertEquals(1, messages.size)
+        } finally {
+            scope.cancel()
+            dispatcher.close()
+            executor.shutdownNow()
+        }
+    }
+
+    @Test
+    fun libraryImportControllerRejectsOverlappingSingleAndMultipleImportsAndResetsOnCompletion() = runBlocking {
+        val executor = Executors.newSingleThreadExecutor()
+        val dispatcher = executor.asCoroutineDispatcher()
+        val scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + dispatcher)
+        val importStarted = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val importGate = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val invocations = java.util.concurrent.atomic.AtomicInteger(0)
+        val messages = mutableListOf<Pair<String, LibraryBannerSeverity>>()
+        val selections = mutableListOf<List<Long>>()
+
+        try {
+            val controller = LibraryImportController<String>(
+                scope = scope,
+                ioDispatcher = dispatcher,
+                displayNameOf = { it },
+                importOne = { name ->
+                    invocations.incrementAndGet()
+                    importStarted.complete(Unit)
+                    importGate.await()
+                    ImportResult(sampleBook(1L, name), alreadyInLibrary = false, dummyVerification)
+                },
+                onMessage = { text, severity -> messages += text to severity },
+                onActivateSelection = { selections += it },
+            )
+
+            controller.import("first.epub") {}
+            assertTrue("importing must be claimed synchronously", controller.importing.value)
+            // Back-to-back single and batch imports must be ignored without mutating state.
+            controller.import("second.epub") {}
+            controller.importMultiple(listOf("third.epub", "fourth.epub")) {}
+
+            importStarted.await()
+            assertEquals(null, controller.importProgress.value)
+            importGate.complete(Unit)
+
+            val deadline = System.currentTimeMillis() + 3_000L
+            while (controller.importing.value && System.currentTimeMillis() < deadline) {
+                kotlinx.coroutines.delay(10L)
+            }
+
+            assertEquals(1, invocations.get())
+            assertFalse(controller.importing.value)
+            assertEquals(null, controller.importProgress.value)
+            assertEquals(1, messages.size)
+            assertTrue(selections.isEmpty())
+        } finally {
+            scope.cancel()
+            dispatcher.close()
+            executor.shutdownNow()
+        }
     }
 }

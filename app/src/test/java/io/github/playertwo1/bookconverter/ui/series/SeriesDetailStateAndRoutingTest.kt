@@ -1,6 +1,7 @@
 package io.github.playertwo1.bookconverter.ui.series
 
 import io.github.playertwo1.bookconverter.data.GlossaryEntry
+import kotlinx.coroutines.flow.take
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -139,6 +140,64 @@ class SeriesDetailStateAndRoutingTest {
     }
 
     @Test
+    fun handleSeriesDetailBackShowsDiscardDialogWhenExtractingMemory() {
+        var discardShown = 0
+        var backCalls = 0
+
+        handleSeriesDetailBack(
+            isNotesModified = false,
+            isExtractingMemory = true,
+            onShowDiscardDialog = { discardShown++ },
+            onBack = { backCalls++ },
+        )
+
+        assertEquals(1, discardShown)
+        assertEquals(0, backCalls)
+    }
+
+    @Test
+    fun observeSeriesDetailLoadStateTransitionsFromLoadingToFoundAndMissing() = kotlinx.coroutines.runBlocking {
+        val sampleSeries = io.github.playertwo1.bookconverter.data.Series(
+            id = 42L,
+            name = "O Senhor dos Anéis",
+            author = "J.R.R. Tolkien",
+            styleNotes = "",
+            glossaryVersion = 1,
+            createdAt = 1L,
+            updatedAt = 1L,
+        )
+        val selectedId = kotlinx.coroutines.flow.MutableStateFlow<Long?>(42L)
+        val missingEmissions = mutableListOf<SeriesDetailLoadState>()
+        observeSeriesDetailLoadState(
+            selectedSeriesId = selectedId,
+            observeById = { kotlinx.coroutines.flow.flowOf(null) },
+        ).take(2).collect { missingEmissions += it }
+        assertEquals(
+            listOf(SeriesDetailLoadState.Loading, SeriesDetailLoadState.Missing),
+            missingEmissions,
+        )
+
+        val foundEmissions = mutableListOf<SeriesDetailLoadState>()
+        observeSeriesDetailLoadState(
+            selectedSeriesId = selectedId,
+            observeById = { kotlinx.coroutines.flow.flowOf(sampleSeries) },
+        ).take(2).collect { foundEmissions += it }
+        assertEquals(
+            listOf(SeriesDetailLoadState.Loading, SeriesDetailLoadState.Found(sampleSeries)),
+            foundEmissions,
+        )
+    }
+
+    @Test
+    fun isSeriesErrorMessageClassifiesErrorsAndSuccessMessages() {
+        assertTrue(isSeriesErrorMessage("Erro ao importar .txt: formato inválido na linha 4."))
+        assertTrue(isSeriesErrorMessage("Falha ao exportar glossário."))
+        assertTrue(isSeriesErrorMessage("Não foi possível ler o arquivo."))
+        assertFalse(isSeriesErrorMessage("Termo salvo no glossário."))
+        assertFalse(isSeriesErrorMessage("Notas de estilo salvas."))
+    }
+
+    @Test
     fun seriesScreenHidesDecorativeChevronsFromTalkBackAndUsesKeyedLazyItems() {
         val src = resolveSource("io/github/playertwo1/bookconverter/ui/series/SeriesScreen.kt")
 
@@ -151,11 +210,19 @@ class SeriesDetailStateAndRoutingTest {
         )
 
         val detailHeader = src
-            .substringAfter("item(key = \"series-detail-header\")")
-            .substringBefore("message?.let")
+            .substringAfter("// Pinned Header, Section Tabs, and Persistent Error Banner")
+            .substringBefore("LazyColumn(")
         assertTrue(
-            "SeriesDetailScreen top Back chevron must use clearAndSetSemantics {}",
+            "SeriesDetailScreen pinned top Back chevron must use clearAndSetSemantics {}",
             detailHeader.contains("\"‹\"") && detailHeader.contains("Modifier.clearAndSetSemantics {}"),
+        )
+        assertTrue(
+            "SeriesDetailScreen must include pinned 3-tab switcher",
+            detailHeader.contains("SeriesDetailTab.entries.forEach"),
+        )
+        assertTrue(
+            "SeriesDetailScreen must render pinned persistent error banner",
+            detailHeader.contains("SeriesPinnedErrorBanner("),
         )
 
         val pickBookDialog = src
@@ -166,32 +233,52 @@ class SeriesDetailStateAndRoutingTest {
             pickBookDialog.contains("\"›\"") && pickBookDialog.contains("Modifier.clearAndSetSemantics {}"),
         )
 
-        val detailSection = src
-            .substringAfter("// Section: Livros da Série")
-            .substringBefore("// Section: Zona de Perigo")
+        val detailBody = src
+            .substringAfter("LazyColumn(")
+            .substringBefore("SnackbarHost(")
         assertTrue(
             "linkedBooks must render as keyed LazyColumn items",
-            detailSection.contains("items(linkedBooks, key = { \"linked-book-\${it.id}\" })"),
+            detailBody.contains("items(linkedBooks, key = { \"linked-book-\${it.id}\" })"),
         )
         assertFalse(
             "linkedBooks must not render eagerly with forEach",
-            detailSection.contains("linkedBooks.forEach"),
+            detailBody.contains("linkedBooks.forEach"),
         )
         assertTrue(
             "filteredGlossary must render as keyed LazyColumn items",
-            detailSection.contains("items(filteredGlossary, key = { \"glossary-\${it.id}\" })"),
+            detailBody.contains("items(filteredGlossary, key = { \"glossary-\${it.id}\" })"),
         )
         assertFalse(
             "glossary must not render eagerly with forEach",
-            detailSection.contains("glossary.forEach"),
+            detailBody.contains("glossary.forEach"),
         )
         assertTrue(
             "filteredEntries must render as keyed LazyColumn items",
-            detailSection.contains("items(filteredEntries, key = { \"memory-\${it.id}\" })"),
+            detailBody.contains("items(filteredEntries, key = { \"memory-\${it.id}\" })"),
         )
         assertFalse(
             "filteredEntries must not render eagerly with forEach",
-            detailSection.contains("filteredEntries.forEach"),
+            detailBody.contains("filteredEntries.forEach"),
+        )
+
+        assertTrue(
+            "SeriesDetailScreen must provide polite live regions on SnackbarHost and pinned error banner",
+            src.contains("LiveRegionMode.Polite") && src.contains("SnackbarHost("),
+        )
+        assertTrue(
+            "SeriesDetailRoute must render MissingSeriesCard when series is missing",
+            src.contains("MissingSeriesCard(") && src.contains("Voltar às séries"),
+        )
+
+        val editDialog = src
+            .substringAfter("private fun EditSeriesDialog(")
+            .substringBefore("private fun LinkBooksDialog(")
+        assertTrue(
+            "EditSeriesDialog must stay mounted and forward current drafts to BookMetadataLookupDialog",
+            editDialog.contains("BookMetadataLookupDialog(") &&
+                editDialog.contains("currentSeriesName = name") &&
+                editDialog.contains("currentSeriesAuthor = author") &&
+                editDialog.contains("currentSeriesSummary = summary"),
         )
     }
 }

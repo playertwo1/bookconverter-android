@@ -61,6 +61,81 @@ class TranslationCacheEvictionTest {
     }
 
     @Test
+    fun findCachedTranslationsExcludesExpiredEntriesAndKeepsExactBoundary() = runBlocking {
+        val dao = InMemoryCacheTranslationDao()
+        val ctx = sampleContext()
+        val ttlMs = 1_000L
+        val now = 10_000L
+        val cutoff = now - ttlMs // 9_000L
+
+        val expiredParts = ctx.buildKeyParts("⟦1⟧Expired")
+        val boundaryParts = ctx.buildKeyParts("⟦1⟧Boundary")
+        val freshParts = ctx.buildKeyParts("⟦1⟧Fresh")
+
+        dao.upsertCacheEntry(expiredParts.cacheKey, 1L, expiredParts.sourceTextHash, expiredParts.contextFingerprint, "⟦1⟧Expirado", cutoff - 1L)
+        dao.upsertCacheEntry(boundaryParts.cacheKey, 1L, boundaryParts.sourceTextHash, boundaryParts.contextFingerprint, "⟦1⟧Limite", cutoff)
+        dao.upsertCacheEntry(freshParts.cacheKey, 1L, freshParts.sourceTextHash, freshParts.contextFingerprint, "⟦1⟧Fresco", now - 10L)
+
+        val result = TranslationJobPreparer.findCachedTranslationsBySource(
+            translationDao = dao,
+            cacheContext = ctx,
+            encodedSources = listOf("⟦1⟧Expired", "⟦1⟧Boundary", "⟦1⟧Fresh"),
+            now = now,
+            ttlMs = ttlMs,
+            touchOnHit = true,
+        )
+
+        assertEquals(
+            mapOf(
+                "⟦1⟧Boundary" to "⟦1⟧Limite",
+                "⟦1⟧Fresh" to "⟦1⟧Fresco",
+            ),
+            result,
+        )
+        // Expired row must not be touched or resurrected
+        assertEquals(cutoff - 1L, dao.entryByKey(expiredParts.cacheKey)?.updatedAt)
+        assertEquals(now, dao.entryByKey(boundaryParts.cacheKey)?.updatedAt)
+        assertEquals(now, dao.entryByKey(freshParts.cacheKey)?.updatedAt)
+        assertEquals(listOf(listOf(boundaryParts.cacheKey, freshParts.cacheKey) to now), dao.touchCalls)
+    }
+
+    @Test
+    fun previewLookupSkipsTouchCacheEntriesAndRespectsTtl() = runBlocking {
+        val dao = InMemoryCacheTranslationDao()
+        val ctx = sampleContext()
+        val now = 100_000L
+        val ttlMs = 10_000L
+        val freshParts = ctx.buildKeyParts("⟦1⟧Fresh")
+        val expiredParts = ctx.buildKeyParts("⟦1⟧Old")
+
+        dao.upsertCacheEntry(freshParts.cacheKey, 1L, freshParts.sourceTextHash, freshParts.contextFingerprint, "⟦1⟧Recente", now - 1_000L)
+        dao.upsertCacheEntry(expiredParts.cacheKey, 1L, expiredParts.sourceTextHash, expiredParts.contextFingerprint, "⟦1⟧Antigo", now - ttlMs - 1L)
+
+        val bySource = TranslationJobPreparer.findCachedTranslationsBySource(
+            translationDao = dao,
+            cacheContext = ctx,
+            encodedSources = listOf("⟦1⟧Fresh", "⟦1⟧Old"),
+            now = now,
+            ttlMs = ttlMs,
+            touchOnHit = false,
+        )
+        assertEquals(mapOf("⟦1⟧Fresh" to "⟦1⟧Recente"), bySource)
+        assertTrue("touchOnHit=false must make zero touchCacheEntries calls", dao.touchCalls.isEmpty())
+        assertEquals(now - 1_000L, dao.entryByKey(freshParts.cacheKey)?.updatedAt)
+
+        val byIndex = TranslationJobPreparer.findCachedTranslationsByIndex(
+            translationDao = dao,
+            cacheContext = ctx,
+            encodedSources = listOf("⟦1⟧Fresh", "⟦1⟧Old"),
+            now = now,
+            ttlMs = ttlMs,
+            touchOnHit = false,
+        )
+        assertEquals(mapOf(0 to "⟦1⟧Recente"), byIndex)
+        assertTrue("findCachedTranslationsByIndex with touchOnHit=false must not touch cache", dao.touchCalls.isEmpty())
+    }
+
+    @Test
     fun pruneCacheEvictsExpiredRowsFirstThenLruByCountAndByteBudget() = runBlocking {
         val dao = InMemoryCacheTranslationDao()
         val ctx = sampleContext()
@@ -362,6 +437,8 @@ class TranslationCacheEvictionTest {
         fun entryByKey(key: String): TranslationCacheEntry? = entriesByKey[key]
         fun containsKey(key: String): Boolean = key in entriesByKey
 
+        override suspend fun chunkSourceWindowRowsForJob(jobId: Long): List<ChunkSourceWindowRow> = emptyList()
+
         override suspend fun pruneCache(
             now: Long,
             ttlMs: Long,
@@ -395,7 +472,10 @@ class TranslationCacheEvictionTest {
             )
         }
 
-        override suspend fun findCacheEntriesByKeys(cacheKeys: List<String>): List<TranslationCacheEntry> = cacheKeys.mapNotNull { entriesByKey[it] }
+        override suspend fun findCacheEntriesByKeys(
+            cacheKeys: List<String>,
+            minUpdatedAt: Long,
+        ): List<TranslationCacheEntry> = cacheKeys.mapNotNull { entriesByKey[it] }.filter { it.updatedAt >= minUpdatedAt }
 
         override suspend fun touchCacheEntries(cacheKeys: List<String>, updatedAt: Long): Int {
             touchCalls += cacheKeys.toList() to updatedAt

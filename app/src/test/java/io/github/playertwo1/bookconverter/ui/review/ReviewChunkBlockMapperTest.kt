@@ -496,4 +496,35 @@ class ReviewChunkBlockMapperTest {
             cachedElapsedMs < legacyElapsedMs,
         )
     }
+
+    @Test
+    fun propagatesFailedChunkErrorMessageAndInvalidatesSliceCacheOnChange() {
+        val mapper = ReviewChunkBlockMapper()
+        val failedChunk = chunk(
+            id = 42L,
+            chunkIndex = 0,
+            blockCount = 2,
+            sourceText = encodeBlocks("Orig A", "Orig B"),
+            translatedText = null,
+            status = ChunkStatus.FAILED,
+        ).copy(errorMessage = "Recusado pela política")
+
+        val first = mapper.map(listOf(failedChunk))
+        assertEquals(listOf("Recusado pela política", "Recusado pela política"), first.blocks.map { it.errorMessage })
+
+        // Updating only errorMessage must invalidate SliceCacheKey and emit the updated message
+        val updatedError = mapper.map(listOf(failedChunk.copy(errorMessage = "Erro 500 após 3 tentativas")))
+        assertEquals(listOf("Erro 500 após 3 tentativas", "Erro 500 após 3 tentativas"), updatedError.blocks.map { it.errorMessage })
+
+        // Partially translated chunk clears errorMessage on translated block while keeping it on pending block
+        val partiallyTranslated = mapper.map(
+            listOf(
+                failedChunk.copy(
+                    translatedText = encodeBlocks("Trad A", ""),
+                    errorMessage = "Bloco 2 falhou",
+                ),
+            ),
+        )
+        assertEquals(listOf(null, "Bloco 2 falhou"), partiallyTranslated.blocks.map { it.errorMessage })
+    }
 }

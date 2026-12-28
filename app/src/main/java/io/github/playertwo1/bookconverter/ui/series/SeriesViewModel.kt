@@ -46,12 +46,15 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -125,6 +128,44 @@ internal suspend fun unlinkMetadataInStorage(
     return true
 }
 
+internal enum class SeriesDetailTab(val label: String) {
+    OVERVIEW("Visão geral"),
+    GLOSSARY("Glossário"),
+    MEMORY("Memória IA"),
+}
+
+sealed interface SeriesDetailLoadState {
+    data object Loading : SeriesDetailLoadState
+    data class Found(val series: Series) : SeriesDetailLoadState
+    data object Missing : SeriesDetailLoadState
+}
+
+@OptIn(ExperimentalCoroutinesApi::class)
+internal fun observeSeriesDetailLoadState(
+    selectedSeriesId: Flow<Long?>,
+    observeById: (Long) -> Flow<Series?>,
+): Flow<SeriesDetailLoadState> = selectedSeriesId.flatMapLatest { id ->
+    if (id == null) {
+        flowOf(SeriesDetailLoadState.Loading)
+    } else {
+        observeById(id)
+            .map { series ->
+                if (series != null) SeriesDetailLoadState.Found(series) else SeriesDetailLoadState.Missing
+            }
+            .onStart { emit(SeriesDetailLoadState.Loading) }
+    }
+}
+
+internal fun isSeriesErrorMessage(message: String): Boolean {
+    val trimmed = message.trim()
+    return trimmed.startsWith("Erro", ignoreCase = true) ||
+        trimmed.startsWith("Falha", ignoreCase = true) ||
+        trimmed.startsWith("Não foi possível", ignoreCase = true) ||
+        trimmed.startsWith("Nenhum provedor", ignoreCase = true) ||
+        trimmed.startsWith("Credencial", ignoreCase = true) ||
+        trimmed.contains("inválid", ignoreCase = true)
+}
+
 @OptIn(ExperimentalCoroutinesApi::class)
 class SeriesViewModel(app: Application) : AndroidViewModel(app) {
     private val db = AppDatabase.get(app)
@@ -158,6 +199,11 @@ class SeriesViewModel(app: Application) : AndroidViewModel(app) {
 
     private val _selectedSeriesId = MutableStateFlow<Long?>(null)
     val selectedSeriesId: StateFlow<Long?> = _selectedSeriesId.asStateFlow()
+
+    val selectedSeriesLoadState: StateFlow<SeriesDetailLoadState> = observeSeriesDetailLoadState(
+        selectedSeriesId = _selectedSeriesId,
+        observeById = seriesDao::observeById,
+    ).stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), SeriesDetailLoadState.Loading)
 
     val selectedSeries: StateFlow<Series?> = _selectedSeriesId.flatMapLatest { id ->
         if (id != null) seriesDao.observeById(id) else flowOf(null)

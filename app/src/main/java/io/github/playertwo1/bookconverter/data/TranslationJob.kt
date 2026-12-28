@@ -94,4 +94,8 @@ data class TranslationJob(
     @ColumnInfo(defaultValue = "'SYNC'")
     val executionMode: String = "SYNC",
     val remoteBatchId: String? = null,
+    @ColumnInfo(defaultValue = "0")
+    val useSlidingWindowContext: Boolean = false,
+    @ColumnInfo(defaultValue = "3")
+    val slidingWindowParagraphLimit: Int = 3,
 )

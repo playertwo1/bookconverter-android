@@ -12,7 +12,6 @@ import io.github.playertwo1.bookconverter.core.provider.ProviderError
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
-import java.lang.ref.WeakReference
 
 /**
  * Settings and credentials for Google Drive backup / sync.
@@ -47,35 +46,8 @@ class GoogleDriveSettings internal constructor(
     )
 
     var tokens: GoogleDriveTokens?
-        get() {
-            val raw = prefs.getString(KEY_TOKENS, null)
-            if (raw == null) {
-                clearCachedTokensIfMatches(prefs)
-                return null
-            }
-            val cached = cachedTokens
-            if (cached != null && cached.matches(prefs, raw)) {
-                return cached.tokens
-            }
-            val decrypted = cipher.decrypt(KEY_TOKENS)
-            if (decrypted == null) {
-                clearCachedTokensIfMatches(prefs)
-                return null
-            }
-            val parsed = runCatching { GoogleDriveTokens.fromJson(decrypted) }.getOrNull() ?: return null
-            cachedTokens = CachedDriveTokens(WeakReference(prefs), raw, parsed)
-            return parsed
-        }
-        set(v) {
-            if (v == null) {
-                clearCachedTokensIfMatches(prefs)
-                prefs.edit().remove(KEY_TOKENS).commit()
-            } else {
-                val encrypted = cipher.encrypt(v.toJson())
-                prefs.edit().putString(KEY_TOKENS, encrypted).commit()
-                cachedTokens = CachedDriveTokens(WeakReference(prefs), encrypted, v)
-            }
-        }
+        get() = TOKEN_CACHE.get(prefs, cipher)
+        set(v) = TOKEN_CACHE.set(prefs, cipher, v)
 
     var clientId: String
         get() = prefs.getString(KEY_CLIENT_ID, "") ?: ""
@@ -122,24 +94,27 @@ class GoogleDriveSettings internal constructor(
     }
 
     suspend fun validAccessToken(): String? = withContext(Dispatchers.IO) {
-        val current = tokens ?: return@withContext null
-        if (!current.expiresSoon()) return@withContext current.accessToken
-        synchronized(REFRESH_LOCK) {
-            val t = tokens ?: return@withContext null
-            if (!t.expiresSoon()) return@withContext t.accessToken
-            try {
-                val refreshed = auth.refresh(t)
-                tokens = refreshed
-                refreshed.accessToken
-            } catch (e: ProviderError) {
-                if (e.kind == ErrorKind.SIGNED_OUT || e.status == 400 || e.status == 401) {
-                    clearAuth()
+        TOKEN_CACHE.withFreshValue(
+            prefs = prefs,
+            cipher = cipher,
+            isFresh = { !it.expiresSoon() },
+            onMissing = { null },
+            onFresh = { it.accessToken },
+            refresh = { t ->
+                try {
+                    val refreshed = auth.refresh(t)
+                    tokens = refreshed
+                    refreshed.accessToken
+                } catch (e: ProviderError) {
+                    if (e.kind == ErrorKind.SIGNED_OUT || e.status == 400 || e.status == 401) {
+                        clearAuth()
+                    }
+                    null
+                } catch (_: Exception) {
+                    null
                 }
-                null
-            } catch (_: Exception) {
-                null
-            }
-        }
+            },
+        )
     }
 
     suspend fun listFolders(parentId: String = "root"): List<DriveFolder> = withContext(Dispatchers.IO) {
@@ -164,16 +139,6 @@ class GoogleDriveSettings internal constructor(
         api.uploadFile(token, folderId, fileName, mimeType, file)
     }
 
-    private class CachedDriveTokens(
-        private val prefsRef: WeakReference<SharedPreferences>,
-        val rawCiphertext: String,
-        val tokens: GoogleDriveTokens,
-    ) {
-        fun matches(prefs: SharedPreferences, raw: String): Boolean = prefsRef.get() === prefs && rawCiphertext == raw
-
-        fun belongsTo(prefs: SharedPreferences): Boolean = prefsRef.get() === prefs
-    }
-
     private companion object {
         const val ALIAS = "google-drive-tokens"
         const val KEY_TOKENS = "gdrive.tokens"
@@ -182,15 +147,11 @@ class GoogleDriveSettings internal constructor(
         const val KEY_FOLDER_ID = "gdrive.selectedFolderId"
         const val KEY_FOLDER_NAME = "gdrive.selectedFolderName"
         const val KEY_AUTO_UPLOAD = "gdrive.autoUploadOnComplete"
-        val REFRESH_LOCK = Any()
 
-        @Volatile
-        var cachedTokens: CachedDriveTokens? = null
-
-        fun clearCachedTokensIfMatches(prefs: SharedPreferences) {
-            if (cachedTokens?.belongsTo(prefs) == true) {
-                cachedTokens = null
-            }
-        }
+        val TOKEN_CACHE = EncryptedPrefsCache(
+            key = KEY_TOKENS,
+            serialize = GoogleDriveTokens::toJson,
+            deserialize = GoogleDriveTokens::fromJson,
+        )
     }
 }

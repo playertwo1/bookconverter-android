@@ -27,6 +27,7 @@ internal class ReviewChunkBlockMapper(
         val chunkIndex: Int,
         val spineIndex: Int,
         val status: String,
+        val errorMessage: String?,
         val blockCount: Int,
         val sourceText: String,
         val translatedText: String?,
@@ -72,6 +73,7 @@ internal class ReviewChunkBlockMapper(
                 chunkIndex = chunk.chunkIndex,
                 spineIndex = chunk.spineIndex,
                 status = chunk.status,
+                errorMessage = chunk.errorMessage,
                 blockCount = chunk.blockCount,
                 sourceText = chunk.sourceText,
                 translatedText = chunk.translatedText,
@@ -124,6 +126,7 @@ internal class ReviewChunkBlockMapper(
                             originalText = original,
                             translatedText = translated,
                             status = blockStatus,
+                            errorMessage = if (isBlockTranslated) null else chunk.errorMessage,
                         ),
                     )
                 }

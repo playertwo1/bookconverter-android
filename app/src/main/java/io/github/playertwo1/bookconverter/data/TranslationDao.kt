@@ -109,6 +109,13 @@ data class BatchChunkMeta(
     val attemptCount: Int,
 )
 
+data class ChunkSourceWindowRow(
+    val id: Long,
+    val chunkIndex: Int,
+    val spineIndex: Int,
+    val sourceText: String,
+)
+
 data class BatchChunkCompletion(
     val chunkId: Long,
     val translatedText: String,
@@ -181,6 +188,7 @@ private suspend fun applyBatchWindowCompletions(
     updatedAt: Long,
     cacheContext: TranslationCacheContext?,
     snapshotsById: HashMap<Long, ChunkProgressSnapshot>,
+    precedingContextByChunkId: Map<Long, String?> = emptyMap(),
 ): BatchWindowDelta {
     var deltaDone = 0
     var deltaInputTokens = 0L
@@ -214,7 +222,15 @@ private suspend fun applyBatchWindowCompletions(
                 deltaInputTokens += item.inputTokens - previous.inputTokens
                 deltaOutputTokens += item.outputTokens - previous.outputTokens
             }
-            if (upsertChunkCacheIfEligible(dao, cacheContext, previous.sourceText, finalTranslatedText, item.updatedAt)) {
+            if (upsertChunkCacheIfEligible(
+                    dao = dao,
+                    cacheContext = cacheContext,
+                    sourceText = previous.sourceText,
+                    translatedText = finalTranslatedText,
+                    updatedAt = item.updatedAt,
+                    precedingContext = precedingContextByChunkId[item.chunkId],
+                )
+            ) {
                 wroteCacheEntry = true
                 latestCacheWriteAt = maxOf(latestCacheWriteAt, item.updatedAt)
             }
@@ -398,8 +414,15 @@ interface TranslationDao {
     suspend fun resetFailedChunksToPending(jobId: Long, updatedAt: Long)
 
     @Transaction
-    suspend fun resumeJob(jobId: Long, clearBudget: Boolean, updatedAt: Long) {
-        resetFailedChunksToPending(jobId, updatedAt)
+    suspend fun resumeJob(
+        jobId: Long,
+        clearBudget: Boolean,
+        updatedAt: Long,
+        retryFailed: Boolean = false,
+    ) {
+        if (retryFailed || countChunksByStatus(jobId, ChunkStatus.PENDING) == 0) {
+            resetFailedChunksToPending(jobId, updatedAt)
+        }
         if (clearBudget) {
             updateJobBudget(jobId, null, updatedAt)
         }
@@ -407,8 +430,15 @@ interface TranslationDao {
     }
 
     @Transaction
-    suspend fun resumeJobWithBudget(jobId: Long, newBudget: Long, updatedAt: Long) {
-        resetFailedChunksToPending(jobId, updatedAt)
+    suspend fun resumeJobWithBudget(
+        jobId: Long,
+        newBudget: Long,
+        updatedAt: Long,
+        retryFailed: Boolean = false,
+    ) {
+        if (retryFailed || countChunksByStatus(jobId, ChunkStatus.PENDING) == 0) {
+            resetFailedChunksToPending(jobId, updatedAt)
+        }
         updateJobBudget(jobId, newBudget, updatedAt)
         updateJobStatus(jobId, JobStatus.QUEUED, null, updatedAt)
     }
@@ -489,6 +519,9 @@ interface TranslationDao {
     )
     suspend fun syncJobProgress(jobId: Long, updatedAt: Long)
 
+    @Query("SELECT id, chunkIndex, spineIndex, sourceText FROM TranslationChunk WHERE jobId = :jobId ORDER BY chunkIndex ASC")
+    suspend fun chunkSourceWindowRowsForJob(jobId: Long): List<ChunkSourceWindowRow>
+
     @Transaction
     suspend fun markChunkCompletedAndSyncJob(
         jobId: Long,
@@ -498,6 +531,7 @@ interface TranslationDao {
         outputTokens: Long,
         updatedAt: Long,
         cacheContext: TranslationCacheContext? = null,
+        precedingContext: String? = null,
     ) {
         val previous = chunkProgressSnapshot(chunkId) ?: return
         val finalTranslatedText = if (previous.status != ChunkStatus.COMPLETED) {
@@ -520,7 +554,14 @@ interface TranslationDao {
             deltaOutputTokens = deltaOutputTokens,
             updatedAt = updatedAt,
         )
-        if (upsertChunkCacheIfEligible(this, cacheContext, previous.sourceText, finalTranslatedText, updatedAt) &&
+        if (upsertChunkCacheIfEligible(
+                dao = this,
+                cacheContext = cacheContext,
+                sourceText = previous.sourceText,
+                translatedText = finalTranslatedText,
+                updatedAt = updatedAt,
+                precedingContext = precedingContext,
+            ) &&
             TranslationCacheEvictionCadence.shouldPruneAfterSingleWrite()
         ) {
             pruneCache(now = updatedAt)
@@ -536,6 +577,7 @@ interface TranslationDao {
         outputTokens: Long,
         updatedAt: Long,
         cacheContext: TranslationCacheContext? = null,
+        precedingContext: String? = null,
     ): TranslationJob? {
         markChunkCompletedAndSyncJob(
             jobId = jobId,
@@ -545,6 +587,7 @@ interface TranslationDao {
             outputTokens = outputTokens,
             updatedAt = updatedAt,
             cacheContext = cacheContext,
+            precedingContext = precedingContext,
         )
         return jobById(jobId)
     }
@@ -557,6 +600,7 @@ interface TranslationDao {
         updatedAt: Long,
         cacheContext: TranslationCacheContext? = null,
         pruneCacheOnCommit: Boolean = true,
+        precedingContextByChunkId: Map<Long, String?> = emptyMap(),
     ) {
         if (failed.isEmpty() && completed.isEmpty()) return
 
@@ -573,6 +617,7 @@ interface TranslationDao {
             updatedAt = updatedAt,
             cacheContext = cacheContext,
             snapshotsById = snapshotsById,
+            precedingContextByChunkId = precedingContextByChunkId,
         )
 
         applyJobProgressDelta(
@@ -594,6 +639,7 @@ interface TranslationDao {
         failed: List<BatchChunkFailure>,
         updatedAt: Long,
         cacheContext: TranslationCacheContext? = null,
+        precedingContextByChunkId: Map<Long, String?> = emptyMap(),
     ): BatchApplySummary {
         applyBatchResultsWindowAndSyncJob(
             jobId = jobId,
@@ -601,6 +647,7 @@ interface TranslationDao {
             failed = failed,
             updatedAt = updatedAt,
             cacheContext = cacheContext,
+            precedingContextByChunkId = precedingContextByChunkId,
         )
         return batchApplySummary(jobId)
     }
@@ -750,8 +797,11 @@ interface TranslationDao {
         updatedAt: Long,
     )
 
-    @Query("SELECT * FROM TranslationCacheEntry WHERE cacheKey IN (:cacheKeys)")
-    suspend fun findCacheEntriesByKeys(cacheKeys: List<String>): List<TranslationCacheEntry>
+    @Query("SELECT * FROM TranslationCacheEntry WHERE cacheKey IN (:cacheKeys) AND updatedAt >= :minUpdatedAt")
+    suspend fun findCacheEntriesByKeys(
+        cacheKeys: List<String>,
+        minUpdatedAt: Long = 0L,
+    ): List<TranslationCacheEntry>
 
     @Query("UPDATE TranslationCacheEntry SET updatedAt = :updatedAt WHERE cacheKey IN (:cacheKeys)")
     suspend fun touchCacheEntries(cacheKeys: List<String>, updatedAt: Long): Int

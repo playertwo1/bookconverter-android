@@ -185,4 +185,69 @@ class NewTranslationLoadRetryTest {
             scope.cancel()
         }
     }
+
+    @Test
+    fun loadBookReconcilesStaleMaxChunkCharsWhenChangedWhileSuspended() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        val state = MutableStateFlow(NewTranslationState(maxChunkChars = 3_000))
+        val book = sampleBook()
+        val loadStarted = CompletableDeferred<Unit>()
+        val loadGate = CompletableDeferred<Unit>()
+        val spineBlocks = (0 until 6).map { blockIndex ->
+            val text = "Chapter 1 paragraph ${blockIndex + 1}: " + "b".repeat(360)
+            Block(
+                spineIndex = 0,
+                index = blockIndex,
+                html = "<p>$text</p>",
+                text = text,
+            )
+        }
+        val rawBlocks = RawBookBlocks(
+            spineBlocks = spineBlocks,
+            metadataAndTocBlocks = emptyList(),
+            spine = listOf("ch1.xhtml"),
+            toc = emptyList(),
+        )
+
+        try {
+            val runner = BookLoadRunner(
+                scope = scope,
+                state = state,
+                ioDispatcher = Dispatchers.IO,
+                loadContentAction = {
+                    val initialChunked = rechunkRawBookBlocks(rawBlocks, 3_000)
+                    loadStarted.complete(Unit)
+                    loadGate.await()
+                    LoadedBookContent(
+                        book = book,
+                        chunks = initialChunked.chunks,
+                        chapters = initialChunked.chapters,
+                        metadataAndTocChunks = initialChunked.metadataAndTocChunks,
+                        encodedChunks = initialChunked.encodedChunks,
+                        encodedMetadataAndTocChunks = initialChunked.encodedMetadataAndTocChunks,
+                        rawBlocks = rawBlocks,
+                        chunkedMaxChars = initialChunked.maxChunkChars,
+                    )
+                },
+            )
+
+            runner.loadBook()
+            loadStarted.await()
+
+            // Change maxChunkChars while initial EPUB load is suspended.
+            state.value = state.value.copy(maxChunkChars = 1_000)
+            loadGate.complete(Unit)
+            waitUntil { state.value.book != null && state.value.chunks != null }
+
+            assertEquals(1_000, state.value.maxChunkChars)
+            assertEquals(3, state.value.chunks!!.size)
+            assertEquals(listOf(3), state.value.chapters.map { it.chunkCount })
+            assertEquals(
+                state.value.chunks!!.map(io.github.playertwo1.bookconverter.core.translate.Prompt::encode),
+                state.value.encodedChunks,
+            )
+        } finally {
+            scope.cancel()
+        }
+    }
 }

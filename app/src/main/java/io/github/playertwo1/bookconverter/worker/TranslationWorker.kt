@@ -26,6 +26,7 @@ import io.github.playertwo1.bookconverter.core.provider.batchProviderClient
 import io.github.playertwo1.bookconverter.core.translate.BookContext
 import io.github.playertwo1.bookconverter.core.translate.Effort
 import io.github.playertwo1.bookconverter.core.translate.GlossaryTerm
+import io.github.playertwo1.bookconverter.core.translate.IndexedSourceChunk
 import io.github.playertwo1.bookconverter.core.translate.JobOutcome
 import io.github.playertwo1.bookconverter.core.translate.JobProgress
 import io.github.playertwo1.bookconverter.core.translate.Prompt
@@ -33,6 +34,7 @@ import io.github.playertwo1.bookconverter.core.translate.StoredChunk
 import io.github.playertwo1.bookconverter.core.translate.TranslationEngine
 import io.github.playertwo1.bookconverter.core.translate.TranslationPromptAssembler
 import io.github.playertwo1.bookconverter.core.translate.TranslationStore
+import io.github.playertwo1.bookconverter.core.translate.computePrecedingContextsById
 import io.github.playertwo1.bookconverter.data.AppDatabase
 import io.github.playertwo1.bookconverter.data.BatchApplySummary
 import io.github.playertwo1.bookconverter.data.BatchChunkCompletion
@@ -191,6 +193,7 @@ class TranslationRunner(private val applicationContext: Context) {
                         preloadedBook = book,
                     )
                     val cacheContext = jobContext.toCacheContext()
+                    val precedingContextByChunkId = loadPrecedingContextsForJob(dao, job)
 
                     val store = object : TranslationStore {
                         override suspend fun reconcileInProgress(jobId: Long) {
@@ -205,6 +208,7 @@ class TranslationRunner(private val applicationContext: Context) {
                                 blockCount = chunk.blockCount,
                                 sourceText = chunk.sourceText,
                                 attemptCount = chunk.attemptCount,
+                                precedingContext = precedingContextByChunkId[chunk.id],
                             )
                         }
 
@@ -231,6 +235,7 @@ class TranslationRunner(private val applicationContext: Context) {
                                 outputTokens = outputTokens,
                                 updatedAt = System.currentTimeMillis(),
                                 cacheContext = cacheContext,
+                                precedingContext = precedingContextByChunkId[chunkId],
                             )
                         }
 
@@ -249,6 +254,7 @@ class TranslationRunner(private val applicationContext: Context) {
                                 outputTokens = outputTokens,
                                 updatedAt = System.currentTimeMillis(),
                                 cacheContext = cacheContext,
+                                precedingContext = precedingContextByChunkId[chunkId],
                             )
                             return if (currentJob != null) {
                                 JobProgress(
@@ -473,6 +479,7 @@ class TranslationRunner(private val applicationContext: Context) {
         )
         val cacheContext = jobContext.toCacheContext()
         val promptAssembler = jobContext.createPromptAssembler()
+        val precedingContextByChunkId = loadPrecedingContextsForJob(dao, job)
 
         var committedAnyCompleted = false
         return try {
@@ -484,7 +491,7 @@ class TranslationRunner(private val applicationContext: Context) {
                 },
                 failedChunkCount = { dao.countChunksByStatus(job.id, ChunkStatus.FAILED) },
                 totalChunkCount = { dao.countChunksForJob(job.id) },
-                buildRequestItem = createBatchRequestItemBuilder(promptAssembler),
+                buildRequestItem = createBatchRequestItemBuilder(promptAssembler, precedingContextByChunkId),
                 batchChunkMeta = { dao.batchChunkMetaForJob(job.id).associateBy { it.id } },
                 applyBatchResults = { completed, failed, commitTime ->
                     dao.applyBatchResultsWindowAndSyncJob(
@@ -494,6 +501,7 @@ class TranslationRunner(private val applicationContext: Context) {
                         updatedAt = commitTime,
                         cacheContext = cacheContext,
                         pruneCacheOnCommit = false,
+                        precedingContextByChunkId = precedingContextByChunkId,
                     )
                     if (completed.isNotEmpty()) {
                         committedAnyCompleted = true
@@ -694,12 +702,36 @@ class TranslationRunner(private val applicationContext: Context) {
 
         internal fun resolveSyncExecutionTuning(tuning: ProviderTuning?): ProviderTuning = (tuning ?: ProviderTuning()).clamped()
 
+        internal suspend fun loadPrecedingContextsForJob(
+            dao: TranslationDao,
+            job: TranslationJob,
+        ): Map<Long, String?> {
+            if (!job.useSlidingWindowContext) return emptyMap()
+            val rows = dao.chunkSourceWindowRowsForJob(job.id)
+            return computePrecedingContextsById(
+                chunks = rows.map { row ->
+                    IndexedSourceChunk(
+                        id = row.id,
+                        chunkIndex = row.chunkIndex,
+                        spineIndex = row.spineIndex,
+                        sourceText = row.sourceText,
+                    )
+                },
+                enabled = true,
+                paragraphLimit = job.slidingWindowParagraphLimit,
+            )
+        }
+
         internal fun createBatchRequestItemBuilder(
             promptAssembler: TranslationPromptAssembler,
+            precedingContextByChunkId: Map<Long, String?> = emptyMap(),
         ): (TranslationChunk) -> BatchRequestItem = { chunk ->
             BatchRequestItem(
                 customId = chunk.id.toString(),
-                systemPrompt = promptAssembler.systemPromptFor(chunk.sourceText),
+                systemPrompt = promptAssembler.systemPromptFor(
+                    sourceText = chunk.sourceText,
+                    precedingContext = precedingContextByChunkId[chunk.id],
+                ),
                 userText = chunk.sourceText,
             )
         }
@@ -711,8 +743,9 @@ class TranslationRunner(private val applicationContext: Context) {
             styleNotes: String?,
             bookContext: BookContext?,
             customInstructions: String? = null,
+            precedingContextByChunkId: Map<Long, String?> = emptyMap(),
         ): (TranslationChunk) -> BatchRequestItem = createBatchRequestItemBuilder(
-            TranslationPromptAssembler(
+            promptAssembler = TranslationPromptAssembler(
                 glossary = glossary,
                 characters = characters,
                 examplePairs = examplePairs,
@@ -720,6 +753,7 @@ class TranslationRunner(private val applicationContext: Context) {
                 bookContext = bookContext,
                 customInstructions = customInstructions,
             ),
+            precedingContextByChunkId = precedingContextByChunkId,
         )
 
         internal fun buildBatchRequestItems(
@@ -730,6 +764,7 @@ class TranslationRunner(private val applicationContext: Context) {
             styleNotes: String?,
             bookContext: BookContext?,
             customInstructions: String? = null,
+            precedingContextByChunkId: Map<Long, String?> = emptyMap(),
         ): List<BatchRequestItem> {
             val buildItem = createBatchRequestItemBuilder(
                 glossary = glossary,
@@ -738,6 +773,7 @@ class TranslationRunner(private val applicationContext: Context) {
                 styleNotes = styleNotes,
                 bookContext = bookContext,
                 customInstructions = customInstructions,
+                precedingContextByChunkId = precedingContextByChunkId,
             )
             return pending.map(buildItem)
         }
