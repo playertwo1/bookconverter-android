@@ -201,11 +201,20 @@ fun ProvidersScreen(onBack: () -> Unit) {
         val targetProvider = Provider.entries.firstOrNull { it.name == providerName }
         val targetRow = targetProvider?.let { p -> rows.firstOrNull { it.provider == p && it.hasKey } }
         if (targetProvider != null && targetRow != null) {
+            val multiple = targetRow.keyCount > 1
             DestructiveConfirmDialog(
-                title = "Remover chave de API?",
-                message = "Deseja remover a chave de API salva para ${targetProvider.label}?",
-                secondaryMessage = "As traduções com ${targetProvider.label} ficarão indisponíveis até que você salve uma nova chave.",
-                confirmLabel = "Remover chave",
+                title = if (multiple) "Remover chaves de API?" else "Remover chave de API?",
+                message = if (multiple) {
+                    "Deseja remover todas as ${targetRow.keyCount} chaves de API salvas para ${targetProvider.label}?"
+                } else {
+                    "Deseja remover a chave de API salva para ${targetProvider.label}?"
+                },
+                secondaryMessage = if (multiple) {
+                    "As traduções com ${targetProvider.label} ficarão indisponíveis até que você salve novas chaves."
+                } else {
+                    "As traduções com ${targetProvider.label} ficarão indisponíveis até que você salve uma nova chave."
+                },
+                confirmLabel = if (multiple) "Remover chaves" else "Remover chave",
                 onConfirm = {
                     providerNameToRemoveKey = null
                     vm.removeKey(targetProvider)
@@ -441,20 +450,36 @@ internal fun ChatGptFields(
 }
 
 @Composable
-private fun statusLine(row: ProviderRow): Pair<String, Color> = when {
-    row.signingIn -> "Aguardando o login no navegador…" to BookconverterTheme.colors.textSecondary
+private fun statusLine(row: ProviderRow): Pair<String, Color> {
+    val text = providerStatusLineText(row)
+    val isFailed = (row.provider == Provider.CHATGPT && row.check is Check.Failed) ||
+        (row.provider != Provider.CHATGPT && row.hasKey && row.check is Check.Failed)
+    val color = if (isFailed && !row.signingIn) BookconverterTheme.colors.danger else BookconverterTheme.colors.textSecondary
+    return text to color
+}
+
+internal fun providerStatusLineText(row: ProviderRow): String = when {
+    row.signingIn -> "Aguardando o login no navegador…"
     // A failed sign-in leaves no session; its message must win over the plain "não conectado".
-    row.provider == Provider.CHATGPT && row.check is Check.Failed -> (row.check as Check.Failed).message to BookconverterTheme.colors.danger
-    row.provider == Provider.CHATGPT && !row.hasKey -> "Não conectado · entrar com a conta" to BookconverterTheme.colors.textSecondary
+    row.provider == Provider.CHATGPT && row.check is Check.Failed -> row.check.message
+    row.provider == Provider.CHATGPT && !row.hasKey -> "Não conectado · entrar com a conta"
     row.provider == Provider.CHATGPT ->
         "Conectado como ${row.account}" +
-            ((row.check as? Check.Ok)?.let { " · ${count(it.models)} modelos" } ?: "") to BookconverterTheme.colors.textSecondary
-    !row.hasKey -> "Sem chave" to BookconverterTheme.colors.textSecondary
+            ((row.check as? Check.Ok)?.let { " · ${count(it.models)} modelos" } ?: "")
+    !row.hasKey -> "Sem chave"
     else -> when (val c = row.check) {
-        Check.Idle -> "Chave salva · verificar conexão" to BookconverterTheme.colors.textSecondary
-        Check.Running -> "Verificando…" to BookconverterTheme.colors.textSecondary
-        is Check.Ok -> "Conectado · ${count(c.models)} modelos" to BookconverterTheme.colors.textSecondary
-        is Check.Failed -> c.message to BookconverterTheme.colors.danger
+        Check.Idle -> if (row.keyCount > 1) {
+            "${row.keyCount} chaves salvas · verificar conexão"
+        } else {
+            "Chave salva · verificar conexão"
+        }
+        Check.Running -> "Verificando…"
+        is Check.Ok -> if (row.keyCount > 1) {
+            "Conectado · ${row.keyCount} chaves · ${count(c.models)} modelos"
+        } else {
+            "Conectado · ${count(c.models)} modelos"
+        }
+        is Check.Failed -> c.message
     }
 }
 
@@ -520,12 +545,25 @@ internal fun ProviderFields(
             onClearFeedback()
         },
         label = "Chave de API",
-        placeholder = if (row.hasKey) "Salva — deixe em branco para manter" else "Cole sua chave",
+        placeholder = when {
+            row.keyCount > 1 -> "${row.keyCount} chaves salvas — deixe em branco para manter"
+            row.hasKey -> "Salva — deixe em branco para manter"
+            else -> "Cole uma ou mais chaves (vírgula ou quebra de linha)"
+        },
         isError = validationError?.target == ProviderFieldErrorTarget.API_KEY,
         imeAction = ImeAction.Next,
         keyboardActions = KeyboardActions(
             onNext = { focusManager.moveFocus(FocusDirection.Down) },
         ),
+        singleLine = false,
+        maxLines = 4,
+        supportingText = {
+            Text(
+                "Separe várias chaves por vírgula ou quebra de linha para rotação automática em caso de limite ou erro.",
+                color = BookconverterTheme.colors.textTertiary,
+                fontSize = 12.sp,
+            )
+        },
     )
     Spacer(Modifier.height(8.dp))
     OutlinedTextField(
@@ -628,7 +666,7 @@ internal fun ProviderFields(
                 .padding(top = 4.dp)
                 .defaultMinSize(minHeight = AdaptiveControlsDefaults.MinTouchTargetHeight),
             colors = ButtonDefaults.textButtonColors(contentColor = BookconverterTheme.colors.danger),
-        ) { Text("Remover chave", fontSize = 15.sp) }
+        ) { Text(if (row.keyCount > 1) "Remover chaves (${row.keyCount})" else "Remover chave", fontSize = 15.sp) }
     }
 }
 

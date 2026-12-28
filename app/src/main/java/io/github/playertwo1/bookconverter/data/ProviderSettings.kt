@@ -15,6 +15,7 @@ import io.github.playertwo1.bookconverter.core.provider.ErrorKind
 import io.github.playertwo1.bookconverter.core.provider.Provider
 import io.github.playertwo1.bookconverter.core.provider.ProviderClient
 import io.github.playertwo1.bookconverter.core.provider.ProviderError
+import io.github.playertwo1.bookconverter.core.provider.RotatingProviderClient
 import io.github.playertwo1.bookconverter.core.provider.providerClient
 import io.github.playertwo1.bookconverter.core.translate.TranslationEngine
 import java.util.UUID
@@ -74,14 +75,18 @@ class ProviderSettings internal constructor(
     fun hasKey(p: Provider) = prefs.contains(if (p == Provider.CHATGPT) OAUTH else "key.$p")
 
     /** Null when unset, or when the Keystore key is gone (e.g. data restored on another device): the user re-enters it. */
-    fun key(p: Provider): String? = cipher.decrypt("key.$p")
+    fun key(p: Provider): String? = keys(p).firstOrNull()
+
+    /** All configured API keys for [p] in order, or empty when unset / undecryptable. */
+    fun keys(p: Provider): List<String> = parseApiKeys(cipher.decrypt("key.$p"))
 
     fun setKey(p: Provider, key: String?) {
-        val k = key?.trim().orEmpty()
-        if (k.isEmpty()) {
+        val parsed = parseApiKeys(key)
+        if (parsed.isEmpty()) {
             prefs.edit().remove("key.$p").remove("ok.$p").apply()
         } else {
-            prefs.edit().putString("key.$p", cipher.encrypt(k)).remove("ok.$p").apply()
+            val normalized = parsed.joinToString("\n")
+            prefs.edit().putString("key.$p", cipher.encrypt(normalized)).remove("ok.$p").apply()
         }
     }
 
@@ -235,7 +240,15 @@ class ProviderSettings internal constructor(
         Provider.ANTHROPIC,
         Provider.GEMINI,
         Provider.OPENROUTER,
-        -> key(p)?.let { providerClient(p, it, baseUrl(p)) }
+        -> {
+            val apiKeys = keys(p)
+            val url = baseUrl(p)
+            when (apiKeys.size) {
+                0 -> null
+                1 -> providerClient(p, apiKeys[0], url)
+                else -> RotatingProviderClient(apiKeys.map { providerClient(p, it, url) })
+            }
+        }
     }
 
     private companion object {
@@ -250,6 +263,25 @@ class ProviderSettings internal constructor(
             deserialize = ChatGptTokens::fromJson,
         )
     }
+}
+
+/**
+ * Splits a raw API key input on commas or newlines, trims whitespace, drops blanks,
+ * and removes duplicates while preserving order.
+ */
+fun parseApiKeys(raw: String?): List<String> {
+    if (raw.isNullOrBlank()) return emptyList()
+    return raw.split(',', '\n', '\r')
+        .map { it.trim() }
+        .filter { it.isNotEmpty() }
+        .distinct()
+}
+
+/** Number of configured credentials for [p] (API keys, or 1/0 for ChatGPT OAuth). */
+fun ProviderSettings.keyCount(p: Provider): Int = if (p == Provider.CHATGPT) {
+    if (hasKey(p)) 1 else 0
+} else {
+    keys(p).size
 }
 
 /** Shown in the UI and in the consent dialog. */

@@ -6,6 +6,7 @@ import io.github.playertwo1.bookconverter.core.provider.Provider
 import io.github.playertwo1.bookconverter.core.provider.ProviderClient
 import io.github.playertwo1.bookconverter.core.provider.Translation
 import io.github.playertwo1.bookconverter.data.ProviderTuning
+import io.github.playertwo1.bookconverter.data.parseApiKeys
 import io.github.playertwo1.bookconverter.ui.theme.DarkBookconverterColors
 import io.github.playertwo1.bookconverter.ui.theme.LightBookconverterColors
 import kotlinx.coroutines.CoroutineDispatcher
@@ -48,6 +49,15 @@ class ProvidersViewModelTest {
             return if (p == Provider.CHATGPT) tokens != null else keys.containsKey(p)
         }
 
+        override fun keyCount(p: Provider): Int {
+            onCall("keyCount:$p")
+            return if (p == Provider.CHATGPT) {
+                if (tokens != null) 1 else 0
+            } else {
+                parseApiKeys(keys[p]).size
+            }
+        }
+
         override fun baseUrl(p: Provider): String? {
             onCall("baseUrl:$p")
             return baseUrls[p]
@@ -69,8 +79,8 @@ class ProvidersViewModelTest {
 
         override fun setKey(p: Provider, key: String?) {
             onCall("setKey:$p")
-            val clean = key?.trim().orEmpty()
-            if (clean.isEmpty()) keys.remove(p) else keys[p] = clean
+            val parsed = parseApiKeys(key)
+            if (parsed.isEmpty()) keys.remove(p) else keys[p] = parsed.joinToString("\n")
             verified.remove(p)
         }
 
@@ -505,5 +515,63 @@ class ProvidersViewModelTest {
             "ProvidersScreen key state must never use rememberSaveable",
             Regex("""var\s+key\s+by\s+rememberSaveable""").containsMatchIn(providersSrc),
         )
+    }
+
+    @Test
+    fun multiKeySaveReportsKeyCountAndRejectsDelimiterOnlyInputWithoutWipingSavedKeys() = runBlocking {
+        val ioExecutor = Executors.newSingleThreadExecutor { r -> Thread(r, "test-multikey-io") }
+        val ioDispatcher = ioExecutor.asCoroutineDispatcher()
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        try {
+            val recorded = CopyOnWriteArrayList<String>()
+            val settings = FakeProvidersSettings(
+                onCall = { op -> recorded += op },
+            )
+            val controller = createController(scope, settings, ioDispatcher = ioDispatcher)
+            waitUntil { controller.rows.value.all { it.loaded } }
+
+            // Save comma- and newline-separated keys with duplicates.
+            assertNull(controller.save(Provider.OPENAI, "sk-1, sk-2\nsk-1\n , sk-3 ", ""))
+            waitUntil {
+                val row = controller.rows.value.first { it.provider == Provider.OPENAI }
+                row.hasKey && row.keyCount == 3
+            }
+
+            // Delimiter-only input must trigger API_KEY validation error and preserve existing saved keys.
+            recorded.clear()
+            val err = controller.save(Provider.OPENAI, " , \n , ", "")
+            assertEquals("Informe ao menos uma chave de API válida.", err)
+            assertEquals(
+                ProviderValidationError(ProviderFieldErrorTarget.API_KEY, "Informe ao menos uma chave de API válida."),
+                controller.validationErrors.value[Provider.OPENAI],
+            )
+            assertTrue("Delimiter-only validation failure must not touch settings, got: $recorded", recorded.isEmpty())
+            val preserved = controller.rows.value.first { it.provider == Provider.OPENAI }
+            assertTrue(preserved.hasKey)
+            assertEquals(3, preserved.keyCount)
+
+            // Removing keys clears both hasKey and keyCount.
+            controller.removeKey(Provider.OPENAI)
+            waitUntil {
+                val row = controller.rows.value.first { it.provider == Provider.OPENAI }
+                !row.hasKey && row.keyCount == 0
+            }
+        } finally {
+            scope.cancel()
+            ioExecutor.shutdownNow()
+        }
+    }
+
+    @Test
+    fun providerStatusLineTextShowsSavedKeyCountForMultipleKeys() {
+        val singleIdle = ProviderRow(Provider.OPENAI, hasKey = true, keyCount = 1, baseUrl = null, check = Check.Idle)
+        val multiIdle = ProviderRow(Provider.OPENAI, hasKey = true, keyCount = 3, baseUrl = null, check = Check.Idle)
+        val singleOk = ProviderRow(Provider.OPENAI, hasKey = true, keyCount = 1, baseUrl = null, check = Check.Ok(12))
+        val multiOk = ProviderRow(Provider.OPENAI, hasKey = true, keyCount = 3, baseUrl = null, check = Check.Ok(12))
+
+        assertEquals("Chave salva · verificar conexão", providerStatusLineText(singleIdle))
+        assertEquals("3 chaves salvas · verificar conexão", providerStatusLineText(multiIdle))
+        assertTrue(providerStatusLineText(singleOk).startsWith("Conectado · 12 modelos"))
+        assertTrue(providerStatusLineText(multiOk).startsWith("Conectado · 3 chaves · 12 modelos"))
     }
 }
