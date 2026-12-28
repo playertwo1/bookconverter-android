@@ -10,7 +10,13 @@ import java.util.concurrent.TimeUnit
  * every networking flow shares one [okhttp3.ConnectionPool] and [okhttp3.Dispatcher].
  */
 object SharedHttpClient {
-    private val root: OkHttpClient by lazy { OkHttpClient() }
+    private val root: OkHttpClient by lazy {
+        val cleartextGuard = CleartextHostGuardInterceptor()
+        OkHttpClient.Builder()
+            .addInterceptor(cleartextGuard)
+            .addNetworkInterceptor(cleartextGuard)
+            .build()
+    }
 
     /** Long-timeout profile for LLM provider, batch API, and Google Drive calls (10m read, 15m call). */
     val longTimeout: OkHttpClient by lazy {

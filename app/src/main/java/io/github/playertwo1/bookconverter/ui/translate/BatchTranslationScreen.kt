@@ -544,10 +544,15 @@ fun BatchTranslationScreen(
                                 } else {
                                     "os ${state.items.size} livros selecionados"
                                 }
-                                Text(
+                                val consentText = if (provider == Provider.LOCAL) {
+                                    "O app enviará o texto de $booksPhrase ao servidor configurado em ${provider.label}."
+                                } else {
                                     "O app enviará o texto de $booksPhrase ao provedor ${provider.label} usando a sua " +
                                         (if (provider == Provider.CHATGPT) "conta do ChatGPT" else "chave") +
-                                        ". O provedor processa e pode reter o texto conforme a política dele:",
+                                        ". O provedor processa e pode reter o texto conforme a política dele:"
+                                }
+                                Text(
+                                    consentText,
                                     fontSize = 13.sp,
                                 )
                                 ProviderPrivacyNotice(provider = provider)

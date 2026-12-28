@@ -452,6 +452,16 @@ class TranslationRunner(private val applicationContext: Context) {
             return BatchRunResult.DONE
         }
 
+        if (provider == Provider.LOCAL) {
+            dao.updateJobStatus(
+                job.id,
+                JobStatus.FAILED,
+                "Local / Ollama não suporta modo Batch.",
+                now,
+            )
+            return BatchRunResult.DONE
+        }
+
         val apiKey = settings.key(provider)
         if (apiKey.isNullOrBlank()) {
             dao.updateJobStatus(

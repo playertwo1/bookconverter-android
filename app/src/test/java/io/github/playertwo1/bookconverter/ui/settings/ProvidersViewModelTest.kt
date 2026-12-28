@@ -45,6 +45,15 @@ class ProvidersViewModelTest {
 
         override fun hasKey(p: Provider): Boolean {
             onCall("hasKey:$p")
+            return when (p) {
+                Provider.CHATGPT -> tokens != null
+                Provider.LOCAL -> !baseUrls[Provider.LOCAL].isNullOrBlank()
+                else -> keys.containsKey(p)
+            }
+        }
+
+        override fun hasStoredApiKey(p: Provider): Boolean {
+            onCall("hasStoredApiKey:$p")
             return if (p == Provider.CHATGPT) tokens != null else keys.containsKey(p)
         }
 
@@ -61,7 +70,7 @@ class ProvidersViewModelTest {
                 verified.remove(p)
                 return true
             }
-            if (!u.startsWith("https://") || u.length <= "https://".length) return false
+            if (!isValidProviderBaseUrl(u, p)) return false
             baseUrls[p] = u
             verified.remove(p)
             return true
@@ -505,5 +514,59 @@ class ProvidersViewModelTest {
             "ProvidersScreen key state must never use rememberSaveable",
             Regex("""var\s+key\s+by\s+rememberSaveable""").containsMatchIn(providersSrc),
         )
+    }
+
+    @Test
+    fun localProviderSavesKeylessLanHttpVerifiesAndRejectsPublicHttp() = runBlocking {
+        val ioExecutor = Executors.newSingleThreadExecutor { r -> Thread(r, "test-local-provider-io") }
+        val ioDispatcher = ioExecutor.asCoroutineDispatcher()
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        try {
+            val settings = FakeProvidersSettings()
+            val controller = createController(scope, settings, ioDispatcher = ioDispatcher)
+            waitUntil { controller.rows.value.all { it.loaded } }
+
+            // Public HTTP is rejected for LOCAL.
+            val publicHttpErr = controller.save(Provider.LOCAL, key = "", baseUrl = "http://example.com/v1")
+            assertNotNull(publicHttpErr)
+            assertEquals(ProviderFieldErrorTarget.BASE_URL, controller.validationErrors.value[Provider.LOCAL]?.target)
+
+            // Cloud providers still reject loopback HTTP.
+            val cloudHttpErr = controller.save(Provider.OPENROUTER, key = "sk-or", baseUrl = "http://localhost:11434/v1")
+            assertEquals("A URL base precisa começar com https://", cloudHttpErr)
+
+            // LOCAL saves LAN HTTP with empty API key and allows verify().
+            assertNull(controller.save(Provider.LOCAL, key = "", baseUrl = "http://192.168.1.50:11434/v1"))
+            waitUntil {
+                val row = controller.rows.value.first { it.provider == Provider.LOCAL }
+                row.hasKey && !row.hasStoredKey && row.baseUrl == "http://192.168.1.50:11434/v1"
+            }
+
+            controller.verify(Provider.LOCAL)
+            waitUntil {
+                controller.rows.value.first { it.provider == Provider.LOCAL }.check == Check.Ok(1)
+            }
+
+            // Optional API key can be added and removed without losing local server configuration.
+            assertNull(controller.save(Provider.LOCAL, key = "local-token", baseUrl = "http://192.168.1.50:11434/v1"))
+            waitUntil {
+                controller.rows.value.first { it.provider == Provider.LOCAL }.hasStoredKey
+            }
+            controller.removeKey(Provider.LOCAL)
+            waitUntil {
+                val row = controller.rows.value.first { it.provider == Provider.LOCAL }
+                row.hasKey && !row.hasStoredKey
+            }
+
+            // Removing local server config unconfigures LOCAL completely.
+            controller.removeLocalConfig()
+            waitUntil {
+                val row = controller.rows.value.first { it.provider == Provider.LOCAL }
+                !row.hasKey && row.baseUrl == null
+            }
+        } finally {
+            scope.cancel()
+            ioExecutor.shutdownNow()
+        }
     }
 }
