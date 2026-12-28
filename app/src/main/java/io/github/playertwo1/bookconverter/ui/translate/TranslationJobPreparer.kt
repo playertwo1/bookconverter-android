@@ -21,6 +21,7 @@ import io.github.playertwo1.bookconverter.data.ProviderTuning
 import io.github.playertwo1.bookconverter.data.Series
 import io.github.playertwo1.bookconverter.data.SeriesDao
 import io.github.playertwo1.bookconverter.data.TranslationCacheContext
+import io.github.playertwo1.bookconverter.data.TranslationCachePolicy
 import io.github.playertwo1.bookconverter.data.TranslationDao
 import io.github.playertwo1.bookconverter.data.TranslationJob
 import kotlinx.coroutines.CancellationException
@@ -96,6 +97,8 @@ internal object TranslationJobPreparer {
         cacheContext: TranslationCacheContext,
         encodedSources: List<String>,
         now: Long = System.currentTimeMillis(),
+        ttlMs: Long = TranslationCachePolicy.DEFAULT_TTL_MS,
+        touchOnHit: Boolean = true,
     ): Map<String, String> {
         if (encodedSources.isEmpty()) return emptyMap()
         val keyBySource = LinkedHashMap<String, String>(encodedSources.size)
@@ -107,16 +110,17 @@ internal object TranslationJobPreparer {
                 uniqueKeys += key
             }
         }
+        val minUpdatedAt = if (ttlMs > 0L) now - ttlMs else 0L
         val translationByKey = HashMap<String, String>(uniqueKeys.size)
         for (slice in uniqueKeys.chunked(500)) {
             val hitKeys = ArrayList<String>()
-            for (entry in translationDao.findCacheEntriesByKeys(slice)) {
+            for (entry in translationDao.findCacheEntriesByKeys(slice, minUpdatedAt)) {
                 if (entry.translatedText.isNotBlank()) {
                     translationByKey[entry.cacheKey] = entry.translatedText
                     hitKeys += entry.cacheKey
                 }
             }
-            if (hitKeys.isNotEmpty()) {
+            if (touchOnHit && hitKeys.isNotEmpty()) {
                 translationDao.touchCacheEntries(hitKeys, now)
             }
         }
@@ -137,6 +141,8 @@ internal object TranslationJobPreparer {
         encodedSources: List<String>,
         precedingContexts: List<String?> = emptyList(),
         now: Long = System.currentTimeMillis(),
+        ttlMs: Long = TranslationCachePolicy.DEFAULT_TTL_MS,
+        touchOnHit: Boolean = true,
     ): Map<Int, String> {
         if (encodedSources.isEmpty()) return emptyMap()
         val keyByIndex = ArrayList<String>(encodedSources.size)
@@ -147,16 +153,17 @@ internal object TranslationJobPreparer {
             keyByIndex += key
             uniqueKeysSet += key
         }
+        val minUpdatedAt = if (ttlMs > 0L) now - ttlMs else 0L
         val translationByKey = HashMap<String, String>(uniqueKeysSet.size)
         for (slice in uniqueKeysSet.toList().chunked(500)) {
             val hitKeys = ArrayList<String>()
-            for (entry in translationDao.findCacheEntriesByKeys(slice)) {
+            for (entry in translationDao.findCacheEntriesByKeys(slice, minUpdatedAt)) {
                 if (entry.translatedText.isNotBlank()) {
                     translationByKey[entry.cacheKey] = entry.translatedText
                     hitKeys += entry.cacheKey
                 }
             }
-            if (hitKeys.isNotEmpty()) {
+            if (touchOnHit && hitKeys.isNotEmpty()) {
                 translationDao.touchCacheEntries(hitKeys, now)
             }
         }
@@ -187,6 +194,9 @@ internal object TranslationJobPreparer {
         seriesDao: SeriesDao,
         translationDao: TranslationDao,
         precedingContexts: List<String?> = emptyList(),
+        now: Long = System.currentTimeMillis(),
+        ttlMs: Long = TranslationCachePolicy.DEFAULT_TTL_MS,
+        touchOnHit: Boolean = false,
     ): Map<String, String> {
         if (encodedSources.isEmpty()) return emptyMap()
         val snapshot = loadSeriesSnapshot(seriesDao, query.seriesId)
@@ -202,13 +212,23 @@ internal object TranslationJobPreparer {
             slidingWindowParagraphLimit = clampSlidingWindowParagraphs(query.slidingWindowParagraphLimit),
         )
         if (!query.useSlidingWindowContext) {
-            return findCachedTranslationsBySource(translationDao, cacheContext, encodedSources)
+            return findCachedTranslationsBySource(
+                translationDao = translationDao,
+                cacheContext = cacheContext,
+                encodedSources = encodedSources,
+                now = now,
+                ttlMs = ttlMs,
+                touchOnHit = touchOnHit,
+            )
         }
         val byIndex = findCachedTranslationsByIndex(
             translationDao = translationDao,
             cacheContext = cacheContext,
             encodedSources = encodedSources,
             precedingContexts = precedingContexts,
+            now = now,
+            ttlMs = ttlMs,
+            touchOnHit = touchOnHit,
         )
         val result = LinkedHashMap<String, String>(byIndex.size)
         for ((index, translated) in byIndex) {
@@ -222,6 +242,9 @@ internal object TranslationJobPreparer {
         chunks: List<Chunk>,
         seriesDao: SeriesDao,
         translationDao: TranslationDao,
+        now: Long = System.currentTimeMillis(),
+        ttlMs: Long = TranslationCachePolicy.DEFAULT_TTL_MS,
+        touchOnHit: Boolean = false,
     ): Int {
         if (chunks.isEmpty()) return 0
         val snapshot = loadSeriesSnapshot(seriesDao, query.seriesId)
@@ -248,6 +271,9 @@ internal object TranslationJobPreparer {
             cacheContext = cacheContext,
             encodedSources = encodedSources,
             precedingContexts = precedingContexts,
+            now = now,
+            ttlMs = ttlMs,
+            touchOnHit = touchOnHit,
         ).size
     }
 

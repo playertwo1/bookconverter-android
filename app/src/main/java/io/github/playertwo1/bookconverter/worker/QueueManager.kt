@@ -123,21 +123,31 @@ object QueueManager {
         cancelWorkIfIdle(context, dao)
     }
 
-    suspend fun resumeJob(context: Context, jobId: Long, clearBudget: Boolean = false) {
+    suspend fun resumeJob(
+        context: Context,
+        jobId: Long,
+        clearBudget: Boolean = false,
+        retryFailed: Boolean = false,
+    ) {
         val dao = AppDatabase.get(context).translations()
         val now = System.currentTimeMillis()
         resumeJobWith(
-            resumeInStore = { dao.resumeJob(jobId, clearBudget, now) },
+            resumeInStore = { dao.resumeJob(jobId, clearBudget, now, retryFailed = retryFailed) },
             enqueue = { enqueue(context) },
         )
     }
 
-    suspend fun resumeJobWithBudget(context: Context, jobId: Long, newBudget: Long) {
+    suspend fun resumeJobWithBudget(
+        context: Context,
+        jobId: Long,
+        newBudget: Long,
+        retryFailed: Boolean = false,
+    ) {
         require(newBudget > 0L) { "O novo teto de tokens deve ser maior que zero." }
         val dao = AppDatabase.get(context).translations()
         val now = System.currentTimeMillis()
         resumeJobWith(
-            resumeInStore = { dao.resumeJobWithBudget(jobId, newBudget, now) },
+            resumeInStore = { dao.resumeJobWithBudget(jobId, newBudget, now, retryFailed = retryFailed) },
             enqueue = { enqueue(context) },
         )
     }

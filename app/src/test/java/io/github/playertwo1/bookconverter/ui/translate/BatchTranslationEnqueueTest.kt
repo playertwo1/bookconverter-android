@@ -167,7 +167,10 @@ class BatchTranslationEnqueueTest {
         override suspend fun updateChunkEdited(chunkId: Long, translatedText: String?, updatedAt: Long) {}
         override suspend fun updateChunkPartialEdit(chunkId: Long, status: String, translatedText: String?, updatedAt: Long) {}
         override suspend fun upsertCacheEntry(cacheKey: String, bookId: Long, sourceTextHash: String, contextFingerprint: String, translatedText: String, updatedAt: Long) {}
-        override suspend fun findCacheEntriesByKeys(cacheKeys: List<String>): List<TranslationCacheEntry> = cacheKeys.mapNotNull { cacheEntries[it] }
+        override suspend fun findCacheEntriesByKeys(
+            cacheKeys: List<String>,
+            minUpdatedAt: Long,
+        ): List<TranslationCacheEntry> = cacheKeys.mapNotNull { cacheEntries[it] }.filter { it.updatedAt >= minUpdatedAt }
         override suspend fun touchCacheEntries(cacheKeys: List<String>, updatedAt: Long): Int = cacheKeys.count { it in cacheEntries }
         override suspend fun deleteExpiredCacheEntries(minUpdatedAt: Long): Int = 0
         override suspend fun cacheStats(): TranslationCacheStats = TranslationCacheStats(entryCount = cacheEntries.size, totalBytes = 0L)

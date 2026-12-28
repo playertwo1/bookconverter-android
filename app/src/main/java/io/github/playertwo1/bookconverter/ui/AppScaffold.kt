@@ -126,7 +126,6 @@ fun AppScaffold(
                 ProvidersScreen(onBack = { showProviders = false })
             }
             showQuickTranslate -> {
-                BackHandler { showQuickTranslate = false }
                 QuickTranslateScreen(
                     onBack = { showQuickTranslate = false },
                     onOpenProviders = { showProviders = true },

@@ -37,6 +37,10 @@ internal class KeystorePrefsCipher internal constructor(
 
     fun decrypt(name: String): String? {
         val stored = prefs.getString(name, null) ?: return null
+        return decryptStored(name, stored)
+    }
+
+    fun decryptStored(name: String, stored: String): String? {
         val (iv, ct) = try {
             val parts = stored.split(':')
             require(parts.size == 2)

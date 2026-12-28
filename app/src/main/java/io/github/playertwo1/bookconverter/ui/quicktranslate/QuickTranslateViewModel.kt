@@ -73,6 +73,7 @@ data class QuickTranslateUiState(
     val tokensSummary: String? = null,
     val errorMessage: String? = null,
     val statusMessage: String? = null,
+    val hasUnsavedTranslation: Boolean = false,
 ) {
     val canEditSourceInputs: Boolean
         get() = !isTranslating
@@ -82,6 +83,9 @@ data class QuickTranslateUiState(
 
     val canExport: Boolean
         get() = !isTranslating && !isExporting && !isUploadingToDrive
+
+    val shouldConfirmExit: Boolean
+        get() = isTranslating || isExporting || isUploadingToDrive || hasUnsavedTranslation
 }
 
 internal interface QuickTranslateSettingsGateway {
@@ -169,6 +173,7 @@ internal class QuickTranslateController(
     private var refreshSettingsJob: Job? = null
     private var translationJob: Job? = null
     private var modelsJob: Job? = null
+    private var driveUploadJob: Job? = null
 
     fun setTitle(title: String) {
         stateFlow.update { current ->
@@ -184,8 +189,19 @@ internal class QuickTranslateController(
 
     fun setTranslatedText(text: String) {
         stateFlow.update { current ->
-            if (!current.canEditOutput) current else current.copy(translatedText = text)
+            if (!current.canEditOutput) {
+                current
+            } else {
+                current.copy(
+                    translatedText = text,
+                    hasUnsavedTranslation = text.isNotBlank(),
+                )
+            }
         }
+    }
+
+    fun markTranslationSaved() {
+        stateFlow.update { it.copy(hasUnsavedTranslation = false) }
     }
 
     fun selectSeries(seriesId: Long?) {
@@ -219,6 +235,34 @@ internal class QuickTranslateController(
                 progressText = null,
                 errorMessage = null,
                 statusMessage = if (wasTranslating) "Tradução cancelada." else it.statusMessage,
+            )
+        }
+    }
+
+    fun cancelAllActiveWork() {
+        val activeTranslation = translationJob
+        translationJob = null
+        activeTranslation?.cancel()
+
+        val activeDriveUpload = driveUploadJob
+        driveUploadJob = null
+        activeDriveUpload?.cancel()
+
+        val activeModels = modelsJob
+        modelsJob = null
+        activeModels?.cancel()
+
+        val activeRefresh = refreshSettingsJob
+        refreshSettingsJob = null
+        activeRefresh?.cancel()
+
+        stateFlow.update {
+            it.copy(
+                isTranslating = false,
+                isExporting = false,
+                isUploadingToDrive = false,
+                progressText = null,
+                exportProgressText = null,
             )
         }
     }
@@ -447,67 +491,10 @@ internal class QuickTranslateController(
 
             try {
                 val preflight = withContext(ioDispatcher) {
-                    val provider = selectedProviderSnapshot?.takeIf { settings.hasKey(it) }
-                        ?: settings.lastProvider?.takeIf { settings.hasKey(it) }
-                        ?: Provider.entries.firstOrNull { settings.hasKey(it) }
-                        ?: return@withContext QuickTranslatePreflight.Failed(
-                            "Nenhum provedor configurado. Configure uma chave ou login em Ajustes.",
-                        )
-
-                    val providerChanged = selectedProviderSnapshot != provider
-                    val fallbackSavedModel = if (providerChanged) {
-                        settings.lastModel(provider)?.takeIf { it.isNotBlank() }
-                    } else {
-                        null
-                    }
-
-                    if (!settings.consented(provider)) {
-                        return@withContext QuickTranslatePreflight.NeedsConsent(
-                            provider = provider,
-                            providerChanged = providerChanged,
-                            fallbackSavedModel = fallbackSavedModel,
-                        )
-                    }
-
-                    val client = try {
-                        settings.client(provider)
-                    } catch (ce: CancellationException) {
-                        throw ce
-                    } catch (_: Exception) {
-                        null
-                    } ?: return@withContext QuickTranslatePreflight.Failed(
-                        message = "Credencial ausente ou expirada para ${provider.label}. Configure em Ajustes.",
-                        fallbackProvider = provider.takeIf { providerChanged },
-                        fallbackSavedModel = fallbackSavedModel,
-                    )
-
-                    val currentSelectedModel = if (providerChanged) null else selectedModelSnapshot
-                    var model = currentSelectedModel?.takeIf { it.isNotBlank() }
-                        ?: (if (providerChanged) fallbackSavedModel else settings.lastModel(provider)?.takeIf { it.isNotBlank() })
-                    var fallbackAvailableModels = emptyList<String>()
-                    var resolvedFromFallback = false
-                    if (model.isNullOrBlank()) {
-                        fallbackAvailableModels = try {
-                            translationModels(client.listModels())
-                        } catch (ce: CancellationException) {
-                            throw ce
-                        } catch (_: Exception) {
-                            emptyList()
-                        }
-                        model = fallbackAvailableModels.firstOrNull { it.isNotBlank() } ?: fallbackModel(provider)
-                        settings.setLastModel(provider, model)
-                        resolvedFromFallback = true
-                    }
-
-                    val rejected = settings.rejectedEfforts(provider, model)
-                    QuickTranslatePreflight.Ready(
-                        provider = provider,
-                        providerChanged = providerChanged,
-                        client = client,
-                        model = model,
-                        fallbackAvailableModels = fallbackAvailableModels,
-                        resolvedFromFallback = resolvedFromFallback,
-                        rejectedEfforts = rejected,
+                    runQuickTranslatePreflight(
+                        settings = settings,
+                        selectedProviderSnapshot = selectedProviderSnapshot,
+                        selectedModelSnapshot = selectedModelSnapshot,
                     )
                 }
 
@@ -691,6 +678,7 @@ internal class QuickTranslateController(
                         progressText = null,
                         tokensSummary = tokensText,
                         errorMessage = null,
+                        hasUnsavedTranslation = fullText.isNotBlank(),
                     )
                 }
             } catch (ce: CancellationException) {
@@ -731,7 +719,7 @@ internal class QuickTranslateController(
         val titleToExport = current.title.trim().takeIf { it.isNotEmpty() }
         val fileName = QuickTranslateViewModel.suggestedFileName(current.title, format)
 
-        return scope.launch {
+        val job = scope.launch {
             exportCoordinator.runDriveUpload(
                 progressText = "Enviando ao Drive…",
                 onError = { e ->
@@ -742,45 +730,135 @@ internal class QuickTranslateController(
                     }
                 },
             ) {
-                val (uploadedName, folderName) = withContext(ioDispatcher) {
-                    val driveSettings = createDriveGateway()
-                    if (!driveSettings.isConnected) {
-                        throw DriveNotConnectedException()
-                    }
-                    val uploaded = if (format == ExportFormat.PDF) {
-                        withTempPdf(textToExport, titleToExport) { tempOut ->
-                            driveSettings.uploadToConfiguredFolder(
-                                fileName = fileName,
-                                mimeType = format.mimeType,
-                                file = tempOut,
-                            )
-                        }
-                    } else {
-                        val bytes = when (format) {
-                            ExportFormat.TXT -> TextExporter.toTxt(textToExport)
-                            ExportFormat.DOC -> TextExporter.toDocx(textToExport, titleToExport)
-                            ExportFormat.MD -> TextExporter.toMarkdown(textToExport, titleToExport)
-                            ExportFormat.PDF -> error("Unreachable")
-                        }
-                        driveSettings.uploadToConfiguredFolder(
-                            fileName = fileName,
-                            mimeType = format.mimeType,
-                            bytes = bytes,
-                        )
-                    }
-                    uploaded.name to driveSettings.selectedFolderName
-                }
-
-                "Enviado para o Google Drive ($folderName): $uploadedName"
+                uploadQuickTranslateToDrive(
+                    ioDispatcher = ioDispatcher,
+                    format = format,
+                    textToExport = textToExport,
+                    titleToExport = titleToExport,
+                    fileName = fileName,
+                    createDriveGateway = createDriveGateway,
+                    withTempPdf = withTempPdf,
+                )
             }
         }
+        driveUploadJob = job
+        return job
+    }
+}
+
+private fun runQuickTranslatePreflight(
+    settings: QuickTranslateSettingsGateway,
+    selectedProviderSnapshot: Provider?,
+    selectedModelSnapshot: String?,
+): QuickTranslatePreflight {
+    val provider = selectedProviderSnapshot?.takeIf { settings.hasKey(it) }
+        ?: settings.lastProvider?.takeIf { settings.hasKey(it) }
+        ?: Provider.entries.firstOrNull { settings.hasKey(it) }
+        ?: return QuickTranslatePreflight.Failed(
+            "Nenhum provedor configurado. Configure uma chave ou login em Ajustes.",
+        )
+
+    val providerChanged = selectedProviderSnapshot != provider
+    val fallbackSavedModel = if (providerChanged) {
+        settings.lastModel(provider)?.takeIf { it.isNotBlank() }
+    } else {
+        null
     }
 
-    private fun formatProviderLabel(provider: Provider?, model: String?): String = when {
-        provider == null -> "Nenhum provedor configurado"
-        !model.isNullOrBlank() -> "${provider.shortLabel} ($model)"
-        else -> provider.shortLabel
+    if (!settings.consented(provider)) {
+        return QuickTranslatePreflight.NeedsConsent(
+            provider = provider,
+            providerChanged = providerChanged,
+            fallbackSavedModel = fallbackSavedModel,
+        )
     }
+
+    val client = try {
+        settings.client(provider)
+    } catch (ce: CancellationException) {
+        throw ce
+    } catch (_: Exception) {
+        null
+    } ?: return QuickTranslatePreflight.Failed(
+        message = "Credencial ausente ou expirada para ${provider.label}. Configure em Ajustes.",
+        fallbackProvider = provider.takeIf { providerChanged },
+        fallbackSavedModel = fallbackSavedModel,
+    )
+
+    val currentSelectedModel = if (providerChanged) null else selectedModelSnapshot
+    var model = currentSelectedModel?.takeIf { it.isNotBlank() }
+        ?: (if (providerChanged) fallbackSavedModel else settings.lastModel(provider)?.takeIf { it.isNotBlank() })
+    var fallbackAvailableModels = emptyList<String>()
+    var resolvedFromFallback = false
+    if (model.isNullOrBlank()) {
+        fallbackAvailableModels = try {
+            translationModels(client.listModels())
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (_: Exception) {
+            emptyList()
+        }
+        model = fallbackAvailableModels.firstOrNull { it.isNotBlank() } ?: fallbackModel(provider)
+        settings.setLastModel(provider, model)
+        resolvedFromFallback = true
+    }
+
+    val rejected = settings.rejectedEfforts(provider, model)
+    return QuickTranslatePreflight.Ready(
+        provider = provider,
+        providerChanged = providerChanged,
+        client = client,
+        model = model,
+        fallbackAvailableModels = fallbackAvailableModels,
+        resolvedFromFallback = resolvedFromFallback,
+        rejectedEfforts = rejected,
+    )
+}
+
+private suspend fun uploadQuickTranslateToDrive(
+    ioDispatcher: CoroutineDispatcher,
+    format: ExportFormat,
+    textToExport: String,
+    titleToExport: String?,
+    fileName: String,
+    createDriveGateway: () -> DriveUploadGateway,
+    withTempPdf: suspend (text: String, title: String?, block: suspend (File) -> DriveUploadedFile) -> DriveUploadedFile,
+): String {
+    val (uploadedName, folderName) = withContext(ioDispatcher) {
+        val driveSettings = createDriveGateway()
+        if (!driveSettings.isConnected) {
+            throw DriveNotConnectedException()
+        }
+        val uploaded = if (format == ExportFormat.PDF) {
+            withTempPdf(textToExport, titleToExport) { tempOut ->
+                driveSettings.uploadToConfiguredFolder(
+                    fileName = fileName,
+                    mimeType = format.mimeType,
+                    file = tempOut,
+                )
+            }
+        } else {
+            val bytes = when (format) {
+                ExportFormat.TXT -> TextExporter.toTxt(textToExport)
+                ExportFormat.DOC -> TextExporter.toDocx(textToExport, titleToExport)
+                ExportFormat.MD -> TextExporter.toMarkdown(textToExport, titleToExport)
+                ExportFormat.PDF -> error("Unreachable")
+            }
+            driveSettings.uploadToConfiguredFolder(
+                fileName = fileName,
+                mimeType = format.mimeType,
+                bytes = bytes,
+            )
+        }
+        uploaded.name to driveSettings.selectedFolderName
+    }
+    return "Enviado para o Google Drive ($folderName): $uploadedName"
+}
+
+private fun formatProviderLabel(provider: Provider?, model: String?): String = when {
+    provider == null -> "Nenhum provedor configurado"
+    !model.isNullOrBlank() -> "${provider.shortLabel} ($model)"
+    else -> provider.shortLabel
 }
 
 internal class QuickTranslateExportCoordinator(
@@ -829,6 +907,7 @@ internal class QuickTranslateExportCoordinator(
                 it.copy(
                     statusMessage = statusMessage,
                     errorMessage = null,
+                    hasUnsavedTranslation = false,
                 )
             }
             true
@@ -859,6 +938,7 @@ class QuickTranslateViewModel(app: Application) : AndroidViewModel(app) {
 
     private val _uiState = MutableStateFlow(QuickTranslateUiState())
     private val exportCoordinator = QuickTranslateExportCoordinator(_uiState)
+    private var exportJob: Job? = null
     private val controller = QuickTranslateController(
         scope = viewModelScope,
         settings = ProviderSettingsGateway(settings),
@@ -912,6 +992,15 @@ class QuickTranslateViewModel(app: Application) : AndroidViewModel(app) {
 
     fun cancelTranslation() = controller.cancelTranslation()
 
+    fun markTranslationSaved() = controller.markTranslationSaved()
+
+    fun cancelAllActiveWork() {
+        val activeExport = exportJob
+        exportJob = null
+        activeExport?.cancel()
+        controller.cancelAllActiveWork()
+    }
+
     fun refreshSettings() = controller.refreshSettings()
 
     fun selectProvider(provider: Provider) = controller.selectProvider(provider)
@@ -936,7 +1025,7 @@ class QuickTranslateViewModel(app: Application) : AndroidViewModel(app) {
         }
         val titleToExport = current.title.trim().takeIf { it.isNotEmpty() }
 
-        viewModelScope.launch {
+        exportJob = viewModelScope.launch {
             exportCoordinator.runExport(
                 progressText = "Exportando…",
                 onError = { e -> "Erro ao exportar: ${e.message ?: "Falha ao gravar arquivo"}" },

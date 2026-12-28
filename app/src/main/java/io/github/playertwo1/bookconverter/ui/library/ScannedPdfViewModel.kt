@@ -49,7 +49,11 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import java.io.Closeable
 import java.io.File
 import java.io.IOException
 import java.util.Collections
@@ -84,6 +88,10 @@ class ScannedPdfViewModel(app: Application) : AndroidViewModel(app) {
     private var exportJob: Job? = null
     private val activeExportDirs: MutableSet<String> = ConcurrentHashMap.newKeySet()
     private val activeImportGeneration = AtomicLong(0L)
+    private val previewSessionHolder = ScannedPdfPreviewSessionHolder(
+        openSession = repository::openRenderSession,
+        renderPage = { session, pageNumber -> session.renderPageBitmap(pageNumber) },
+    )
 
     private val persistence = SessionPersistenceController(
         scope = viewModelScope,
@@ -179,6 +187,7 @@ class ScannedPdfViewModel(app: Application) : AndroidViewModel(app) {
                     },
                     currentDocHash = { currentDocHash },
                     cleanupStaged = repository::cleanupStaged,
+                    closePreviewSession = previewSessionHolder::close,
                     onCommit = { staged, session ->
                         stagedFile = staged.stagedFile
                         currentDocHash = staged.docHash
@@ -727,7 +736,7 @@ class ScannedPdfViewModel(app: Application) : AndroidViewModel(app) {
                 pageNumber = pageNumber,
                 generation = generation,
                 activeGeneration = activeImportGeneration,
-                renderBitmap = { repository.renderPageBitmap(file, pageNumber) },
+                renderBitmap = { previewSessionHolder.renderPage(file, pageNumber) },
             )
         }
     }
@@ -781,7 +790,10 @@ class ScannedPdfViewModel(app: Application) : AndroidViewModel(app) {
         currentDocHash = null
         persistence.cancelPendingAndDelete(
             docHash = hash,
-            beforeDelete = { repository.cleanupStaged(hash) },
+            beforeDelete = {
+                runBlocking { previewSessionHolder.close() }
+                repository.cleanupStaged(hash)
+            },
             afterDelete = { cleanupExportsDir() },
         )
         _uiState.update { state ->
@@ -814,7 +826,10 @@ class ScannedPdfViewModel(app: Application) : AndroidViewModel(app) {
         stagedFile = null
         currentDocHash = null
         persistence.flushPendingOnCleared(
-            afterFlush = { repository.cleanupStaged(docHash) },
+            afterFlush = {
+                runBlocking { previewSessionHolder.close() }
+                repository.cleanupStaged(docHash)
+            },
         )
     }
 }
@@ -1141,6 +1156,55 @@ internal fun applyTranscriptsToPages(
     }
 }
 
+internal class ScannedPdfPreviewSessionHolder<S : Closeable, B>(
+    private val openSession: (File) -> S,
+    private val renderPage: suspend (S, Int) -> B,
+) {
+    private val mutex = Mutex()
+    private var activeFile: File? = null
+    private var activeSession: S? = null
+
+    suspend fun renderPage(file: File, pageNumber: Int): B = mutex.withLock {
+        val session = ensureSessionLocked(file)
+        try {
+            renderPage.invoke(session, pageNumber)
+        } catch (error: IllegalStateException) {
+            closeSessionLocked()
+            throw error
+        } catch (error: IOException) {
+            closeSessionLocked()
+            throw error
+        }
+    }
+
+    suspend fun close() {
+        mutex.withLock {
+            closeSessionLocked()
+        }
+    }
+
+    private fun ensureSessionLocked(file: File): S {
+        val existing = activeSession
+        if (existing != null && activeFile == file) {
+            return existing
+        }
+        closeSessionLocked()
+        val opened = openSession(file)
+        activeFile = file
+        activeSession = opened
+        return opened
+    }
+
+    private fun closeSessionLocked() {
+        val session = activeSession
+        activeSession = null
+        activeFile = null
+        if (session != null) {
+            runCatching { session.close() }
+        }
+    }
+}
+
 internal suspend fun loadScannedPreviewState(
     target: MutableStateFlow<ScannedPreviewState>,
     pageNumber: Int,
@@ -1148,28 +1212,46 @@ internal suspend fun loadScannedPreviewState(
     activeGeneration: AtomicLong,
     renderBitmap: suspend () -> Bitmap,
     ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+    recycleBitmap: (Bitmap) -> Unit = { bitmap ->
+        if (!bitmap.isRecycled) {
+            bitmap.recycle()
+        }
+    },
 ) {
     if (activeGeneration.get() != generation) return
     target.value = ScannedPreviewState.Loading(pageNumber)
-    val result = withContext(ioDispatcher) {
-        runSuspendCatching { renderBitmap() }
+    var renderedBitmap: Bitmap? = null
+    var published = false
+    try {
+        val result = withContext(ioDispatcher) {
+            runSuspendCatching {
+                renderBitmap().also { renderedBitmap = it }
+            }
+        }
+        currentCoroutineContext().ensureActive()
+        if (activeGeneration.get() != generation) return
+        target.value = result.fold(
+            onSuccess = { bmp ->
+                published = true
+                ScannedPreviewState.Ready(pageNumber, bmp)
+            },
+            onFailure = { error ->
+                val detail = error.message?.takeIf { it.isNotBlank() }
+                ScannedPreviewState.Failed(
+                    pageNumber = pageNumber,
+                    message = if (detail != null) {
+                        "Não foi possível carregar a prévia da página $pageNumber: $detail"
+                    } else {
+                        "Não foi possível carregar a prévia da página $pageNumber."
+                    },
+                )
+            },
+        )
+    } finally {
+        if (!published) {
+            renderedBitmap?.let(recycleBitmap)
+        }
     }
-    currentCoroutineContext().ensureActive()
-    if (activeGeneration.get() != generation) return
-    target.value = result.fold(
-        onSuccess = { bmp -> ScannedPreviewState.Ready(pageNumber, bmp) },
-        onFailure = { error ->
-            val detail = error.message?.takeIf { it.isNotBlank() }
-            ScannedPreviewState.Failed(
-                pageNumber = pageNumber,
-                message = if (detail != null) {
-                    "Não foi possível carregar a prévia da página $pageNumber: $detail"
-                } else {
-                    "Não foi possível carregar a prévia da página $pageNumber."
-                },
-            )
-        },
-    )
 }
 
 internal sealed interface PageRangeParseResult {
