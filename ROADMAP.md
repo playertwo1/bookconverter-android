@@ -1,6 +1,6 @@
 # Roadmap: Bookconverter Android, de spec a app usável no S25 Ultra
 
-Atualizado em 2026-11-15 · Horizonte: até o MVP fechado (3 formatos) e as primeiras melhorias · Público: interno (uso pessoal)
+Atualizado em 2026-12-28 · Horizonte: até o MVP fechado (3 formatos) e as primeiras melhorias · Público: interno (uso pessoal)
 
 Fontes: decisões D1–D11 em [`docs/DECISOES.md`](docs/DECISOES.md) e o pacote de especificação de 15/11/2026 (PRODUCT, ARCHITECTURE, DESIGN, ROADMAP F0–F8, PLANO_DE_TESTES AC01–AC16).
 
@@ -36,6 +36,24 @@ Coluna "Pacote" = fase equivalente no ROADMAP original (F0–F8).
 - **D3 · Modo econômico com Batch API** nos 3 provedores, usando a mesma tabela de blocos (D5).
 - **D4 · Backup e restauração manual** de banco, glossários e checkpoints (AC16).
 - **D5 · Extras sob demanda:** adaptador OpenRouter/genérico, tema claro, DOCX/PDF, RAG semântico (F8).
+
+### D6–D14 · Drive, biblioteca automática e experiência visual
+
+[Spec, investigação e decisões pendentes](docs/specs/2026-12-28-drive-biblioteca-automatica.md). Proposta, todos os marcos **NOT_RUN**. P1 indica fluxo principal e P2 acabamento do catálogo. A coluna de dependência descreve pré-requisitos técnicos, sem exigir o término de todos os extras D1–D5.
+
+| # | Resultado | Por quê | Depende de | Marco de saída (no S25) | Pacote | Confiança |
+|---|---|---|---|---|---|---|
+| D6 · P1 | **Conectar Drive** com AuthorizationClient, drive.file e pasta própria por conta | Remover campos de credenciais e retorno manual | A1, Drive API e clientes Android por assinatura | Em instalação limpa debug e assinada, conectar sem digitar IDs, enviar teste e reconectar sem duplicar pasta. Cancelamento mantém acesso local e não ativa envio | Extensão | Média, configuração externa |
+| D7 · P1 | **Preservar envios** com migração assistida, autorização sob demanda e fila persistente | Evitar perda, duplicação e envio à conta errada | D6 e exportação P4 | Atualizar instalação antiga, testar pasta inacessível, expiração com tela apagada, reinício, revogação e troca de conta. Uma saída remota por revisão, nenhuma na conta errada. Se exigir interação, pendência visível e retomada sem retraduzir | Extensão | Média, validar renovação |
+| D8 · P1 | **Identificar na entrada** com OPF, coautores, série, posição e referências locais em Room | Livro utilizável imediatamente offline | A1/A2, conversores existentes para entradas convertidas | Migrar v12 mantendo livros, vínculos e jobs. Importar EPUB 2/3, MOBI/AZW3 e EPUB vindo de PDF sem rede. Conferir autoria, descrição e posição da coleção certa. Reimportação idêntica mantém uma linha | F1/F2 ampliados | Alta para EPUB, depende da conversão |
+| D9 · P1 | **Navegar por autor e série** com agrupamento reativo e comparador comum | Encontrar o próximo volume sem classificar à mão | D8 e séries P3 | Coautoria aparece nos dois grupos sem duplicar Recentes. Separar séries homônimas de autores distintos. Ordenar 1, 1,5, 2, 10 e desconhecido. Conferir filtros, grupos sem dados e persistência após reinício | F5 ampliado | Alta |
+| D10 · P1 | **Completar lacunas na importação** com agregador compartilhado, trabalho único e revisão seletiva | Dispensar abertura de Nova Tradução e impedir aplicação ambígua | D8, regras de vínculo D9 | Sem consentimento, zero chamadas automáticas. Com rede, ISBN inequívoco completa dados sem abrir tradução. Simular empate, edição divergente, offline, 429, exclusão e edição durante busca. Nenhuma sobrescrita, ressurreição ou segunda busca ao abrir tradução | Extensão | Média, cobertura dos catálogos |
+| D11 · P2 | **Exibir capas e sinopses** locais e externas com cache privado e fonte no detalhe | Reconhecer o livro e consultar o resumo sem pesquisa manual | D8 para locais, D9/D10 para integração e edição confirmada | Ver capa incorporada offline e capa remota da edição certa após reinício. Testar 404, imagem inválida ou grande, descrição ausente e troca de edição. Exibir alternativas sem travar, preservar correção e limpar cache sem órfãos | Extensão | Média, direitos e disponibilidade |
+| D12 · P1 | **Tema editorial e navegação** em Compose, com tipografia, cores e espaços compartilhados | Ler títulos e reconhecer ações em qualquer tema | A1, tema e estrutura de navegação atuais | AMOLED, claro e sistema sem corte com fonte 200%, contraste validado, alvos de 48 dp e retorno à aba preservado | F1 ampliado | Alta |
+| D13 · P1 | **Biblioteca e séries em movimento** com capas estáveis e expansão de grupos | Acompanhar cada livro sem perder a posição | D9, D11 e D12 | Capa chega sem deslocar linhas, expansão reversível, filtros e rolagem preservados no retorno. Validar coautoria e 500 livros | F5 ampliado | Média, medir listas |
+| D14 · P1 | **Transições e estados do app** em importação, tradução, atividade, revisão, exportação e ajustes | Entender o andamento e recuperar falhas | D12, D7 para Drive e D13 para continuidade | Gravar fluxos com escala normal e zero, TalkBack e interrupções. Nenhuma ação duplicada ou perda de foco. Comparar p95 e quadros lentos antes/depois | Extensão | Média, validar no aparelho |
+
+**Ordem recomendada.** D6 → D7 resolve primeiro a incerteza do OAuth e protege os envios atuais antes de trocar o padrão. D8 → D9 pode avançar em paralelo ao Drive, pois a identificação local sustenta a navegação mesmo sem rede. D10 só grava depois de existirem regras de identidade e vínculo. D11 usa essa identificação para evitar capas de outra edição. D12 pode começar junto com D6 e D8. D13 aplica o tema ao catálogo enriquecido e D14 conclui os fluxos e mede o movimento. Em cada entrega registrar fixtures e testes locais separadamente da evidência no S25. Usar conta e acervo de teste para migração e falhas.
 
 ## Fora do roadmap
 
