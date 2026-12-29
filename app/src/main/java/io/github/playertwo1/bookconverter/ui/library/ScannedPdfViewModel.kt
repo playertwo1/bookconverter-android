@@ -766,8 +766,8 @@ class ScannedPdfViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private fun persistCurrentSession() {
-        val session = buildCurrentSession() ?: return
-        persistence.saveImmediate(session)
+        if (currentDocHash == null) return
+        persistence.saveImmediate { buildCurrentSession() }
     }
 
     private fun persistCurrentSessionDebounced() {
@@ -1457,11 +1457,16 @@ internal class SessionPersistenceController(
     }
 
     fun saveImmediate(session: ScannedPdfSession) {
+        saveImmediate { session }
+    }
+
+    fun saveImmediate(snapshotProvider: () -> ScannedPdfSession?) {
         synchronized(stateLock) {
             if (closed) return
             debounceJob?.cancel()
             debounceJob = null
             pendingSnapshotProvider = null
+            val session = snapshotProvider() ?: return
             enqueueSaveLocked(session, generation)
         }
     }
