@@ -5,6 +5,7 @@ import kotlinx.serialization.json.add
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonArray
+import kotlinx.serialization.json.putJsonObject
 import okhttp3.FormBody
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.MediaType.Companion.toMediaType
@@ -186,6 +187,7 @@ class GoogleDriveAuth(
 
     companion object {
         const val SCOPE_DRIVE = "https://www.googleapis.com/auth/drive"
+        const val SCOPE_DRIVE_FILE = "https://www.googleapis.com/auth/drive.file"
         const val PREFERRED_PORT = OAuthLoopback.PREFERRED_PORT
         private const val CALLBACK_HEADING = "Login do Google Drive recebido"
 
@@ -200,7 +202,9 @@ class GoogleDriveAuth(
     }
 }
 
+data class DriveAccountInfo(val email: String, val displayName: String?)
 data class DriveFolder(val id: String, val name: String)
+data class DriveFolderMetadata(val id: String, val name: String, val trashed: Boolean, val appMarker: String?)
 data class DriveUploadedFile(val id: String, val name: String, val webViewLink: String?)
 
 /**
@@ -210,6 +214,129 @@ class GoogleDriveApi(
     private val baseUrl: String = "https://www.googleapis.com",
     private val http: OkHttpClient = io.github.playertwo1.bookconverter.core.provider.http,
 ) {
+
+    fun getAboutUser(accessToken: String): DriveAccountInfo {
+        val base = baseUrl.trimEnd('/')
+        val url = "$base/drive/v3/about".toHttpUrl().newBuilder()
+            .addQueryParameter("fields", "user(emailAddress,displayName)")
+            .build()
+        val req = Request.Builder()
+            .url(url)
+            .header("Authorization", "Bearer $accessToken")
+            .get()
+            .build()
+        val res = executeJson(http, req, classifyError = ::classifyApiError)
+        val user = res.objectOrNull("user")
+            ?: throw ProviderError(null, "Resposta do Google Drive sem dados do usuário", ErrorKind.BAD_OUTPUT)
+        val email = user.stringOrNull("emailAddress")?.trim()?.takeIf { it.isNotEmpty() }
+            ?: throw ProviderError(null, "Conta Google Drive sem e-mail", ErrorKind.BAD_OUTPUT)
+        val displayName = user.stringOrNull("displayName")?.trim()?.takeIf { it.isNotEmpty() }
+        return DriveAccountInfo(email = email, displayName = displayName)
+    }
+
+    fun getFolderMetadata(accessToken: String, folderId: String): DriveFolderMetadata? {
+        val base = baseUrl.trimEnd('/')
+        val url = "$base/drive/v3/files/$folderId".toHttpUrl().newBuilder()
+            .addQueryParameter("fields", "id,name,mimeType,trashed,appProperties")
+            .build()
+        val req = Request.Builder()
+            .url(url)
+            .header("Authorization", "Bearer $accessToken")
+            .get()
+            .build()
+        val res = try {
+            executeJson(http, req, classifyError = ::classifyApiError)
+        } catch (e: ProviderError) {
+            if (e.status == 404) return null
+            throw e
+        }
+        val mimeType = res.stringOrNull("mimeType")
+        if (mimeType != null && mimeType != FOLDER_MIME_TYPE) return null
+        val id = res.stringOrNull("id") ?: return null
+        val name = res.stringOrNull("name").orEmpty()
+        val trashed = res.booleanOrNull("trashed") ?: false
+        val appMarker = res.objectOrNull("appProperties")?.stringOrNull(APP_FOLDER_MARKER_KEY)
+        return DriveFolderMetadata(
+            id = id,
+            name = name,
+            trashed = trashed,
+            appMarker = appMarker,
+        )
+    }
+
+    fun findAppFolder(
+        accessToken: String,
+        appMarker: String = APP_FOLDER_MARKER_VALUE,
+    ): DriveFolder? {
+        val escapedMarker = appMarker.replace("'", "\\'")
+        val q = "mimeType='$FOLDER_MIME_TYPE' and trashed=false and appProperties has { key='$APP_FOLDER_MARKER_KEY' and value='$escapedMarker' }"
+        val base = baseUrl.trimEnd('/')
+        val url = "$base/drive/v3/files".toHttpUrl().newBuilder()
+            .addQueryParameter("q", q)
+            .addQueryParameter("fields", "files(id, name, appProperties)")
+            .addQueryParameter("orderBy", "createdTime asc")
+            .addQueryParameter("pageSize", "1")
+            .build()
+        val req = Request.Builder()
+            .url(url)
+            .header("Authorization", "Bearer $accessToken")
+            .get()
+            .build()
+        val res = executeJson(http, req, classifyError = ::classifyApiError)
+        val files = res.arrayOrNull("files").orEmpty()
+        return files.firstNotNullOfOrNull { elem ->
+            val o = elem.asJsonObjectOrNull() ?: return@firstNotNullOfOrNull null
+            val id = o.stringOrNull("id") ?: return@firstNotNullOfOrNull null
+            DriveFolder(
+                id = id,
+                name = o.stringOrNull("name").orEmpty(),
+            )
+        }
+    }
+
+    fun createAppFolder(
+        accessToken: String,
+        name: String = DEFAULT_APP_FOLDER_NAME,
+        appMarker: String = APP_FOLDER_MARKER_VALUE,
+    ): DriveFolder {
+        val body = buildJsonObject {
+            put("name", name)
+            put("mimeType", FOLDER_MIME_TYPE)
+            putJsonObject("appProperties") {
+                put(APP_FOLDER_MARKER_KEY, appMarker)
+            }
+        }
+        val base = baseUrl.trimEnd('/')
+        val url = "$base/drive/v3/files".toHttpUrl().newBuilder()
+            .addQueryParameter("fields", "id,name")
+            .build()
+        val req = Request.Builder()
+            .url(url)
+            .header("Authorization", "Bearer $accessToken")
+            .post(body.toString().toRequestBody(JSON_TYPE))
+            .build()
+        val res = executeJson(http, req, classifyError = ::classifyApiError)
+        return DriveFolder(
+            id = res.stringOrNull("id") ?: throw ProviderError(null, "Resposta sem id", ErrorKind.BAD_OUTPUT),
+            name = res.stringOrNull("name") ?: name,
+        )
+    }
+
+    fun ensureAppFolder(
+        accessToken: String,
+        cachedFolderId: String? = null,
+        name: String = DEFAULT_APP_FOLDER_NAME,
+        appMarker: String = APP_FOLDER_MARKER_VALUE,
+    ): DriveFolder {
+        if (!cachedFolderId.isNullOrBlank() && cachedFolderId != "root") {
+            val cached = getFolderMetadata(accessToken, cachedFolderId)
+            if (cached != null && !cached.trashed && cached.appMarker == appMarker) {
+                return DriveFolder(id = cached.id, name = cached.name)
+            }
+        }
+        return findAppFolder(accessToken, appMarker)
+            ?: createAppFolder(accessToken, name = name, appMarker = appMarker)
+    }
 
     fun listFolders(accessToken: String, parentId: String = "root"): List<DriveFolder> {
         val q = "mimeType='application/vnd.google-apps.folder' and trashed=false and '$parentId' in parents"
@@ -365,6 +492,11 @@ class GoogleDriveApi(
     private fun classifyApiError(status: Int, body: String): ErrorKind = if (status == 401) ErrorKind.SIGNED_OUT else classify(status, body)
 
     companion object {
+        const val SCOPE_DRIVE_FILE = GoogleDriveAuth.SCOPE_DRIVE_FILE
+        const val DEFAULT_APP_FOLDER_NAME = "BookConverter"
+        const val APP_FOLDER_MARKER_KEY = "bookconverterAppFolder"
+        const val APP_FOLDER_MARKER_VALUE = "v1"
+        private const val FOLDER_MIME_TYPE = "application/vnd.google-apps.folder"
         const val MULTIPART_UPLOAD_LIMIT_BYTES = 5L * 1024L * 1024L
     }
 }

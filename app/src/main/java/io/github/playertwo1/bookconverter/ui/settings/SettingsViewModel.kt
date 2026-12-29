@@ -1,6 +1,7 @@
 package io.github.playertwo1.bookconverter.ui.settings
 
 import android.app.Application
+import android.app.PendingIntent
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
@@ -11,6 +12,7 @@ import androidx.lifecycle.ProcessLifecycleOwner
 import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.withStateAtLeast
 import io.github.playertwo1.bookconverter.core.provider.DriveFolder
+import io.github.playertwo1.bookconverter.core.provider.DriveUploadedFile
 import io.github.playertwo1.bookconverter.core.provider.GoogleDriveAuth
 import io.github.playertwo1.bookconverter.core.provider.GoogleDriveTokens
 import io.github.playertwo1.bookconverter.core.provider.PendingGoogleSignIn
@@ -25,6 +27,10 @@ import io.github.playertwo1.bookconverter.data.BackupManager
 import io.github.playertwo1.bookconverter.data.BackupSummary
 import io.github.playertwo1.bookconverter.data.CachedBookSummary
 import io.github.playertwo1.bookconverter.data.GoogleDriveSettings
+import io.github.playertwo1.bookconverter.data.NativeDriveAuthClient
+import io.github.playertwo1.bookconverter.data.NativeDriveAuthResult
+import io.github.playertwo1.bookconverter.data.NativeDriveConnection
+import io.github.playertwo1.bookconverter.data.PlayServicesDriveAuthClient
 import io.github.playertwo1.bookconverter.data.ProviderSettings
 import io.github.playertwo1.bookconverter.data.RestoreResult
 import io.github.playertwo1.bookconverter.ui.theme.AppThemeMode
@@ -67,6 +73,7 @@ data class SettingsUiState(
     val driveClientId: String = "",
     val hasDriveClientSecret: Boolean = false,
     val isDriveLoading: Boolean = false,
+    val isDriveTestingUpload: Boolean = false,
     val driveStatusMessage: String? = null,
     val driveErrorMessage: String? = null,
     val showFolderDialog: Boolean = false,
@@ -106,6 +113,19 @@ internal interface DriveSettingsGateway {
     fun clearAuth()
     suspend fun listFolders(parentId: String): List<DriveFolder>
     suspend fun createFolder(name: String, parentId: String): DriveFolder
+    suspend fun connectNativeAccount(accessToken: String): NativeDriveConnection = throw UnsupportedOperationException("connectNativeAccount not implemented")
+    suspend fun uploadTestFile(): DriveUploadedFile = throw UnsupportedOperationException("uploadTestFile not implemented")
+}
+
+internal interface DriveNativeAuthGateway {
+    suspend fun authorize(): NativeDriveAuthResult
+    fun parseActivityResult(resultCode: Int, data: Intent?): NativeDriveAuthResult
+}
+
+internal object NoOpDriveNativeAuthGateway : DriveNativeAuthGateway {
+    override suspend fun authorize(): NativeDriveAuthResult = NativeDriveAuthResult.Failed("Autorização nativa indisponível.")
+
+    override fun parseActivityResult(resultCode: Int, data: Intent?): NativeDriveAuthResult = NativeDriveAuthResult.Cancelled
 }
 
 internal interface HardcoverTokenGateway {
@@ -163,6 +183,7 @@ internal class SettingsController(
     private val updateGateway: UpdateGateway,
     private val openExternalBrowser: (String) -> Unit,
     private val translationCache: TranslationCacheGateway = NoOpTranslationCacheGateway,
+    private val driveNativeAuth: DriveNativeAuthGateway = NoOpDriveNativeAuthGateway,
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
     private val mainDispatcher: CoroutineDispatcher = Dispatchers.Main,
 ) {
@@ -184,6 +205,9 @@ internal class SettingsController(
 
     private val _restoreCompletedEvents = Channel<String>(Channel.BUFFERED)
     val restoreCompletedEvents: Flow<String> = _restoreCompletedEvents.receiveAsFlow()
+
+    private val _driveResolutionEvents = Channel<PendingIntent>(Channel.BUFFERED)
+    val driveResolutionEvents: Flow<PendingIntent> = _driveResolutionEvents.receiveAsFlow()
 
     @Volatile
     private var driveServerListener: ServerSocket? = null
@@ -398,6 +422,36 @@ internal class SettingsController(
         driveSignInJob = null
         _uiState.update { it.copy(isDriveLoading = false) }
     }
+
+    fun connectGoogleDriveNative() {
+        if (driveSignInJob?.isActive == true) return
+        driveAuthDirty = true
+        driveFolderDirty = true
+        driveSignInJob = nativeDriveHelper.startConnect(scope, _uiState, _driveResolutionEvents)
+    }
+
+    fun onDriveAuthorizationResult(resultCode: Int, data: Intent?) {
+        driveSignInJob?.cancel()
+        driveAuthDirty = true
+        driveFolderDirty = true
+        driveSignInJob = nativeDriveHelper.handleActivityResult(
+            scope = scope,
+            resultCode = resultCode,
+            data = data,
+            uiState = _uiState,
+            resolutionEvents = _driveResolutionEvents,
+        )
+    }
+
+    fun sendDriveTestFile() {
+        nativeDriveHelper.sendTestFile(scope, _uiState)
+    }
+
+    private val nativeDriveHelper = NativeDriveSettingsHelper(
+        driveStore = driveStore,
+        driveNativeAuth = driveNativeAuth,
+        ioDispatcher = ioDispatcher,
+    )
 
     fun disconnectDrive() {
         if (driveDisconnectJob?.isActive == true) return
@@ -778,12 +832,14 @@ class SettingsViewModel(private val app: Application) : AndroidViewModel(app) {
         app.packageManager.getPackageInfo(app.packageName, PackageManager.PackageInfoFlags.of(0L)).versionName.orEmpty()
     }.getOrDefault("")
 
+    private val nativeAuthClient: NativeDriveAuthClient = PlayServicesDriveAuthClient(app)
+
     private val controller = SettingsController(
         scope = viewModelScope,
         appVersion = appVersion,
         driveStore = object : DriveSettingsGateway {
             override val isConnected: Boolean get() = driveSettings.isConnected
-            override val accountEmail: String? get() = driveSettings.tokens?.email
+            override val accountEmail: String? get() = driveSettings.accountEmail
             override val selectedFolderName: String get() = driveSettings.selectedFolderName
             override var autoUploadOnComplete: Boolean
                 get() = driveSettings.autoUploadOnComplete
@@ -807,6 +863,8 @@ class SettingsViewModel(private val app: Application) : AndroidViewModel(app) {
             override fun clearAuth() = driveSettings.clearAuth()
             override suspend fun listFolders(parentId: String): List<DriveFolder> = driveSettings.listFolders(parentId)
             override suspend fun createFolder(name: String, parentId: String): DriveFolder = driveSettings.createFolder(name, parentId)
+            override suspend fun connectNativeAccount(accessToken: String): NativeDriveConnection = driveSettings.connectNativeAccount(accessToken)
+            override suspend fun uploadTestFile(): DriveUploadedFile = driveSettings.uploadTestFile()
         },
         hardcoverStore = object : HardcoverTokenGateway {
             override fun hasToken(): Boolean = providerSettings.hasHardcoverToken()
@@ -870,10 +928,15 @@ class SettingsViewModel(private val app: Application) : AndroidViewModel(app) {
                 translationDao.clearCacheForBook(bookId)
             }
         },
+        driveNativeAuth = object : DriveNativeAuthGateway {
+            override suspend fun authorize(): NativeDriveAuthResult = nativeAuthClient.authorize()
+            override fun parseActivityResult(resultCode: Int, data: Intent?): NativeDriveAuthResult = nativeAuthClient.parseActivityResult(resultCode, data)
+        },
     )
 
     val uiState: StateFlow<SettingsUiState> = controller.uiState
     val restoreCompletedEvents: Flow<String> = controller.restoreCompletedEvents
+    val driveResolutionEvents: Flow<PendingIntent> = controller.driveResolutionEvents
 
     fun saveHardcoverToken(rawToken: String): Boolean = controller.saveHardcoverToken(rawToken)
     fun clearHardcoverStatus() = controller.clearHardcoverStatus()
@@ -886,6 +949,9 @@ class SettingsViewModel(private val app: Application) : AndroidViewModel(app) {
     fun updateDriveClientId(value: String) = controller.updateDriveClientId(value)
     fun connectGoogleDrive(typedClientSecret: String) = controller.connectGoogleDrive(typedClientSecret)
     fun cancelDriveSignIn() = controller.cancelDriveSignIn()
+    fun connectGoogleDriveNative() = controller.connectGoogleDriveNative()
+    fun onDriveAuthorizationResult(resultCode: Int, data: Intent?) = controller.onDriveAuthorizationResult(resultCode, data)
+    fun sendDriveTestFile() = controller.sendDriveTestFile()
     fun disconnectDrive() = controller.disconnectDrive()
     fun setDriveAutoUpload(enabled: Boolean) = controller.setDriveAutoUpload(enabled)
 

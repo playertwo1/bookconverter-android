@@ -122,6 +122,8 @@ dependencies {
   implementation(libs.androidx.room.ktx)
   implementation(libs.androidx.work.runtime.ktx)
   implementation(libs.kotlinx.coroutines.core)
+  implementation(libs.kotlinx.coroutines.play.services)
+  implementation(libs.play.services.auth)
   implementation(libs.kotlinx.serialization.json)
   ksp(libs.androidx.room.compiler)
 

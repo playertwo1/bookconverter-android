@@ -6,6 +6,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.nio.file.Files
+import java.nio.file.LinkOption
 
 sealed interface BookDeleteResult {
     data class Deleted(
@@ -27,14 +29,27 @@ object BookDeleter {
      */
     internal fun deletePrivateBookFile(privatePath: String, booksDir: File): Boolean {
         if (privatePath.isBlank()) return false
-        val canonicalBooksDir = booksDir.canonicalFile.toPath()
-        val canonicalTarget = File(privatePath).canonicalFile
-        val targetPath = canonicalTarget.toPath()
+        val canonicalBooksDir = booksDir.canonicalFile.toPath().let { path ->
+            if (Files.exists(path)) path.toRealPath() else path
+        }
+        val rawTarget = File(privatePath)
+        val rawPath = rawTarget.toPath()
+        if (Files.isSymbolicLink(rawPath)) {
+            val resolvedLink = runCatching { rawPath.toRealPath() }.getOrNull() ?: return false
+            if (!resolvedLink.startsWith(canonicalBooksDir) || resolvedLink == canonicalBooksDir) {
+                return false
+            }
+        }
+        val canonicalTarget = rawTarget.canonicalFile
+        val targetPath = if (Files.exists(rawPath, LinkOption.NOFOLLOW_LINKS)) {
+            runCatching { rawPath.toRealPath() }.getOrElse { canonicalTarget.toPath() }
+        } else {
+            canonicalTarget.toPath()
+        }
         if (!targetPath.startsWith(canonicalBooksDir) || targetPath == canonicalBooksDir) {
             return false
         }
-        if (!canonicalTarget.exists()) return true
-        return canonicalTarget.delete()
+        return !canonicalTarget.exists() || canonicalTarget.delete()
     }
 
     /**

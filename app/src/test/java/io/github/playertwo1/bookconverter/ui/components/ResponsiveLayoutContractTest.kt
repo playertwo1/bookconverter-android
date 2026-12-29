@@ -14,7 +14,7 @@ class ResponsiveLayoutContractTest {
         )
         val file = candidates.firstOrNull { it.isFile }
             ?: error("$relativePath not found from working directory ${File(".").absolutePath}")
-        return file.readText()
+        return file.readText().replace("\r\n", "\n")
     }
 
     @Test

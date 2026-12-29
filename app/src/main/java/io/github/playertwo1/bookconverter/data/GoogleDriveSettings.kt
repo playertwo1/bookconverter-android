@@ -2,6 +2,7 @@ package io.github.playertwo1.bookconverter.data
 
 import android.content.Context
 import android.content.SharedPreferences
+import io.github.playertwo1.bookconverter.core.provider.DriveAccountInfo
 import io.github.playertwo1.bookconverter.core.provider.DriveFolder
 import io.github.playertwo1.bookconverter.core.provider.DriveUploadedFile
 import io.github.playertwo1.bookconverter.core.provider.ErrorKind
@@ -13,6 +14,17 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
 
+enum class DriveAuthMode {
+    NONE,
+    NATIVE_PLAY_SERVICES,
+    LEGACY_LOOPBACK,
+}
+
+data class NativeDriveConnection(
+    val account: DriveAccountInfo,
+    val folder: DriveFolder,
+)
+
 /**
  * Settings and credentials for Google Drive backup / sync.
  * Tokens and client secrets are AES-GCM encrypted in Keystore and stored in private SharedPreferences.
@@ -23,6 +35,7 @@ class GoogleDriveSettings internal constructor(
     private val cipher: KeystorePrefsCipher,
     private val auth: GoogleDriveAuth = GoogleDriveAuth(),
     private val api: GoogleDriveApi = GoogleDriveApi(),
+    private val nativeAuthClient: NativeDriveAuthClient? = null,
 ) {
     constructor(
         context: Context,
@@ -32,22 +45,70 @@ class GoogleDriveSettings internal constructor(
         prefs = context.applicationContext.getSharedPreferences("google_drive", Context.MODE_PRIVATE),
         auth = auth,
         api = api,
+        nativeAuthClient = PlayServicesDriveAuthClient(context.applicationContext),
     )
 
     private constructor(
         prefs: SharedPreferences,
         auth: GoogleDriveAuth,
         api: GoogleDriveApi,
+        nativeAuthClient: NativeDriveAuthClient?,
     ) : this(
         prefs = prefs,
         cipher = KeystorePrefsCipher(prefs, ALIAS),
         auth = auth,
         api = api,
+        nativeAuthClient = nativeAuthClient,
     )
 
     var tokens: GoogleDriveTokens?
         get() = TOKEN_CACHE.get(prefs, cipher)
         set(v) = TOKEN_CACHE.set(prefs, cipher, v)
+
+    var authMode: DriveAuthMode
+        get() {
+            val raw = prefs.getString(KEY_AUTH_MODE, null)
+            if (raw != null) {
+                return DriveAuthMode.entries.firstOrNull { it.name == raw } ?: DriveAuthMode.NONE
+            }
+            return if (tokens != null) DriveAuthMode.LEGACY_LOOPBACK else DriveAuthMode.NONE
+        }
+        set(v) {
+            prefs.edit().putString(KEY_AUTH_MODE, v.name).apply()
+        }
+
+    var nativeAccountEmail: String?
+        get() = prefs.getString(KEY_NATIVE_EMAIL, null)?.takeIf { it.isNotBlank() }
+        set(v) {
+            val trimmed = v?.trim()?.takeIf { it.isNotEmpty() }
+            if (trimmed == null) {
+                prefs.edit().remove(KEY_NATIVE_EMAIL).apply()
+            } else {
+                prefs.edit().putString(KEY_NATIVE_EMAIL, trimmed).apply()
+            }
+        }
+
+    var nativeDisplayName: String?
+        get() = prefs.getString(KEY_NATIVE_DISPLAY_NAME, null)?.takeIf { it.isNotBlank() }
+        set(v) {
+            val trimmed = v?.trim()?.takeIf { it.isNotEmpty() }
+            if (trimmed == null) {
+                prefs.edit().remove(KEY_NATIVE_DISPLAY_NAME).apply()
+            } else {
+                prefs.edit().putString(KEY_NATIVE_DISPLAY_NAME, trimmed).apply()
+            }
+        }
+
+    var nativeAccessToken: String?
+        get() = cipher.decrypt(KEY_NATIVE_ACCESS_TOKEN)?.takeIf { it.isNotBlank() }
+        set(v) {
+            val trimmed = v?.trim()?.takeIf { it.isNotEmpty() }
+            if (trimmed == null) {
+                prefs.edit().remove(KEY_NATIVE_ACCESS_TOKEN).apply()
+            } else {
+                prefs.edit().putString(KEY_NATIVE_ACCESS_TOKEN, cipher.encrypt(trimmed)).apply()
+            }
+        }
 
     var clientId: String
         get() = prefs.getString(KEY_CLIENT_ID, "") ?: ""
@@ -80,7 +141,27 @@ class GoogleDriveSettings internal constructor(
         set(v) = prefs.edit().putBoolean(KEY_AUTO_UPLOAD, v).apply()
 
     val isConnected: Boolean
-        get() = tokens != null
+        get() = when (authMode) {
+            DriveAuthMode.NATIVE_PLAY_SERVICES -> !nativeAccountEmail.isNullOrBlank()
+            DriveAuthMode.LEGACY_LOOPBACK -> tokens != null
+            DriveAuthMode.NONE -> false
+        }
+
+    val accountEmail: String?
+        get() = when (authMode) {
+            DriveAuthMode.NATIVE_PLAY_SERVICES -> nativeAccountEmail
+            DriveAuthMode.LEGACY_LOOPBACK -> tokens?.email
+            DriveAuthMode.NONE -> null
+        }
+
+    fun getAccountFolderId(email: String): String? = prefs.getString(accountFolderIdKey(email), null)?.takeIf { it.isNotBlank() }
+
+    fun setAccountFolder(email: String, folderId: String, folderName: String) {
+        prefs.edit()
+            .putString(accountFolderIdKey(email), folderId)
+            .putString(accountFolderNameKey(email), folderName)
+            .apply()
+    }
 
     fun setFolder(id: String, name: String) {
         prefs.edit()
@@ -91,31 +172,71 @@ class GoogleDriveSettings internal constructor(
 
     fun clearAuth() {
         tokens = null
+        nativeAccessToken = null
+        nativeAccountEmail = null
+        nativeDisplayName = null
+        authMode = DriveAuthMode.NONE
+    }
+
+    suspend fun connectNativeAccount(accessToken: String): NativeDriveConnection = withContext(Dispatchers.IO) {
+        val account = api.getAboutUser(accessToken)
+        val cachedFolderId = getAccountFolderId(account.email)
+        val folder = api.ensureAppFolder(
+            accessToken = accessToken,
+            cachedFolderId = cachedFolderId,
+            name = GoogleDriveApi.DEFAULT_APP_FOLDER_NAME,
+        )
+        nativeAccessToken = accessToken
+        nativeAccountEmail = account.email
+        nativeDisplayName = account.displayName
+        authMode = DriveAuthMode.NATIVE_PLAY_SERVICES
+        setAccountFolder(account.email, folder.id, folder.name)
+        setFolder(folder.id, folder.name)
+        NativeDriveConnection(account = account, folder = folder)
     }
 
     suspend fun validAccessToken(): String? = withContext(Dispatchers.IO) {
-        TOKEN_CACHE.withFreshValue(
-            prefs = prefs,
-            cipher = cipher,
-            isFresh = { !it.expiresSoon() },
-            onMissing = { null },
-            onFresh = { it.accessToken },
-            refresh = { t ->
-                try {
-                    val refreshed = auth.refresh(t)
-                    tokens = refreshed
-                    refreshed.accessToken
-                } catch (e: ProviderError) {
-                    if (e.kind == ErrorKind.SIGNED_OUT || e.status == 400 || e.status == 401) {
-                        clearAuth()
+        when (authMode) {
+            DriveAuthMode.NATIVE_PLAY_SERVICES -> {
+                val stored = nativeAccessToken
+                if (!stored.isNullOrBlank()) {
+                    stored
+                } else {
+                    val refreshed = (nativeAuthClient?.authorize() as? NativeDriveAuthResult.Authorized)?.accessToken
+                    if (!refreshed.isNullOrBlank()) {
+                        nativeAccessToken = refreshed
+                        refreshed
+                    } else {
+                        null
                     }
-                    null
-                } catch (_: Exception) {
-                    null
                 }
-            },
-        )
+            }
+            DriveAuthMode.LEGACY_LOOPBACK -> legacyValidAccessToken()
+            DriveAuthMode.NONE -> null
+        }
     }
+
+    private fun legacyValidAccessToken(): String? = TOKEN_CACHE.withFreshValue(
+        prefs = prefs,
+        cipher = cipher,
+        isFresh = { !it.expiresSoon() },
+        onMissing = { null },
+        onFresh = { it.accessToken },
+        refresh = { t ->
+            try {
+                val refreshed = auth.refresh(t)
+                tokens = refreshed
+                refreshed.accessToken
+            } catch (e: ProviderError) {
+                if (e.kind == ErrorKind.SIGNED_OUT || e.status == 400 || e.status == 401) {
+                    clearAuth()
+                }
+                null
+            } catch (_: Exception) {
+                null
+            }
+        },
+    )
 
     suspend fun listFolders(parentId: String = "root"): List<DriveFolder> = withContext(Dispatchers.IO) {
         val token = validAccessToken() ?: throw ProviderError(401, "Google Drive não conectado", ErrorKind.SIGNED_OUT)
@@ -139,14 +260,38 @@ class GoogleDriveSettings internal constructor(
         api.uploadFile(token, folderId, fileName, mimeType, file)
     }
 
+    suspend fun uploadTestFile(): DriveUploadedFile = withContext(Dispatchers.IO) {
+        val token = validAccessToken() ?: throw ProviderError(401, "Google Drive não conectado", ErrorKind.SIGNED_OUT)
+        val folderId = selectedFolderId.takeIf { it.isNotBlank() && it != "root" }
+        val content = "BookConverter — teste de conexão com o Google Drive.\n".toByteArray(Charsets.UTF_8)
+        api.uploadFile(
+            accessToken = token,
+            folderId = folderId,
+            fileName = TEST_FILE_NAME,
+            mimeType = "text/plain",
+            bytes = content,
+        )
+    }
+
+    private fun accountFolderIdKey(email: String): String = "$KEY_ACCOUNT_FOLDER_ID_PREFIX${email.trim().lowercase()}"
+
+    private fun accountFolderNameKey(email: String): String = "$KEY_ACCOUNT_FOLDER_NAME_PREFIX${email.trim().lowercase()}"
+
     private companion object {
         const val ALIAS = "google-drive-tokens"
         const val KEY_TOKENS = "gdrive.tokens"
+        const val KEY_AUTH_MODE = "gdrive.authMode"
+        const val KEY_NATIVE_EMAIL = "gdrive.nativeEmail"
+        const val KEY_NATIVE_DISPLAY_NAME = "gdrive.nativeDisplayName"
+        const val KEY_NATIVE_ACCESS_TOKEN = "gdrive.nativeAccessToken"
         const val KEY_CLIENT_ID = "gdrive.clientId"
         const val KEY_CLIENT_SECRET = "gdrive.clientSecret"
         const val KEY_FOLDER_ID = "gdrive.selectedFolderId"
         const val KEY_FOLDER_NAME = "gdrive.selectedFolderName"
+        const val KEY_ACCOUNT_FOLDER_ID_PREFIX = "gdrive.accountFolderId."
+        const val KEY_ACCOUNT_FOLDER_NAME_PREFIX = "gdrive.accountFolderName."
         const val KEY_AUTO_UPLOAD = "gdrive.autoUploadOnComplete"
+        const val TEST_FILE_NAME = "bookconverter-teste.txt"
 
         val TOKEN_CACHE = EncryptedPrefsCache(
             key = KEY_TOKENS,
