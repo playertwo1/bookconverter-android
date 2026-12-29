@@ -14,6 +14,9 @@ import io.github.playertwo1.bookconverter.data.BookDeleteResult
 import io.github.playertwo1.bookconverter.data.BookTranslationSummary
 import io.github.playertwo1.bookconverter.data.ImportResult
 import io.github.playertwo1.bookconverter.data.JobStatus
+import io.github.playertwo1.bookconverter.data.MetadataEnrichmentCoordinator
+import io.github.playertwo1.bookconverter.data.MetadataEnrichmentMode
+import io.github.playertwo1.bookconverter.data.MetadataEnrichmentSettings
 import io.github.playertwo1.bookconverter.data.ProviderSettings
 import io.github.playertwo1.bookconverter.data.Series
 import io.github.playertwo1.bookconverter.data.importEpub
@@ -506,6 +509,9 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
     private val seriesDao = db.series()
     private val bookAuthorDao = db.bookAuthors()
     private val providerSettings = ProviderSettings(app)
+    private val enrichmentSettings = MetadataEnrichmentSettings(app)
+
+    val enrichmentMode: StateFlow<MetadataEnrichmentMode> = enrichmentSettings.modeFlow
 
     private val _hasConfiguredProvider = MutableStateFlow(true)
     val hasConfiguredProvider: StateFlow<Boolean> = _hasConfiguredProvider.asStateFlow()
@@ -722,7 +728,7 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
         val resolver = app.contentResolver
         val name = resolveDisplayName(uri)
         val stream = resolver.openInputStream(uri) ?: error("não consegui abrir o arquivo")
-        stream.use {
+        val result = stream.use {
             importEpub(
                 input = it,
                 sourceName = name,
@@ -732,6 +738,40 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
                 bookAuthorDao = bookAuthorDao,
                 coversDir = File(app.filesDir, "covers"),
             )
+        }
+        if (!result.alreadyInLibrary) {
+            MetadataEnrichmentCoordinator.scheduleBookEnrichment(
+                context = app,
+                bookId = result.book.id,
+                metadataRevision = result.book.metadataRevision,
+            )
+        }
+        result
+    }
+
+    fun setEnrichmentMode(mode: MetadataEnrichmentMode) {
+        val app = getApplication<Application>()
+        enrichmentSettings.setMode(mode)
+        when (mode) {
+            MetadataEnrichmentMode.ONLINE_AUTO -> MetadataEnrichmentCoordinator.triggerReconcileAsync(app)
+            MetadataEnrichmentMode.LOCAL_ONLY,
+            MetadataEnrichmentMode.UNDECIDED,
+            -> MetadataEnrichmentCoordinator.cancelAllPending(app)
+        }
+    }
+
+    fun retryBookEnrichment(bookId: Long) {
+        viewModelScope.launch(Dispatchers.IO) {
+            MetadataEnrichmentCoordinator.get(getApplication()).enrichBook(
+                bookId = bookId,
+                forceManualRetry = true,
+            )
+        }
+    }
+
+    fun dismissBookEnrichmentReview(bookId: Long) {
+        viewModelScope.launch(Dispatchers.IO) {
+            MetadataEnrichmentCoordinator.get(getApplication()).dismissPendingReview(bookId)
         }
     }
 

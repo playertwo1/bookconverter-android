@@ -78,6 +78,7 @@ object BookDeleter {
         val translationDao = db.translations()
         val booksDir = File(app.filesDir, "books")
         val coversDir = File(app.filesDir, "covers")
+        MetadataEnrichmentCoordinator.cancelBookEnrichment(app, bookId)
 
         deleteBookInternal(
             bookId = bookId,

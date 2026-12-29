@@ -67,6 +67,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import io.github.playertwo1.bookconverter.core.provider.DriveFolder
 import io.github.playertwo1.bookconverter.core.update.UpdateCheckResult
 import io.github.playertwo1.bookconverter.data.CachedBookSummary
+import io.github.playertwo1.bookconverter.data.MetadataEnrichmentMode
 import io.github.playertwo1.bookconverter.ui.components.AdaptiveControlsDefaults
 import io.github.playertwo1.bookconverter.ui.components.AdaptiveInsetContainer
 import io.github.playertwo1.bookconverter.ui.components.AdaptiveSelectableOptionRow
@@ -149,6 +150,11 @@ fun SettingsScreen(
             )
 
             ProvidersEntryCard(onOpenProviders = onOpenProviders)
+
+            MetadataEnrichmentSettingsCard(
+                mode = state.metadataEnrichmentMode,
+                onSelectMode = vm::setMetadataEnrichmentMode,
+            )
 
             HardcoverSettingsCard(
                 hasHardcoverToken = state.hasHardcoverToken,
@@ -348,6 +354,71 @@ private fun ProvidersEntryCard(onOpenProviders: () -> Unit) {
             )
         }
         Text("›", color = BookconverterTheme.colors.textSecondary, fontSize = 17.sp)
+    }
+}
+
+@Composable
+private fun MetadataEnrichmentSettingsCard(
+    mode: MetadataEnrichmentMode,
+    onSelectMode: (MetadataEnrichmentMode) -> Unit,
+) {
+    Column(
+        Modifier
+            .padding(top = 16.dp)
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
+            .background(BookconverterTheme.colors.surface)
+            .border(1.dp, BookconverterTheme.colors.stroke, RoundedCornerShape(16.dp))
+            .padding(16.dp),
+    ) {
+        Text(
+            "Metadados automáticos dos livros",
+            color = BookconverterTheme.colors.textPrimary,
+            fontSize = 17.sp,
+            fontWeight = FontWeight.SemiBold,
+        )
+        Text(
+            "Escolha se o app pode completar lacunas (sinopse, série, edição) em segundo plano após importar. Enviar ISBN, título e autor pode revelar hábitos de leitura; arquivos, trechos, caminhos, conta Drive ou tokens de outros provedores nunca são enviados.",
+            color = BookconverterTheme.colors.textSecondary,
+            fontSize = 13.sp,
+            modifier = Modifier.padding(top = 4.dp, bottom = 12.dp),
+        )
+        val statusText = when (mode) {
+            MetadataEnrichmentMode.UNDECIDED -> "Status: aguardando sua escolha (nenhuma consulta automática)."
+            MetadataEnrichmentMode.ONLINE_AUTO -> "Status: completar online ativado para novos livros."
+            MetadataEnrichmentMode.LOCAL_ONLY -> "Status: só neste aparelho (consultas automáticas desativadas)."
+        }
+        Text(
+            text = statusText,
+            color = if (mode == MetadataEnrichmentMode.ONLINE_AUTO) {
+                BookconverterTheme.colors.positive
+            } else {
+                BookconverterTheme.colors.textTertiary
+            },
+            fontSize = 12.sp,
+            modifier = Modifier.padding(bottom = 10.dp),
+        )
+        val options = listOf(
+            MetadataEnrichmentMode.ONLINE_AUTO to ("Completar online" to "Consulta fontes públicas (Open Library, Wikidata, Hardcover) ao importar"),
+            MetadataEnrichmentMode.LOCAL_ONLY to ("Só neste aparelho" to "Usa apenas dados locais do arquivo; busca manual continua disponível"),
+        )
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            options.forEach { (optionMode, labels) ->
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    AdaptiveSelectableOptionRow(
+                        label = labels.first,
+                        selected = mode == optionMode,
+                        onClick = { onSelectMode(optionMode) },
+                    )
+                    Text(
+                        text = labels.second,
+                        color = BookconverterTheme.colors.textSecondary,
+                        fontSize = 12.sp,
+                        modifier = Modifier.padding(start = 12.dp, end = 12.dp, bottom = 2.dp),
+                    )
+                }
+            }
+        }
     }
 }
 

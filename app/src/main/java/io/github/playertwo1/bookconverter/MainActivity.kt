@@ -14,6 +14,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.lifecycle.lifecycleScope
 import io.github.playertwo1.bookconverter.data.DriveUploadCoordinator
+import io.github.playertwo1.bookconverter.data.MetadataEnrichmentCoordinator
 import io.github.playertwo1.bookconverter.ui.AppScaffold
 import io.github.playertwo1.bookconverter.ui.theme.BookconverterTheme
 import io.github.playertwo1.bookconverter.ui.theme.ThemePreferences
@@ -65,6 +66,7 @@ class MainActivity : ComponentActivity() {
         lifecycleScope.launch(Dispatchers.IO) {
             QueueManager.resumeIfPending(applicationContext)
             DriveUploadCoordinator.reconcilePendingUploads(applicationContext)
+            MetadataEnrichmentCoordinator.reconcilePending(applicationContext)
         }
     }
 

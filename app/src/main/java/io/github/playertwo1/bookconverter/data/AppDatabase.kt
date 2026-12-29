@@ -70,7 +70,7 @@ interface BookDao {
     suspend fun updateBook(book: Book): Int
 
     @Transaction
-    suspend fun updateMetadataIfUnchanged(expected: Book, transform: (Book) -> Book?): Book? {
+    suspend fun updateMetadataIfUnchanged(expected: Book, transform: suspend (Book) -> Book?): Book? {
         val current = byId(expected.id) ?: return null
         if (current != expected) return null
         val updated = transform(current) ?: return null

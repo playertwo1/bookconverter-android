@@ -29,6 +29,9 @@ import io.github.playertwo1.bookconverter.data.CachedBookSummary
 import io.github.playertwo1.bookconverter.data.DriveUploadCoordinator
 import io.github.playertwo1.bookconverter.data.DriveUploadTask
 import io.github.playertwo1.bookconverter.data.GoogleDriveSettings
+import io.github.playertwo1.bookconverter.data.MetadataEnrichmentCoordinator
+import io.github.playertwo1.bookconverter.data.MetadataEnrichmentMode
+import io.github.playertwo1.bookconverter.data.MetadataEnrichmentSettings
 import io.github.playertwo1.bookconverter.data.NativeDriveAuthClient
 import io.github.playertwo1.bookconverter.data.NativeDriveAuthResult
 import io.github.playertwo1.bookconverter.data.NativeDriveConnection
@@ -50,6 +53,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.receiveAsFlow
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -105,6 +109,7 @@ data class SettingsUiState(
     val cachedBooks: List<CachedBookSummary> = emptyList(),
     val isClearingCache: Boolean = false,
     val cacheStatusMessage: String? = null,
+    val metadataEnrichmentMode: MetadataEnrichmentMode = MetadataEnrichmentMode.UNDECIDED,
 )
 
 internal interface DriveSettingsGateway {
@@ -853,6 +858,7 @@ internal class SettingsController(
 class SettingsViewModel(private val app: Application) : AndroidViewModel(app) {
     private val driveSettings = GoogleDriveSettings(app)
     private val providerSettings = ProviderSettings(app)
+    private val enrichmentSettings = MetadataEnrichmentSettings(app)
     private val translationDao = AppDatabase.get(app).translations()
     private val driveUploadDao = AppDatabase.get(app).driveUploads()
     private val driveUploadCoordinator = DriveUploadCoordinator(app)
@@ -972,9 +978,27 @@ class SettingsViewModel(private val app: Application) : AndroidViewModel(app) {
         },
     )
 
-    val uiState: StateFlow<SettingsUiState> = controller.uiState
+    val uiState: StateFlow<SettingsUiState> = combine(
+        controller.uiState,
+        enrichmentSettings.modeFlow,
+    ) { st, mode ->
+        st.copy(metadataEnrichmentMode = mode)
+    }.stateIn(
+        viewModelScope,
+        kotlinx.coroutines.flow.SharingStarted.WhileSubscribed(5000),
+        controller.uiState.value.copy(metadataEnrichmentMode = enrichmentSettings.currentMode()),
+    )
     val restoreCompletedEvents: Flow<String> = controller.restoreCompletedEvents
     val driveResolutionEvents: Flow<PendingIntent> = controller.driveResolutionEvents
+
+    fun setMetadataEnrichmentMode(mode: MetadataEnrichmentMode) {
+        enrichmentSettings.setMode(mode)
+        when (mode) {
+            MetadataEnrichmentMode.ONLINE_AUTO -> MetadataEnrichmentCoordinator.triggerReconcileAsync(app)
+            MetadataEnrichmentMode.LOCAL_ONLY -> MetadataEnrichmentCoordinator.cancelAllPending(app)
+            MetadataEnrichmentMode.UNDECIDED -> MetadataEnrichmentCoordinator.cancelAllPending(app)
+        }
+    }
 
     fun saveHardcoverToken(rawToken: String): Boolean = controller.saveHardcoverToken(rawToken)
     fun clearHardcoverStatus() = controller.clearHardcoverStatus()

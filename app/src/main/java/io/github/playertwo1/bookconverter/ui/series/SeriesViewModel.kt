@@ -10,12 +10,17 @@ import io.github.playertwo1.bookconverter.core.metadata.AggregatedBookCandidate
 import io.github.playertwo1.bookconverter.core.metadata.AggregatedSearchResponse
 import io.github.playertwo1.bookconverter.core.metadata.BookMetadataAggregator
 import io.github.playertwo1.bookconverter.core.metadata.BookMetadataQuery
+import io.github.playertwo1.bookconverter.core.metadata.EnrichmentStatus
+import io.github.playertwo1.bookconverter.core.metadata.FieldProvenance
+import io.github.playertwo1.bookconverter.core.metadata.FieldProvenanceEntry
 import io.github.playertwo1.bookconverter.core.metadata.HardcoverMetadataProvider
 import io.github.playertwo1.bookconverter.core.metadata.MetadataField
 import io.github.playertwo1.bookconverter.core.metadata.MetadataSource
 import io.github.playertwo1.bookconverter.core.metadata.OpenLibraryMetadataProvider
 import io.github.playertwo1.bookconverter.core.metadata.WikidataMetadataProvider
+import io.github.playertwo1.bookconverter.core.metadata.parseFieldProvenance
 import io.github.playertwo1.bookconverter.core.metadata.parseMetadataSources
+import io.github.playertwo1.bookconverter.core.metadata.serializeFieldProvenance
 import io.github.playertwo1.bookconverter.core.metadata.serializeMetadataSources
 import io.github.playertwo1.bookconverter.core.provider.Provider
 import io.github.playertwo1.bookconverter.core.provider.ProviderClient
@@ -282,12 +287,7 @@ class SeriesViewModel(app: Application) : AndroidViewModel(app) {
                 }
                 val id = seriesDao.insertSeries(seriesToInsert)
                 if (linkBookId != null) {
-                    val existingBook = bookDao.byId(linkBookId)
-                    if (existingBook != null && metadataSelection != null) {
-                        bookDao.updateBook(applyMetadataToBook(existingBook, metadataSelection, targetSeriesId = id))
-                    } else {
-                        bookDao.setSeries(linkBookId, id)
-                    }
+                    linkBookToCreatedSeries(linkBookId, id, metadataSelection)
                 }
                 var addedGlossaryCount = 0
                 if (metadataSelection != null) {
@@ -410,7 +410,14 @@ class SeriesViewModel(app: Application) : AndroidViewModel(app) {
                     if (bookId != null) {
                         val currentBook = bookDao.byId(bookId)
                         if (currentBook != null) {
-                            bookDao.updateBook(applyMetadataToBook(currentBook, selection, targetSeriesId = seriesId))
+                            bookDao.updateBook(
+                                applyMetadataToBook(
+                                    currentBook,
+                                    selection,
+                                    targetSeriesId = seriesId,
+                                    markManualEdit = true,
+                                ),
+                            )
                         }
                     }
                     val existingGlossary = seriesDao.glossaryForSeries(seriesId)
@@ -464,11 +471,49 @@ class SeriesViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    private suspend fun linkBookToCreatedSeries(
+        linkBookId: Long,
+        seriesId: Long,
+        metadataSelection: BookMetadataReviewSelection?,
+    ) {
+        val existingBook = bookDao.byId(linkBookId)
+        when {
+            existingBook != null && metadataSelection != null -> bookDao.updateBook(
+                applyMetadataToBook(
+                    existingBook,
+                    metadataSelection,
+                    targetSeriesId = seriesId,
+                    markManualEdit = true,
+                ),
+            )
+            existingBook != null -> bookDao.updateBook(applyManualSeriesLink(existingBook, seriesId))
+            else -> bookDao.setSeries(linkBookId, seriesId)
+        }
+    }
+
+    private fun applyManualSeriesLink(current: Book, newSeriesId: Long?): Book {
+        val provenance = parseFieldProvenance(current.fieldSourcesJson).toMutableMap()
+        provenance[MetadataField.SERIES_NAME] = FieldProvenanceEntry(provenance = FieldProvenance.MANUAL_PROTECTED)
+        val updatedStatus = if (current.enrichmentStatus == EnrichmentStatus.NEEDS_REVIEW.storageValue) {
+            EnrichmentStatus.ENRICHED.storageValue
+        } else {
+            current.enrichmentStatus
+        }
+        return current.copy(
+            seriesId = newSeriesId,
+            metadataRevision = current.metadataRevision + 1,
+            fieldSourcesJson = serializeFieldProvenance(provenance),
+            pendingReviewJson = null,
+            enrichmentStatus = updatedStatus,
+        )
+    }
+
     fun toggleBookSeries(book: Book, targetSeriesId: Long) {
         viewModelScope.launch {
             runSuspendCatching {
                 val newSeriesId = if (book.seriesId == targetSeriesId) null else targetSeriesId
-                bookDao.setSeries(book.id, newSeriesId)
+                val current = bookDao.byId(book.id) ?: return@launch
+                bookDao.updateBook(applyManualSeriesLink(current, newSeriesId))
             }.onFailure { e ->
                 _message.value = "Erro ao vincular livro: ${e.message ?: e.javaClass.simpleName}"
             }

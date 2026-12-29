@@ -79,7 +79,10 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import io.github.playertwo1.bookconverter.core.metadata.EnrichmentStatus
+import io.github.playertwo1.bookconverter.core.metadata.parsePendingReview
 import io.github.playertwo1.bookconverter.data.BookAuthor
+import io.github.playertwo1.bookconverter.data.MetadataEnrichmentMode
 import io.github.playertwo1.bookconverter.ui.components.AdaptiveControlsDefaults
 import io.github.playertwo1.bookconverter.ui.components.AdaptiveFilterPill
 import io.github.playertwo1.bookconverter.ui.components.AdaptiveInsetContainer
@@ -140,6 +143,7 @@ fun LibraryScreen(
     val deletingBookId by vm.deletingBookId.collectAsStateWithLifecycle()
     val hasConfiguredProvider by vm.hasConfiguredProvider.collectAsStateWithLifecycle()
     val selection by vm.selection.collectAsStateWithLifecycle()
+    val enrichmentMode by vm.enrichmentMode.collectAsStateWithLifecycle()
 
     var pendingDeleteBookId by rememberSaveable { mutableStateOf<Long?>(null) }
     var searchExpanded by rememberSaveable { mutableStateOf(false) }
@@ -462,6 +466,123 @@ fun LibraryScreen(
                                         color = colors.textPrimary,
                                         fontWeight = FontWeight.SemiBold,
                                     )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if (enrichmentMode == MetadataEnrichmentMode.UNDECIDED && bookItems.isNotEmpty()) {
+                    item(key = "metadata-consent-banner") {
+                        M3Surface(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(top = spacing.sm),
+                            color = colors.surface,
+                            shape = RoundedCornerShape(radii.card),
+                            border = BorderStroke(1.dp, colors.stroke),
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(spacing.md),
+                                verticalArrangement = Arrangement.spacedBy(spacing.xs),
+                            ) {
+                                Text(
+                                    text = "Completar dados dos livros online?",
+                                    style = typography.sectionHeading,
+                                    color = colors.textPrimary,
+                                )
+                                Text(
+                                    text = "ISBN, título e autor podem revelar hábitos de leitura. Arquivos, trechos, caminhos, conta Drive ou tokens de outros provedores nunca são enviados. Você pode mudar isso em Ajustes.",
+                                    style = typography.metadataText,
+                                    color = colors.textSecondary,
+                                )
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(spacing.sm),
+                                    verticalArrangement = Arrangement.spacedBy(spacing.xs),
+                                ) {
+                                    PrimaryButton(
+                                        onClick = { vm.setEnrichmentMode(MetadataEnrichmentMode.ONLINE_AUTO) },
+                                    ) {
+                                        Text("Completar online")
+                                    }
+                                    AdaptiveOutlinedButton(
+                                        onClick = { vm.setEnrichmentMode(MetadataEnrichmentMode.LOCAL_ONLY) },
+                                    ) {
+                                        Text("Só neste aparelho")
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                val enrichmentAttentionItems = bookItems.filter { item ->
+                    val status = EnrichmentStatus.fromStorage(item.book.enrichmentStatus)
+                    status == EnrichmentStatus.NEEDS_REVIEW ||
+                        status == EnrichmentStatus.FAILED ||
+                        status == EnrichmentStatus.WAITING_NETWORK
+                }
+                if (enrichmentAttentionItems.isNotEmpty()) {
+                    item(key = "metadata-attention-banner") {
+                        val firstItem = enrichmentAttentionItems.first()
+                        val firstStatus = EnrichmentStatus.fromStorage(firstItem.book.enrichmentStatus)
+                        val review = parsePendingReview(firstItem.book.pendingReviewJson)
+                        M3Surface(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(top = spacing.sm),
+                            color = colors.surface,
+                            shape = RoundedCornerShape(radii.card),
+                            border = BorderStroke(1.dp, colors.stroke),
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(spacing.md),
+                                verticalArrangement = Arrangement.spacedBy(spacing.xs),
+                            ) {
+                                val headingText = when (firstStatus) {
+                                    EnrichmentStatus.NEEDS_REVIEW -> "Revisar metadados: ${firstItem.book.title}"
+                                    EnrichmentStatus.WAITING_NETWORK -> "Aguardando rede: ${firstItem.book.title}"
+                                    EnrichmentStatus.FAILED -> "Falha ao buscar metadados: ${firstItem.book.title}"
+                                    else -> firstItem.book.title
+                                }
+                                Text(
+                                    text = headingText,
+                                    style = typography.authorText,
+                                    color = colors.textPrimary,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                if (firstStatus == EnrichmentStatus.NEEDS_REVIEW && review?.reason?.isNotBlank() == true) {
+                                    Text(
+                                        text = review.reason,
+                                        style = typography.metadataText,
+                                        color = colors.textSecondary,
+                                    )
+                                }
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(spacing.xs),
+                                    verticalArrangement = Arrangement.spacedBy(spacing.xs),
+                                ) {
+                                    when (firstStatus) {
+                                        EnrichmentStatus.NEEDS_REVIEW -> {
+                                            AdaptiveOutlinedButton(onClick = { onOpenBook(firstItem.book.id) }) {
+                                                Text("Revisar")
+                                            }
+                                            TextButton(onClick = { vm.dismissBookEnrichmentReview(firstItem.book.id) }) {
+                                                Text("Ignorar")
+                                            }
+                                        }
+                                        EnrichmentStatus.FAILED -> {
+                                            AdaptiveOutlinedButton(onClick = { vm.retryBookEnrichment(firstItem.book.id) }) {
+                                                Text("Tentar de novo")
+                                            }
+                                        }
+                                        else -> Unit
+                                    }
                                 }
                             }
                         }
