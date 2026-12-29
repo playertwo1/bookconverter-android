@@ -1073,6 +1073,7 @@ internal fun ReviewExportContent(
                         .background(BookconverterTheme.colors.field)
                         .border(1.dp, BookconverterTheme.colors.stroke, RoundedCornerShape(8.dp))
                         .padding(10.dp)
+                        .semantics(mergeDescendants = true) {}
                         .testTag("edit_dialog_original_text"),
                 ) {
                     Text(

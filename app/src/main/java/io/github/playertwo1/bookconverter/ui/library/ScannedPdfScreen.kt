@@ -143,7 +143,7 @@ fun ScannedPdfScreen(
                     }
                 }
                 AnimatedVisibility(
-                    visible = uiState.statusText != null,
+                    visible = uiState.statusText != null && uiState.step != ScannedPdfStep.TRANSCRIBING,
                     enter = expandVertically(tween(stateDurationMs)) + fadeIn(tween(stateDurationMs)),
                     exit = shrinkVertically(tween(stateDurationMs)) + fadeOut(tween(stateDurationMs)),
                 ) {

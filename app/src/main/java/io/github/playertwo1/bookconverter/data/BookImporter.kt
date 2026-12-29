@@ -25,7 +25,7 @@ class ImportResult(
 )
 
 private const val MAX_FILE_BYTES = 512L * 1024 * 1024
-private const val MAX_COVER_BYTES = 5 * 1024 * 1024
+internal const val MAX_COVER_BYTES = 5 * 1024 * 1024
 private const val MAX_SUMMARY_CHARS = 400
 private const val ENRICHMENT_LOCAL_ONLY = "LOCAL_ONLY"
 private const val ENRICHMENT_NEEDS_REVIEW = "NEEDS_REVIEW"
@@ -194,7 +194,7 @@ private fun resolveCoverExtension(coverEntryPath: String?, bytes: ByteArray): St
     }
 }
 
-private fun saveCoverAtomic(
+internal fun saveCoverAtomic(
     coverBytes: ByteArray?,
     coverEntryPath: String?,
     sha: String,

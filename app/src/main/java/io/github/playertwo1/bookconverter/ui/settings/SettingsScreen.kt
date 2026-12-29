@@ -1,5 +1,7 @@
 package io.github.playertwo1.bookconverter.ui.settings
 
+import android.accounts.Account
+import android.accounts.AccountManager
 import android.app.Application
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -74,6 +76,7 @@ import io.github.playertwo1.bookconverter.core.provider.DriveFolder
 import io.github.playertwo1.bookconverter.core.update.UpdateCheckResult
 import io.github.playertwo1.bookconverter.data.CachedBookSummary
 import io.github.playertwo1.bookconverter.data.MetadataEnrichmentMode
+import io.github.playertwo1.bookconverter.data.PlayServicesDriveAuthClient
 import io.github.playertwo1.bookconverter.ui.components.AdaptiveControlsDefaults
 import io.github.playertwo1.bookconverter.ui.components.AdaptiveInsetContainer
 import io.github.playertwo1.bookconverter.ui.components.AdaptiveSelectableOptionRow
@@ -139,6 +142,24 @@ fun SettingsScreen(
         vm.onDriveAuthorizationResult(result.resultCode, result.data)
     }
 
+    // Play Services silently reuses the last account, so switching needs an explicit choice first.
+    val driveAccountLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult(),
+    ) { result ->
+        result.data?.getStringExtra(AccountManager.KEY_ACCOUNT_NAME)?.let { vm.connectGoogleDriveNative(it) }
+    }
+    val connectDrive = {
+        if (vm.isPlayServicesAvailable()) {
+            val accountType = PlayServicesDriveAuthClient.GOOGLE_ACCOUNT_TYPE
+            val current = state.driveEmail.takeIf { '@' in it }?.let { Account(it, accountType) }
+            driveAccountLauncher.launch(
+                AccountManager.newChooseAccountIntent(current, null, arrayOf(accountType), null, null, null, null),
+            )
+        } else {
+            vm.connectGoogleDriveNative()
+        }
+    }
+
     LaunchedEffect(vm) {
         vm.driveResolutionEvents.collect { pendingIntent ->
             driveAuthLauncher.launch(
@@ -189,7 +210,7 @@ fun SettingsScreen(
 
             GoogleDriveSettingsCard(
                 state = state,
-                onConnect = vm::connectGoogleDriveNative,
+                onConnect = connectDrive,
                 onSendTestFile = vm::sendDriveTestFile,
                 onRetryPendingUploads = vm::retryPendingDriveUploads,
                 onRecreateFolder = vm::recreateDriveFolder,

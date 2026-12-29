@@ -16,10 +16,13 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.yield
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -177,6 +180,36 @@ class MetadataEnrichmentCoordinatorTest {
 
         assertTrue(results.all { it is EnrichmentOutcome.Applied })
         assertEquals(1, calls.get())
+    }
+
+    @Test
+    fun `cancelling one book does not cancel another waiting for the same search`() = runBlocking {
+        val dao = FakeBookDao().apply {
+            rows[1L] = sampleBook(1L)
+            rows[2L] = sampleBook(2L)
+        }
+        val settings = MetadataEnrichmentSettings(InMemorySharedPreferences()).apply {
+            setMode(MetadataEnrichmentMode.ONLINE_AUTO)
+        }
+        val calls = AtomicInteger(0)
+        val coordinator = MetadataEnrichmentCoordinator(
+            bookDao = dao,
+            seriesDao = null,
+            settings = settings,
+            searchFn = {
+                if (calls.incrementAndGet() == 1) awaitCancellation()
+                confirmedResponse()
+            },
+        )
+
+        val owner = async { coordinator.enrichBook(1L) }
+        while (calls.get() == 0) yield()
+        val waiter = async { coordinator.enrichBook(2L) }
+        yield()
+        owner.cancelAndJoin()
+
+        assertTrue(waiter.await() is EnrichmentOutcome.Applied)
+        assertEquals(2, calls.get())
     }
 
     @Test

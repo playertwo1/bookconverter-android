@@ -1,6 +1,7 @@
 package io.github.playertwo1.bookconverter.data
 
 import io.github.playertwo1.bookconverter.core.metadata.AggregatedBookCandidate
+import io.github.playertwo1.bookconverter.core.metadata.EnrichmentDecision
 import io.github.playertwo1.bookconverter.core.metadata.FieldOption
 import io.github.playertwo1.bookconverter.core.metadata.FieldProposal
 import io.github.playertwo1.bookconverter.core.metadata.MetadataField
@@ -350,5 +351,24 @@ class BookMetadataApplierTest {
         assertEquals("Caladan", entries[1].sourceTerm)
         assertEquals("Caladan", entries[1].targetTerm)
         assertTrue(entries[1].notes!!.contains("Local"))
+    }
+
+    @Test
+    fun automaticSeriesPositionNeedsALinkedSeries() {
+        val candidate = sampleCandidate()
+        val decision = EnrichmentDecision.EditionConfirmed(
+            candidate = candidate,
+            fieldsToApply = mapOf(MetadataField.SERIES_POSITION to FieldOption("1", MetadataSource.WIKIDATA)),
+            openLibraryKey = null,
+            wikidataQid = null,
+            hardcoverId = null,
+            seriesOpenLibraryKey = null,
+            seriesWikidataQid = null,
+            seriesHardcoverId = null,
+        )
+        val loose = sampleBook().copy(seriesId = null)
+
+        assertNull(applyEnrichmentDecisionToBook(loose, decision, targetSeriesId = null).seriesPosition)
+        assertEquals("1", applyEnrichmentDecisionToBook(loose, decision, targetSeriesId = 1L).seriesPosition)
     }
 }

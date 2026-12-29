@@ -19,6 +19,7 @@ import io.github.playertwo1.bookconverter.data.MetadataEnrichmentMode
 import io.github.playertwo1.bookconverter.data.MetadataEnrichmentSettings
 import io.github.playertwo1.bookconverter.data.ProviderSettings
 import io.github.playertwo1.bookconverter.data.Series
+import io.github.playertwo1.bookconverter.data.effectiveAuthorNames
 import io.github.playertwo1.bookconverter.data.importEpub
 import io.github.playertwo1.bookconverter.ui.components.formatBookDeletedMessage
 import io.github.playertwo1.bookconverter.ui.runSuspendCatching
@@ -267,7 +268,7 @@ fun filterLibraryBookItems(
     return byFilter.filter { item ->
         item.book.title.contains(needle, ignoreCase = true) ||
             item.book.author.orEmpty().contains(needle, ignoreCase = true) ||
-            authorsByBookId[item.book.id].orEmpty().any { it.displayName.contains(needle, ignoreCase = true) }
+            effectiveAuthorNames(item.book.author, authorsByBookId[item.book.id].orEmpty()).any { it.contains(needle, ignoreCase = true) }
     }
 }
 

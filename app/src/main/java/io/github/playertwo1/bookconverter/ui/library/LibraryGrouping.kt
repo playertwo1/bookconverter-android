@@ -3,6 +3,7 @@ package io.github.playertwo1.bookconverter.ui.library
 import io.github.playertwo1.bookconverter.data.Book
 import io.github.playertwo1.bookconverter.data.BookAuthor
 import io.github.playertwo1.bookconverter.data.Series
+import io.github.playertwo1.bookconverter.data.effectiveAuthorNames
 import io.github.playertwo1.bookconverter.data.normalizeAuthorName
 import java.math.BigDecimal
 import java.text.Collator
@@ -95,16 +96,7 @@ fun groupBooksByAuthor(
     val unknownBooks = mutableListOf<LibraryBookItem>()
 
     for (item in books) {
-        val structuredAuthors = authorsByBookId[item.book.id]
-            .orEmpty()
-            .sortedBy { it.authorOrder }
-            .mapNotNull { author -> author.displayName.trim().takeIf { it.isNotEmpty() } }
-
-        val effectiveAuthors = if (structuredAuthors.isNotEmpty()) {
-            structuredAuthors
-        } else {
-            listOfNotNull(item.book.author?.trim()?.takeIf { it.isNotEmpty() })
-        }
+        val effectiveAuthors = effectiveAuthorNames(item.book.author, authorsByBookId[item.book.id].orEmpty())
 
         if (effectiveAuthors.isEmpty()) {
             unknownBooks += item

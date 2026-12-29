@@ -60,6 +60,9 @@ internal class VerificationRunner(
 
     private val latestAuthorsState = MutableStateFlow<List<String>>(emptyList())
 
+    /** Kept so a change that arrives while the EPUB is being verified is not lost. */
+    private val latestBookState = MutableStateFlow<Pair<Book, Series?>?>(null)
+
     private val _deleting = MutableStateFlow(false)
     val deleting: StateFlow<Boolean> = _deleting.asStateFlow()
 
@@ -92,6 +95,7 @@ internal class VerificationRunner(
                 val resolvedSeries = latestBook.seriesId?.let { sid ->
                     withContext(ioDispatcher) { seriesResolver(sid) }
                 }
+                latestBookState.value = latestBook to resolvedSeries
                 _state.update { current ->
                     if (current is VerifyState.Ready) {
                         current.copy(book = latestBook, series = resolvedSeries)
@@ -119,7 +123,10 @@ internal class VerificationRunner(
                 }
             }
             _state.value = if (result is VerifyState.Ready) {
+                val latest = latestBookState.value
                 result.copy(
+                    book = latest?.first ?: result.book,
+                    series = if (latest != null) latest.second else result.series,
                     jobs = _jobs.value,
                     authors = result.authors.ifEmpty { latestAuthorsState.value },
                 )

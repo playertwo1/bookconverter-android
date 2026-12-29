@@ -37,6 +37,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -434,7 +435,13 @@ class MetadataEnrichmentCoordinator internal constructor(
         }
 
         if (!owner) {
-            return deferred.await()
+            return try {
+                deferred.await()
+            } catch (_: CancellationException) {
+                // Only the owner was cancelled (its book was deleted or edited): search for ourselves.
+                coroutineContext.ensureActive()
+                searchWithDeduplication(query, bypassCache)
+            }
         }
 
         return runCatching {
@@ -535,7 +542,8 @@ class MetadataEnrichmentCoordinator internal constructor(
 
         suspend fun scheduleBookEnrichment(context: Context, bookId: Long, metadataRevision: Int) {
             val app = context.applicationContext
-            if (!MetadataEnrichmentSettings(app).isOnlineAutoEnabled()) return
+            val mode = MetadataEnrichmentSettings(app).currentMode()
+            if (mode == MetadataEnrichmentMode.LOCAL_ONLY) return
             val bookDao = AppDatabase.get(app).books()
             val current = bookDao.byId(bookId)
             if (current == null || current.metadataRevision != metadataRevision) return
@@ -553,6 +561,8 @@ class MetadataEnrichmentCoordinator internal constructor(
                 -> current
                 else -> null
             } ?: return
+            // Undecided: stays QUEUED with no network call; reconcilePending picks it up on consent.
+            if (mode != MetadataEnrichmentMode.ONLINE_AUTO) return
             enqueueWorker(app, target.id, target.metadataRevision, forceManualRetry = false)
         }
 
@@ -604,6 +614,12 @@ class MetadataEnrichmentCoordinator internal constructor(
             runCatching {
                 WorkManager.getInstance(app).cancelAllWorkByTag(TAG_ALL)
             }
+        }
+
+        /** Drops the singleton and its DAOs. Must run before the database is closed (backup restore). */
+        fun reset(context: Context) {
+            cancelAllPending(context)
+            synchronized(this) { instance = null }
         }
 
         suspend fun reconcilePending(context: Context) {

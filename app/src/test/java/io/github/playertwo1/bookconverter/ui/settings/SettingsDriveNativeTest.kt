@@ -83,7 +83,7 @@ class SettingsDriveNativeTest {
             NativeDriveAuthResult.Cancelled
         },
     ) : DriveNativeAuthGateway {
-        override suspend fun authorize(): NativeDriveAuthResult = authorizeBlock()
+        override suspend fun authorize(accountName: String?): NativeDriveAuthResult = authorizeBlock()
         override fun parseActivityResult(resultCode: Int, data: Intent?): NativeDriveAuthResult = parseResultBlock(resultCode, data)
     }
 

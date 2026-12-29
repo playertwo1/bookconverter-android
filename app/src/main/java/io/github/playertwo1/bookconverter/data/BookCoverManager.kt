@@ -4,6 +4,7 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.util.LruCache
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import io.github.playertwo1.bookconverter.core.metadata.FieldProvenance
 import io.github.playertwo1.bookconverter.core.metadata.MetadataField
@@ -69,7 +70,7 @@ object AndroidCoverImageProcessor : CoverImageProcessor {
         }
     }
 
-    private fun calculateInSampleSize(width: Int, height: Int, maxDim: Int): Int {
+    internal fun calculateInSampleSize(width: Int, height: Int, maxDim: Int): Int {
         var inSampleSize = 1
         val longest = max(width, height)
         while ((longest / inSampleSize) > maxDim * 2) {
@@ -78,7 +79,7 @@ object AndroidCoverImageProcessor : CoverImageProcessor {
         return inSampleSize
     }
 
-    private fun scaleDownIfNeeded(bitmap: Bitmap, maxDim: Int): Bitmap {
+    internal fun scaleDownIfNeeded(bitmap: Bitmap, maxDim: Int): Bitmap {
         val w = bitmap.width
         val h = bitmap.height
         val longest = max(w, h)
@@ -97,11 +98,14 @@ object BookCoverManager {
     const val COVER_SOURCE_OPEN_LIBRARY = "OPEN_LIBRARY"
     const val MAX_PIXEL_COUNT = 16_000_000L
     const val MAX_THUMBNAIL_PX = 512
+    private const val MAX_DECODABLE_PIXELS = 100_000_000L
     const val SUMMARY_UNAVAILABLE_LABEL = "Resumo indisponível"
-    private const val MAX_MEMORY_CACHE_ENTRIES = 64
+    private const val MAX_MEMORY_CACHE_BYTES = 32 * 1024 * 1024
 
     private val memoryCache: LruCache<String, ImageBitmap> by lazy {
-        object : LruCache<String, ImageBitmap>(MAX_MEMORY_CACHE_ENTRIES) {}
+        object : LruCache<String, ImageBitmap>(MAX_MEMORY_CACHE_BYTES) {
+            override fun sizeOf(key: String, value: ImageBitmap): Int = value.asAndroidBitmap().allocationByteCount
+        }
     }
 
     fun isLocalEmbeddedCover(book: Book): Boolean = book.coverSource == COVER_SOURCE_LOCAL && !book.coverPath.isNullOrBlank()
@@ -112,10 +116,26 @@ object BookCoverManager {
         val decoded = withContext(Dispatchers.IO) {
             val file = File(path)
             if (!file.isFile) return@withContext null
-            runCatching { BitmapFactory.decodeFile(path)?.asImageBitmap() }.getOrNull()
+            runCatching { decodeThumbnail(path)?.asImageBitmap() }.getOrNull()
         } ?: return null
         memoryCache.put(path, decoded)
         return decoded
+    }
+
+    /** Embedded covers are stored as they came in the book, often 1600x2560 or more. */
+    internal fun decodeThumbnail(path: String): Bitmap? {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(path, bounds)
+        val width = bounds.outWidth
+        val height = bounds.outHeight
+        if (width <= 0 || height <= 0 || width.toLong() * height > MAX_DECODABLE_PIXELS) return null
+        val options = BitmapFactory.Options().apply {
+            inSampleSize = AndroidCoverImageProcessor.calculateInSampleSize(width, height, MAX_THUMBNAIL_PX)
+        }
+        val decoded = BitmapFactory.decodeFile(path, options) ?: return null
+        val scaled = AndroidCoverImageProcessor.scaleDownIfNeeded(decoded, MAX_THUMBNAIL_PX)
+        if (scaled !== decoded) decoded.recycle()
+        return scaled
     }
 
     fun invalidateCache(coverPath: String?) {
@@ -162,7 +182,7 @@ object BookCoverManager {
         return deleteStrictlyInsideDir(coverPath, coversDir)
     }
 
-    fun pruneOrphanCovers(coversDir: File, activeCoverPaths: Set<String>): Int {
+    fun pruneOrphanCovers(coversDir: File, activeCoverPaths: Set<String>, modifiedBefore: Long = Long.MAX_VALUE): Int {
         if (!coversDir.isDirectory) return 0
         val canonicalRoot = resolveRealPath(coversDir) ?: return 0
         val activeCanonical = activeCoverPaths
@@ -172,7 +192,7 @@ object BookCoverManager {
         val children = coversDir.listFiles() ?: return 0
         var removed = 0
         for (child in children) {
-            if (isSafeOrphanFile(child, canonicalRoot, activeCanonical) && child.delete()) {
+            if (child.lastModified() < modifiedBefore && isSafeOrphanFile(child, canonicalRoot, activeCanonical) && child.delete()) {
                 invalidateCache(child.absolutePath)
                 removed++
             }

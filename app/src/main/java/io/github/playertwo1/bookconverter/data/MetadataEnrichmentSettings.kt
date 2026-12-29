@@ -31,6 +31,15 @@ class MetadataEnrichmentSettings internal constructor(
     private val _modeFlow = MutableStateFlow(readMode())
     val modeFlow: StateFlow<MetadataEnrichmentMode> = _modeFlow.asStateFlow()
 
+    // Each screen has its own instance. SharedPreferences holds listeners weakly, so keep the reference.
+    private val changeListener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+        if (key == KEY_MODE) _modeFlow.value = readMode()
+    }
+
+    init {
+        prefs.registerOnSharedPreferenceChangeListener(changeListener)
+    }
+
     fun currentMode(): MetadataEnrichmentMode = readMode()
 
     fun isOnlineAutoEnabled(): Boolean = readMode() == MetadataEnrichmentMode.ONLINE_AUTO

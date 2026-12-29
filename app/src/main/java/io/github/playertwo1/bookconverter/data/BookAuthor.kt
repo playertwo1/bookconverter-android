@@ -15,6 +15,20 @@ private val AUTHOR_WHITESPACE_RUN = Regex("\\s+")
 
 fun normalizeAuthorName(name: String): String = name.trim().replace(AUTHOR_WHITESPACE_RUN, " ").lowercase(Locale.ROOT)
 
+/**
+ * Authors to show for a book. [Book.author] is what the user edits, so when it no longer matches the
+ * imported [structured] names, that list is stale and the edited value wins.
+ */
+fun effectiveAuthorNames(author: String?, structured: List<BookAuthor>): List<String> = resolveAuthorNames(author, structured.sortedBy { it.authorOrder }.map { it.displayName })
+
+internal fun resolveAuthorNames(author: String?, importedNames: List<String>): List<String> {
+    val current = author?.trim()?.takeIf { it.isNotEmpty() } ?: return emptyList()
+    val names = importedNames.mapNotNull { it.trim().takeIf(String::isNotEmpty) }
+    val key = normalizeAuthorName(current)
+    val stillMatches = names.any { normalizeAuthorName(it) == key } || normalizeAuthorName(names.joinToString(", ")) == key
+    return if (stillMatches) names else listOf(current)
+}
+
 @Entity(
     primaryKeys = ["bookId", "authorOrder"],
     foreignKeys = [

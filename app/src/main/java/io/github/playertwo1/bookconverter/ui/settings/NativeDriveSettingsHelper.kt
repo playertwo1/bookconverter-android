@@ -58,6 +58,7 @@ internal class NativeDriveSettingsHelper(
         scope: CoroutineScope,
         uiState: MutableStateFlow<SettingsUiState>,
         resolutionEvents: Channel<PendingIntent>,
+        accountName: String? = null,
     ): Job {
         uiState.update {
             it.copy(
@@ -69,7 +70,7 @@ internal class NativeDriveSettingsHelper(
         return scope.launch {
             try {
                 val result = withContext(ioDispatcher) {
-                    driveNativeAuth.authorize()
+                    driveNativeAuth.authorize(accountName)
                 }
                 handleResult(result, uiState, resolutionEvents)
             } catch (e: CancellationException) {

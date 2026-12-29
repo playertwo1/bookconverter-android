@@ -190,12 +190,13 @@ class GoogleDriveSettings internal constructor(
             .apply()
     }
 
-    fun invalidateNativeAccessToken() {
+    suspend fun discardRejectedNativeToken() = withContext(Dispatchers.IO) {
+        nativeAccessToken?.let { nativeAuthClient?.clearToken(it) }
         nativeAccessToken = null
     }
 
     suspend fun authorizeNative(): NativeDriveAuthResult = withContext(Dispatchers.IO) {
-        nativeAuthClient?.authorize() ?: NativeDriveAuthResult.Failed("Autorização nativa indisponível.")
+        nativeAuthClient?.authorize(nativeAccountEmail) ?: NativeDriveAuthResult.Failed("Autorização nativa indisponível.")
     }
 
     suspend fun connectNativeAccount(accessToken: String): NativeDriveConnection = withContext(Dispatchers.IO) {
@@ -256,17 +257,12 @@ class GoogleDriveSettings internal constructor(
     suspend fun validAccessToken(): String? = withContext(Dispatchers.IO) {
         when (authMode) {
             DriveAuthMode.NATIVE_PLAY_SERVICES -> {
-                val stored = nativeAccessToken
-                if (!stored.isNullOrBlank()) {
-                    stored
-                } else {
-                    val refreshed = (nativeAuthClient?.authorize() as? NativeDriveAuthResult.Authorized)?.accessToken
-                    if (!refreshed.isNullOrBlank()) {
-                        nativeAccessToken = refreshed
-                        refreshed
-                    } else {
-                        null
-                    }
+                // Play Services caches and renews the token. Our copy has no expiry date, so it is only
+                // a fallback for a transient failure.
+                when (val result = nativeAuthClient?.authorize(nativeAccountEmail)) {
+                    is NativeDriveAuthResult.Authorized -> result.accessToken.also { nativeAccessToken = it }
+                    is NativeDriveAuthResult.Failed, null -> nativeAccessToken
+                    else -> null
                 }
             }
             DriveAuthMode.LEGACY_LOOPBACK -> legacyValidAccessToken()

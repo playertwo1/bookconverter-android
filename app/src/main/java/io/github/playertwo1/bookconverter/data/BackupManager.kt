@@ -5,6 +5,7 @@ import android.database.sqlite.SQLiteDatabase
 import android.net.Uri
 import io.github.playertwo1.bookconverter.core.translate.Glossary
 import io.github.playertwo1.bookconverter.core.translate.GlossaryTerm
+import io.github.playertwo1.bookconverter.worker.DriveUploadWorker
 import io.github.playertwo1.bookconverter.worker.QueueManager
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -52,6 +53,7 @@ object BackupManager {
     ): BackupSummary = exportBackupInternal(
         cacheDir = context.cacheDir,
         booksDir = File(context.filesDir, "books"),
+        coversDir = File(context.filesDir, "covers"),
         createSnapshot = { snapshotFile ->
             val db = AppDatabase.get(context)
             val sDb = db.openHelper.writableDatabase
@@ -73,6 +75,7 @@ object BackupManager {
         openOutputStream: () -> OutputStream,
         nowProvider: () -> Long = { System.currentTimeMillis() },
         sanitizeSnapshot: suspend (File) -> Unit = {},
+        coversDir: File? = null,
     ): BackupSummary = withContext(Dispatchers.IO) {
         if (!cacheDir.exists() && !cacheDir.mkdirs()) {
             throw IOException("Não foi possível criar diretório temporário de cache: ${cacheDir.absolutePath}")
@@ -152,7 +155,14 @@ object BackupManager {
                     zipOut.closeEntry()
                 }
 
-                // 4. glossaries/series_<id>.txt
+                // 4. covers/<fileName>, referenced by Book.coverPath
+                for (file in coversDir?.listFiles()?.filter { it.isFile && it.extension != "tmp" }.orEmpty()) {
+                    zipOut.putNextEntry(ZipEntry("covers/${file.name}"))
+                    file.inputStream().buffered().use { it.copyTo(zipOut) }
+                    zipOut.closeEntry()
+                }
+
+                // 5. glossaries/series_<id>.txt
                 for ((seriesId, formattedText) in metadata.seriesGlossaries) {
                     zipOut.putNextEntry(ZipEntry("glossaries/series_$seriesId.txt"))
                     zipOut.write(formattedText.toByteArray(Charsets.UTF_8))
@@ -281,9 +291,14 @@ object BackupManager {
         cacheDir = context.cacheDir,
         liveDbFile = context.getDatabasePath(AppDatabase.NAME),
         liveBooksDir = File(context.filesDir, "books"),
+        liveCoversDir = File(context.filesDir, "covers"),
         validateDatabase = ::validateSqliteIntegrity,
         quiesceAndLock = { block -> QueueManager.withQuiescedWorkers(context, block) },
-        closeDatabase = { AppDatabase.closeInstance() },
+        closeDatabase = {
+            MetadataEnrichmentCoordinator.reset(context)
+            DriveUploadWorker.cancel(context)
+            AppDatabase.closeInstance()
+        },
         reopenAndReconcile = { now ->
             val newDb = AppDatabase.get(context)
             newDb.translations().reconcileAllInProgress(now)
@@ -299,6 +314,7 @@ object BackupManager {
         closeDatabase: () -> Unit,
         reopenAndReconcile: suspend (Long) -> Unit,
         validateDatabase: (File) -> Unit = {},
+        liveCoversDir: File? = null,
     ): RestoreResult = withContext(Dispatchers.IO) {
         val tempDir = File(
             cacheDir,
@@ -309,49 +325,7 @@ object BackupManager {
         }
 
         try {
-            val inStream = openInputStream()
-
-            var totalExtractedBytes = 0L
-
-            ZipInputStream(inStream.buffered()).use { zipIn ->
-                val tempCanonical = tempDir.canonicalPath
-                while (true) {
-                    val entry = zipIn.nextEntry ?: break
-                    val name = entry.name
-
-                    // Anti Zip-Slip validation: reject "..", leading "/", or "\\"
-                    if (name.contains("..") || name.startsWith("/") || name.startsWith("\\") || name.contains("\\")) {
-                        throw SecurityException("Caminho inseguro detectado no arquivo ZIP (Zip-Slip): $name")
-                    }
-
-                    val targetFile = File(tempDir, name)
-                    val targetCanonical = targetFile.canonicalPath
-                    if (!targetCanonical.startsWith(tempCanonical + File.separator)) {
-                        throw SecurityException("Caminho fora do diretório temporário permitido (Zip-Slip): $name")
-                    }
-
-                    if (entry.isDirectory) {
-                        targetFile.mkdirs()
-                    } else {
-                        targetFile.parentFile?.mkdirs()
-                        targetFile.outputStream().use { out ->
-                            val buffer = ByteArray(32 * 1024)
-                            var entryBytes = 0L
-                            while (true) {
-                                val read = zipIn.read(buffer)
-                                if (read == -1) break
-                                entryBytes += read
-                                totalExtractedBytes += read
-                                if (entryBytes > MAX_SINGLE_ENTRY_BYTES || totalExtractedBytes > MAX_TOTAL_RESTORE_BYTES) {
-                                    throw IOException("Limite de tamanho excedido durante descompressão (possível Zip-Bomb)")
-                                }
-                                out.write(buffer, 0, read)
-                            }
-                        }
-                    }
-                    zipIn.closeEntry()
-                }
-            }
+            extractBackupZip(openInputStream(), tempDir)
 
             // Verify existence of database/bookconverter.db and SQLite format 3 header
             val extractedDbFile = File(tempDir, "database/${AppDatabase.NAME}")
@@ -359,12 +333,7 @@ object BackupManager {
                 throw IOException("Arquivo de banco de dados não encontrado no backup (esperado: database/${AppDatabase.NAME})")
             }
 
-            val magicHeader = ByteArray(16)
-            val bytesRead = extractedDbFile.inputStream().use { it.read(magicHeader) }
-            val expectedHeader = "SQLite format 3\u0000".toByteArray(Charsets.US_ASCII)
-            if (bytesRead < 16 || !magicHeader.contentEquals(expectedHeader)) {
-                throw IOException("Arquivo de banco de dados corrompido ou com cabeçalho inválido (não é SQLite)")
-            }
+            requireSqliteHeader(extractedDbFile)
 
             validateDatabase(extractedDbFile)
 
@@ -386,19 +355,10 @@ object BackupManager {
                 liveDbFile.parentFile?.mkdirs()
                 extractedDbFile.copyTo(liveDbFile, overwrite = true)
 
-                // Restore books/* to liveBooksDir
-                val extractedBooksDir = File(tempDir, "books")
                 liveBooksDir.mkdirs()
-
-                var restoredBooksCount = 0
-                if (extractedBooksDir.exists() && extractedBooksDir.isDirectory) {
-                    val extractedFiles = extractedBooksDir.listFiles()?.filter { it.isFile } ?: emptyList()
-                    for (bookFile in extractedFiles) {
-                        val destFile = File(liveBooksDir, bookFile.name)
-                        bookFile.copyTo(destFile, overwrite = true)
-                        restoredBooksCount++
-                    }
-                }
+                val restoredBooksCount = copyFilesInto(File(tempDir, "books"), liveBooksDir)
+                // Absent in backups made before 1.9.0: books then fall back to the typographic cover.
+                if (liveCoversDir != null) copyFilesInto(File(tempDir, "covers"), liveCoversDir)
 
                 // Reopen database and reconcile in-progress chunks
                 reopenAndReconcile(System.currentTimeMillis())
@@ -411,6 +371,68 @@ object BackupManager {
         } finally {
             tempDir.deleteRecursively()
         }
+    }
+
+    private fun extractBackupZip(input: InputStream, tempDir: File) {
+        var remainingBytes = MAX_TOTAL_RESTORE_BYTES
+        ZipInputStream(input.buffered()).use { zipIn ->
+            while (true) {
+                val entry = zipIn.nextEntry ?: break
+                val targetFile = resolveSafeEntry(tempDir, entry.name)
+                if (entry.isDirectory) {
+                    targetFile.mkdirs()
+                } else {
+                    targetFile.parentFile?.mkdirs()
+                    remainingBytes -= copyEntryWithLimit(zipIn, targetFile, minOf(MAX_SINGLE_ENTRY_BYTES, remainingBytes))
+                }
+                zipIn.closeEntry()
+            }
+        }
+    }
+
+    /** Anti Zip-Slip validation: rejects "..", leading "/", "\\" and anything resolving outside [tempDir]. */
+    private fun resolveSafeEntry(tempDir: File, name: String): File {
+        if (name.contains("..") || name.startsWith("/") || name.startsWith("\\") || name.contains("\\")) {
+            throw SecurityException("Caminho inseguro detectado no arquivo ZIP (Zip-Slip): $name")
+        }
+        val targetFile = File(tempDir, name)
+        if (!targetFile.canonicalPath.startsWith(tempDir.canonicalPath + File.separator)) {
+            throw SecurityException("Caminho fora do diretório temporário permitido (Zip-Slip): $name")
+        }
+        return targetFile
+    }
+
+    private fun copyEntryWithLimit(zipIn: ZipInputStream, targetFile: File, maxBytes: Long): Long {
+        var entryBytes = 0L
+        targetFile.outputStream().use { out ->
+            val buffer = ByteArray(32 * 1024)
+            while (true) {
+                val read = zipIn.read(buffer)
+                if (read == -1) break
+                entryBytes += read
+                if (entryBytes > maxBytes) {
+                    throw IOException("Limite de tamanho excedido durante descompressão (possível Zip-Bomb)")
+                }
+                out.write(buffer, 0, read)
+            }
+        }
+        return entryBytes
+    }
+
+    private fun requireSqliteHeader(dbFile: File) {
+        val magicHeader = ByteArray(16)
+        val bytesRead = dbFile.inputStream().use { it.read(magicHeader) }
+        val expectedHeader = "SQLite format 3\u0000".toByteArray(Charsets.US_ASCII)
+        if (bytesRead < 16 || !magicHeader.contentEquals(expectedHeader)) {
+            throw IOException("Arquivo de banco de dados corrompido ou com cabeçalho inválido (não é SQLite)")
+        }
+    }
+
+    /** Copies the files directly inside [from] and returns how many there were. */
+    private fun copyFilesInto(from: File, to: File): Int {
+        val files = from.listFiles()?.filter { it.isFile }.orEmpty()
+        files.forEach { it.copyTo(File(to, it.name), overwrite = true) }
+        return files.size
     }
 }
 

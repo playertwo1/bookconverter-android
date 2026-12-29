@@ -159,6 +159,11 @@ class NewTranslationMetadataTest {
         manual: Boolean = false,
         exercise: suspend (NewTranslationViewModel, CompletableDeferred<AggregatedSearchResponse>) -> Unit,
     ) {
+        val enrichmentSettings = MetadataEnrichmentSettings(app)
+        val previousMode = enrichmentSettings.currentMode()
+        if (!manual) {
+            enrichmentSettings.setMode(MetadataEnrichmentMode.ONLINE_AUTO)
+        }
         val started = CompletableDeferred<Unit>()
         val finish = CompletableDeferred<AggregatedSearchResponse>()
         val vm = NewTranslationViewModel(app, book.id, db) {
@@ -177,6 +182,9 @@ class NewTranslationMetadataTest {
             exercise(vm, finish)
         } finally {
             withContext(Dispatchers.Main) { vm.viewModelScope.cancel() }
+            if (!manual) {
+                enrichmentSettings.setMode(previousMode)
+            }
         }
     }
 

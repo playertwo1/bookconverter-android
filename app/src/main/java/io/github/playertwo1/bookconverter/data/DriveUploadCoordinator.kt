@@ -61,14 +61,10 @@ internal class GoogleDriveSettingsBackend(
     override val hasLegacyCredentials: Boolean get() = settings.hasLegacyCredentials
 
     override suspend fun ensureAccessToken(): DriveTokenResult {
-        val token = settings.validAccessToken()
-        if (!token.isNullOrBlank()) {
-            return DriveTokenResult.Token(token)
-        }
-        if (settings.authMode != DriveAuthMode.NATIVE_PLAY_SERVICES) {
-            return DriveTokenResult.NeedsReconnect("Reconectar para enviar")
-        }
-        return authorizeNative()
+        if (settings.authMode == DriveAuthMode.NATIVE_PLAY_SERVICES) return authorizeNative()
+        val token = settings.validAccessToken()?.takeIf { it.isNotBlank() }
+            ?: return DriveTokenResult.NeedsReconnect("Reconectar para enviar")
+        return DriveTokenResult.Token(token)
     }
 
     override suspend fun reauthorizeAfter401(): DriveTokenResult {
@@ -76,7 +72,7 @@ internal class GoogleDriveSettingsBackend(
             settings.clearAuth()
             return DriveTokenResult.NeedsReconnect("Reconectar para enviar")
         }
-        settings.invalidateNativeAccessToken()
+        settings.discardRejectedNativeToken()
         return authorizeNative()
     }
 
@@ -135,7 +131,7 @@ class DriveUploadCoordinator internal constructor(
     private val findChunks: suspend (Long) -> List<TranslationChunk>,
     private val backend: DriveUploadBackend,
     private val exportsDir: File,
-    private val scheduleWorker: () -> Unit,
+    private val scheduleWorker: (newTask: Boolean) -> Unit,
     private val cancelWorker: () -> Unit,
     private val now: () -> Long = System::currentTimeMillis,
 ) {
@@ -150,7 +146,7 @@ class DriveUploadCoordinator internal constructor(
         findChunks = db.translations()::chunksForJob,
         backend = GoogleDriveSettingsBackend(settings),
         exportsDir = ExportCacheDirs.driveUploads(context.applicationContext.cacheDir),
-        scheduleWorker = { DriveUploadWorker.enqueue(context.applicationContext) },
+        scheduleWorker = { newTask -> DriveUploadWorker.enqueue(context.applicationContext, newTask) },
         cancelWorker = { DriveUploadWorker.cancel(context.applicationContext) },
     )
 
@@ -181,13 +177,15 @@ class DriveUploadCoordinator internal constructor(
                 updatedAt = timestamp,
             ),
         )
-        scheduleWorker()
+        scheduleWorker(insertedId > 0L)
         return insertedId > 0L
     }
 
     internal suspend fun processPendingUploads(): DriveProcessOutcome {
         if (!backend.isConnected) return DriveProcessOutcome.DONE
         val accountEmail = backend.accountEmail ?: return DriveProcessOutcome.DONE
+        // The worker is unique, so an UPLOADING row here was left by a run that was killed or stopped.
+        driveUploads.resetStaleUploading(now())
         val tasks = driveUploads.pendingForAccount(accountEmail)
         if (tasks.isEmpty()) return DriveProcessOutcome.DONE
 
@@ -409,7 +407,7 @@ class DriveUploadCoordinator internal constructor(
         if (!backend.isConnected) return
         val email = backend.accountEmail ?: return
         if (driveUploads.pendingForAccount(email).isNotEmpty()) {
-            scheduleWorker()
+            scheduleWorker(false)
         }
     }
 
@@ -417,7 +415,7 @@ class DriveUploadCoordinator internal constructor(
         val email = backend.accountEmail ?: return
         driveUploads.requeueRecoverableForAccount(email, now())
         if (driveUploads.pendingForAccount(email).isNotEmpty()) {
-            scheduleWorker()
+            scheduleWorker(true)
         }
     }
 
@@ -427,7 +425,7 @@ class DriveUploadCoordinator internal constructor(
         val folder = backend.recreateAppFolder()
         driveUploads.updateFolderForAccount(email, folder.id, folder.name, now())
         if (driveUploads.pendingForAccount(email).isNotEmpty()) {
-            scheduleWorker()
+            scheduleWorker(true)
         }
         return folder
     }

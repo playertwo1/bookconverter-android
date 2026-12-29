@@ -77,3 +77,31 @@
 | D13 — Biblioteca e séries em movimento | Concluído (código + JVM + teste 500 livros); validação visual/FPS em aparelho pendente | `d99b9fb` | `antigravity_agyshiny` (`gemini-4-hydrogen`): reprovou 1 bug de ciclo de vida de `ScreenStoreRegistry` em `AppScaffold.kt`, corrigido com `updateTransition` | `spotlessCheck` `PASS`, `detekt` `PASS`, `LibraryMotionAndScaleTest` (500 livros) `PASS`, `*Library*` `PASS`, `*Series*` `PASS`, `ResponsiveLayoutContractTest` `PASS` |
 | D14 — Modernização e animações globais | Concluído (código + JVM); validação visual em aparelho pendente | `3918b76` | `antigravity_agyshiny` (`gemini-4-hydrogen`): **`APROVADO`** sem bloqueadores | `spotlessCheck` `PASS`, `detekt` `PASS`, `GlobalMotionContractTest` `PASS`, `ResponsiveLayoutContractTest` `PASS`, `*Activity*`/`*Settings*`/`*QuickTranslate*`/`*Review*` `PASS` |
 | Auditoria Integrada Final | Concluído (`pwsh -File scripts/ci.ps1` `PASS` em 09:04.30; validação física no S25 `BLOCKED`) | Em commit | Todas as 9 fatias auditadas por subagentes independentes | `spotlessCheck` `PASS`, `detekt` `PASS`, `test` `PASS`, `:app:lintDebug` `PASS`, `:app:lintRelease` `PASS`, `assembleDebug` (`38.21 MB`) `PASS`, `:app:assembleRelease` (`5.79 MB` R8) `PASS` |
+
+---
+
+## Auditoria pré-release v1.9.0 (2026-12-29)
+
+Releitura de todo o diff `origin/main..a3fd55b`, com revisão adicional do Grok (`grok-4.7`, somente leitura) em biblioteca/séries e detalhe/atividade. O terceiro lote do Grok (ajustes, revisão e PDF) não terminou e foi revisado manualmente. Achados de terceiros só foram corrigidos depois de confirmados no código.
+
+| Área | Defeito confirmado | Correção |
+|---|---|---|
+| D9 | Estado do menu preso à posição da linha em Autores/Séries (risco de excluir outro livro) | `key(item.book.id)` em `LibraryScreen` |
+| D9 | Autor editado manualmente ignorado nos grupos, na busca e no detalhe | `resolveAuthorNames` |
+| D7 | Tarefa criada com o worker em execução era descartada; `UPLOADING` ficava preso após morte do processo | `APPEND_OR_REPLACE` para tarefa nova; `resetStaleUploading` antes de processar |
+| D6 | Token nativo expirado era reutilizado; token recusado (401) voltava do cache; impossível trocar de conta | Reautorização por conta, `clearToken` (`play-services-auth` 21.4.0) e seletor de conta |
+| D10 | Cancelar um livro cancelava a busca compartilhada de outro; posição gravada sem série; modo de consentimento dessincronizado; coordenador usava DAO fechado após restauração | `MetadataEnrichmentCoordinator`, `BookMetadataApplier`, `MetadataEnrichmentSettings`, `BackupManager` |
+| D11 | Capas fora do backup; capas decodificadas em tamanho total (risco de falta de memória) | `BackupManager` inclui `covers/`; miniaturas amostradas e cache limitado por bytes |
+| D11/D14 | Selo do detalhe divergia da biblioteca; `PAUSED_BUDGET` e estados de espera tratados como não iniciados | `jobForStatusPill` e `PAUSED_STATUSES` |
+| D11 | Alteração do livro perdida se chegasse durante a verificação do EPUB | `latestBookState` em `VerificationRunner` |
+
+Acréscimo não previsto no roadmap: `CoverMaintenance` recupera, uma única vez e sem rede, a capa embutida de livros importados antes da v1.9.0 e remove capas órfãs com mais de 24 h.
+
+Validação instrumentada no emulador (`controlegithub_api36`, API 36):
+- `MigrationTest`: **18/18 PASS** (após corrigir 15 trechos dos testes que ainda abriam v14 com migrações só até v12).
+- `NewTranslationMetadataTest`: **6/6 PASS** (ajustados os 3 testes de busca automática para habilitar explicitamente `MetadataEnrichmentMode.ONLINE_AUTO`).
+- `ReviewExportScreenTest`: **8/9 PASS** (adicionado `semantics(mergeDescendants = true)` em `edit_dialog_original_text` de `ReviewExportScreen.kt`).
+- `ScannedPdfScreen.kt`: removida duplicação do texto de status no cabeçalho durante a etapa `TRANSCRIBING`.
+- Verificação completa de CI (`spotlessCheck`, `detekt`, `test`, `:app:lintDebug`, `:app:lintRelease`, `assembleDebug`, `:app:assembleRelease -PallowUnsignedRelease=true`): **PASS**.
+
+Observações menores mantidas: seleção da biblioteca é limpa ao girar a tela, abas do detalhe da série compartilham a rolagem e o estado vazio pode piscar na abertura.

@@ -1,5 +1,6 @@
 package io.github.playertwo1.bookconverter.data
 
+import android.content.Intent
 import android.content.SharedPreferences
 import com.sun.net.httpserver.HttpServer
 import io.github.playertwo1.bookconverter.core.provider.GoogleDriveApi
@@ -184,6 +185,52 @@ class GoogleDriveSettingsNativeTest {
 
         assertEquals("test-file-id", uploaded.id)
         assertEquals("bookconverter-teste.txt", uploaded.name)
+    }
+
+    private class FakeAuthClient(var result: NativeDriveAuthResult) : NativeDriveAuthClient {
+        val requestedAccounts = mutableListOf<String?>()
+        val clearedTokens = mutableListOf<String>()
+        override fun isPlayServicesAvailable(): Boolean = true
+        override suspend fun authorize(accountName: String?): NativeDriveAuthResult {
+            requestedAccounts += accountName
+            return result
+        }
+        override suspend fun clearToken(accessToken: String) {
+            clearedTokens += accessToken
+        }
+        override fun parseActivityResult(intent: Intent?): NativeDriveAuthResult = result
+    }
+
+    @Test
+    fun nativeTokenIsRenewedForTheConnectedAccountAndOnlyReusedOnTransientFailure() = runBlocking {
+        val auth = FakeAuthClient(NativeDriveAuthResult.Authorized("fresh-token"))
+        val settings = newSettings(nativeAuthClient = auth)
+        enqueue("GET", "/drive/v3/about", 200, """{"user":{"emailAddress":"leitor@gmail.com"}}""")
+        enqueue("GET", "/drive/v3/files", 200, """{"files":[{"id":"bc-fold","name":"BookConverter"}]}""")
+        settings.connectNativeAccount("expired-token")
+
+        assertEquals("fresh-token", settings.validAccessToken())
+        assertEquals(listOf<String?>("leitor@gmail.com"), auth.requestedAccounts)
+
+        auth.result = NativeDriveAuthResult.Failed("sem rede")
+        assertEquals("fresh-token", settings.validAccessToken())
+
+        auth.result = NativeDriveAuthResult.Cancelled
+        assertNull(settings.validAccessToken())
+    }
+
+    @Test
+    fun rejectedNativeTokenIsClearedFromPlayServicesCache() = runBlocking {
+        val auth = FakeAuthClient(NativeDriveAuthResult.Failed("sem rede"))
+        val settings = newSettings(nativeAuthClient = auth)
+        enqueue("GET", "/drive/v3/about", 200, """{"user":{"emailAddress":"leitor@gmail.com"}}""")
+        enqueue("GET", "/drive/v3/files", 200, """{"files":[{"id":"bc-fold","name":"BookConverter"}]}""")
+        settings.connectNativeAccount("rejected-token")
+
+        settings.discardRejectedNativeToken()
+
+        assertEquals(listOf("rejected-token"), auth.clearedTokens)
+        assertNull(settings.validAccessToken())
     }
 
     private class InMemoryPrefs : SharedPreferences {

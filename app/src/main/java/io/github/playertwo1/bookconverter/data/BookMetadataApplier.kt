@@ -406,7 +406,11 @@ private fun applyEditionConfirmedToBook(
         publishedDate = resolveEnrichedField(MetadataField.PUBLISHED_DATE, existing.publishedDate, fields, snapshot, sources, provenance),
         language = resolveEnrichedField(MetadataField.LANGUAGE, existing.language, fields, snapshot, sources, provenance),
         summary = resolveEnrichedField(MetadataField.SUMMARY, existing.summary, fields, snapshot, sources, provenance),
-        seriesPosition = resolveEnrichedField(MetadataField.SERIES_POSITION, existing.seriesPosition, fields, snapshot, sources, provenance),
+        seriesPosition = if (targetSeriesId == null) {
+            existing.seriesPosition
+        } else {
+            resolveEnrichedField(MetadataField.SERIES_POSITION, existing.seriesPosition, fields, snapshot, sources, provenance)
+        },
         seriesId = targetSeriesId,
         openLibraryKey = existing.openLibraryKey ?: decision.openLibraryKey,
         wikidataQid = existing.wikidataQid ?: decision.wikidataQid,
@@ -434,7 +438,11 @@ private fun applyWorkOnlyToBook(
     recordAppliedSeriesProvenance(fields, targetSeriesId, snapshot, sources, provenance)
     return existing.copy(
         summary = resolveEnrichedField(MetadataField.SUMMARY, existing.summary, fields, snapshot, sources, provenance),
-        seriesPosition = resolveEnrichedField(MetadataField.SERIES_POSITION, existing.seriesPosition, fields, snapshot, sources, provenance),
+        seriesPosition = if (targetSeriesId == null) {
+            existing.seriesPosition
+        } else {
+            resolveEnrichedField(MetadataField.SERIES_POSITION, existing.seriesPosition, fields, snapshot, sources, provenance)
+        },
         seriesId = targetSeriesId,
         openLibraryKey = existing.openLibraryKey ?: decision.openLibraryKey,
         wikidataQid = existing.wikidataQid ?: decision.wikidataQid,

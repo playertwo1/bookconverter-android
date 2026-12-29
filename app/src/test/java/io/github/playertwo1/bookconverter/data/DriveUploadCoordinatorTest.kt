@@ -318,7 +318,7 @@ class DriveUploadCoordinatorTest {
         book: Book? = null,
         job: TranslationJob? = sampleCompletedJob(),
         chunks: List<TranslationChunk> = listOf(sampleCompletedChunk()),
-        scheduleWorker: () -> Unit = {},
+        scheduleWorker: (Boolean) -> Unit = {},
         cancelWorker: () -> Unit = {},
         now: () -> Long = { 5000L },
     ): DriveUploadCoordinator = DriveUploadCoordinator(
@@ -364,6 +364,37 @@ class DriveUploadCoordinatorTest {
         assertEquals(0, backend.uploadCalls)
         assertEquals(DriveUploadStatus.COMPLETED, driveDao.rows[0].status)
         assertEquals("remote-existing", driveDao.rows[0].remoteFileId)
+    }
+
+    @Test
+    fun uploadInterruptedByProcessDeathIsPickedUpAgain() = runBlocking {
+        val driveDao = InMemoryDriveUploadDao()
+        val backend = FakeBackend()
+        val coordinator = newCoordinator(driveDao = driveDao, backend = backend, book = sampleBook(createValidEpubFile()))
+        coordinator.enqueueUploadForCompletedJob(10L)
+        driveDao.rows[0] = driveDao.rows[0].copy(status = DriveUploadStatus.UPLOADING)
+
+        coordinator.processPendingUploads()
+
+        assertEquals(1, backend.uploadCalls)
+        assertEquals(DriveUploadStatus.COMPLETED, driveDao.rows[0].status)
+    }
+
+    @Test
+    fun onlyNewTasksAskForAnotherRunBehindARunningWorker() = runBlocking {
+        val scheduled = mutableListOf<Boolean>()
+        val coordinator = newCoordinator(
+            driveDao = InMemoryDriveUploadDao(),
+            backend = FakeBackend(),
+            book = sampleBook(createValidEpubFile()),
+            scheduleWorker = { newTask -> scheduled += newTask },
+        )
+
+        coordinator.enqueueUploadForCompletedJob(10L)
+        coordinator.enqueueUploadForCompletedJob(10L)
+        coordinator.reconcilePendingUploads()
+
+        assertEquals(listOf(true, false, false), scheduled)
     }
 
     @Test

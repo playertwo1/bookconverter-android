@@ -202,6 +202,47 @@ class BookImporterD8Test {
     }
 
     @Test
+    fun coverBackfillAddsEmbeddedCoverToOldBooksAndSkipsInvalidFiles() = runBlocking {
+        val opf = """
+            <package version="3.0" xmlns="http://www.idpf.org/2007/opf" unique-identifier="uid">
+              <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+                <dc:identifier id="uid">old-1</dc:identifier><dc:title>Antigo</dc:title><dc:language>pt</dc:language>
+              </metadata>
+              <manifest>
+                <item id="ch1" href="ch1.xhtml" media-type="application/xhtml+xml"/>
+                <item id="cover" href="cover.png" media-type="image/png" properties="cover-image"/>
+              </manifest>
+              <spine><itemref idref="ch1"/></spine>
+            </package>
+        """.trimIndent()
+        val coverBytes = byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47, 5, 6, 7, 8)
+        val broken = tmp.newFile("broken.epub").apply { writeText("not a zip") }
+        val old = tmp.newFile("old.epub").apply { writeBytes(buildEpubBytes(opf, mapOf("OEBPS/cover.png" to coverBytes))) }
+        val bookDao = FakeBookDao()
+        for (file in listOf(broken, old)) {
+            bookDao.insert(
+                Book(
+                    title = file.name,
+                    author = null,
+                    language = "pt",
+                    format = "EPUB",
+                    sha256 = "sha-${file.name}",
+                    privatePath = file.absolutePath,
+                    sourceName = file.name,
+                    sizeBytes = file.length(),
+                    importedAt = 1L,
+                ),
+            )
+        }
+
+        assertEquals(1, CoverMaintenance.backfillEmbeddedCovers(bookDao, tmp.newFolder("covers")))
+
+        assertNull(bookDao.rows[0].coverPath)
+        assertEquals(BookCoverManager.COVER_SOURCE_LOCAL, bookDao.rows[1].coverSource)
+        assertArrayEquals(coverBytes, File(bookDao.rows[1].coverPath!!).readBytes())
+    }
+
+    @Test
     fun importsProvisionalTitleAndMarksAmbiguousSeriesForReview() = runBlocking {
         val booksDir = tmp.newFolder("books")
         val coversDir = tmp.newFolder("covers")

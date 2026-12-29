@@ -561,4 +561,40 @@ class BackupManagerRestoreTest {
             rootDir.deleteRecursively()
         }
     }
+
+    @Test
+    fun coversSurviveABackupAndRestoreRoundTrip() = runBlocking {
+        val root = Files.createTempDirectory("backup_covers_test").toFile()
+        try {
+            val oldCovers = File(root, "old-covers").apply { mkdirs() }
+            File(oldCovers, "sha-1.png").writeBytes(byteArrayOf(1, 2, 3))
+            File(oldCovers, "partial.tmp").writeBytes(byteArrayOf(9))
+            val zip = ByteArrayOutputStream()
+            BackupManager.exportBackupInternal(
+                cacheDir = File(root, "cache"),
+                booksDir = File(root, "no-books"),
+                coversDir = oldCovers,
+                createSnapshot = { it.writeBytes(validSqliteBytes()) },
+                readSnapshotMetadata = { SnapshotMetadata(0, 0, 0, 14, emptyList()) },
+                openOutputStream = { zip },
+            )
+
+            val newCovers = File(root, "new-covers")
+            BackupManager.restoreBackupInternal(
+                openInputStream = { ByteArrayInputStream(zip.toByteArray()) },
+                cacheDir = File(root, "cache"),
+                liveDbFile = File(root, "db/live.db").apply { parentFile?.mkdirs() },
+                liveBooksDir = File(root, "books"),
+                liveCoversDir = newCovers,
+                quiesceAndLock = { block -> block() },
+                closeDatabase = {},
+                reopenAndReconcile = {},
+            )
+
+            assertEquals(listOf("sha-1.png"), newCovers.listFiles()?.map { it.name })
+            assertArrayEquals(byteArrayOf(1, 2, 3), File(newCovers, "sha-1.png").readBytes())
+        } finally {
+            root.deleteRecursively()
+        }
+    }
 }

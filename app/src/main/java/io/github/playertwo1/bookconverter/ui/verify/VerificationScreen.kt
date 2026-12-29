@@ -60,6 +60,7 @@ import io.github.playertwo1.bookconverter.data.BookCoverManager
 import io.github.playertwo1.bookconverter.data.JobStatus
 import io.github.playertwo1.bookconverter.data.Series
 import io.github.playertwo1.bookconverter.data.TranslationJob
+import io.github.playertwo1.bookconverter.data.resolveAuthorNames
 import io.github.playertwo1.bookconverter.data.suggestSeriesName
 import io.github.playertwo1.bookconverter.ui.PtBr
 import io.github.playertwo1.bookconverter.ui.components.AdaptiveControlsDefaults
@@ -297,14 +298,14 @@ private fun ReadyContent(
     var checksExpanded by rememberSaveable(book.id) { mutableStateOf(false) }
 
     val authorsDisplay = remember(authors, book.author) {
-        authors.ifEmpty { listOfNotNull(book.author?.trim()?.takeIf { it.isNotEmpty() }) }
+        resolveAuthorNames(book.author, authors)
             .joinToString(", ")
     }
     val completedJob = remember(jobs) {
         jobs.firstOrNull { it.status == JobStatus.COMPLETED }
     }
     val activeOrPausedJob = remember(jobs) {
-        jobs.firstOrNull { it.status in JobStatus.RUNNABLE_STATUSES || it.status == JobStatus.PAUSED }
+        jobs.firstOrNull { it.status in JobStatus.RUNNABLE_STATUSES || it.status in JobStatus.PAUSED_STATUSES }
     }
     val summaryText = remember(book.summary) { BookCoverManager.resolveSummaryText(book) }
     val summarySourceLabel = remember(book.summary, book.fieldSourcesJson, book.metadataSourcesJson) {
@@ -670,19 +671,26 @@ private fun ReadyContent(
     }
 }
 
+/** Same precedence the library list uses in `resolveBookTranslationStatus`. */
+internal fun jobForStatusPill(jobs: List<TranslationJob>): TranslationJob? = jobs.firstOrNull { it.status in JobStatus.IN_PROGRESS_STATUSES }
+    ?: jobs.firstOrNull { it.status == JobStatus.QUEUED }
+    ?: jobs.firstOrNull { it.status == JobStatus.COMPLETED }
+    ?: jobs.firstOrNull { it.status in JobStatus.PAUSED_STATUSES }
+    ?: jobs.firstOrNull()
+
 @Composable
 private fun DetailTranslationStatusPill(jobs: List<TranslationJob>) {
-    val latest = jobs.firstOrNull()
+    val latest = jobForStatusPill(jobs)
     val (label, tone, icon: ImageVector) = when {
-        jobs.any { it.status == JobStatus.COMPLETED } ->
+        latest != null && latest.status == JobStatus.COMPLETED ->
             Triple("Traduzido", EditorialTone.Positive, EditorialIcons.CheckCircle)
-        latest != null && latest.status == JobStatus.RUNNING -> {
+        latest != null && latest.status in JobStatus.IN_PROGRESS_STATUSES -> {
             val pct = if (latest.blockTotal > 0) ((latest.blockDone * 100) / latest.blockTotal).coerceIn(0, 100) else 0
             Triple("Traduzindo $pct%", EditorialTone.Accent, EditorialIcons.Translate)
         }
         latest != null && latest.status == JobStatus.QUEUED ->
             Triple("Na fila", EditorialTone.Accent, EditorialIcons.Clock)
-        latest != null && latest.status == JobStatus.PAUSED -> {
+        latest != null && latest.status in JobStatus.PAUSED_STATUSES -> {
             val pct = if (latest.blockTotal > 0) ((latest.blockDone * 100) / latest.blockTotal).coerceIn(0, 100) else 0
             Triple("Pausado $pct%", EditorialTone.Warning, EditorialIcons.Pause)
         }
@@ -887,7 +895,7 @@ private fun CheckCard(ok: Boolean, title: String, detail: String) {
         ) {
             Icon(
                 imageVector = if (ok) EditorialIcons.CheckCircle else EditorialIcons.WarningCircle,
-                contentDescription = null,
+                contentDescription = if (ok) "Aprovado" else "Com problema",
                 tint = if (ok) colors.positive else colors.danger,
                 modifier = Modifier.size(20.dp),
             )

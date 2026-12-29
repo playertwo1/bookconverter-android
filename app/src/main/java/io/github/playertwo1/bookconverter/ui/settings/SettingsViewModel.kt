@@ -133,7 +133,7 @@ internal interface DriveSettingsGateway {
 }
 
 internal interface DriveNativeAuthGateway {
-    suspend fun authorize(): NativeDriveAuthResult
+    suspend fun authorize(accountName: String? = null): NativeDriveAuthResult
     fun parseActivityResult(resultCode: Int, data: Intent?): NativeDriveAuthResult
 }
 
@@ -154,7 +154,7 @@ internal object NoOpDriveUploadQueueGateway : DriveUploadQueueGateway {
 }
 
 internal object NoOpDriveNativeAuthGateway : DriveNativeAuthGateway {
-    override suspend fun authorize(): NativeDriveAuthResult = NativeDriveAuthResult.Failed("Autorização nativa indisponível.")
+    override suspend fun authorize(accountName: String?): NativeDriveAuthResult = NativeDriveAuthResult.Failed("Autorização nativa indisponível.")
 
     override fun parseActivityResult(resultCode: Int, data: Intent?): NativeDriveAuthResult = NativeDriveAuthResult.Cancelled
 }
@@ -466,11 +466,11 @@ internal class SettingsController(
         _uiState.update { it.copy(isDriveLoading = false) }
     }
 
-    fun connectGoogleDriveNative() {
+    fun connectGoogleDriveNative(accountName: String? = null) {
         if (driveSignInJob?.isActive == true) return
         driveAuthDirty = true
         driveFolderDirty = true
-        driveSignInJob = nativeDriveHelper.startConnect(scope, _uiState, _driveResolutionEvents)
+        driveSignInJob = nativeDriveHelper.startConnect(scope, _uiState, _driveResolutionEvents, accountName)
     }
 
     fun onDriveAuthorizationResult(resultCode: Int, data: Intent?) {
@@ -966,7 +966,7 @@ class SettingsViewModel(private val app: Application) : AndroidViewModel(app) {
             }
         },
         driveNativeAuth = object : DriveNativeAuthGateway {
-            override suspend fun authorize(): NativeDriveAuthResult = nativeAuthClient.authorize()
+            override suspend fun authorize(accountName: String?): NativeDriveAuthResult = nativeAuthClient.authorize(accountName)
             override fun parseActivityResult(resultCode: Int, data: Intent?): NativeDriveAuthResult = nativeAuthClient.parseActivityResult(resultCode, data)
         },
         driveUploadQueue = object : DriveUploadQueueGateway {
@@ -1011,7 +1011,8 @@ class SettingsViewModel(private val app: Application) : AndroidViewModel(app) {
     fun updateDriveClientId(value: String) = controller.updateDriveClientId(value)
     fun connectGoogleDrive(typedClientSecret: String) = controller.connectGoogleDrive(typedClientSecret)
     fun cancelDriveSignIn() = controller.cancelDriveSignIn()
-    fun connectGoogleDriveNative() = controller.connectGoogleDriveNative()
+    fun isPlayServicesAvailable(): Boolean = nativeAuthClient.isPlayServicesAvailable()
+    fun connectGoogleDriveNative(accountName: String? = null) = controller.connectGoogleDriveNative(accountName)
     fun onDriveAuthorizationResult(resultCode: Int, data: Intent?) = controller.onDriveAuthorizationResult(resultCode, data)
     fun sendDriveTestFile() = controller.sendDriveTestFile()
     fun retryPendingDriveUploads() = controller.retryPendingDriveUploads()

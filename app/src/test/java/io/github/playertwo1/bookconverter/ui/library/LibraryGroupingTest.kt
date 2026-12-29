@@ -86,6 +86,14 @@ class LibraryGroupingTest {
     }
 
     @Test
+    fun manuallyEditedAuthorReplacesTheImportedAuthorList() {
+        val edited = testItem(testBook(id = 1L, title = "Duna", author = "Frank Herbert"))
+        val imported = mapOf(1L to listOf(BookAuthor(bookId = 1L, authorOrder = 0, displayName = "Autor Errado")))
+
+        assertEquals(listOf("Frank Herbert"), groupBooksByAuthor(listOf(edited), imported).map { it.displayName })
+    }
+
+    @Test
     fun authorGroupingNormalizesWhitespaceAndCaseWhilePreservingAccentsAndOriginalSpelling() {
         val b1 = testItem(testBook(id = 1L, title = "A Hora da Estrela", author = "  Clarice   Lispector "))
         val b2 = testItem(testBook(id = 2L, title = "Laços de Família", author = "clarice lispector"))

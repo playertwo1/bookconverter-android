@@ -56,6 +56,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -243,16 +244,14 @@ fun LibraryScreen(
                         if (bookItems.isNotEmpty()) {
                             IconButton(
                                 onClick = {
-                                    if (searchExpanded && searchQuery.isNotEmpty()) {
-                                        vm.setSearchQuery("")
-                                    } else {
-                                        searchExpanded = !searchExpanded
-                                    }
+                                    val closing = searchExpanded || searchQuery.isNotEmpty()
+                                    if (closing) vm.setSearchQuery("")
+                                    searchExpanded = !closing
                                 },
                                 modifier = Modifier
                                     .defaultMinSize(minWidth = spacing.touchTarget, minHeight = spacing.touchTarget)
                                     .semantics {
-                                        contentDescription = if (searchExpanded) "Fechar busca" else "Buscar na biblioteca"
+                                        contentDescription = if (searchExpanded || searchQuery.isNotEmpty()) "Fechar busca" else "Buscar na biblioteca"
                                     },
                             ) {
                                 Icon(
@@ -775,27 +774,30 @@ fun LibraryScreen(
                                         modifier = itemModifier.padding(bottom = spacing.xs),
                                     ) {
                                         group.books.forEachIndexed { index, item ->
-                                            if (index > 0) {
-                                                EditorialDivider(modifier = Modifier.padding(horizontal = spacing.sm))
+                                            // Row state (e.g. an open delete menu) must follow the book, not its position.
+                                            key(item.book.id) {
+                                                if (index > 0) {
+                                                    EditorialDivider(modifier = Modifier.padding(horizontal = spacing.sm))
+                                                }
+                                                val authorsText = formatAuthorsLabel(item, authorsByBookId)
+                                                val series = item.book.seriesId?.let { seriesById[it] }
+                                                EditorialBookRow(
+                                                    item = item,
+                                                    authorsText = authorsText,
+                                                    seriesName = series?.name,
+                                                    deleting = deletingBookId == item.book.id,
+                                                    selectionMode = selection.active,
+                                                    selected = selection.isSelected(item.book.id),
+                                                    reducedMotion = reducedMotion,
+                                                    onOpen = onOpenBook,
+                                                    onToggleSelect = { vm.toggleBookSelection(item.book.id) },
+                                                    onLongPressSelect = { vm.enterSelectionMode(listOf(item.book.id)) },
+                                                    onReviewExport = onReviewExport,
+                                                    onOpenActivity = onOpenActivity,
+                                                    onRequestDelete = { pendingDeleteBookId = item.book.id },
+                                                    modifier = Modifier.padding(horizontal = spacing.sm),
+                                                )
                                             }
-                                            val authorsText = formatAuthorsLabel(item, authorsByBookId)
-                                            val series = item.book.seriesId?.let { seriesById[it] }
-                                            EditorialBookRow(
-                                                item = item,
-                                                authorsText = authorsText,
-                                                seriesName = series?.name,
-                                                deleting = deletingBookId == item.book.id,
-                                                selectionMode = selection.active,
-                                                selected = selection.isSelected(item.book.id),
-                                                reducedMotion = reducedMotion,
-                                                onOpen = onOpenBook,
-                                                onToggleSelect = { vm.toggleBookSelection(item.book.id) },
-                                                onLongPressSelect = { vm.enterSelectionMode(listOf(item.book.id)) },
-                                                onReviewExport = onReviewExport,
-                                                onOpenActivity = onOpenActivity,
-                                                onRequestDelete = { pendingDeleteBookId = item.book.id },
-                                                modifier = Modifier.padding(horizontal = spacing.sm),
-                                            )
                                         }
                                     }
                                 }
@@ -814,25 +816,28 @@ fun LibraryScreen(
                                         modifier = itemModifier.padding(bottom = spacing.xs),
                                     ) {
                                         group.books.forEachIndexed { index, item ->
-                                            if (index > 0) {
-                                                EditorialDivider(modifier = Modifier.padding(horizontal = spacing.sm))
+                                            // Row state (e.g. an open delete menu) must follow the book, not its position.
+                                            key(item.book.id) {
+                                                if (index > 0) {
+                                                    EditorialDivider(modifier = Modifier.padding(horizontal = spacing.sm))
+                                                }
+                                                val authorsText = formatAuthorsLabel(item, authorsByBookId)
+                                                SeriesVolumeRow(
+                                                    item = item,
+                                                    authorsText = authorsText,
+                                                    showPosition = !group.isUnassigned,
+                                                    deleting = deletingBookId == item.book.id,
+                                                    selectionMode = selection.active,
+                                                    selected = selection.isSelected(item.book.id),
+                                                    reducedMotion = reducedMotion,
+                                                    onOpen = onOpenBook,
+                                                    onToggleSelect = { vm.toggleBookSelection(item.book.id) },
+                                                    onLongPressSelect = { vm.enterSelectionMode(listOf(item.book.id)) },
+                                                    onReviewExport = onReviewExport,
+                                                    onOpenActivity = onOpenActivity,
+                                                    onRequestDelete = { pendingDeleteBookId = item.book.id },
+                                                )
                                             }
-                                            val authorsText = formatAuthorsLabel(item, authorsByBookId)
-                                            SeriesVolumeRow(
-                                                item = item,
-                                                authorsText = authorsText,
-                                                showPosition = !group.isUnassigned,
-                                                deleting = deletingBookId == item.book.id,
-                                                selectionMode = selection.active,
-                                                selected = selection.isSelected(item.book.id),
-                                                reducedMotion = reducedMotion,
-                                                onOpen = onOpenBook,
-                                                onToggleSelect = { vm.toggleBookSelection(item.book.id) },
-                                                onLongPressSelect = { vm.enterSelectionMode(listOf(item.book.id)) },
-                                                onReviewExport = onReviewExport,
-                                                onOpenActivity = onOpenActivity,
-                                                onRequestDelete = { pendingDeleteBookId = item.book.id },
-                                            )
                                         }
                                     }
                                 }

@@ -29,7 +29,12 @@ class DriveUploadWorker(
     companion object {
         const val UNIQUE_WORK_NAME = "drive_upload_queue"
 
-        fun enqueue(context: Context) {
+        /**
+         * [newTask] chains after a running worker, whose task snapshot may already be past the new row.
+         * Plain reconciliation keeps the existing work, so reopening the app never grows the chain.
+         */
+        fun enqueue(context: Context, newTask: Boolean) {
+            val policy = if (newTask) ExistingWorkPolicy.APPEND_OR_REPLACE else ExistingWorkPolicy.KEEP
             val request = OneTimeWorkRequestBuilder<DriveUploadWorker>()
                 .setConstraints(
                     Constraints.Builder()
@@ -39,7 +44,7 @@ class DriveUploadWorker(
                 .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 30L, TimeUnit.SECONDS)
                 .build()
             WorkManager.getInstance(context.applicationContext)
-                .enqueueUniqueWork(UNIQUE_WORK_NAME, ExistingWorkPolicy.KEEP, request)
+                .enqueueUniqueWork(UNIQUE_WORK_NAME, policy, request)
         }
 
         fun cancel(context: Context) {

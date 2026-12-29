@@ -1,5 +1,6 @@
 package io.github.playertwo1.bookconverter.data
 
+import android.accounts.Account
 import android.app.Activity
 import android.app.PendingIntent
 import android.content.Context
@@ -7,6 +8,7 @@ import android.content.Intent
 import com.google.android.gms.auth.api.identity.AuthorizationClient
 import com.google.android.gms.auth.api.identity.AuthorizationRequest
 import com.google.android.gms.auth.api.identity.AuthorizationResult
+import com.google.android.gms.auth.api.identity.ClearTokenRequest
 import com.google.android.gms.auth.api.identity.Identity
 import com.google.android.gms.common.ConnectionResult
 import com.google.android.gms.common.GoogleApiAvailability
@@ -30,7 +32,12 @@ sealed interface NativeDriveAuthResult {
 
 interface NativeDriveAuthClient {
     fun isPlayServicesAvailable(): Boolean
-    suspend fun authorize(): NativeDriveAuthResult
+
+    /** Authorizes [accountName] when given; otherwise Play Services decides which account to use. */
+    suspend fun authorize(accountName: String? = null): NativeDriveAuthResult
+
+    /** Drops a token the Drive API rejected, so the next [authorize] does not return it again. */
+    suspend fun clearToken(accessToken: String) = Unit
     fun parseActivityResult(intent: Intent?): NativeDriveAuthResult
 
     fun parseActivityResult(resultCode: Int, data: Intent?): NativeDriveAuthResult {
@@ -54,12 +61,13 @@ class PlayServicesDriveAuthClient(
     override fun isPlayServicesAvailable(): Boolean = apiAvailability.isGooglePlayServicesAvailable(appContext) == ConnectionResult.SUCCESS
 
     @Suppress("TooGenericExceptionCaught")
-    override suspend fun authorize(): NativeDriveAuthResult {
+    override suspend fun authorize(accountName: String?): NativeDriveAuthResult {
         if (!isPlayServicesAvailable()) {
             return NativeDriveAuthResult.PlayServicesUnavailable(PLAY_SERVICES_UNAVAILABLE_MESSAGE)
         }
         val request = AuthorizationRequest.builder()
             .setRequestedScopes(listOf(Scope(GoogleDriveApi.SCOPE_DRIVE_FILE)))
+            .apply { if (!accountName.isNullOrBlank()) setAccount(Account(accountName, GOOGLE_ACCOUNT_TYPE)) }
             .build()
         return try {
             val result = authorizationClient.authorize(request).await()
@@ -72,6 +80,15 @@ class PlayServicesDriveAuthClient(
             NativeDriveAuthResult.Failed(
                 "Falha ao autorizar o Google Drive: ${e.message ?: e.javaClass.simpleName}",
             )
+        }
+    }
+
+    override suspend fun clearToken(accessToken: String) {
+        if (!isPlayServicesAvailable()) return
+        try {
+            authorizationClient.clearToken(ClearTokenRequest.builder().setToken(accessToken).build()).await()
+        } catch (_: ApiException) {
+            // Best effort: without it the next authorize may repeat the token and ask to reconnect.
         }
     }
 
@@ -126,10 +143,11 @@ class PlayServicesDriveAuthClient(
         )
     }
 
-    private companion object {
-        const val PLAY_SERVICES_UNAVAILABLE_MESSAGE =
+    companion object {
+        const val GOOGLE_ACCOUNT_TYPE = "com.google"
+        private const val PLAY_SERVICES_UNAVAILABLE_MESSAGE =
             "Google Play Services indisponível neste aparelho. O uso local da biblioteca e a exportação manual continuam funcionando."
-        const val CONFIGURATION_ERROR_MESSAGE =
+        private const val CONFIGURATION_ERROR_MESSAGE =
             "Configuração OAuth Android ausente ou inválida no Google Cloud Console " +
                 "(verifique o pacote io.github.playertwo1.bookconverter e o SHA-1 da assinatura; veja docs/GOOGLE_DRIVE_SETUP.md)."
     }
