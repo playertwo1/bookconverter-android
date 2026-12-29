@@ -14,11 +14,9 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.TextStyle
-import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
-import io.github.playertwo1.bookconverter.R
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -141,6 +139,31 @@ object BookconverterTheme {
         @Composable
         @ReadOnlyComposable
         get() = LocalBookconverterColors.current
+
+    val spacing: BookconverterSpacing
+        @Composable
+        @ReadOnlyComposable
+        get() = LocalBookconverterSpacing.current
+
+    val radii: BookconverterRadii
+        @Composable
+        @ReadOnlyComposable
+        get() = LocalBookconverterRadii.current
+
+    val elevation: BookconverterElevation
+        @Composable
+        @ReadOnlyComposable
+        get() = LocalBookconverterElevation.current
+
+    val typography: BookconverterTypography
+        @Composable
+        @ReadOnlyComposable
+        get() = LocalBookconverterTypography.current
+
+    val motion: BookconverterMotion
+        @Composable
+        @ReadOnlyComposable
+        get() = LocalBookconverterMotion.current
 }
 
 val DarkColorScheme = darkColorScheme(
@@ -175,9 +198,6 @@ val LightColorScheme = lightColorScheme(
     onErrorContainer = Color(0xFF7F1D1D),
 )
 
-// Bundled (OFL, licence in the TTF metadata): Samsung's font setting replaces the system FontFamily.Serif with a sans.
-val Serif = FontFamily(Font(R.font.noto_serif_bold, FontWeight.Bold))
-
 private val AppTypography = Typography(
     displaySmall = TextStyle(fontFamily = Serif, fontWeight = FontWeight.Bold, fontSize = 32.sp),
     titleMedium = TextStyle(fontFamily = FontFamily.SansSerif, fontWeight = FontWeight.SemiBold, fontSize = 15.sp),
@@ -193,7 +213,14 @@ fun BookconverterTheme(
     val appColors = if (isDark) DarkBookconverterColors else LightBookconverterColors
     val materialColors = if (isDark) DarkColorScheme else LightColorScheme
 
-    CompositionLocalProvider(LocalBookconverterColors provides appColors) {
+    CompositionLocalProvider(
+        LocalBookconverterColors provides appColors,
+        LocalBookconverterSpacing provides DefaultBookconverterSpacing,
+        LocalBookconverterRadii provides DefaultBookconverterRadii,
+        LocalBookconverterElevation provides DefaultBookconverterElevation,
+        LocalBookconverterTypography provides DefaultBookconverterTypography,
+        LocalBookconverterMotion provides DefaultBookconverterMotion,
+    ) {
         MaterialTheme(colorScheme = materialColors, typography = AppTypography, content = content)
     }
 }
