@@ -329,4 +329,66 @@ class ContentFilterTest {
             }
         }
     }
+
+    @Test
+    fun filterSessionMatchesEpubPreviewAndExtractAcrossRuleSetsAndParsesSpineOnce() {
+        val epubFile = tmp.newFile("filter_session.epub")
+        buildEpub(
+            epubFile,
+            listOf(
+                "Chapter 1" to """
+                    <h1>Chapter 1</h1>
+                    <p>Regular paragraph one.</p>
+                    <pre><code>fun demo() = 42</code></pre>
+                    <aside epub:type="footnote"><p>Footnote text here.</p></aside>
+                """.trimIndent(),
+                "Chapter 2" to """
+                    <table><tr><td>Cell A</td><td>Cell B</td></tr></table>
+                    <div class="copyright"><p>All rights reserved 2026.</p></div>
+                    <p>Regular paragraph two.</p>
+                """.trimIndent(),
+            ),
+        )
+
+        val ruleSets = listOf(
+            ContentFilterRules.NONE,
+            ContentFilterRules.DEFAULT,
+            ContentFilterRules(
+                excludeCodeBlocks = true,
+                excludeFootnotes = true,
+                excludeTables = true,
+                customIgnoreSelectors = listOf(".copyright"),
+            ),
+        )
+
+        var spineParses = 0
+        Epub.spineParseHook = { spineParses++ }
+        val session = try {
+            Epub.open(epubFile).use { epub ->
+                epub.buildFilterSession()
+            }
+        } finally {
+            Epub.spineParseHook = null
+        }
+
+        // Exactly 2 spine documents parsed once during buildFilterSession()
+        assertEquals(2, spineParses)
+
+        // Evaluating multiple rule sets against the session performs zero additional parses
+        Epub.spineParseHook = { spineParses++ }
+        try {
+            for (rules in ruleSets) {
+                val expected = Epub.open(epubFile).use { it.extractBlocks(rules) }
+                val expectedParseCount = spineParses
+                val sessionPreview = session.previewFilterStats(rules)
+                val sessionExtract = session.extractBlocks(rules)
+                assertEquals("Session evaluation must not parse spine again", expectedParseCount, spineParses)
+                assertEquals(expected.stats, sessionPreview)
+                assertEquals(expected.stats, sessionExtract.stats)
+                assertEquals(expected.blocks, sessionExtract.blocks)
+            }
+        } finally {
+            Epub.spineParseHook = null
+        }
+    }
 }

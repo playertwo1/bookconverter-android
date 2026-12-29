@@ -49,7 +49,11 @@ import io.github.playertwo1.bookconverter.data.label
 import io.github.playertwo1.bookconverter.data.shortLabel
 import io.github.playertwo1.bookconverter.ui.runSuspendCatching
 import io.github.playertwo1.bookconverter.ui.translate.Models
+import io.github.playertwo1.bookconverter.ui.translate.ProviderModelLoader
+import io.github.playertwo1.bookconverter.ui.translate.availableProviders
+import io.github.playertwo1.bookconverter.ui.translate.resolveListedModel
 import io.github.playertwo1.bookconverter.ui.translate.translationEffortLabel
+import io.github.playertwo1.bookconverter.worker.TranslationRunner
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
@@ -1125,6 +1129,7 @@ internal data class ResolvedRetranslationContext(
     val client: ProviderClient,
     val promptAssembler: TranslationPromptAssembler,
     val hasExplicitEffort: Boolean = false,
+    val precedingContextByChunkId: Map<Long, String?> = emptyMap(),
 ) {
     val job: TranslationJob get() = jobContext.job
     val provider: Provider get() = target.provider
@@ -1157,7 +1162,11 @@ internal suspend fun executeSingleBlockRetranslation(
     val sourceBlocks = EpubExporter.decodeChunkBlocks(chunk.sourceText, chunk.blockCount)
     val originalBlock = sourceBlocks?.getOrNull(blockInChunkIndex) ?: chunk.sourceText
     val textToSend = "⟦1⟧\n$originalBlock"
-    val systemPrompt = ctx.promptAssembler.systemPromptFor(textToSend)
+    val precedingContext = ctx.precedingContextByChunkId[chunkId]
+    val systemPrompt = ctx.promptAssembler.systemPromptFor(
+        sourceText = textToSend,
+        precedingContext = precedingContext,
+    )
 
     val rejectedEfforts = rejectedEffortsFor(ctx.provider, ctx.model)
     val requestedEffort = if (ctx.hasExplicitEffort) {
@@ -2242,10 +2251,13 @@ class ReviewExportViewModel(private val app: Application) : AndroidViewModel(app
     private val jobIdFlow = MutableStateFlow<Long?>(null)
     private val engineOverrideFlow = MutableStateFlow(
         RetranslationEngineOverrideState(
-            availableProviders = Provider.entries.filter(settings::hasKey),
+            availableProviders = availableProviders(settings::hasKey),
         ),
     )
-    private var retranslationModelFetchJob: Job? = null
+    private val retranslationModelLoader = ProviderModelLoader(
+        scope = viewModelScope,
+        listModelsForProvider = { provider -> settings.client(provider)?.let { fetchModels(it) } },
+    )
     private var pendingConsentAction: (() -> Unit)? = null
     private val filterController = ReviewFilterController()
     private val actionRunner = ReviewExportActionRunner(
@@ -2467,7 +2479,7 @@ class ReviewExportViewModel(private val app: Application) : AndroidViewModel(app
         refreshDriveConnectionStatus()
         refreshRetranslationProviders()
         if (jobIdFlow.value == jobId) return
-        retranslationModelFetchJob?.cancel()
+        retranslationModelLoader.cancel()
         pendingConsentAction = null
         batchRunner.reset()
         singleBlockRunner.reset()
@@ -2476,7 +2488,7 @@ class ReviewExportViewModel(private val app: Application) : AndroidViewModel(app
         findReplaceController.reset()
         filterController.resetFilters()
         engineOverrideFlow.value = RetranslationEngineOverrideState(
-            availableProviders = Provider.entries.filter(settings::hasKey),
+            availableProviders = availableProviders(settings::hasKey),
         )
         actionState.update {
             it.copy(
@@ -2491,7 +2503,7 @@ class ReviewExportViewModel(private val app: Application) : AndroidViewModel(app
     }
 
     fun refreshRetranslationProviders() {
-        val available = Provider.entries.filter(settings::hasKey)
+        val available = availableProviders(settings::hasKey)
         engineOverrideFlow.update { current ->
             val keepOverrideProvider = current.overrideProvider?.takeIf { it in available }
             current.copy(
@@ -2573,8 +2585,8 @@ class ReviewExportViewModel(private val app: Application) : AndroidViewModel(app
 
     fun resetRetranslationEngineToJobDefault() {
         if (uiState.value.isBusy) return
-        retranslationModelFetchJob?.cancel()
-        val available = Provider.entries.filter(settings::hasKey)
+        retranslationModelLoader.cancel()
+        val available = availableProviders(settings::hasKey)
         engineOverrideFlow.value = RetranslationEngineOverrideState(availableProviders = available)
         val job = uiState.value.job ?: return
         val defaultTarget = resolveRetranslationTarget(
@@ -2603,52 +2615,47 @@ class ReviewExportViewModel(private val app: Application) : AndroidViewModel(app
     }
 
     private fun fetchRetranslationModels(provider: Provider, preferredModel: String?) {
-        retranslationModelFetchJob?.cancel()
-        engineOverrideFlow.update { it.copy(modelsProvider = provider, models = Models.Loading) }
-        val client = settings.client(provider)
-        if (client == null) {
-            engineOverrideFlow.update {
-                it.copy(
-                    modelsProvider = provider,
-                    models = Models.Failed("Credencial ausente ou sessão expirada para ${provider.label}"),
-                )
-            }
-            return
-        }
-        retranslationModelFetchJob = viewModelScope.launch {
-            val result = withContext(Dispatchers.IO) {
-                runSuspendCatching { fetchModels(client) }
-            }
-            result.fold(
-                onSuccess = { ids ->
-                    engineOverrideFlow.update { current ->
-                        if (current.modelsProvider != provider) return@update current
-                        val chosenModel = when {
-                            preferredModel != null && preferredModel in ids -> preferredModel
-                            settings.lastModel(provider) in ids -> settings.lastModel(provider)
-                            ids.isNotEmpty() -> ids.first()
-                            else -> current.overrideModel
+        retranslationModelLoader.load(
+            provider = provider,
+            isStillCurrent = { engineOverrideFlow.value.modelsProvider == provider },
+            onLoading = {
+                engineOverrideFlow.update { it.copy(modelsProvider = provider, models = Models.Loading) }
+            },
+            onResult = { result ->
+                when (result) {
+                    is Models.Ready -> {
+                        val ids = result.ids
+                        val savedModel = settings.lastModel(provider)
+                        engineOverrideFlow.update { current ->
+                            if (current.modelsProvider != provider) return@update current
+                            val chosenModel = resolveListedModel(
+                                ids = ids,
+                                preferredModel = preferredModel,
+                                savedModel = savedModel,
+                                fallbackToFirst = true,
+                            ) ?: current.overrideModel
+                            val shouldSetOverrideModel = current.overrideProvider != null ||
+                                (chosenModel != null && chosenModel != uiState.value.job?.modelId)
+                            current.copy(
+                                modelsProvider = provider,
+                                models = result,
+                                overrideModel = if (shouldSetOverrideModel) chosenModel else current.overrideModel,
+                            )
                         }
-                        val shouldSetOverrideModel = current.overrideProvider != null ||
-                            (chosenModel != null && chosenModel != uiState.value.job?.modelId)
-                        current.copy(
-                            modelsProvider = provider,
-                            models = Models.Ready(ids),
-                            overrideModel = if (shouldSetOverrideModel) chosenModel else current.overrideModel,
-                        )
                     }
-                },
-                onFailure = { error ->
-                    engineOverrideFlow.update { current ->
-                        if (current.modelsProvider != provider) return@update current
-                        current.copy(
-                            modelsProvider = provider,
-                            models = Models.Failed(error.message ?: "Falha ao carregar modelos"),
-                        )
+                    is Models.Failed -> {
+                        engineOverrideFlow.update { current ->
+                            if (current.modelsProvider != provider) return@update current
+                            current.copy(
+                                modelsProvider = provider,
+                                models = result,
+                            )
+                        }
                     }
-                },
-            )
-        }
+                    Models.Idle, Models.Loading -> Unit
+                }
+            },
+        )
     }
 
     private fun runWithRetranslationConsent(action: () -> Unit) {
@@ -2745,11 +2752,13 @@ class ReviewExportViewModel(private val app: Application) : AndroidViewModel(app
             loadChunksById = { jobId, chunkIds -> dao.chunkReplaceSnapshotsByIds(jobId, chunkIds) },
             persistUpdates = { jobId, updates, updatedAt ->
                 val cacheContext = buildCacheContext(targetJob)
+                val precedingContextByChunkId = TranslationRunner.loadPrecedingContextsForJob(dao, targetJob)
                 dao.applyBulkChunkUpdatesAndSyncJob(
                     jobId = jobId,
                     updates = updates,
                     updatedAt = updatedAt,
                     cacheContext = cacheContext,
+                    precedingContextByChunkId = precedingContextByChunkId,
                 )
             },
         )
@@ -2762,11 +2771,17 @@ class ReviewExportViewModel(private val app: Application) : AndroidViewModel(app
             persistRestore = { jobId, restoreUpdates, updatedAt ->
                 val job = currentJob ?: dao.jobById(jobId)
                 val cacheContext = buildCacheContext(job)
+                val precedingContextByChunkId = if (job != null) {
+                    TranslationRunner.loadPrecedingContextsForJob(dao, job)
+                } else {
+                    emptyMap()
+                }
                 dao.applyBulkChunkUpdatesAndSyncJob(
                     jobId = jobId,
                     updates = restoreUpdates,
                     updatedAt = updatedAt,
                     cacheContext = cacheContext,
+                    precedingContextByChunkId = precedingContextByChunkId,
                 )
             },
         )
@@ -2790,6 +2805,17 @@ class ReviewExportViewModel(private val app: Application) : AndroidViewModel(app
                 val targetJob = uiState.value.job ?: dao.jobById(chunk.jobId)
                 val targetJobId = targetJob?.id ?: chunk.jobId
                 val cacheContext = buildCacheContext(targetJob)
+                val precedingContext = if (targetJob != null && targetJob.useSlidingWindowContext) {
+                    TranslationRunner.resolvePrecedingContextForChunk(
+                        dao = dao,
+                        jobId = targetJobId,
+                        chunkIndex = chunk.chunkIndex,
+                        spineIndex = chunk.spineIndex,
+                        paragraphLimit = targetJob.slidingWindowParagraphLimit,
+                    )
+                } else {
+                    null
+                }
                 dao.saveEditedChunkAndSyncJob(
                     jobId = targetJobId,
                     chunkId = chunkId,
@@ -2797,6 +2823,7 @@ class ReviewExportViewModel(private val app: Application) : AndroidViewModel(app
                     updatedAt = now,
                     markCompleted = merged.allBlocksTranslated,
                     cacheContext = cacheContext,
+                    precedingContext = precedingContext,
                 )
                 findReplaceController.invalidateUndoCheckpoint(expectedJobId = targetJobId)
                 true
@@ -2832,12 +2859,14 @@ class ReviewExportViewModel(private val app: Application) : AndroidViewModel(app
             seriesDao = seriesDao,
             preloadedBook = uiState.value.book,
         )
+        val precedingContextByChunkId = TranslationRunner.loadPrecedingContextsForJob(dao, currentJob)
         return ResolvedRetranslationContext(
             jobContext = jobContext,
             target = target,
             client = client,
             promptAssembler = jobContext.createPromptAssembler(),
             hasExplicitEffort = overrideState.hasOverrideEffort,
+            precedingContextByChunkId = precedingContextByChunkId,
         )
     }
 
@@ -2866,6 +2895,7 @@ class ReviewExportViewModel(private val app: Application) : AndroidViewModel(app
                     updatedAt = updatedAt,
                     markCompleted = markCompleted,
                     cacheContext = cacheContext,
+                    precedingContext = ctx.precedingContextByChunkId[id],
                 )
                 findReplaceController.invalidateUndoCheckpoint(expectedJobId = jobId)
             },

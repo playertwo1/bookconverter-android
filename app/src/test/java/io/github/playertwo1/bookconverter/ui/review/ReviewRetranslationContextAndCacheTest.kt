@@ -473,4 +473,46 @@ class ReviewRetranslationContextAndCacheTest {
         assertNotNull(fourth)
         assertEquals(jobContext.toCacheContext().contextFingerprint, fourth!!.contextFingerprint)
     }
+
+    @Test
+    fun singleBlockRetranslationIncludesPrecedingContextInPromptWhenEnabled() = runBlocking {
+        val jobContext = loadSampleJobContext()
+        val chunk = TranslationChunk(
+            id = 600L,
+            jobId = jobContext.job.id,
+            chunkIndex = 1,
+            spineIndex = 0,
+            startBlockIndex = 1,
+            endBlockIndex = 1,
+            blockCount = 1,
+            sourceText = "⟦1⟧\nShe opened the door.",
+            translatedText = "⟦1⟧\nEla abriu a porta.",
+            status = ChunkStatus.COMPLETED,
+            updatedAt = 100L,
+        )
+        val client = RecordingClient { "⟦1⟧\nEla abriu a porta devagar." }
+        val resolved = ResolvedRetranslationContext(
+            jobContext = jobContext,
+            target = RetranslationTarget(Provider.OPENAI, "gpt-4o"),
+            client = client,
+            promptAssembler = jobContext.createPromptAssembler(),
+            precedingContextByChunkId = mapOf(chunk.id to "Earlier she walked down the dark hallway."),
+        )
+
+        val ok = executeSingleBlockRetranslation(
+            chunkId = chunk.id,
+            blockInChunkIndex = 0,
+            ctx = resolved,
+            provenanceTracker = ChunkRetranslationProvenanceTracker(),
+            loadChunk = { chunk },
+            rejectedEffortsFor = { _, _ -> emptySet() },
+            onRejectEffort = { _, _, _ -> },
+            saveEditedChunk = { _, _, _, _, _, _ -> },
+        )
+
+        assertTrue(ok)
+        val systemPrompt = client.capturedSystems.single()
+        assertTrue("Expected <contexto_anterior> in retranslation prompt", systemPrompt.contains("<contexto_anterior>"))
+        assertTrue(systemPrompt.contains("Earlier she walked down the dark hallway."))
+    }
 }

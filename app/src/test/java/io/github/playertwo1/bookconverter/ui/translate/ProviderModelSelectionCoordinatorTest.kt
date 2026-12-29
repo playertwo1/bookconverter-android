@@ -264,4 +264,57 @@ class ProviderModelSelectionCoordinatorTest {
             scope.cancel()
         }
     }
+
+    @Test
+    fun availableProvidersAndResolveListedModelFollowPriorityOrder() {
+        val providers = availableProviders { it == Provider.GEMINI || it == Provider.LOCAL }
+        assertEquals(listOf(Provider.GEMINI, Provider.LOCAL), providers)
+
+        val ids = listOf("m1", "m2", "m3")
+        assertEquals("m2", resolveListedModel(ids, preferredModel = "m2", savedModel = "m1", fallbackToFirst = true))
+        assertEquals("m1", resolveListedModel(ids, preferredModel = "missing", savedModel = "m1", fallbackToFirst = true))
+        assertEquals("m1", resolveListedModel(ids, preferredModel = "missing", savedModel = "other", fallbackToFirst = true))
+        assertNull(resolveListedModel(ids, preferredModel = "missing", savedModel = "other", fallbackToFirst = false))
+        assertNull(resolveListedModel(emptyList(), preferredModel = "m1", savedModel = "m2", fallbackToFirst = true))
+    }
+
+    @Test
+    fun providerModelLoaderFormatsLocalMissingConfigAndGuardsStaleCallbacks() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        try {
+            var currentProvider = Provider.LOCAL
+            val observed = mutableListOf<Models>()
+            val loader = ProviderModelLoader(
+                scope = scope,
+                listModelsForProvider = { null },
+                ioDispatcher = Dispatchers.Unconfined,
+            )
+
+            loader.load(
+                provider = Provider.LOCAL,
+                isStillCurrent = { currentProvider == Provider.LOCAL },
+                onLoading = { observed += Models.Loading },
+                onResult = { observed += it },
+            )
+            assertEquals(
+                listOf(
+                    Models.Loading,
+                    Models.Failed("Servidor local não configurado. Configure o endereço em Ajustes."),
+                ),
+                observed,
+            )
+
+            observed.clear()
+            currentProvider = Provider.OPENAI
+            loader.load(
+                provider = Provider.LOCAL,
+                isStillCurrent = { currentProvider == Provider.LOCAL },
+                onLoading = { observed += Models.Loading },
+                onResult = { observed += it },
+            )
+            assertEquals(listOf(Models.Loading), observed)
+        } finally {
+            scope.cancel()
+        }
+    }
 }

@@ -1,11 +1,7 @@
 package io.github.playertwo1.bookconverter.ui.translate
 
-import android.Manifest
 import android.app.Application
-import android.content.pm.PackageManager
 import android.text.Html
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -55,18 +51,15 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
-import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.semantics.toggleableState
 import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -81,10 +74,8 @@ import io.github.playertwo1.bookconverter.data.label
 import io.github.playertwo1.bookconverter.data.shortLabel
 import io.github.playertwo1.bookconverter.ui.components.AdaptiveCheckboxRow
 import io.github.playertwo1.bookconverter.ui.components.AdaptiveControlsDefaults
-import io.github.playertwo1.bookconverter.ui.components.AdaptiveFormDialog
 import io.github.playertwo1.bookconverter.ui.components.AdaptiveInsetContainer
 import io.github.playertwo1.bookconverter.ui.components.AdaptiveOutlinedButton
-import io.github.playertwo1.bookconverter.ui.components.AdaptiveSwitchRow
 import io.github.playertwo1.bookconverter.ui.count
 import io.github.playertwo1.bookconverter.ui.series.BookMetadataLookupDialog
 import io.github.playertwo1.bookconverter.ui.theme.BookconverterTheme
@@ -113,24 +104,9 @@ fun NewTranslationScreen(
     var showChaptersSheet by remember { mutableStateOf(false) }
     var showContentFilterSheet by remember { mutableStateOf(false) }
 
-    val context = LocalContext.current
-    val notificationPermissionLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.RequestPermission(),
-    ) { _ ->
-        vm.startTranslation(onStarted = onStarted)
-    }
-
-    val onStartClick = {
-        val granted = ContextCompat.checkSelfPermission(
-            context,
-            Manifest.permission.POST_NOTIFICATIONS,
-        ) == PackageManager.PERMISSION_GRANTED
-        if (!granted) {
-            notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-        } else {
-            vm.startTranslation(onStarted = onStarted)
-        }
-    }
+    val onStartClick = rememberNotificationPermissionStartHandler(
+        onProceed = { vm.startTranslation(onStarted = onStarted) },
+    )
 
     val err = state.loadError
     val book = state.book
@@ -145,34 +121,10 @@ fun NewTranslationScreen(
 
     AdaptiveInsetContainer {
         Column(modifier = Modifier.fillMaxSize()) {
-            // Pinned top bar
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 24.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Box(
-                    Modifier
-                        .size(48.dp)
-                        .clickable(role = Role.Button, onClickLabel = "Voltar", onClick = onBack)
-                        .semantics { contentDescription = "Voltar" },
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Text(
-                        "‹",
-                        fontSize = 28.sp,
-                        color = BookconverterTheme.colors.textPrimary,
-                        modifier = Modifier.clearAndSetSemantics {},
-                    )
-                }
-                Text(
-                    "Nova tradução",
-                    fontSize = 17.sp,
-                    color = BookconverterTheme.colors.textPrimary,
-                    fontWeight = FontWeight.SemiBold,
-                )
-            }
+            TranslationSetupTopBar(
+                title = "Nova tradução",
+                onBack = onBack,
+            )
 
             // Scrollable setup body
             Column(
@@ -183,55 +135,11 @@ fun NewTranslationScreen(
                     .padding(horizontal = 24.dp),
             ) {
                 if (err != null) {
-                    M3Surface(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(top = 24.dp),
-                        shape = RoundedCornerShape(16.dp),
-                        color = BookconverterTheme.colors.dangerSoft,
-                        border = BorderStroke(1.dp, BookconverterTheme.colors.danger),
-                    ) {
-                        Column(
-                            modifier = Modifier.padding(16.dp),
-                            verticalArrangement = Arrangement.spacedBy(12.dp),
-                        ) {
-                            Text(
-                                text = err,
-                                color = BookconverterTheme.colors.danger,
-                                fontSize = 14.sp,
-                                fontWeight = FontWeight.Medium,
-                            )
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                            ) {
-                                PrimaryButton(
-                                    onClick = vm::retryLoadBook,
-                                    modifier = Modifier.weight(1f),
-                                    shape = RoundedCornerShape(12.dp),
-                                ) {
-                                    Text(
-                                        text = "Tentar novamente",
-                                        fontSize = 14.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                        textAlign = TextAlign.Center,
-                                    )
-                                }
-                                AdaptiveOutlinedButton(
-                                    onClick = onBack,
-                                    modifier = Modifier.weight(1f),
-                                    shape = RoundedCornerShape(12.dp),
-                                ) {
-                                    Text(
-                                        text = "Voltar",
-                                        fontSize = 14.sp,
-                                        fontWeight = FontWeight.Medium,
-                                        textAlign = TextAlign.Center,
-                                    )
-                                }
-                            }
-                        }
-                    }
+                    TranslationLoadErrorCard(
+                        message = err,
+                        onRetry = vm::retryLoadBook,
+                        onBack = onBack,
+                    )
                 } else if (book == null || chunks == null) {
                     Column(
                         Modifier.fillMaxWidth().padding(top = 96.dp),
@@ -438,55 +346,23 @@ fun NewTranslationScreen(
                                 )
                             }
 
-                            M3Surface(
-                                modifier = Modifier
-                                    .padding(top = 12.dp)
-                                    .fillMaxWidth(),
-                                color = BookconverterTheme.colors.surface,
-                                shape = RoundedCornerShape(16.dp),
-                                border = BorderStroke(1.dp, BookconverterTheme.colors.stroke),
-                            ) {
-                                AdaptiveSwitchRow(
-                                    checked = state.useTranslationCache,
-                                    onCheckedChange = { vm.setUseTranslationCache(it) },
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .defaultMinSize(minHeight = 64.dp)
-                                        .clip(RoundedCornerShape(16.dp)),
-                                    contentPadding = PaddingValues(16.dp),
-                                    spacing = 12.dp,
-                                ) {
-                                    Column(Modifier.weight(1f)) {
-                                        val cachedCount = state.cachedChunkCount
-                                        val totalQueued = state.queuedChunks.size
-                                        val hasCacheHits = state.useTranslationCache && cachedCount > 0
-                                        Text(
-                                            "Reaproveitar cache local",
-                                            color = BookconverterTheme.colors.textPrimary,
-                                            fontSize = 15.sp,
-                                            fontWeight = FontWeight.SemiBold,
-                                        )
-                                        Text(
-                                            if (hasCacheHits) {
-                                                if (cachedCount >= totalQueued && totalQueued > 0) {
-                                                    "Todos os ${count(totalQueued)} blocos já estão em cache (0 tokens necessários)."
-                                                } else {
-                                                    "${count(cachedCount)} de ${count(totalQueued)} blocos serão reaproveitados do cache sem gastar tokens."
-                                                }
-                                            } else {
-                                                "Pula blocos já traduzidos com o mesmo modelo, glossário e instruções."
-                                            },
-                                            color = if (hasCacheHits) {
-                                                BookconverterTheme.colors.accent
-                                            } else {
-                                                BookconverterTheme.colors.textSecondary
-                                            },
-                                            fontSize = 12.sp,
-                                            modifier = Modifier.padding(top = 4.dp),
-                                        )
+                            val cachedCount = state.cachedChunkCount
+                            val totalQueued = state.queuedChunks.size
+                            val hasCacheHits = state.useTranslationCache && cachedCount > 0
+                            TranslationCacheCard(
+                                checked = state.useTranslationCache,
+                                onCheckedChange = vm::setUseTranslationCache,
+                                subtitle = if (hasCacheHits) {
+                                    if (cachedCount >= totalQueued && totalQueued > 0) {
+                                        "Todos os ${count(totalQueued)} blocos já estão em cache (0 tokens necessários)."
+                                    } else {
+                                        "${count(cachedCount)} de ${count(totalQueued)} blocos serão reaproveitados do cache sem gastar tokens."
                                     }
-                                }
-                            }
+                                } else {
+                                    "Pula blocos já traduzidos com o mesmo modelo, glossário e instruções."
+                                },
+                                highlightSubtitle = hasCacheHits,
+                            )
 
                             TranslationSlidingWindowSection(
                                 enabled = state.useSlidingWindowContext,
@@ -503,41 +379,28 @@ fun NewTranslationScreen(
                     if (state.askConsent && provider != null) {
                         val sample = state.sample
                         if (sample != null) {
-                            AdaptiveFormDialog(
-                                title = "Enviar texto para ${provider.label}?",
-                                onDismissRequest = vm::dismissConsent,
-                                confirmButton = {
-                                    TextButton(
-                                        onClick = vm::acceptConsent,
-                                        modifier = Modifier.defaultMinSize(
-                                            minHeight = AdaptiveControlsDefaults.MinTouchTargetHeight,
-                                        ),
-                                    ) {
-                                        Text("Enviar", color = BookconverterTheme.colors.accentText)
-                                    }
-                                },
-                            ) {
-                                val scopeSentence = if (state.isPartialSelection) {
-                                    "A tradução enviaria os ${count(state.selectedChapterCount)} de ${count(state.chapters.size)} capítulos selecionados " +
-                                        "(≈ ${count(state.bookChars)} caracteres)."
-                                } else {
-                                    "A tradução completa enviaria o livro todo (≈ ${count(state.bookChars)} caracteres)."
-                                }
-                                val consentText = if (provider == Provider.LOCAL) {
-                                    "Para gerar a prévia, o app envia um trecho do livro (${count(sample.htmlChars)} caracteres) " +
-                                        "ao servidor configurado em ${provider.label}. $scopeSentence"
-                                } else {
-                                    "Para gerar a prévia, o app envia um trecho do livro (${count(sample.htmlChars)} caracteres) " +
-                                        "ao provedor ${provider.label} usando a sua " +
-                                        (if (provider == Provider.CHATGPT) "conta do ChatGPT" else "chave") +
-                                        ". $scopeSentence O provedor processa e pode reter o texto conforme a política dele:"
-                                }
-                                Text(
-                                    consentText,
-                                    fontSize = 13.sp,
-                                )
-                                ProviderPrivacyNotice(provider = provider)
+                            val scopeSentence = if (state.isPartialSelection) {
+                                "A tradução enviaria os ${count(state.selectedChapterCount)} de ${count(state.chapters.size)} capítulos selecionados " +
+                                    "(≈ ${count(state.bookChars)} caracteres)."
+                            } else {
+                                "A tradução completa enviaria o livro todo (≈ ${count(state.bookChars)} caracteres)."
                             }
+                            val consentText = if (provider == Provider.LOCAL) {
+                                "Para gerar a prévia, o app envia um trecho do livro (${count(sample.htmlChars)} caracteres) " +
+                                    "ao servidor configurado em ${provider.label}. $scopeSentence"
+                            } else {
+                                "Para gerar a prévia, o app envia um trecho do livro (${count(sample.htmlChars)} caracteres) " +
+                                    "ao provedor ${provider.label} usando a sua " +
+                                    (if (provider == Provider.CHATGPT) "conta do ChatGPT" else "chave") +
+                                    ". $scopeSentence O provedor processa e pode reter o texto conforme a política dele:"
+                            }
+                            ProviderConsentDialog(
+                                provider = provider,
+                                bodyText = consentText,
+                                confirmLabel = "Enviar",
+                                onConfirm = vm::acceptConsent,
+                                onDismiss = vm::dismissConsent,
+                            )
                         }
                     }
                 }
@@ -569,31 +432,11 @@ fun NewTranslationScreen(
                                 )
                             }
                             if (state.batchCeilingConflict) {
-                                TranslationSetupCard {
-                                    Column(Modifier.weight(1f)) {
-                                        Text(
-                                            "O modo econômico (Batch) envia todos os blocos de uma vez e não consegue parar no teto de ${count(state.budget.toLong())} tokens.",
-                                            color = BookconverterTheme.colors.textPrimary,
-                                            fontSize = 13.sp,
-                                        )
-                                        FlowRow(
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .padding(top = 12.dp),
-                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                            verticalArrangement = Arrangement.spacedBy(8.dp),
-                                        ) {
-                                            AdaptiveOutlinedButton(
-                                                onClick = { vm.setUseBatchMode(false) },
-                                                minHeight = AdaptiveControlsDefaults.MinTouchTargetHeight,
-                                            ) { Text("Modo normal com teto", fontSize = 13.sp) }
-                                            AdaptiveOutlinedButton(
-                                                onClick = vm::confirmBatchWithoutCeiling,
-                                                minHeight = AdaptiveControlsDefaults.MinTouchTargetHeight,
-                                            ) { Text("Batch sem teto", fontSize = 13.sp) }
-                                        }
-                                    }
-                                }
+                                BatchCeilingConflictCard(
+                                    message = "O modo econômico (Batch) envia todos os blocos de uma vez e não consegue parar no teto de ${count(state.budget.toLong())} tokens.",
+                                    onUseNormalMode = { vm.setUseBatchMode(false) },
+                                    onConfirmBatchWithoutCeiling = vm::confirmBatchWithoutCeiling,
+                                )
                             }
                         }
                     } else {

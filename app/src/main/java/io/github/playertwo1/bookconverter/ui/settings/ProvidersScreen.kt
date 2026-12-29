@@ -500,24 +500,25 @@ internal fun providerStatusLineText(row: ProviderRow): String = when {
     row.provider == Provider.CHATGPT ->
         "Conectado como ${row.account}" +
             ((row.check as? Check.Ok)?.let { " · ${count(it.models)} modelos" } ?: "")
-    !row.hasKey && row.provider == Provider.LOCAL -> "Não configurado"
-    !row.hasKey -> "Sem chave"
-    else -> when (val c = row.check) {
-        Check.Idle -> when {
-            row.provider == Provider.LOCAL && row.keyCount > 1 ->
-                "Servidor salvo · ${row.keyCount} chaves · verificar conexão"
-            row.provider == Provider.LOCAL -> "Servidor salvo · verificar conexão"
-            row.keyCount > 1 -> "${row.keyCount} chaves salvas · verificar conexão"
-            else -> "Chave salva · verificar conexão"
-        }
-        Check.Running -> "Verificando…"
-        is Check.Ok -> if (row.keyCount > 1) {
-            "Conectado · ${row.keyCount} chaves · ${count(c.models)} modelos"
-        } else {
-            "Conectado · ${count(c.models)} modelos"
-        }
-        is Check.Failed -> c.message
+    !row.hasKey -> if (row.provider == Provider.LOCAL) "Não configurado" else "Sem chave"
+    else -> configuredProviderStatusText(row)
+}
+
+private fun configuredProviderStatusText(row: ProviderRow): String = when (val c = row.check) {
+    Check.Idle -> when {
+        row.provider == Provider.LOCAL && row.keyCount > 1 ->
+            "Servidor salvo · ${row.keyCount} chaves · verificar conexão"
+        row.provider == Provider.LOCAL -> "Servidor salvo · verificar conexão"
+        row.keyCount > 1 -> "${row.keyCount} chaves salvas · verificar conexão"
+        else -> "Chave salva · verificar conexão"
     }
+    Check.Running -> "Verificando…"
+    is Check.Ok -> if (row.keyCount > 1) {
+        "Conectado · ${row.keyCount} chaves · ${count(c.models)} modelos"
+    } else {
+        "Conectado · ${count(c.models)} modelos"
+    }
+    is Check.Failed -> c.message
 }
 
 @Composable

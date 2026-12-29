@@ -52,14 +52,20 @@ class SlidingWindowContextTest {
         assertEquals(MIN_SLIDING_WINDOW_PARAGRAPHS, clampSlidingWindowParagraphs(0))
         assertEquals(MAX_SLIDING_WINDOW_PARAGRAPHS, clampSlidingWindowParagraphs(99))
 
-        val longParagraphs = (1..8).map { idx ->
-            "Paragraph $idx " + "word ".repeat(60) + "TAIL_MARKER_$idx"
+        val longBlocks = (1..8).map { idx ->
+            block(0, idx - 1, "Paragraph $idx " + "word ".repeat(60) + "TAIL_MARKER_$idx")
         }
-        val bounded = extractPrecedingContextFromParagraphs(
-            paragraphs = longParagraphs,
+        val chunks = listOf(
+            Chunk(blocks = longBlocks),
+            Chunk(blocks = listOf(block(0, 8, "Target paragraph."))),
+        )
+        val contexts = computePrecedingContextsForChunks(
+            chunks = chunks,
+            enabled = true,
             paragraphLimit = 6,
             maxChars = MAX_SLIDING_WINDOW_CHARS,
         )
+        val bounded = contexts[1]
         assertNotNull(bounded)
         assertTrue("Context must be capped at $MAX_SLIDING_WINDOW_CHARS chars", bounded!!.length <= MAX_SLIDING_WINDOW_CHARS)
         assertTrue("Most recent paragraph tail must be preserved", bounded.contains("TAIL_MARKER_8"))
@@ -137,5 +143,30 @@ class SlidingWindowContextTest {
             "Estimate with preceding context overhead should account for fixed prompt chars",
             estWithContext!!.inputTokens >= estNoContext!!.inputTokens,
         )
+    }
+
+    @Test
+    fun computePrecedingContextFromReverseChunksMatchesFullMapAcrossBoundariesAndEmptyChunks() {
+        val chunks = listOf(
+            IndexedSourceChunk(id = 1L, chunkIndex = 0, spineIndex = -1, sourceText = "⟦1⟧\nTitle"),
+            IndexedSourceChunk(id = 2L, chunkIndex = 1, spineIndex = 0, sourceText = "⟦1⟧\nChap 1 P1\n\n⟦2⟧\nChap 1 P2"),
+            IndexedSourceChunk(id = 3L, chunkIndex = 2, spineIndex = 0, sourceText = "⟦1⟧\n<br/>  "),
+            IndexedSourceChunk(id = 4L, chunkIndex = 3, spineIndex = 0, sourceText = "⟦1⟧\nChap 1 P3"),
+            IndexedSourceChunk(id = 5L, chunkIndex = 4, spineIndex = 0, sourceText = "⟦1⟧\nChap 1 P4"),
+            IndexedSourceChunk(id = 6L, chunkIndex = 5, spineIndex = 1, sourceText = "⟦1⟧\nChap 2 P1"),
+            IndexedSourceChunk(id = 7L, chunkIndex = 6, spineIndex = 1, sourceText = "⟦1⟧\nChap 2 P2"),
+        )
+
+        val expectedById = computePrecedingContextsById(chunks, enabled = true, paragraphLimit = 3)
+        for (i in chunks.indices) {
+            val target = chunks[i]
+            val reversePreceding = chunks.subList(0, i).asReversed()
+            val actual = computePrecedingContextFromReverseChunks(
+                targetSpineIndex = target.spineIndex,
+                reversePrecedingChunks = reversePreceding,
+                paragraphLimit = 3,
+            )
+            assertEquals("Mismatch for chunk ${target.id}", expectedById[target.id], actual)
+        }
     }
 }

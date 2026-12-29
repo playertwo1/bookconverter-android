@@ -26,6 +26,10 @@ import io.github.playertwo1.bookconverter.data.Series
 import io.github.playertwo1.bookconverter.data.asUploadGateway
 import io.github.playertwo1.bookconverter.data.label
 import io.github.playertwo1.bookconverter.data.shortLabel
+import io.github.playertwo1.bookconverter.ui.translate.Models
+import io.github.playertwo1.bookconverter.ui.translate.ProviderModelLoader
+import io.github.playertwo1.bookconverter.ui.translate.availableProviders
+import io.github.playertwo1.bookconverter.ui.translate.resolveListedModel
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
@@ -172,8 +176,12 @@ internal class QuickTranslateController(
 
     private var refreshSettingsJob: Job? = null
     private var translationJob: Job? = null
-    private var modelsJob: Job? = null
     private var driveUploadJob: Job? = null
+    private val modelLoader = ProviderModelLoader(
+        scope = scope,
+        listModelsForProvider = { provider -> settings.client(provider)?.listModels() },
+        ioDispatcher = ioDispatcher,
+    )
 
     fun setTitle(title: String) {
         stateFlow.update { current ->
@@ -248,9 +256,7 @@ internal class QuickTranslateController(
         driveUploadJob = null
         activeDriveUpload?.cancel()
 
-        val activeModels = modelsJob
-        modelsJob = null
-        activeModels?.cancel()
+        modelLoader.cancel()
 
         val activeRefresh = refreshSettingsJob
         refreshSettingsJob = null
@@ -272,7 +278,7 @@ internal class QuickTranslateController(
         refreshSettingsJob = scope.launch {
             val currentState = stateFlow.value
             val snapshot = withContext(ioDispatcher) {
-                val available = Provider.entries.filter { settings.hasKey(it) }
+                val available = availableProviders(settings::hasKey)
                 val currentProvider = currentState.selectedProvider?.takeIf { it in available }
                     ?: settings.lastProvider?.takeIf { it in available }
                     ?: available.firstOrNull()
@@ -309,8 +315,7 @@ internal class QuickTranslateController(
                     loadModels(currentProvider)
                 }
             } else {
-                modelsJob?.cancel()
-                modelsJob = null
+                modelLoader.cancel()
                 stateFlow.update {
                     it.copy(
                         availableProviders = emptyList(),
@@ -331,7 +336,7 @@ internal class QuickTranslateController(
     fun selectProvider(provider: Provider) {
         if (stateFlow.value.isTranslating) return
         refreshSettingsJob?.cancel()
-        modelsJob?.cancel()
+        modelLoader.cancel()
         refreshSettingsJob = scope.launch {
             val savedModel = withContext(ioDispatcher) {
                 if (!settings.hasKey(provider)) return@withContext null
@@ -397,67 +402,58 @@ internal class QuickTranslateController(
     }
 
     private fun loadModels(provider: Provider) {
-        modelsJob?.cancel()
-        modelsJob = scope.launch {
-            stateFlow.update { it.copy(isLoadingModels = true, modelsError = null) }
-            try {
-                val currentSelectedModel = stateFlow.value.selectedModel
-                val loaded = withContext(ioDispatcher) {
-                    val client = settings.client(provider) ?: return@withContext null
-                    val models = translationModels(client.listModels())
-                    val savedModel = settings.lastModel(provider)
-                    val preferred = currentSelectedModel?.takeIf { it in models }
-                        ?: savedModel?.takeIf { it in models }
-                        ?: models.firstOrNull()
-                    if (!preferred.isNullOrBlank()) {
-                        settings.setLastModel(provider, preferred)
+        val currentSelectedModel = stateFlow.value.selectedModel
+        modelLoader.load(
+            provider = provider,
+            isStillCurrent = { stateFlow.value.selectedProvider == provider },
+            onLoading = {
+                stateFlow.update { it.copy(isLoadingModels = true, modelsError = null) }
+            },
+            onResult = { result ->
+                when (result) {
+                    is Models.Ready -> {
+                        val models = result.ids
+                        val (preferred, savedModel) = withContext(ioDispatcher) {
+                            val saved = settings.lastModel(provider)
+                            val resolved = resolveListedModel(
+                                ids = models,
+                                preferredModel = currentSelectedModel,
+                                savedModel = saved,
+                                fallbackToFirst = true,
+                            )
+                            if (!resolved.isNullOrBlank()) {
+                                settings.setLastModel(provider, resolved)
+                            }
+                            resolved to saved
+                        }
+                        if (stateFlow.value.selectedProvider != provider) return@load
+                        val finalModel = resolveListedModel(
+                            ids = models,
+                            preferredModel = stateFlow.value.selectedModel,
+                            savedModel = preferred,
+                        ) ?: stateFlow.value.selectedModel ?: savedModel
+                        stateFlow.update {
+                            it.copy(
+                                availableModels = models,
+                                selectedModel = finalModel,
+                                isLoadingModels = false,
+                                modelsError = if (models.isEmpty()) "Nenhum modelo disponível para ${provider.shortLabel}." else null,
+                                providerLabel = formatProviderLabel(provider, finalModel),
+                            )
+                        }
                     }
-                    Triple(models, preferred, savedModel)
-                }
-                if (stateFlow.value.selectedProvider != provider) return@launch
-                if (loaded == null) {
-                    stateFlow.update {
-                        it.copy(
-                            isLoadingModels = false,
-                            modelsError = "Chave não encontrada. Salve a chave de novo em Ajustes.",
-                        )
+                    is Models.Failed -> {
+                        stateFlow.update {
+                            it.copy(
+                                isLoadingModels = false,
+                                modelsError = result.message,
+                            )
+                        }
                     }
-                    return@launch
+                    Models.Idle, Models.Loading -> Unit
                 }
-                val (models, preferred, savedModel) = loaded
-                val finalModel = stateFlow.value.selectedModel?.takeIf { it in models }
-                    ?: preferred
-                    ?: stateFlow.value.selectedModel
-                    ?: savedModel
-                stateFlow.update {
-                    it.copy(
-                        availableModels = models,
-                        selectedModel = finalModel,
-                        isLoadingModels = false,
-                        modelsError = if (models.isEmpty()) "Nenhum modelo disponível para ${provider.shortLabel}." else null,
-                        providerLabel = formatProviderLabel(provider, finalModel),
-                    )
-                }
-            } catch (ce: CancellationException) {
-                throw ce
-            } catch (e: ProviderError) {
-                if (stateFlow.value.selectedProvider != provider) return@launch
-                stateFlow.update {
-                    it.copy(
-                        isLoadingModels = false,
-                        modelsError = e.userMessage,
-                    )
-                }
-            } catch (e: Exception) {
-                if (stateFlow.value.selectedProvider != provider) return@launch
-                stateFlow.update {
-                    it.copy(
-                        isLoadingModels = false,
-                        modelsError = "Falha ao listar modelos: ${e.message ?: e.javaClass.simpleName}",
-                    )
-                }
-            }
-        }
+            },
+        )
     }
 
     fun translate() {
@@ -504,8 +500,7 @@ internal class QuickTranslateController(
                 val ready = when (preflight) {
                     is QuickTranslatePreflight.NeedsConsent -> {
                         if (preflight.providerChanged) {
-                            modelsJob?.cancel()
-                            modelsJob = null
+                            modelLoader.cancel()
                         }
                         stateFlow.update {
                             it.copy(
@@ -530,8 +525,7 @@ internal class QuickTranslateController(
                     is QuickTranslatePreflight.Failed -> {
                         val fallbackProvider = preflight.fallbackProvider
                         if (fallbackProvider != null) {
-                            modelsJob?.cancel()
-                            modelsJob = null
+                            modelLoader.cancel()
                         }
                         stateFlow.update {
                             it.copy(
@@ -560,8 +554,7 @@ internal class QuickTranslateController(
                 val model = ready.model
 
                 if (ready.providerChanged) {
-                    modelsJob?.cancel()
-                    modelsJob = null
+                    modelLoader.cancel()
                     stateFlow.update {
                         it.copy(
                             selectedProvider = provider,

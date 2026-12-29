@@ -3,9 +3,11 @@ package io.github.playertwo1.bookconverter.ui.library
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -32,7 +34,9 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -102,6 +106,9 @@ fun LibraryScreen(
     val selection by vm.selection.collectAsStateWithLifecycle()
     var pendingDeleteBookId by rememberSaveable { mutableStateOf<Long?>(null) }
     var searchQuery by rememberSaveable { mutableStateOf("") }
+    var searchExpanded by rememberSaveable { mutableStateOf(false) }
+    var showToolsSheet by rememberSaveable { mutableStateOf(false) }
+    val isSearchVisible = searchExpanded || searchQuery.isNotEmpty()
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
         if (uris.isNotEmpty()) {
             vm.importMultiple(uris) { bookId ->
@@ -113,6 +120,9 @@ fun LibraryScreen(
 
     BackHandler(enabled = selection.active) {
         vm.clearSelection()
+    }
+    BackHandler(enabled = showToolsSheet) {
+        showToolsSheet = false
     }
 
     DisposableEffect(Unit) {
@@ -147,13 +157,13 @@ fun LibraryScreen(
                 contentPadding = PaddingValues(
                     start = 24.dp,
                     end = 24.dp,
-                    top = 24.dp,
+                    top = 16.dp,
                     bottom = if (selection.active) 176.dp else 96.dp,
                 ),
             ) {
                 item {
                     Text("Minha Biblioteca", style = MaterialTheme.typography.displaySmall, color = BookconverterTheme.colors.textPrimary)
-                    Spacer(Modifier.height(24.dp))
+                    Spacer(Modifier.height(14.dp))
                 }
                 restoreBannerMessage?.let { banner ->
                     item {
@@ -196,9 +206,9 @@ fun LibraryScreen(
                         val currentImportProgress = importProgress
                         val importButtonLabel = when {
                             currentImportProgress != null ->
-                                "Importando ${currentImportProgress.currentIndex} de ${currentImportProgress.total}…"
+                                "Importando ${currentImportProgress.currentIndex}/${currentImportProgress.total}…"
                             importing -> "Importando…"
-                            else -> "+ Importar livros"
+                            else -> "+ Importar"
                         }
                         PrimaryButton(
                             onClick = {
@@ -207,8 +217,8 @@ fun LibraryScreen(
                             },
                             enabled = !importing,
                             modifier = Modifier.weight(1f),
-                            minHeight = 56.dp,
-                            shape = RoundedCornerShape(16.dp),
+                            minHeight = AdaptiveControlsDefaults.DefaultButtonMinHeight,
+                            shape = RoundedCornerShape(14.dp),
                             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 12.dp),
                         ) {
                             Text(
@@ -217,10 +227,10 @@ fun LibraryScreen(
                             )
                         }
                         AdaptiveOutlinedButton(
-                            onClick = onOpenQuickTranslate,
+                            onClick = { showToolsSheet = true },
                             modifier = Modifier.weight(1f),
-                            minHeight = 56.dp,
-                            shape = RoundedCornerShape(16.dp),
+                            minHeight = AdaptiveControlsDefaults.DefaultButtonMinHeight,
+                            shape = RoundedCornerShape(14.dp),
                             border = BorderStroke(1.dp, BookconverterTheme.colors.stroke),
                             colors = ButtonDefaults.outlinedButtonColors(
                                 containerColor = BookconverterTheme.colors.surface,
@@ -228,37 +238,8 @@ fun LibraryScreen(
                             ),
                             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 12.dp),
                         ) {
-                            Text("Traduzir texto", textAlign = TextAlign.Center)
+                            Text("Ferramentas", textAlign = TextAlign.Center)
                         }
-                    }
-                    Spacer(Modifier.height(10.dp))
-                    AdaptiveOutlinedButton(
-                        onClick = onOpenScannedPdf,
-                        modifier = Modifier.fillMaxWidth(),
-                        minHeight = 52.dp,
-                        shape = RoundedCornerShape(16.dp),
-                        border = BorderStroke(1.dp, BookconverterTheme.colors.stroke),
-                        colors = ButtonDefaults.outlinedButtonColors(
-                            containerColor = BookconverterTheme.colors.surface,
-                            contentColor = BookconverterTheme.colors.textPrimary,
-                        ),
-                    ) {
-                        Text("PDF escaneado → PDF editável", textAlign = TextAlign.Center)
-                    }
-                }
-                item {
-                    AdaptiveOutlinedButton(
-                        onClick = onConvertPdf,
-                        modifier = Modifier.fillMaxWidth().padding(top = 10.dp),
-                        minHeight = 52.dp,
-                        shape = RoundedCornerShape(16.dp),
-                        border = BorderStroke(1.dp, BookconverterTheme.colors.stroke),
-                        colors = ButtonDefaults.outlinedButtonColors(
-                            containerColor = BookconverterTheme.colors.surface,
-                            contentColor = BookconverterTheme.colors.textPrimary,
-                        ),
-                    ) {
-                        Text("Converter PDF em EPUB", textAlign = TextAlign.Center)
                     }
                 }
                 importProgress?.let { progress ->
@@ -375,7 +356,7 @@ fun LibraryScreen(
                 }
                 if (bookItems.isNotEmpty()) {
                     item {
-                        Spacer(Modifier.height(24.dp))
+                        Spacer(Modifier.height(16.dp))
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically,
@@ -390,6 +371,24 @@ fun LibraryScreen(
                                 modifier = Modifier.weight(1f),
                             )
                             TextButton(
+                                onClick = {
+                                    if (isSearchVisible) {
+                                        searchQuery = ""
+                                        searchExpanded = false
+                                    } else {
+                                        searchExpanded = true
+                                    }
+                                },
+                                modifier = Modifier.defaultMinSize(minHeight = AdaptiveControlsDefaults.MinTouchTargetHeight),
+                            ) {
+                                Text(
+                                    text = if (isSearchVisible) "Fechar" else "Buscar",
+                                    color = if (isSearchVisible) BookconverterTheme.colors.textSecondary else BookconverterTheme.colors.accentText,
+                                    fontSize = 14.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                            }
+                            TextButton(
                                 onClick = vm::toggleSelectionMode,
                                 modifier = Modifier.defaultMinSize(minHeight = AdaptiveControlsDefaults.MinTouchTargetHeight),
                             ) {
@@ -401,30 +400,32 @@ fun LibraryScreen(
                                 )
                             }
                         }
-                        Spacer(Modifier.height(12.dp))
-                        OutlinedTextField(
-                            value = searchQuery,
-                            onValueChange = { searchQuery = it },
-                            placeholder = { Text("Buscar por título ou autor") },
-                            singleLine = true,
-                            colors = bookconverterTextFieldColors(),
-                            trailingIcon = if (searchQuery.isNotEmpty()) {
-                                {
-                                    TextButton(
-                                        onClick = { searchQuery = "" },
-                                        modifier = Modifier.defaultMinSize(minHeight = AdaptiveControlsDefaults.MinTouchTargetHeight),
-                                    ) {
-                                        Text("Limpar", color = BookconverterTheme.colors.accentText, fontSize = 13.sp)
+                        AnimatedVisibility(visible = isSearchVisible) {
+                            OutlinedTextField(
+                                value = searchQuery,
+                                onValueChange = { searchQuery = it },
+                                placeholder = { Text("Buscar por título ou autor") },
+                                singleLine = true,
+                                colors = bookconverterTextFieldColors(),
+                                trailingIcon = if (searchQuery.isNotEmpty()) {
+                                    {
+                                        TextButton(
+                                            onClick = { searchQuery = "" },
+                                            modifier = Modifier.defaultMinSize(minHeight = AdaptiveControlsDefaults.MinTouchTargetHeight),
+                                        ) {
+                                            Text("Limpar", color = BookconverterTheme.colors.accentText, fontSize = 13.sp)
+                                        }
                                     }
-                                }
-                            } else {
-                                null
-                            },
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .defaultMinSize(minHeight = AdaptiveControlsDefaults.MinTouchTargetHeight),
-                        )
-                        Spacer(Modifier.height(12.dp))
+                                } else {
+                                    null
+                                },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(top = 8.dp)
+                                    .defaultMinSize(minHeight = AdaptiveControlsDefaults.MinTouchTargetHeight),
+                            )
+                        }
+                        Spacer(Modifier.height(10.dp))
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -589,6 +590,24 @@ fun LibraryScreen(
         }
     }
 
+    if (showToolsSheet) {
+        LibraryToolsSheet(
+            onOpenQuickTranslate = {
+                showToolsSheet = false
+                onOpenQuickTranslate()
+            },
+            onConvertPdf = {
+                showToolsSheet = false
+                onConvertPdf()
+            },
+            onOpenScannedPdf = {
+                showToolsSheet = false
+                onOpenScannedPdf()
+            },
+            onDismiss = { showToolsSheet = false },
+        )
+    }
+
     val pendingDeleteItem = pendingDeleteBookId?.let { targetId ->
         bookItems.firstOrNull { it.book.id == targetId }
     }
@@ -610,6 +629,88 @@ fun LibraryScreen(
             },
             onDismiss = { pendingDeleteBookId = null },
         )
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun LibraryToolsSheet(
+    onOpenQuickTranslate: () -> Unit,
+    onConvertPdf: () -> Unit,
+    onOpenScannedPdf: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        containerColor = BookconverterTheme.colors.surface,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 24.dp, end = 24.dp, bottom = 28.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Text(
+                text = "Ferramentas",
+                color = BookconverterTheme.colors.textPrimary,
+                fontFamily = Serif,
+                fontWeight = FontWeight.Bold,
+                fontSize = 20.sp,
+                modifier = Modifier.padding(bottom = 4.dp),
+            )
+            LibraryToolActionRow(
+                title = "Traduzir texto",
+                subtitle = "Traduza trechos curtos ou páginas coladas sem importar um livro.",
+                onClick = onOpenQuickTranslate,
+            )
+            LibraryToolActionRow(
+                title = "Converter PDF em EPUB",
+                subtitle = "Transforme um PDF com texto selecionável em EPUB para traduzir.",
+                onClick = onConvertPdf,
+            )
+            LibraryToolActionRow(
+                title = "PDF escaneado → PDF editável",
+                subtitle = "Aplique OCR em PDFs digitalizados antes de converter ou traduzir.",
+                onClick = onOpenScannedPdf,
+            )
+        }
+    }
+}
+
+@Composable
+private fun LibraryToolActionRow(
+    title: String,
+    subtitle: String,
+    onClick: () -> Unit,
+) {
+    M3Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .defaultMinSize(minHeight = AdaptiveControlsDefaults.MinTouchTargetHeight)
+            .clip(RoundedCornerShape(14.dp))
+            .clickable(role = Role.Button, onClick = onClick),
+        color = BookconverterTheme.colors.field,
+        shape = RoundedCornerShape(14.dp),
+        border = BorderStroke(1.dp, BookconverterTheme.colors.stroke),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Text(
+                text = title,
+                color = BookconverterTheme.colors.textPrimary,
+                fontSize = 15.sp,
+                fontWeight = FontWeight.SemiBold,
+            )
+            Text(
+                text = subtitle,
+                color = BookconverterTheme.colors.textSecondary,
+                fontSize = 12.sp,
+            )
+        }
     }
 }
 

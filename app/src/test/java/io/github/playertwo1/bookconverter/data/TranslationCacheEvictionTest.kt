@@ -439,6 +439,12 @@ class TranslationCacheEvictionTest {
 
         override suspend fun chunkSourceWindowRowsForJob(jobId: Long): List<ChunkSourceWindowRow> = emptyList()
 
+        override suspend fun precedingChunkSourceWindowRows(
+            jobId: Long,
+            beforeChunkIndex: Int,
+            limit: Int,
+        ): List<ChunkSourceWindowRow> = emptyList()
+
         override suspend fun pruneCache(
             now: Long,
             ttlMs: Long,

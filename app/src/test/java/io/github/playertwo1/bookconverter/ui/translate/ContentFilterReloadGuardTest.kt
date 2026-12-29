@@ -537,4 +537,46 @@ class ContentFilterReloadGuardTest {
             scope.cancel()
         }
     }
+
+    @Test
+    fun filterSessionCacheReusesSingleBuildAcrossPreviewsAndReloadThenClears() = runBlocking {
+        val buildCount = AtomicInteger(0)
+        val book = sampleBook()
+        val epubBytes = java.io.ByteArrayOutputStream().also { bos ->
+            java.util.zip.ZipOutputStream(bos).use { z ->
+                z.putNextEntry(java.util.zip.ZipEntry("META-INF/container.xml"))
+                z.write(
+                    """<container xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="content.opf"/></rootfiles></container>""".toByteArray(),
+                )
+                z.closeEntry()
+                z.putNextEntry(java.util.zip.ZipEntry("content.opf"))
+                z.write(
+                    """<package xmlns="http://www.idpf.org/2007/opf" version="2.0"><metadata/><manifest><item id="c0" href="c0.xhtml" media-type="application/xhtml+xml"/></manifest><spine><itemref idref="c0"/></spine></package>""".toByteArray(),
+                )
+                z.closeEntry()
+                z.putNextEntry(java.util.zip.ZipEntry("c0.xhtml"))
+                z.write("""<html xmlns="http://www.w3.org/1999/xhtml"><body><p>Hello world.</p></body></html>""".toByteArray())
+                z.closeEntry()
+            }
+        }.toByteArray()
+        val fakeSession = io.github.playertwo1.bookconverter.core.epub.Epub.read(epubBytes).use { it.buildFilterSession() }
+        val cache = EpubFilterSessionCache {
+            buildCount.incrementAndGet()
+            fakeSession
+        }
+
+        val s1 = cache.getOrBuild(book)
+        val s2 = cache.getOrBuild(book)
+        assertTrue(s1 === s2)
+        assertEquals(1, buildCount.get())
+
+        // Changing sha256 invalidates and rebuilds
+        cache.getOrBuild(book.copy(sha256 = "sha-other"))
+        assertEquals(2, buildCount.get())
+
+        // Clearing forces next access to rebuild
+        cache.clear()
+        cache.getOrBuild(book)
+        assertEquals(3, buildCount.get())
+    }
 }
