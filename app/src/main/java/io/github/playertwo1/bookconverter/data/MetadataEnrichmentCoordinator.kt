@@ -11,6 +11,8 @@ import androidx.work.workDataOf
 import io.github.playertwo1.bookconverter.core.metadata.AggregatedSearchResponse
 import io.github.playertwo1.bookconverter.core.metadata.BookMetadataAggregator
 import io.github.playertwo1.bookconverter.core.metadata.BookMetadataQuery
+import io.github.playertwo1.bookconverter.core.metadata.CoverDownloadResult
+import io.github.playertwo1.bookconverter.core.metadata.CoverDownloader
 import io.github.playertwo1.bookconverter.core.metadata.EnrichmentDecision
 import io.github.playertwo1.bookconverter.core.metadata.EnrichmentStatus
 import io.github.playertwo1.bookconverter.core.metadata.FieldProvenance
@@ -40,6 +42,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import java.io.File
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.coroutines.coroutineContext
@@ -77,6 +80,8 @@ class MetadataEnrichmentCoordinator internal constructor(
     private val sleepFn: suspend (Long) -> Unit = { delay(it) },
     private val isNetworkAvailable: () -> Boolean = { true },
     private val nowProvider: () -> Long = { System.currentTimeMillis() },
+    private val coverDownloader: CoverDownloader? = null,
+    private val coversDir: File? = null,
 ) {
     private val cacheMutex = Mutex()
     private val responseCache = LinkedHashMap<NormalizedQueryCacheKey, AggregatedSearchResponse>()
@@ -227,13 +232,70 @@ class MetadataEnrichmentCoordinator internal constructor(
         } ?: return EnrichmentOutcome.Skipped("Livro alterado ou excluído antes da gravação")
 
         return when (decision) {
-            is EnrichmentDecision.EditionConfirmed,
-            is EnrichmentDecision.WorkOnly,
-            -> EnrichmentOutcome.Applied(committed, decision)
+            is EnrichmentDecision.EditionConfirmed -> {
+                if (latestBeforeCommit.coverPath != null &&
+                    committed.coverPath == null &&
+                    coversDir != null
+                ) {
+                    BookCoverManager.invalidateRemoteCover(
+                        coverPath = latestBeforeCommit.coverPath,
+                        coverSource = latestBeforeCommit.coverSource,
+                        coversDir = coversDir,
+                    )
+                }
+                val finalBook = downloadConfirmedCoverIfNeeded(committed, decision)
+                EnrichmentOutcome.Applied(finalBook, decision)
+            }
+            is EnrichmentDecision.WorkOnly -> EnrichmentOutcome.Applied(committed, decision)
             is EnrichmentDecision.NeedsReview -> EnrichmentOutcome.NeedsReview(committed)
             is EnrichmentDecision.NotFound -> EnrichmentOutcome.NotFound(committed)
             is EnrichmentDecision.WaitingNetwork -> EnrichmentOutcome.WaitingNetwork(committed)
         }
+    }
+
+    private suspend fun downloadConfirmedCoverIfNeeded(
+        book: Book,
+        decision: EnrichmentDecision.EditionConfirmed,
+    ): Book {
+        val downloader = coverDownloader
+        val dir = coversDir
+        if (downloader == null || dir == null) return book
+        val hasExistingCover = !book.coverPath.isNullOrBlank() && File(book.coverPath).isFile
+        if (book.coverSource == BookCoverManager.COVER_SOURCE_LOCAL || hasExistingCover) {
+            return book
+        }
+        val confirmedIsbn = decision.fieldsToApply[MetadataField.ISBN]?.value ?: book.isbn
+        val result = downloader.downloadConfirmedCover(
+            coverId = decision.coverId,
+            confirmedIsbn = confirmedIsbn,
+        )
+        val savedPath = (result as? CoverDownloadResult.Success)?.let { success ->
+            withContext(Dispatchers.IO) {
+                BookCoverManager.saveRemoteCover(
+                    rawBytes = success.bytes,
+                    extension = success.extension,
+                    bookSha256 = book.sha256,
+                    coversDir = dir,
+                    oldCoverPath = book.coverPath,
+                    oldCoverSource = book.coverSource,
+                )
+            }
+        } ?: return book
+
+        val updated = bookDao.updateMetadataIfUnchanged(book) { fresh ->
+            if (fresh.coverSource == BookCoverManager.COVER_SOURCE_LOCAL || fresh.metadataRevision != book.metadataRevision) {
+                null
+            } else {
+                fresh.copy(
+                    coverPath = savedPath,
+                    coverSource = BookCoverManager.COVER_SOURCE_OPEN_LIBRARY,
+                )
+            }
+        }
+        if (updated == null) {
+            BookCoverManager.invalidateRemoteCover(savedPath, BookCoverManager.COVER_SOURCE_OPEN_LIBRARY, dir)
+        }
+        return updated ?: book
     }
 
     suspend fun dismissPendingReview(bookId: Long): Book? {
@@ -268,7 +330,15 @@ class MetadataEnrichmentCoordinator internal constructor(
             editedFields.forEach { field ->
                 provenance[field] = FieldProvenanceEntry(provenance = FieldProvenance.MANUAL_PROTECTED)
             }
+            val isbnChanged = MetadataField.ISBN in editedFields &&
+                updated.isbn != fresh.isbn &&
+                fresh.coverSource != BookCoverManager.COVER_SOURCE_LOCAL
+            if (isbnChanged && coversDir != null) {
+                BookCoverManager.invalidateRemoteCover(fresh.coverPath, fresh.coverSource, coversDir)
+            }
             updated.copy(
+                coverPath = if (isbnChanged) null else updated.coverPath,
+                coverSource = if (isbnChanged) null else updated.coverSource,
                 metadataRevision = fresh.metadataRevision + 1,
                 fieldSourcesJson = serializeFieldProvenance(provenance),
                 pendingReviewJson = null,
@@ -458,6 +528,8 @@ class MetadataEnrichmentCoordinator internal constructor(
                 settings = enrichmentSettings,
                 searchFn = { query -> aggregator.search(query) },
                 hasHardcoverToken = { providerSettings.hasHardcoverToken() },
+                coverDownloader = CoverDownloader(appVersion = appVersion),
+                coversDir = File(app.filesDir, "covers"),
             )
         }
 

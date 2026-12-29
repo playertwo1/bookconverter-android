@@ -1,8 +1,14 @@
 package io.github.playertwo1.bookconverter.ui.verify
 
 import android.app.Application
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.Crossfade
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.background
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -11,39 +17,45 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -51,6 +63,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import io.github.playertwo1.bookconverter.core.epub.Verification
 import io.github.playertwo1.bookconverter.data.Book
+import io.github.playertwo1.bookconverter.data.BookCoverManager
 import io.github.playertwo1.bookconverter.data.JobStatus
 import io.github.playertwo1.bookconverter.data.Series
 import io.github.playertwo1.bookconverter.data.TranslationJob
@@ -67,9 +80,17 @@ import io.github.playertwo1.bookconverter.ui.count
 import io.github.playertwo1.bookconverter.ui.languageLabel
 import io.github.playertwo1.bookconverter.ui.sizeLabel
 import io.github.playertwo1.bookconverter.ui.theme.BookconverterTheme
+import io.github.playertwo1.bookconverter.ui.theme.EditorialActionPillButton
+import io.github.playertwo1.bookconverter.ui.theme.EditorialDivider
+import io.github.playertwo1.bookconverter.ui.theme.EditorialErrorBanner
+import io.github.playertwo1.bookconverter.ui.theme.EditorialIcons
+import io.github.playertwo1.bookconverter.ui.theme.EditorialSectionHeader
+import io.github.playertwo1.bookconverter.ui.theme.EditorialStatusPill
+import io.github.playertwo1.bookconverter.ui.theme.EditorialTone
+import io.github.playertwo1.bookconverter.ui.theme.EditorialTypographicCover
 import io.github.playertwo1.bookconverter.ui.theme.PrimaryButton
-import io.github.playertwo1.bookconverter.ui.theme.Serif
 import io.github.playertwo1.bookconverter.ui.theme.bookconverterTextFieldColors
+import io.github.playertwo1.bookconverter.ui.theme.rememberReducedMotionEnabled
 import androidx.compose.material3.Surface as M3Surface
 
 @Composable
@@ -87,90 +108,59 @@ fun VerificationScreen(
     val deleting by vm.deleting.collectAsStateWithLifecycle()
     val deleteError by vm.deleteError.collectAsStateWithLifecycle()
 
+    val spacing = BookconverterTheme.spacing
+    val colors = BookconverterTheme.colors
+
     AdaptiveInsetContainer {
         Column(
             Modifier
                 .fillMaxSize()
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = 24.dp),
+                .padding(horizontal = spacing.md),
         ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Box(
-                    Modifier
-                        .size(48.dp)
-                        .clickable(role = Role.Button, onClickLabel = "Voltar", onClick = onBack)
-                        .semantics { contentDescription = "Voltar" },
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Text("‹", fontSize = 28.sp, color = BookconverterTheme.colors.textPrimary)
-                }
-                Text("Verificação do arquivo", fontSize = 17.sp, color = BookconverterTheme.colors.textPrimary, fontWeight = FontWeight.SemiBold)
-            }
             when (val s = state) {
-                is VerifyState.Loading -> Column(
-                    Modifier.fillMaxWidth().padding(top = 96.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                ) {
-                    CircularProgressIndicator(color = BookconverterTheme.colors.accent)
-                    Spacer(Modifier.height(12.dp))
-                    Text("Verificando…", color = BookconverterTheme.colors.textSecondary)
-                }
-                is VerifyState.Failed -> M3Surface(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(top = 24.dp),
-                    shape = RoundedCornerShape(16.dp),
-                    color = BookconverterTheme.colors.dangerSoft,
-                    border = BorderStroke(1.dp, BookconverterTheme.colors.danger),
-                ) {
+                is VerifyState.Loading -> {
+                    DetailTopBar(onBack = onBack)
                     Column(
-                        modifier = Modifier.padding(16.dp),
-                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                        Modifier
+                            .fillMaxWidth()
+                            .padding(top = 96.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
                     ) {
+                        CircularProgressIndicator(color = colors.accent)
+                        Spacer(Modifier.height(spacing.sm))
                         Text(
-                            text = s.message,
-                            color = BookconverterTheme.colors.danger,
-                            fontSize = 14.sp,
-                            fontWeight = FontWeight.Medium,
+                            "Verificando…",
+                            color = colors.textSecondary,
+                            style = BookconverterTheme.typography.authorText,
                         )
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        ) {
-                            PrimaryButton(
-                                onClick = vm::retry,
-                                modifier = Modifier.weight(1f),
-                                shape = RoundedCornerShape(12.dp),
-                            ) {
-                                Text(
-                                    text = "Tentar novamente",
-                                    fontSize = 14.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    textAlign = TextAlign.Center,
-                                )
-                            }
-                            AdaptiveOutlinedButton(
-                                onClick = onBack,
-                                modifier = Modifier.weight(1f),
-                                shape = RoundedCornerShape(12.dp),
-                            ) {
-                                Text(
-                                    text = "Voltar",
-                                    fontSize = 14.sp,
-                                    fontWeight = FontWeight.Medium,
-                                    textAlign = TextAlign.Center,
-                                )
-                            }
-                        }
                     }
+                }
+                is VerifyState.Failed -> {
+                    DetailTopBar(onBack = onBack)
+                    Spacer(Modifier.height(spacing.md))
+                    EditorialErrorBanner(
+                        message = s.message,
+                        actionLabel = "Tentar novamente",
+                        onAction = vm::retry,
+                    )
+                    Spacer(Modifier.height(spacing.sm))
+                    EditorialActionPillButton(
+                        label = "Voltar",
+                        onClick = onBack,
+                        isPrimary = false,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
                 }
                 is VerifyState.Ready -> ReadyContent(
                     book = s.book,
                     v = s.v,
                     series = s.series,
                     jobs = s.jobs,
+                    authors = s.authors,
                     deleting = deleting,
                     deleteError = deleteError,
+                    onBack = onBack,
                     onStartTranslation = onStartTranslation,
                     onReviewExport = onReviewExport,
                     onOpenActivity = onOpenActivity,
@@ -185,88 +175,413 @@ fun VerificationScreen(
 }
 
 @Composable
+private fun DetailTopBar(
+    onBack: () -> Unit,
+    completedJobId: Long? = null,
+    onReviewExport: (Long) -> Unit = {},
+    hasSeries: Boolean = true,
+    deleting: Boolean = false,
+    onStartTranslation: () -> Unit = {},
+    onRequestCreateSeries: () -> Unit = {},
+    onRequestDelete: () -> Unit = {},
+    showActions: Boolean = false,
+) {
+    val colors = BookconverterTheme.colors
+    val spacing = BookconverterTheme.spacing
+    var menuExpanded by remember { mutableStateOf(false) }
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = spacing.xs),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        IconButton(
+            onClick = onBack,
+            modifier = Modifier
+                .defaultMinSize(minWidth = spacing.touchTarget, minHeight = spacing.touchTarget)
+                .semantics { contentDescription = "Voltar" },
+        ) {
+            Icon(
+                imageVector = EditorialIcons.ArrowBack,
+                contentDescription = null,
+                tint = colors.textPrimary,
+            )
+        }
+        Spacer(Modifier.weight(1f))
+        if (showActions) {
+            if (completedJobId != null) {
+                IconButton(
+                    onClick = { onReviewExport(completedJobId) },
+                    modifier = Modifier
+                        .defaultMinSize(minWidth = spacing.touchTarget, minHeight = spacing.touchTarget)
+                        .semantics { contentDescription = "Revisar e exportar tradução" },
+                ) {
+                    Icon(
+                        imageVector = EditorialIcons.Share,
+                        contentDescription = null,
+                        tint = colors.textPrimary,
+                    )
+                }
+            }
+            Box {
+                IconButton(
+                    onClick = { menuExpanded = true },
+                    modifier = Modifier
+                        .defaultMinSize(minWidth = spacing.touchTarget, minHeight = spacing.touchTarget)
+                        .semantics { contentDescription = "Mais opções do livro" },
+                ) {
+                    Icon(
+                        imageVector = EditorialIcons.MoreVert,
+                        contentDescription = null,
+                        tint = colors.textPrimary,
+                    )
+                }
+                DropdownMenu(
+                    expanded = menuExpanded,
+                    onDismissRequest = { menuExpanded = false },
+                ) {
+                    DropdownMenuItem(
+                        text = { Text("Nova tradução") },
+                        onClick = {
+                            menuExpanded = false
+                            onStartTranslation()
+                        },
+                    )
+                    if (!hasSeries) {
+                        DropdownMenuItem(
+                            text = { Text("Criar série com este livro") },
+                            enabled = !deleting,
+                            onClick = {
+                                menuExpanded = false
+                                onRequestCreateSeries()
+                            },
+                        )
+                    }
+                    DropdownMenuItem(
+                        text = {
+                            Text(
+                                text = if (deleting) "Excluindo…" else "Excluir livro",
+                                color = colors.danger,
+                            )
+                        },
+                        enabled = !deleting,
+                        onClick = {
+                            menuExpanded = false
+                            onRequestDelete()
+                        },
+                    )
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
 private fun ReadyContent(
     book: Book,
     v: Verification,
     series: Series?,
     jobs: List<TranslationJob>,
+    authors: List<String>,
     deleting: Boolean,
     deleteError: String?,
+    onBack: () -> Unit,
     onStartTranslation: (Long) -> Unit,
     onReviewExport: (Long) -> Unit,
     onOpenActivity: () -> Unit,
     onCreateSeries: (String, String?) -> Unit,
     onDeleteBook: (onFinished: () -> Unit) -> Unit,
 ) {
+    val colors = BookconverterTheme.colors
+    val spacing = BookconverterTheme.spacing
+    val typography = BookconverterTheme.typography
+    val reducedMotion = rememberReducedMotionEnabled()
+
     var showCreateSeriesDialog by rememberSaveable(book.id) { mutableStateOf(false) }
     var showDeleteBookDialog by rememberSaveable(book.id) { mutableStateOf(false) }
-    Spacer(Modifier.height(16.dp))
-    Card {
-        Box(Modifier.size(8.dp).clip(CircleShape).background(BookconverterTheme.colors.accent))
-        Spacer(Modifier.width(16.dp))
-        Column(Modifier.weight(1f)) {
-            Text(
-                book.title,
-                color = BookconverterTheme.colors.textPrimary,
-                fontSize = 17.sp,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
+    var checksExpanded by rememberSaveable(book.id) { mutableStateOf(false) }
+
+    val authorsDisplay = remember(authors, book.author) {
+        authors.ifEmpty { listOfNotNull(book.author?.trim()?.takeIf { it.isNotEmpty() }) }
+            .joinToString(", ")
+    }
+    val completedJob = remember(jobs) {
+        jobs.firstOrNull { it.status == JobStatus.COMPLETED }
+    }
+    val activeOrPausedJob = remember(jobs) {
+        jobs.firstOrNull { it.status in JobStatus.RUNNABLE_STATUSES || it.status == JobStatus.PAUSED }
+    }
+    val summaryText = remember(book.summary) { BookCoverManager.resolveSummaryText(book) }
+    val summarySourceLabel = remember(book.summary, book.fieldSourcesJson, book.metadataSourcesJson) {
+        BookCoverManager.resolveSummarySourceLabel(book)
+    }
+    val metadataSourceLabels = remember(
+        book.coverSource,
+        book.titleIsProvisional,
+        book.fieldSourcesJson,
+        book.metadataSourcesJson,
+    ) {
+        BookCoverManager.resolveMetadataSourceLabels(book)
+    }
+
+    DetailTopBar(
+        onBack = onBack,
+        completedJobId = completedJob?.id,
+        onReviewExport = onReviewExport,
+        hasSeries = series != null,
+        deleting = deleting,
+        onStartTranslation = { onStartTranslation(book.id) },
+        onRequestCreateSeries = { showCreateSeriesDialog = true },
+        onRequestDelete = { showDeleteBookDialog = true },
+        showActions = true,
+    )
+
+    // Centered 2:3 cover
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(top = spacing.xs, bottom = spacing.lg),
+        contentAlignment = Alignment.Center,
+    ) {
+        DetailBookCover(
+            title = book.title,
+            author = authorsDisplay.ifBlank { null },
+            coverPath = book.coverPath,
+            reducedMotion = reducedMotion,
+            modifier = Modifier.widthIn(max = 176.dp),
+        )
+    }
+
+    // Editorial title, authors, series + volume
+    Text(
+        text = book.title,
+        style = typography.editorialTitle,
+        color = colors.textPrimary,
+        modifier = Modifier.semantics { heading() },
+    )
+    if (authorsDisplay.isNotBlank()) {
+        Spacer(Modifier.height(spacing.xxs))
+        Text(
+            text = authorsDisplay,
+            style = typography.authorText,
+            color = colors.textSecondary,
+        )
+    }
+    if (series != null) {
+        Spacer(Modifier.height(spacing.xxs + 2.dp))
+        val seriesLine = buildString {
+            append(series.name)
+            val pos = book.seriesPosition?.trim()?.takeIf { it.isNotEmpty() }
+            if (pos != null) {
+                append(" · Livro ")
+                append(pos)
+            }
+        }
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(spacing.xxs + 2.dp),
+            modifier = Modifier.semantics(mergeDescendants = true) {},
+        ) {
+            Icon(
+                imageVector = EditorialIcons.SeriesLayers,
+                contentDescription = null,
+                tint = colors.textSecondary,
+                modifier = Modifier.size(16.dp),
             )
             Text(
-                listOfNotNull(book.author, book.format, sizeLabel(book.sizeBytes), languageLabel(book.language))
-                    .joinToString(" · "),
-                color = BookconverterTheme.colors.textSecondary,
-                fontSize = 13.sp,
+                text = seriesLine,
+                style = typography.metadataText,
+                color = colors.textSecondary,
             )
         }
     }
+
+    EditorialDivider(modifier = Modifier.padding(vertical = spacing.md))
+
+    // Synopsis section
+    EditorialSectionHeader(
+        title = "Resumo",
+        trailingText = summarySourceLabel?.let { "Fonte: $it" },
+    )
+    Spacer(Modifier.height(spacing.xs))
     Text(
-        "Verificações",
-        color = BookconverterTheme.colors.textPrimary,
-        fontFamily = Serif,
-        fontWeight = FontWeight.Bold,
-        fontSize = 24.sp,
-        modifier = Modifier.padding(top = 24.dp, bottom = 12.dp),
+        text = summaryText,
+        style = typography.authorText,
+        color = if (book.summary.isNullOrBlank()) colors.textTertiary else colors.textPrimary,
     )
-    CheckCard(
-        ok = true,
-        title = "Formato reconhecido",
-        detail = "EPUB ${v.version.orEmpty()} sem proteção".replace("  ", " "),
-    )
-    CheckCard(
-        ok = v.tocEntries > 0 && v.tocBroken == 0,
-        title = "Estrutura detectada",
-        detail = "${count(v.spineDocs)} documentos na ordem de leitura · " +
-            (if (v.tocEntries > 0) "índice com ${count(v.tocEntries)} entradas" else "sem índice") +
-            (if (v.tocBroken > 0) " · ${v.tocBroken} link(s) quebrado(s)" else ""),
-    )
-    CheckCard(
-        ok = v.coverage >= Verification.MIN_COVERAGE,
-        title = "Texto extraível",
-        detail = "${count(v.blocks)} blocos · ${count(v.chars)} caracteres · cobertura " +
-            String.format(PtBr, "%.1f%%", v.coverage * 100),
-    )
-    CheckCard(
-        ok = true,
-        title = "Direitos de acesso",
-        detail = if (v.obfuscatedFonts) "Sem DRM · fontes ofuscadas (permitido)" else "Sem DRM detectado",
-    )
-    if (series != null) {
-        CheckCard(
-            ok = true,
-            title = "Série vinculada",
-            detail = listOfNotNull(series.name, series.author?.takeIf { it.isNotBlank() }).joinToString(" · "),
+    if (metadataSourceLabels.isNotEmpty()) {
+        Spacer(Modifier.height(spacing.xs))
+        Text(
+            text = "Fontes dos metadados: ${metadataSourceLabels.joinToString(" · ")}",
+            style = typography.captionText,
+            color = colors.textTertiary,
         )
     }
-    if (jobs.isNotEmpty()) {
+
+    Spacer(Modifier.height(spacing.md))
+
+    // Compact metadata row + translation status pill
+    val metadataLine = listOfNotNull(
+        book.format,
+        sizeLabel(book.sizeBytes),
+        languageLabel(book.language),
+        book.isbn?.trim()?.takeIf { it.isNotEmpty() }?.let { "ISBN $it" },
+    ).joinToString(" · ")
+
+    FlowRow(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalArrangement = Arrangement.spacedBy(spacing.xs),
+    ) {
         Text(
-            "Traduções",
-            color = BookconverterTheme.colors.textPrimary,
-            fontFamily = Serif,
-            fontWeight = FontWeight.Bold,
-            fontSize = 24.sp,
-            modifier = Modifier.padding(top = 24.dp, bottom = 12.dp),
+            text = metadataLine,
+            style = typography.metadataText,
+            color = colors.textSecondary,
+            modifier = Modifier
+                .weight(1f, fill = false)
+                .padding(end = spacing.sm)
+                .align(Alignment.CenterVertically),
         )
+        DetailTranslationStatusPill(jobs = jobs)
+    }
+
+    Spacer(Modifier.height(spacing.md))
+
+    // Primary indigo pill CTA
+    val (primaryLabel, primaryIcon, primaryClick) = when {
+        activeOrPausedJob != null -> Triple(
+            "Continuar tradução",
+            EditorialIcons.Translate,
+            onOpenActivity,
+        )
+        completedJob != null -> Triple(
+            "Revisar e exportar",
+            EditorialIcons.CheckCircle,
+            { onReviewExport(completedJob.id) },
+        )
+        else -> Triple(
+            "Traduzir livro",
+            EditorialIcons.Translate,
+            { onStartTranslation(book.id) },
+        )
+    }
+    EditorialActionPillButton(
+        label = primaryLabel,
+        icon = primaryIcon,
+        isPrimary = true,
+        onClick = primaryClick,
+        modifier = Modifier.fillMaxWidth(),
+    )
+
+    if (activeOrPausedJob != null || completedJob != null) {
+        Spacer(Modifier.height(spacing.xs))
+        EditorialActionPillButton(
+            label = "Nova tradução",
+            icon = EditorialIcons.Add,
+            isPrimary = false,
+            onClick = { onStartTranslation(book.id) },
+            modifier = Modifier.fillMaxWidth(),
+        )
+    }
+
+    if (series == null) {
+        Spacer(Modifier.height(spacing.xs))
+        EditorialActionPillButton(
+            label = "Criar série com este livro",
+            icon = EditorialIcons.SeriesLayers,
+            isPrimary = false,
+            enabled = !deleting,
+            onClick = { showCreateSeriesDialog = true },
+            modifier = Modifier.fillMaxWidth(),
+        )
+    }
+
+    EditorialDivider(modifier = Modifier.padding(vertical = spacing.md))
+
+    // Verification & chapters summary
+    val allChecksOk = v.tocEntries > 0 && v.tocBroken == 0 && v.coverage >= Verification.MIN_COVERAGE
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .defaultMinSize(minHeight = spacing.touchTarget)
+            .clip(RoundedCornerShape(BookconverterTheme.radii.control))
+            .clickable(
+                role = Role.Button,
+                onClickLabel = if (checksExpanded) "Recolher verificações" else "Expandir verificações",
+            ) { checksExpanded = !checksExpanded }
+            .padding(vertical = spacing.xs),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(spacing.xs),
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text(
+                text = "Verificações do arquivo",
+                style = typography.sectionHeading,
+                color = colors.textPrimary,
+                modifier = Modifier.semantics { heading() },
+            )
+            Text(
+                text = "${count(v.spineDocs)} capítulos · " +
+                    if (allChecksOk) "Estrutura pronta para tradução" else "Verifique os detalhes abaixo",
+                style = typography.metadataText,
+                color = colors.textSecondary,
+            )
+        }
+        Icon(
+            imageVector = if (checksExpanded) EditorialIcons.ChevronDown else EditorialIcons.ChevronRight,
+            contentDescription = null,
+            tint = colors.textSecondary,
+        )
+    }
+
+    AnimatedVisibility(
+        visible = checksExpanded,
+        enter = expandVertically(tween(BookconverterTheme.motion.durationOrZero(BookconverterTheme.motion.expansionMs, reducedMotion))),
+        exit = shrinkVertically(tween(BookconverterTheme.motion.durationOrZero(BookconverterTheme.motion.expansionMs, reducedMotion))),
+    ) {
+        Column(
+            modifier = Modifier.padding(top = spacing.xs),
+            verticalArrangement = Arrangement.spacedBy(spacing.xs),
+        ) {
+            CheckCard(
+                ok = true,
+                title = "Formato reconhecido",
+                detail = "EPUB ${v.version.orEmpty()} sem proteção".replace("  ", " "),
+            )
+            CheckCard(
+                ok = v.tocEntries > 0 && v.tocBroken == 0,
+                title = "Estrutura detectada",
+                detail = "${count(v.spineDocs)} documentos na ordem de leitura · " +
+                    (if (v.tocEntries > 0) "índice com ${count(v.tocEntries)} entradas" else "sem índice") +
+                    (if (v.tocBroken > 0) " · ${v.tocBroken} link(s) quebrado(s)" else ""),
+            )
+            CheckCard(
+                ok = v.coverage >= Verification.MIN_COVERAGE,
+                title = "Texto extraível",
+                detail = "${count(v.blocks)} blocos · ${count(v.chars)} caracteres · cobertura " +
+                    String.format(PtBr, "%.1f%%", v.coverage * 100),
+            )
+            CheckCard(
+                ok = true,
+                title = "Direitos de acesso",
+                detail = if (v.obfuscatedFonts) "Sem DRM · fontes ofuscadas (permitido)" else "Sem DRM detectado",
+            )
+            if (series != null) {
+                CheckCard(
+                    ok = true,
+                    title = "Série vinculada",
+                    detail = listOfNotNull(series.name, series.author?.takeIf { it.isNotBlank() }).joinToString(" · "),
+                )
+            }
+        }
+    }
+
+    if (jobs.isNotEmpty()) {
+        Spacer(Modifier.height(spacing.md))
+        EditorialSectionHeader(title = "Traduções")
+        Spacer(Modifier.height(spacing.xs))
         jobs.forEach { job ->
             BookTranslationJobCard(
                 job = job,
@@ -275,72 +590,54 @@ private fun ReadyContent(
             )
         }
     }
-    PrimaryButton(
-        onClick = { onStartTranslation(book.id) },
-        modifier = Modifier.padding(top = 16.dp).fillMaxWidth(),
-        minHeight = 56.dp,
-        shape = RoundedCornerShape(16.dp),
-    ) {
-        Text("Nova tradução", fontSize = 17.sp, fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center)
-    }
-    if (series == null) {
-        Spacer(Modifier.height(10.dp))
-        OutlinedButton(
-            onClick = { showCreateSeriesDialog = true },
-            enabled = !deleting,
-            modifier = Modifier.fillMaxWidth().defaultMinSize(minHeight = 48.dp),
-            shape = RoundedCornerShape(16.dp),
-            border = BorderStroke(1.dp, BookconverterTheme.colors.stroke),
-            colors = ButtonDefaults.outlinedButtonColors(contentColor = BookconverterTheme.colors.textPrimary),
-        ) {
-            Text("Criar série com este livro", fontSize = 15.sp, fontWeight = FontWeight.Medium)
-        }
-    }
-    Spacer(Modifier.height(24.dp))
+
+    Spacer(Modifier.height(spacing.lg))
 
     // Section: Zona de Perigo (Excluir Livro)
     M3Surface(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(bottom = 24.dp),
-        color = BookconverterTheme.colors.surface,
-        shape = RoundedCornerShape(16.dp),
-        border = BorderStroke(1.dp, BookconverterTheme.colors.stroke),
+            .padding(bottom = spacing.xl),
+        color = colors.surface,
+        shape = RoundedCornerShape(BookconverterTheme.radii.card),
+        border = BorderStroke(1.dp, colors.stroke),
     ) {
-        Column(Modifier.padding(16.dp)) {
+        Column(Modifier.padding(spacing.md)) {
             Text(
                 text = "Zona de Perigo",
-                fontFamily = Serif,
-                fontWeight = FontWeight.Bold,
-                fontSize = 16.sp,
-                color = BookconverterTheme.colors.danger,
+                style = typography.sectionHeading,
+                color = colors.danger,
+                modifier = Modifier.semantics { heading() },
             )
             Text(
                 text = "A exclusão removerá este livro da biblioteca, apagará o arquivo armazenado e todas as traduções associadas.",
-                color = BookconverterTheme.colors.textSecondary,
-                fontSize = 12.sp,
-                modifier = Modifier.padding(top = 2.dp, bottom = 12.dp),
+                color = colors.textSecondary,
+                style = typography.metadataText,
+                modifier = Modifier.padding(top = spacing.xxs, bottom = spacing.sm),
             )
             deleteError?.let { errorMsg ->
                 Text(
                     text = errorMsg,
-                    color = BookconverterTheme.colors.danger,
-                    fontSize = 12.sp,
-                    modifier = Modifier.padding(bottom = 10.dp),
+                    color = colors.danger,
+                    style = typography.metadataText,
+                    modifier = Modifier.padding(bottom = spacing.xs),
                 )
             }
             OutlinedButton(
                 onClick = { showDeleteBookDialog = true },
                 enabled = !deleting,
-                border = BorderStroke(1.dp, BookconverterTheme.colors.danger),
-                shape = RoundedCornerShape(12.dp),
-                colors = ButtonDefaults.outlinedButtonColors(contentColor = BookconverterTheme.colors.danger),
+                border = BorderStroke(1.dp, colors.danger),
+                shape = RoundedCornerShape(BookconverterTheme.radii.control),
+                colors = ButtonDefaults.outlinedButtonColors(contentColor = colors.danger),
                 modifier = Modifier
                     .fillMaxWidth()
                     .defaultMinSize(minHeight = AdaptiveControlsDefaults.MinTouchTargetHeight)
                     .semantics { contentDescription = "Excluir livro ${book.title}" },
             ) {
-                Text(if (deleting) "Excluindo…" else "Excluir livro", fontSize = 14.sp)
+                Text(
+                    text = if (deleting) "Excluindo…" else "Excluir livro",
+                    style = typography.authorText,
+                )
             }
         }
     }
@@ -348,7 +645,7 @@ private fun ReadyContent(
     if (showCreateSeriesDialog) {
         CreateBookSeriesDialog(
             initialName = suggestSeriesName(book.title),
-            initialAuthor = book.author.orEmpty(),
+            initialAuthor = authorsDisplay.ifBlank { book.author.orEmpty() },
             onConfirm = { name, author ->
                 showCreateSeriesDialog = false
                 onCreateSeries(name, author)
@@ -374,6 +671,78 @@ private fun ReadyContent(
             onDismiss = { showDeleteBookDialog = false },
         )
     }
+}
+
+@Composable
+private fun DetailBookCover(
+    title: String,
+    author: String?,
+    coverPath: String?,
+    reducedMotion: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    val colors = BookconverterTheme.colors
+    val motion = BookconverterTheme.motion
+    val cornerRadius = BookconverterTheme.radii.card
+    val shape = RoundedCornerShape(cornerRadius)
+
+    val bitmap by produceState<ImageBitmap?>(initialValue = null, coverPath) {
+        value = BookCoverManager.loadCoverBitmap(coverPath)
+    }
+
+    Crossfade(
+        targetState = bitmap,
+        animationSpec = tween(durationMillis = motion.durationOrZero(motion.stateChangeMs, reducedMotion)),
+        label = "detail-cover-crossfade",
+        modifier = modifier,
+    ) { loadedBitmap ->
+        if (loadedBitmap != null) {
+            Image(
+                bitmap = loadedBitmap,
+                contentDescription = "Capa de $title",
+                contentScale = ContentScale.Crop,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .aspectRatio(2f / 3f)
+                    .clip(shape)
+                    .border(1.dp, colors.stroke, shape),
+            )
+        } else {
+            EditorialTypographicCover(
+                title = title,
+                author = author,
+                cornerRadius = cornerRadius,
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
+    }
+}
+
+@Composable
+private fun DetailTranslationStatusPill(jobs: List<TranslationJob>) {
+    val latest = jobs.firstOrNull()
+    val (label, tone, icon: ImageVector) = when {
+        jobs.any { it.status == JobStatus.COMPLETED } ->
+            Triple("Traduzido", EditorialTone.Positive, EditorialIcons.CheckCircle)
+        latest != null && latest.status == JobStatus.RUNNING -> {
+            val pct = if (latest.blockTotal > 0) ((latest.blockDone * 100) / latest.blockTotal).coerceIn(0, 100) else 0
+            Triple("Traduzindo $pct%", EditorialTone.Accent, EditorialIcons.Translate)
+        }
+        latest != null && latest.status == JobStatus.QUEUED ->
+            Triple("Na fila", EditorialTone.Accent, EditorialIcons.Clock)
+        latest != null && latest.status == JobStatus.PAUSED -> {
+            val pct = if (latest.blockTotal > 0) ((latest.blockDone * 100) / latest.blockTotal).coerceIn(0, 100) else 0
+            Triple("Pausado $pct%", EditorialTone.Warning, EditorialIcons.Pause)
+        }
+        latest != null && latest.status == JobStatus.FAILED ->
+            Triple("Falhou", EditorialTone.Danger, EditorialIcons.WarningCircle)
+        latest != null && latest.status == JobStatus.CANCELLED ->
+            Triple("Cancelado", EditorialTone.Neutral, EditorialIcons.WarningCircle)
+        else ->
+            Triple("Não traduzido", EditorialTone.Neutral, EditorialIcons.BookOpen)
+    }
+
+    EditorialStatusPill(label = label, tone = tone, icon = icon)
 }
 
 @Composable
@@ -459,12 +828,12 @@ private fun BookTranslationJobCard(
     M3Surface(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(bottom = 8.dp),
+            .padding(bottom = BookconverterTheme.spacing.xs),
         color = BookconverterTheme.colors.surface,
-        shape = RoundedCornerShape(16.dp),
+        shape = RoundedCornerShape(BookconverterTheme.radii.card),
         border = BorderStroke(1.dp, borderColor),
     ) {
-        Column(Modifier.padding(16.dp)) {
+        Column(Modifier.padding(BookconverterTheme.spacing.md)) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -474,15 +843,14 @@ private fun BookTranslationJobCard(
                     Text(
                         text = "${job.provider} · ${job.modelId}",
                         color = BookconverterTheme.colors.textPrimary,
-                        fontSize = 15.sp,
-                        fontWeight = FontWeight.SemiBold,
+                        style = BookconverterTheme.typography.sectionHeading,
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
                     )
                     Text(
                         text = progressDetail,
                         color = BookconverterTheme.colors.textSecondary,
-                        fontSize = 13.sp,
+                        style = BookconverterTheme.typography.metadataText,
                     )
                 }
                 JobStatusBadge(status = job.status)
@@ -491,7 +859,7 @@ private fun BookTranslationJobCard(
             val showReview = job.blockDone > 0
             val showActivity = !isCompleted
             if (showReview || showActivity) {
-                Spacer(Modifier.height(12.dp))
+                Spacer(Modifier.height(BookconverterTheme.spacing.sm))
                 FlowRow(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -504,7 +872,7 @@ private fun BookTranslationJobCard(
                                 contentDescription = "Revisar ou exportar tradução ${job.modelId}"
                             },
                             minHeight = AdaptiveControlsDefaults.MinTouchTargetHeight,
-                            shape = RoundedCornerShape(12.dp),
+                            shape = RoundedCornerShape(BookconverterTheme.radii.control),
                             border = BorderStroke(
                                 1.dp,
                                 if (isCompleted) BookconverterTheme.colors.positive.copy(alpha = 0.45f) else BookconverterTheme.colors.stroke,
@@ -517,8 +885,7 @@ private fun BookTranslationJobCard(
                         ) {
                             Text(
                                 text = "Revisar / Exportar",
-                                fontSize = 13.sp,
-                                fontWeight = FontWeight.SemiBold,
+                                style = BookconverterTheme.typography.authorText,
                             )
                         }
                     }
@@ -529,7 +896,7 @@ private fun BookTranslationJobCard(
                                 contentDescription = "Ver atividade da tradução ${job.modelId}"
                             },
                             minHeight = AdaptiveControlsDefaults.MinTouchTargetHeight,
-                            shape = RoundedCornerShape(12.dp),
+                            shape = RoundedCornerShape(BookconverterTheme.radii.control),
                             border = BorderStroke(1.dp, BookconverterTheme.colors.stroke),
                             colors = ButtonDefaults.outlinedButtonColors(
                                 containerColor = BookconverterTheme.colors.field,
@@ -539,8 +906,7 @@ private fun BookTranslationJobCard(
                         ) {
                             Text(
                                 text = "Ver atividade",
-                                fontSize = 13.sp,
-                                fontWeight = FontWeight.SemiBold,
+                                style = BookconverterTheme.typography.authorText,
                             )
                         }
                     }
@@ -552,34 +918,39 @@ private fun BookTranslationJobCard(
 
 @Composable
 private fun CheckCard(ok: Boolean, title: String, detail: String) {
-    Card(Modifier.padding(bottom = 8.dp).semantics(mergeDescendants = true) {}) {
-        // The symbol differs too, so the state does not rely on colour alone.
-        Text(
-            if (ok) "✓" else "!",
-            color = if (ok) BookconverterTheme.colors.positive else BookconverterTheme.colors.danger,
-            fontSize = 17.sp,
-            fontWeight = FontWeight.SemiBold,
-        )
-        Spacer(Modifier.width(16.dp))
-        Column(Modifier.weight(1f)) {
-            Text(title, color = BookconverterTheme.colors.textPrimary, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
-            Text(detail, color = BookconverterTheme.colors.textSecondary, fontSize = 13.sp)
-        }
-    }
-}
-
-@Composable
-private fun Card(modifier: Modifier = Modifier, content: @Composable RowScope.() -> Unit) {
+    val colors = BookconverterTheme.colors
+    val spacing = BookconverterTheme.spacing
     M3Surface(
-        modifier = modifier.fillMaxWidth(),
-        color = BookconverterTheme.colors.surface,
-        shape = RoundedCornerShape(16.dp),
-        border = BorderStroke(1.dp, BookconverterTheme.colors.stroke),
+        modifier = Modifier
+            .fillMaxWidth()
+            .semantics(mergeDescendants = true) {},
+        color = colors.surface,
+        shape = RoundedCornerShape(BookconverterTheme.radii.control),
+        border = BorderStroke(1.dp, colors.stroke),
     ) {
         Row(
-            Modifier.defaultMinSize(minHeight = 64.dp).padding(16.dp),
+            modifier = Modifier.padding(spacing.sm),
             verticalAlignment = Alignment.CenterVertically,
-            content = content,
-        )
+            horizontalArrangement = Arrangement.spacedBy(spacing.sm),
+        ) {
+            Icon(
+                imageVector = if (ok) EditorialIcons.CheckCircle else EditorialIcons.WarningCircle,
+                contentDescription = null,
+                tint = if (ok) colors.positive else colors.danger,
+                modifier = Modifier.size(20.dp),
+            )
+            Column(Modifier.weight(1f)) {
+                Text(
+                    text = title,
+                    color = colors.textPrimary,
+                    style = BookconverterTheme.typography.authorText,
+                )
+                Text(
+                    text = detail,
+                    color = colors.textSecondary,
+                    style = BookconverterTheme.typography.metadataText,
+                )
+            }
+        }
     }
 }

@@ -257,10 +257,7 @@ class WikidataMetadataProvider(
                 publisher = publisher,
                 publishedDate = publishedDate,
                 language = language,
-                summary = trimToBriefSummary(
-                    (workEntity.preferredDescription() ?: itemEntity.preferredDescription())
-                        ?.takeUnless { it.contains("Wikimedia", ignoreCase = true) },
-                ),
+                summary = null, // Never use Wikidata short entity labels/descriptions as synopses
                 seriesName = seriesName,
                 seriesPosition = seriesPosition,
                 seriesSummary = seriesSummary,

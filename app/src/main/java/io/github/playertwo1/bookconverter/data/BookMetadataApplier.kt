@@ -394,11 +394,14 @@ private fun applyEditionConfirmedToBook(
     val snapshot = existing.toLocalBookSnapshot(seriesName = currentSeriesName)
     val fields = decision.fieldsToApply
     val newTitle = resolveEnrichedField(MetadataField.TITLE, existing.title, fields, snapshot, sources, provenance) ?: existing.title
+    val newIsbn = resolveEnrichedField(MetadataField.ISBN, existing.isbn, fields, snapshot, sources, provenance)
+    val isbnChanged = newIsbn != null && existing.isbn != null && !newIsbn.equals(existing.isbn, ignoreCase = true)
+    val invalidateOldRemoteCover = isbnChanged && existing.coverSource != BookCoverManager.COVER_SOURCE_LOCAL
     recordAppliedSeriesProvenance(fields, targetSeriesId, snapshot, sources, provenance)
     return existing.copy(
         title = newTitle,
         author = resolveEnrichedField(MetadataField.AUTHOR, existing.author, fields, snapshot, sources, provenance),
-        isbn = resolveEnrichedField(MetadataField.ISBN, existing.isbn, fields, snapshot, sources, provenance),
+        isbn = newIsbn,
         publisher = resolveEnrichedField(MetadataField.PUBLISHER, existing.publisher, fields, snapshot, sources, provenance),
         publishedDate = resolveEnrichedField(MetadataField.PUBLISHED_DATE, existing.publishedDate, fields, snapshot, sources, provenance),
         language = resolveEnrichedField(MetadataField.LANGUAGE, existing.language, fields, snapshot, sources, provenance),
@@ -408,6 +411,8 @@ private fun applyEditionConfirmedToBook(
         openLibraryKey = existing.openLibraryKey ?: decision.openLibraryKey,
         wikidataQid = existing.wikidataQid ?: decision.wikidataQid,
         hardcoverId = existing.hardcoverId ?: decision.hardcoverId,
+        coverPath = if (invalidateOldRemoteCover) null else existing.coverPath,
+        coverSource = if (invalidateOldRemoteCover) null else existing.coverSource,
         metadataSourcesJson = serializeMetadataSources(sources),
         fieldSourcesJson = serializeFieldProvenance(provenance),
         enrichmentStatus = EnrichmentStatus.ENRICHED.storageValue,

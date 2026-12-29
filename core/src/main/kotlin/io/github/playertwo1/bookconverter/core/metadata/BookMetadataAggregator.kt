@@ -32,6 +32,7 @@ data class AggregatedBookCandidate(
     val characters: List<MetadataNamedItem> = emptyList(),
     val places: List<MetadataNamedItem> = emptyList(),
     val editionFieldsUnverified: Boolean = false,
+    val coverId: Long? = null,
 ) {
     fun value(field: MetadataField): String? = fields[field]?.selectedValue
     fun sourceOf(field: MetadataField): MetadataSource? = fields[field]?.selectedSource
@@ -269,6 +270,7 @@ class BookMetadataAggregator(
                 characters = mergeNamedItems(emptyList(), workRecords.flatMap { it.characters }),
                 places = mergeNamedItems(emptyList(), workRecords.flatMap { it.places }),
                 editionFieldsUnverified = group.all { it.editionFieldsUnverified },
+                coverId = group.firstNotNullOfOrNull { it.coverId },
             )
         }
     }

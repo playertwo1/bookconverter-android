@@ -87,7 +87,10 @@ object BookDeleter {
             findBook = { id -> bookDao.byId(id) },
             deleteBookRow = { id -> bookDao.deleteById(id) },
             deleteFile = { path -> deletePrivateBookFile(path, booksDir) },
-            deleteCover = { path -> deletePrivateCoverFile(path, coversDir) },
+            deleteCover = { path ->
+                BookCoverManager.invalidateCache(path)
+                deletePrivateCoverFile(path, coversDir)
+            },
             resumeRemainingQueue = { QueueManager.resumeIfPending(app) },
         )
     }

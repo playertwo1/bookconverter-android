@@ -87,6 +87,7 @@ sealed interface EnrichmentDecision {
         val seriesOpenLibraryKey: String?,
         val seriesWikidataQid: String?,
         val seriesHardcoverId: String?,
+        val coverId: Long? = null,
     ) : EnrichmentDecision
 
     data class WorkOnly(
@@ -98,6 +99,7 @@ sealed interface EnrichmentDecision {
         val seriesOpenLibraryKey: String?,
         val seriesWikidataQid: String?,
         val seriesHardcoverId: String?,
+        val coverId: Long? = null,
     ) : EnrichmentDecision
 
     data class NeedsReview(
@@ -281,6 +283,7 @@ object MetadataEnrichmentPolicy {
             seriesOpenLibraryKey = candidate.seriesOpenLibraryKey,
             seriesWikidataQid = candidate.seriesWikidataQid,
             seriesHardcoverId = candidate.seriesHardcoverId,
+            coverId = candidate.coverId,
         )
     }
 
