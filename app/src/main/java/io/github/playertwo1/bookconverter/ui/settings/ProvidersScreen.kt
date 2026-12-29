@@ -94,6 +94,7 @@ fun ProvidersScreen(onBack: () -> Unit) {
     var confirmChatGptSignOut by rememberSaveable { mutableStateOf(false) }
     // Stores only the provider enum name so dialog state never holds raw keys or tokens.
     var providerNameToRemoveKey by rememberSaveable { mutableStateOf<String?>(null) }
+    var confirmRemoveLocalConfig by rememberSaveable { mutableStateOf(false) }
 
     AdaptiveInsetContainer {
         Column(
@@ -140,6 +141,7 @@ fun ProvidersScreen(onBack: () -> Unit) {
                     onCancelSignIn = vm::cancelSignIn,
                     onRequestSignOutChatGpt = { confirmChatGptSignOut = true },
                     onRequestRemoveKey = { providerNameToRemoveKey = p.name },
+                    onRequestRemoveLocalConfig = { confirmRemoveLocalConfig = true },
                 )
             }
             Card(Modifier.padding(bottom = 8.dp)) {
@@ -197,22 +199,44 @@ fun ProvidersScreen(onBack: () -> Unit) {
         }
     }
 
-    providerNameToRemoveKey?.let { providerName ->
-        val targetProvider = Provider.entries.firstOrNull { it.name == providerName }
-        val targetRow = targetProvider?.let { p -> rows.firstOrNull { it.provider == p && it.hasKey } }
-        if (targetProvider != null && targetRow != null) {
-            DestructiveConfirmDialog(
-                title = "Remover chave de API?",
-                message = "Deseja remover a chave de API salva para ${targetProvider.label}?",
-                secondaryMessage = "As traduções com ${targetProvider.label} ficarão indisponíveis até que você salve uma nova chave.",
-                confirmLabel = "Remover chave",
-                onConfirm = {
+    val removalProvider = providerNameToRemoveKey?.let { name ->
+        Provider.entries.firstOrNull { it.name == name }
+    }?.takeIf { p -> rows.any { it.provider == p && it.hasStoredKey } }
+    val showRemoveLocalDialog = removalProvider == null &&
+        confirmRemoveLocalConfig &&
+        rows.any { it.provider == Provider.LOCAL && it.hasKey }
+    if (removalProvider != null || showRemoveLocalDialog) {
+        val targetProvider = removalProvider
+        DestructiveConfirmDialog(
+            title = if (targetProvider != null) "Remover chave de API?" else "Remover servidor local?",
+            message = if (targetProvider != null) {
+                "Deseja remover a chave de API salva para ${targetProvider.label}?"
+            } else {
+                "Deseja remover a URL e as credenciais salvas para ${Provider.LOCAL.label}?"
+            },
+            secondaryMessage = when {
+                targetProvider == Provider.LOCAL ->
+                    "O servidor local continuará configurado, mas as requisições passarão a ser enviadas sem cabeçalho Authorization."
+                targetProvider != null ->
+                    "As traduções com ${targetProvider.label} ficarão indisponíveis até que você salve uma nova chave."
+                else ->
+                    "Você poderá configurar novamente a URL do Ollama ou LM Studio quando quiser."
+            },
+            confirmLabel = if (targetProvider != null) "Remover chave" else "Remover servidor",
+            onConfirm = {
+                if (targetProvider != null) {
                     providerNameToRemoveKey = null
                     vm.removeKey(targetProvider)
-                },
-                onDismiss = { providerNameToRemoveKey = null },
-            )
-        }
+                } else {
+                    confirmRemoveLocalConfig = false
+                    vm.removeLocalConfig()
+                }
+            },
+            onDismiss = {
+                providerNameToRemoveKey = null
+                confirmRemoveLocalConfig = false
+            },
+        )
     }
 }
 
@@ -239,6 +263,7 @@ internal fun ProviderCard(
     onCancelSignIn: () -> Unit,
     onRequestSignOutChatGpt: () -> Unit,
     onRequestRemoveKey: () -> Unit,
+    onRequestRemoveLocalConfig: () -> Unit = {},
 ) {
     val p = row.provider
     val dotColor = providerStatusDotColor(row, BookconverterTheme.colors)
@@ -268,7 +293,10 @@ internal fun ProviderCard(
                     fontSize = 13.sp,
                     modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
                 )
-                row.baseUrl?.let { Text("Gateway: $it", color = BookconverterTheme.colors.textTertiary, fontSize = 12.sp) }
+                row.baseUrl?.let {
+                    val prefix = if (p == Provider.LOCAL) "Servidor" else "Gateway"
+                    Text("$prefix: $it", color = BookconverterTheme.colors.textTertiary, fontSize = 12.sp)
+                }
                 if (!row.tuning.isDefault) {
                     Text(
                         "${row.maxConcurrency} paralelas · ${row.requestIntervalMs} ms · ${row.maxChunkChars} caracteres",
@@ -309,6 +337,7 @@ internal fun ProviderCard(
                     onClearFeedback = onClearFeedback,
                     onVerify = onVerify,
                     onRequestRemoveKey = onRequestRemoveKey,
+                    onRequestRemoveLocalConfig = onRequestRemoveLocalConfig,
                 )
             }
         }
@@ -449,9 +478,17 @@ private fun statusLine(row: ProviderRow): Pair<String, Color> = when {
     row.provider == Provider.CHATGPT ->
         "Conectado como ${row.account}" +
             ((row.check as? Check.Ok)?.let { " · ${count(it.models)} modelos" } ?: "") to BookconverterTheme.colors.textSecondary
+    !row.hasKey && row.provider == Provider.LOCAL -> "Não configurado" to BookconverterTheme.colors.textSecondary
     !row.hasKey -> "Sem chave" to BookconverterTheme.colors.textSecondary
     else -> when (val c = row.check) {
-        Check.Idle -> "Chave salva · verificar conexão" to BookconverterTheme.colors.textSecondary
+        Check.Idle -> {
+            val idleLabel = if (row.provider == Provider.LOCAL) {
+                "Servidor salvo · verificar conexão"
+            } else {
+                "Chave salva · verificar conexão"
+            }
+            idleLabel to BookconverterTheme.colors.textSecondary
+        }
         Check.Running -> "Verificando…" to BookconverterTheme.colors.textSecondary
         is Check.Ok -> "Conectado · ${count(c.models)} modelos" to BookconverterTheme.colors.textSecondary
         is Check.Failed -> c.message to BookconverterTheme.colors.danger
@@ -475,18 +512,20 @@ internal fun ProviderFields(
     onClearFeedback: () -> Unit,
     onVerify: () -> Unit,
     onRequestRemoveKey: () -> Unit,
+    onRequestRemoveLocalConfig: () -> Unit = {},
 ) {
     val p = row.provider
+    val isLocal = p == Provider.LOCAL
     val focusManager = LocalFocusManager.current
     // Typed key lives only here: plain remember, never rememberSaveable, so it stays out of saved instance state.
     var key by remember(p) { mutableStateOf("") }
-    var url by remember(p) { mutableStateOf(row.baseUrl.orEmpty()) }
+    var url by remember(p) { mutableStateOf(row.baseUrl ?: if (isLocal) p.defaultBase else "") }
     var urlDirty by remember(p) { mutableStateOf(false) }
     var syncedBaseUrl by remember(p) { mutableStateOf(row.baseUrl) }
     if (row.baseUrl != syncedBaseUrl) {
         syncedBaseUrl = row.baseUrl
         if (!urlDirty) {
-            url = row.baseUrl.orEmpty()
+            url = row.baseUrl ?: if (isLocal) p.defaultBase else ""
         }
     }
 
@@ -519,8 +558,12 @@ internal fun ProviderFields(
             key = it
             onClearFeedback()
         },
-        label = "Chave de API",
-        placeholder = if (row.hasKey) "Salva — deixe em branco para manter" else "Cole sua chave",
+        label = if (isLocal) "Chave de API (opcional)" else "Chave de API",
+        placeholder = when {
+            row.hasStoredKey -> "Salva — deixe em branco para manter"
+            isLocal -> "Opcional — deixe em branco se não precisar"
+            else -> "Cole sua chave"
+        },
         isError = validationError?.target == ProviderFieldErrorTarget.API_KEY,
         imeAction = ImeAction.Next,
         keyboardActions = KeyboardActions(
@@ -535,7 +578,7 @@ internal fun ProviderFields(
             urlDirty = true
             onClearFeedback()
         },
-        label = { Text("URL base (opcional)") },
+        label = { Text(if (isLocal) "URL do servidor" else "URL base (opcional)") },
         placeholder = { Text(p.defaultBase) },
         isError = validationError?.target == ProviderFieldErrorTarget.BASE_URL,
         keyboardOptions = KeyboardOptions(
@@ -554,7 +597,11 @@ internal fun ProviderFields(
         modifier = Modifier.fillMaxWidth(),
     )
     Text(
-        "Para Cloudflare AI Gateway ou endpoints compatíveis. OpenAI, OpenRouter e Gemini incluem a versão (/v1, /v1beta); Anthropic não.",
+        text = if (isLocal) {
+            "Compatível com Ollama, LM Studio e servidores OpenAI locais. HTTP permitido apenas para localhost, .local e IPs privados de LAN; endereços públicos exigem HTTPS."
+        } else {
+            "Para Cloudflare AI Gateway ou endpoints compatíveis. OpenAI, OpenRouter e Gemini incluem a versão (/v1, /v1beta); Anthropic não."
+        },
         color = BookconverterTheme.colors.textTertiary,
         fontSize = 12.sp,
         modifier = Modifier.padding(top = 4.dp),
@@ -620,7 +667,7 @@ internal fun ProviderFields(
         validationError = validationError,
         saveConfirmation = saveConfirmation,
     )
-    if (row.hasKey) {
+    if (row.hasStoredKey) {
         TextButton(
             onClick = onRequestRemoveKey,
             modifier = Modifier
@@ -629,6 +676,16 @@ internal fun ProviderFields(
                 .defaultMinSize(minHeight = AdaptiveControlsDefaults.MinTouchTargetHeight),
             colors = ButtonDefaults.textButtonColors(contentColor = BookconverterTheme.colors.danger),
         ) { Text("Remover chave", fontSize = 15.sp) }
+    }
+    if (isLocal && row.hasKey) {
+        TextButton(
+            onClick = onRequestRemoveLocalConfig,
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(top = 4.dp)
+                .defaultMinSize(minHeight = AdaptiveControlsDefaults.MinTouchTargetHeight),
+            colors = ButtonDefaults.textButtonColors(contentColor = BookconverterTheme.colors.danger),
+        ) { Text("Remover servidor", fontSize = 15.sp) }
     }
 }
 

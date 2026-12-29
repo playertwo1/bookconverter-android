@@ -26,6 +26,7 @@ class ProviderModelSelectionCoordinatorTest {
         assertTrue(Provider.GEMINI.supportsBatchTranslation())
         assertFalse(Provider.CHATGPT.supportsBatchTranslation())
         assertFalse(Provider.OPENROUTER.supportsBatchTranslation())
+        assertFalse(Provider.LOCAL.supportsBatchTranslation())
         assertFalse((null as Provider?).supportsBatchTranslation())
 
         assertFalse(hasBatchCeilingConflict(batchMode = false, budget = "5000", batchWithoutCeilingFor = null))

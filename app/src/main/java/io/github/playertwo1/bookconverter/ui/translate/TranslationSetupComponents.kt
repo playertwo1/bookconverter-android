@@ -412,6 +412,16 @@ internal fun BatchApiModeCard(
 
 @Composable
 internal fun ProviderPrivacyNotice(provider: Provider) {
+    val privacyUrl = provider.privacyUrl
+    if (privacyUrl == null) {
+        Text(
+            "O texto é enviado apenas ao servidor local ou na sua rede local (LAN) configurado em Ajustes. Nenhum provedor de nuvem de terceiros recebe o conteúdo.",
+            fontSize = 13.sp,
+            color = BookconverterTheme.colors.textSecondary,
+            modifier = Modifier.padding(top = 8.dp),
+        )
+        return
+    }
     val uriHandler = LocalUriHandler.current
     Box(
         modifier = Modifier
@@ -422,12 +432,12 @@ internal fun ProviderPrivacyNotice(provider: Provider) {
             .clickable(
                 role = Role.Button,
                 onClickLabel = "Abrir política de privacidade",
-            ) { uriHandler.openUri(provider.privacyUrl) }
+            ) { uriHandler.openUri(privacyUrl) }
             .padding(vertical = 8.dp),
         contentAlignment = Alignment.CenterStart,
     ) {
         Text(
-            provider.privacyUrl,
+            privacyUrl,
             color = BookconverterTheme.colors.accentText,
             fontSize = 13.sp,
             textDecoration = TextDecoration.Underline,

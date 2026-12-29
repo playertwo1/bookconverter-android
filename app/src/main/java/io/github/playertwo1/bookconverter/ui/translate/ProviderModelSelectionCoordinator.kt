@@ -13,7 +13,7 @@ import kotlinx.coroutines.withContext
 
 internal fun Provider?.supportsBatchTranslation(): Boolean = when (this) {
     Provider.OPENAI, Provider.ANTHROPIC, Provider.GEMINI -> true
-    Provider.CHATGPT, Provider.OPENROUTER, null -> false
+    Provider.CHATGPT, Provider.OPENROUTER, Provider.LOCAL, null -> false
 }
 
 internal fun hasBatchCeilingConflict(

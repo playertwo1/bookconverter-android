@@ -523,11 +523,17 @@ fun NewTranslationScreen(
                                 } else {
                                     "A tradução completa enviaria o livro todo (≈ ${count(state.bookChars)} caracteres)."
                                 }
-                                Text(
+                                val consentText = if (provider == Provider.LOCAL) {
+                                    "Para gerar a prévia, o app envia um trecho do livro (${count(sample.htmlChars)} caracteres) " +
+                                        "ao servidor configurado em ${provider.label}. $scopeSentence"
+                                } else {
                                     "Para gerar a prévia, o app envia um trecho do livro (${count(sample.htmlChars)} caracteres) " +
                                         "ao provedor ${provider.label} usando a sua " +
                                         (if (provider == Provider.CHATGPT) "conta do ChatGPT" else "chave") +
-                                        ". $scopeSentence O provedor processa e pode reter o texto conforme a política dele:",
+                                        ". $scopeSentence O provedor processa e pode reter o texto conforme a política dele:"
+                                }
+                                Text(
+                                    consentText,
                                     fontSize = 13.sp,
                                 )
                                 ProviderPrivacyNotice(provider = provider)
