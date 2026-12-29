@@ -128,9 +128,10 @@ class SeriesDetailStateAndRoutingTest {
                 src.contains(".clickable(role = Role.Button, onClickLabel = \"Voltar\", onClick = handleBack)"),
         )
 
-        val addEditDialog = src
-            .substringAfter("private fun AddEditTermDialog(")
-            .substringBefore("private fun DeleteSeriesDialog(")
+        val dialogsSrc = resolveSource("io/github/playertwo1/bookconverter/ui/series/SeriesDialogs.kt")
+        val addEditDialog = dialogsSrc
+            .substringAfter("internal fun AddEditTermDialog(")
+            .substringBefore("internal fun DeleteSeriesDialog(")
         assertTrue(
             "AddEditTermDialog must persist source, target, and notes with rememberSaveable(initialEntry?.id)",
             addEditDialog.contains("var source by rememberSaveable(initialEntry?.id)") &&
@@ -200,13 +201,11 @@ class SeriesDetailStateAndRoutingTest {
     @Test
     fun seriesScreenHidesDecorativeChevronsFromTalkBackAndUsesKeyedLazyItems() {
         val src = resolveSource("io/github/playertwo1/bookconverter/ui/series/SeriesScreen.kt")
-
-        val seriesCard = src
-            .substringAfter("private fun SeriesCard(")
-            .substringBefore("private fun SeriesDetailScreen(")
+        val seriesCard = src.substringAfter("private fun SeriesCard(").substringBefore("private fun SeriesDetailScreen(")
         assertTrue(
             "SeriesCard decorative chevron must use clearAndSetSemantics {}",
-            seriesCard.contains("\"›\"") && seriesCard.contains(".clearAndSetSemantics {}"),
+            (seriesCard.contains("EditorialIcons.ChevronRight") || seriesCard.contains("\"›\"")) &&
+                seriesCard.contains(".clearAndSetSemantics {}"),
         )
 
         val detailHeader = src
@@ -214,23 +213,20 @@ class SeriesDetailStateAndRoutingTest {
             .substringBefore("LazyColumn(")
         assertTrue(
             "SeriesDetailScreen pinned top Back chevron must use clearAndSetSemantics {}",
-            detailHeader.contains("\"‹\"") && detailHeader.contains("Modifier.clearAndSetSemantics {}"),
+            (detailHeader.contains("EditorialIcons.ArrowBack") || detailHeader.contains("\"‹\"")) &&
+                detailHeader.contains(".clearAndSetSemantics {}"),
         )
-        assertTrue(
-            "SeriesDetailScreen must include pinned 3-tab switcher",
-            detailHeader.contains("SeriesDetailTab.entries.forEach"),
-        )
-        assertTrue(
-            "SeriesDetailScreen must render pinned persistent error banner",
-            detailHeader.contains("SeriesPinnedErrorBanner("),
-        )
+        assertTrue("SeriesDetailScreen must include pinned 3-tab switcher", detailHeader.contains("SeriesDetailTab.entries.forEach"))
+        assertTrue("SeriesDetailScreen must render pinned persistent error banner", detailHeader.contains("SeriesPinnedErrorBanner("))
 
-        val pickBookDialog = src
-            .substringAfter("private fun PickBookForExtractionDialog(")
-            .substringBefore("private fun EditMemoryProposalDialog(")
+        val dialogsSrc = resolveSource("io/github/playertwo1/bookconverter/ui/series/SeriesDialogs.kt")
+        val pickBookDialog = dialogsSrc
+            .substringAfter("internal fun PickBookForExtractionDialog(")
+            .substringBefore("internal fun EditMemoryProposalDialog(")
         assertTrue(
             "PickBookForExtractionDialog decorative chevron must use clearAndSetSemantics {}",
-            pickBookDialog.contains("\"›\"") && pickBookDialog.contains("Modifier.clearAndSetSemantics {}"),
+            (pickBookDialog.contains("EditorialIcons.ChevronRight") || pickBookDialog.contains("\"›\"")) &&
+                pickBookDialog.contains(".clearAndSetSemantics {}"),
         )
 
         val detailBody = src
@@ -270,9 +266,9 @@ class SeriesDetailStateAndRoutingTest {
             src.contains("MissingSeriesCard(") && src.contains("Voltar às séries"),
         )
 
-        val editDialog = src
-            .substringAfter("private fun EditSeriesDialog(")
-            .substringBefore("private fun LinkBooksDialog(")
+        val editDialog = dialogsSrc
+            .substringAfter("internal fun EditSeriesDialog(")
+            .substringBefore("internal fun LinkBooksDialog(")
         assertTrue(
             "EditSeriesDialog must stay mounted and forward current drafts to BookMetadataLookupDialog",
             editDialog.contains("BookMetadataLookupDialog(") &&

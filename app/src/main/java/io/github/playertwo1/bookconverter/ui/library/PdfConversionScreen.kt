@@ -19,13 +19,11 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -70,6 +68,7 @@ import io.github.playertwo1.bookconverter.ui.theme.EditorialErrorBanner
 import io.github.playertwo1.bookconverter.ui.theme.EditorialIcons
 import io.github.playertwo1.bookconverter.ui.theme.EditorialStatusPill
 import io.github.playertwo1.bookconverter.ui.theme.EditorialTone
+import io.github.playertwo1.bookconverter.ui.theme.EditorialTopBar
 import io.github.playertwo1.bookconverter.ui.theme.PrimaryButton
 import io.github.playertwo1.bookconverter.ui.theme.bookconverterTextFieldColors
 import io.github.playertwo1.bookconverter.ui.theme.rememberReducedMotionEnabled
@@ -160,34 +159,14 @@ internal fun PdfConversionScreenContent(
     AdaptiveInsetContainer {
         Column(modifier = Modifier.fillMaxSize()) {
             // Compact top bar matching sibling screens
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = BookconverterTheme.spacing.xl, vertical = BookconverterTheme.spacing.xs),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Box(
-                    Modifier
-                        .size(BookconverterTheme.spacing.touchTarget)
-                        .clickable(role = Role.Button, onClickLabel = "Voltar", onClick = onBack)
-                        .semantics { contentDescription = "Voltar" },
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(
-                        imageVector = EditorialIcons.ArrowBack,
-                        contentDescription = null,
-                        tint = BookconverterTheme.colors.textPrimary,
-                        modifier = Modifier.size(22.dp),
-                    )
-                }
-                Spacer(Modifier.width(BookconverterTheme.spacing.xs))
-                Text(
-                    "PDF em EPUB",
-                    style = BookconverterTheme.typography.editorialTitle,
-                    color = BookconverterTheme.colors.textPrimary,
-                    modifier = Modifier.weight(1f),
-                )
-            }
+            EditorialTopBar(
+                title = "PDF em EPUB",
+                onBack = onBack,
+                modifier = Modifier.padding(
+                    horizontal = BookconverterTheme.spacing.xl,
+                    vertical = BookconverterTheme.spacing.xs,
+                ),
+            )
 
             // Pinned status region: stays visible above the scrollable list
             AnimatedVisibility(
@@ -695,10 +674,11 @@ private fun PdfConversionFeedbackBanner(
                     .semantics { contentDescription = dismissDescription },
                 contentAlignment = Alignment.Center,
             ) {
-                Text(
-                    text = "✕",
-                    color = contentColor,
-                    fontWeight = FontWeight.Bold,
+                Icon(
+                    imageVector = EditorialIcons.Close,
+                    contentDescription = null,
+                    tint = contentColor,
+                    modifier = Modifier.size(18.dp),
                 )
             }
         }

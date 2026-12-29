@@ -45,7 +45,6 @@ import io.github.playertwo1.bookconverter.data.TranslationChunk
 import io.github.playertwo1.bookconverter.data.TranslationJob
 import io.github.playertwo1.bookconverter.data.TranslationJobContextLoader
 import io.github.playertwo1.bookconverter.data.asUploadGateway
-import io.github.playertwo1.bookconverter.data.label
 import io.github.playertwo1.bookconverter.data.shortLabel
 import io.github.playertwo1.bookconverter.ui.runSuspendCatching
 import io.github.playertwo1.bookconverter.ui.translate.Models

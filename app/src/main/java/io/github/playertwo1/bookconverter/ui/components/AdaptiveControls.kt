@@ -30,6 +30,7 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CheckboxColors
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.Icon
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchColors
@@ -55,6 +56,7 @@ import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.playertwo1.bookconverter.ui.theme.BookconverterTheme
+import io.github.playertwo1.bookconverter.ui.theme.EditorialIcons
 import io.github.playertwo1.bookconverter.ui.theme.bookconverterCheckboxColors
 import androidx.compose.material3.Surface as M3Surface
 
@@ -165,12 +167,13 @@ fun AdaptiveSelectableOptionRow(
     role: Role = Role.RadioButton,
     trailingContent: (@Composable RowScope.() -> Unit)? = {
         if (selected) {
-            Text(
-                text = "✓",
-                color = BookconverterTheme.colors.accentText,
-                fontSize = 16.sp,
-                fontWeight = FontWeight.Bold,
-                modifier = Modifier.clearAndSetSemantics {},
+            Icon(
+                imageVector = EditorialIcons.Check,
+                contentDescription = null,
+                tint = BookconverterTheme.colors.accentText,
+                modifier = Modifier
+                    .size(18.dp)
+                    .clearAndSetSemantics {},
             )
         }
     },
@@ -650,12 +653,13 @@ fun AdaptiveSelectableDropdownMenuItem(
         },
         trailingIcon = if (selected) {
             {
-                Text(
-                    text = "✓",
-                    color = themeColors.accentText,
-                    fontSize = 15.sp,
-                    fontWeight = FontWeight.Bold,
-                    modifier = Modifier.clearAndSetSemantics {},
+                Icon(
+                    imageVector = EditorialIcons.Check,
+                    contentDescription = null,
+                    tint = themeColors.accentText,
+                    modifier = Modifier
+                        .size(18.dp)
+                        .clearAndSetSemantics {},
                 )
             }
         } else {

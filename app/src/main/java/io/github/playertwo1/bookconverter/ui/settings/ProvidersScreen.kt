@@ -66,7 +66,6 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import io.github.playertwo1.bookconverter.core.provider.Provider
 import io.github.playertwo1.bookconverter.data.ProviderTuning
 import io.github.playertwo1.bookconverter.data.defaultBase
-import io.github.playertwo1.bookconverter.data.label
 import io.github.playertwo1.bookconverter.ui.components.AdaptiveControlsDefaults
 import io.github.playertwo1.bookconverter.ui.components.AdaptiveInsetContainer
 import io.github.playertwo1.bookconverter.ui.components.AdaptiveTwoColumnRow
@@ -75,6 +74,7 @@ import io.github.playertwo1.bookconverter.ui.count
 import io.github.playertwo1.bookconverter.ui.theme.BookconverterColors
 import io.github.playertwo1.bookconverter.ui.theme.BookconverterTheme
 import io.github.playertwo1.bookconverter.ui.theme.DestructiveConfirmDialog
+import io.github.playertwo1.bookconverter.ui.theme.EditorialExpandableChevron
 import io.github.playertwo1.bookconverter.ui.theme.EditorialIcons
 import io.github.playertwo1.bookconverter.ui.theme.PrimaryButton
 import io.github.playertwo1.bookconverter.ui.theme.bookconverterTextFieldColors
@@ -349,12 +349,7 @@ internal fun ProviderCard(
                 }
             }
             Spacer(Modifier.width(BookconverterTheme.spacing.sm))
-            Text(
-                text = if (open) "▴" else "▾",
-                color = BookconverterTheme.colors.textSecondary,
-                fontSize = 16.sp,
-                modifier = Modifier.clearAndSetSemantics {},
-            )
+            EditorialExpandableChevron(expanded = open)
         }
         AnimatedVisibility(
             visible = open,
@@ -871,12 +866,7 @@ private fun CollapsibleProviderTuningSection(
                 )
             }
             Spacer(Modifier.width(12.dp))
-            Text(
-                text = if (expanded) "▴" else "▾",
-                color = BookconverterTheme.colors.textSecondary,
-                fontSize = 16.sp,
-                modifier = Modifier.clearAndSetSemantics {},
-            )
+            EditorialExpandableChevron(expanded = expanded)
         }
         val motion = BookconverterTheme.motion
         val reducedMotion = rememberReducedMotionEnabled()

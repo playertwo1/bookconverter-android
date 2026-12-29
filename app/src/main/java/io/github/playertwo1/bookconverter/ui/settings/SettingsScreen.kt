@@ -392,7 +392,14 @@ private fun ProvidersEntryCard(onOpenProviders: () -> Unit) {
                 fontSize = 13.sp,
             )
         }
-        Text("›", color = BookconverterTheme.colors.textSecondary, fontSize = 17.sp)
+        Icon(
+            imageVector = EditorialIcons.ChevronRight,
+            contentDescription = null,
+            tint = BookconverterTheme.colors.textSecondary,
+            modifier = Modifier
+                .size(18.dp)
+                .clearAndSetSemantics {},
+        )
     }
 }
 
@@ -1655,10 +1662,13 @@ private fun DriveFolderPickerDialog(
                             .padding(horizontal = 12.dp, vertical = 10.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Text(
-                            "📁",
-                            fontSize = 16.sp,
-                            modifier = Modifier.clearAndSetSemantics {},
+                        Icon(
+                            imageVector = EditorialIcons.Folder,
+                            contentDescription = null,
+                            tint = BookconverterTheme.colors.accentText,
+                            modifier = Modifier
+                                .size(18.dp)
+                                .clearAndSetSemantics {},
                         )
                         Spacer(Modifier.width(8.dp))
                         Text(
@@ -1667,11 +1677,13 @@ private fun DriveFolderPickerDialog(
                             fontSize = 14.sp,
                             modifier = Modifier.weight(1f),
                         )
-                        Text(
-                            "›",
-                            color = BookconverterTheme.colors.textSecondary,
-                            fontSize = 16.sp,
-                            modifier = Modifier.clearAndSetSemantics {},
+                        Icon(
+                            imageVector = EditorialIcons.ChevronRight,
+                            contentDescription = null,
+                            tint = BookconverterTheme.colors.textSecondary,
+                            modifier = Modifier
+                                .size(18.dp)
+                                .clearAndSetSemantics {},
                         )
                     }
                 }

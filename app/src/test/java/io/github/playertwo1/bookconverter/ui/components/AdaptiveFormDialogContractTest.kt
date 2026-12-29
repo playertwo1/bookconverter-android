@@ -31,17 +31,17 @@ class AdaptiveFormDialogContractTest {
 
     @Test
     fun seriesScreenMigratesAllFourFormDialogsWithoutWrappingListPickers() {
-        val src = resolveSource("io/github/playertwo1/bookconverter/ui/series/SeriesScreen.kt")
+        val src = resolveSource("io/github/playertwo1/bookconverter/ui/series/SeriesDialogs.kt")
         val adaptiveDialogCount = Regex("""AdaptiveFormDialog\s*\(""").findAll(src).count()
         assertEquals(
-            "SeriesScreen must use AdaptiveFormDialog for CreateSeriesDialog, EditSeriesDialog, AddEditTermDialog, and EditMemoryProposalDialog",
+            "SeriesDialogs must use AdaptiveFormDialog for CreateSeriesDialog, EditSeriesDialog, AddEditTermDialog, and EditMemoryProposalDialog",
             4,
             adaptiveDialogCount,
         )
         // List-picker dialogs must remain on AlertDialog with bounded LazyColumn (never nested inside verticalScroll).
-        val linkDialogSection = src.substringAfter("private fun LinkBooksDialog(").substringBefore("private fun AddEditTermDialog(")
+        val linkDialogSection = src.substringAfter("internal fun LinkBooksDialog(").substringBefore("internal fun AddEditTermDialog(")
         assertTrue("LinkBooksDialog must not nest LazyColumn inside AdaptiveFormDialog", !linkDialogSection.contains("AdaptiveFormDialog("))
-        val extractDialogSection = src.substringAfter("private fun PickBookForExtractionDialog(").substringBefore("private fun EditMemoryProposalDialog(")
+        val extractDialogSection = src.substringAfter("internal fun PickBookForExtractionDialog(").substringBefore("internal fun EditMemoryProposalDialog(")
         assertTrue("PickBookForExtractionDialog must not nest LazyColumn inside AdaptiveFormDialog", !extractDialogSection.contains("AdaptiveFormDialog("))
     }
 
@@ -54,7 +54,8 @@ class AdaptiveFormDialogContractTest {
             Regex("""AdaptiveFormDialog\s*\(""").findAll(verifySrc).count(),
         )
 
-        val reviewSrc = resolveSource("io/github/playertwo1/bookconverter/ui/review/ReviewExportScreen.kt")
+        val reviewSrc = resolveSource("io/github/playertwo1/bookconverter/ui/review/ReviewExportScreen.kt") + "\n" +
+            resolveSource("io/github/playertwo1/bookconverter/ui/review/ReviewExportComponents.kt")
         assertEquals(
             "ReviewExportScreen must use AdaptiveFormDialog for chapter selector, block editor, and find-and-replace dialogs",
             3,
@@ -64,12 +65,12 @@ class AdaptiveFormDialogContractTest {
             "ReviewExportScreen must not nest verticalScroll inside AdaptiveFormDialog",
             !reviewSrc.contains(".verticalScroll("),
         )
-        val reviewBlockCardSection = reviewSrc.substringAfter("private fun ReviewBlockCard(").substringBefore("private fun FindAndReplaceDialog(")
+        val reviewBlockCardSection = reviewSrc.substringAfter("internal fun ReviewBlockCard(").substringBefore("internal fun FindAndReplaceDialog(")
         assertTrue(
             "ReviewBlockCard must use AdaptiveTwoColumnRow for Editar and Retraduzir actions",
             reviewBlockCardSection.contains("AdaptiveTwoColumnRow("),
         )
-        val findReplaceSection = reviewSrc.substringAfter("private fun FindAndReplaceDialog(")
+        val findReplaceSection = reviewSrc.substringAfter("internal fun FindAndReplaceDialog(")
         assertTrue(
             "FindAndReplaceDialog must use AdaptiveToggleChip for independent match options",
             findReplaceSection.contains("AdaptiveToggleChip("),
