@@ -13,7 +13,7 @@ import kotlinx.coroutines.withContext
 
 internal fun Provider?.supportsBatchTranslation(): Boolean = when (this) {
     Provider.OPENAI, Provider.ANTHROPIC, Provider.GEMINI -> true
-    Provider.CHATGPT, Provider.OPENROUTER, null -> false
+    Provider.CHATGPT, Provider.OPENROUTER, Provider.LOCAL, null -> false
 }
 
 internal fun hasBatchCeilingConflict(
@@ -45,6 +45,63 @@ internal fun io.github.playertwo1.bookconverter.data.ProviderSettings.asSelectio
     listModelsForProvider = { p -> client(p)?.listModels() },
 )
 
+internal fun availableProviders(hasKey: (Provider) -> Boolean): List<Provider> = Provider.entries.filter(hasKey)
+
+internal fun resolveListedModel(
+    ids: List<String>,
+    preferredModel: String? = null,
+    savedModel: String? = null,
+    fallbackToFirst: Boolean = false,
+): String? = preferredModel?.takeIf { it in ids }
+    ?: savedModel?.takeIf { it in ids }
+    ?: if (fallbackToFirst) ids.firstOrNull() else null
+
+internal fun missingCredentialMessageFor(provider: Provider): String = if (provider == Provider.LOCAL) {
+    "Servidor local não configurado. Configure o endereço em Ajustes."
+} else {
+    "Chave não encontrada. Salve a chave de novo em Ajustes."
+}
+
+internal class ProviderModelLoader(
+    private val scope: CoroutineScope,
+    private val listModelsForProvider: suspend (Provider) -> List<String>?,
+    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+) {
+    private var loadJob: Job? = null
+
+    fun cancel() {
+        val active = loadJob
+        loadJob = null
+        active?.cancel()
+    }
+
+    fun load(
+        provider: Provider,
+        isStillCurrent: () -> Boolean,
+        onLoading: () -> Unit,
+        onResult: suspend (Models) -> Unit,
+    ) {
+        loadJob?.cancel()
+        loadJob = scope.launch {
+            onLoading()
+            val result = withContext(ioDispatcher) {
+                runSuspendCatching {
+                    val ids = listModelsForProvider(provider)
+                        ?: return@withContext Models.Failed(missingCredentialMessageFor(provider))
+                    Models.Ready(translationModels(ids))
+                }.getOrElse { e ->
+                    when (e) {
+                        is ProviderError -> Models.Failed(e.userMessage)
+                        else -> Models.Failed("Falha ao listar modelos: " + (e.message ?: e.javaClass.simpleName))
+                    }
+                }
+            }
+            if (!isStillCurrent()) return@launch
+            onResult(result)
+        }
+    }
+}
+
 internal class ProviderSelectionCallbacks(
     val currentProvider: () -> Provider?,
     val currentRejectedEfforts: () -> Set<String>,
@@ -64,10 +121,14 @@ internal class ProviderModelSelectionCoordinator(
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
     private val canMutate: () -> Boolean = { true },
 ) {
-    private var modelsJob: Job? = null
+    private val modelLoader = ProviderModelLoader(
+        scope = scope,
+        listModelsForProvider = { provider -> store.listModelsForProvider(provider) },
+        ioDispatcher = ioDispatcher,
+    )
 
     fun refreshProviders() {
-        val available = Provider.entries.filter(store.hasKey)
+        val available = availableProviders(store.hasKey)
         val current = callbacks.currentProvider()
         callbacks.onAvailableProvidersUpdated(available)
         if (current == null || current !in available) {
@@ -90,27 +151,20 @@ internal class ProviderModelSelectionCoordinator(
     }
 
     fun loadModels(provider: Provider) {
-        modelsJob?.cancel()
-        modelsJob = scope.launch {
-            callbacks.onModelsStateChanged(Models.Loading)
-            val result = withContext(ioDispatcher) {
-                runSuspendCatching {
-                    val ids = store.listModelsForProvider(provider)
-                        ?: return@withContext Models.Failed("Chave não encontrada. Salve a chave de novo em Ajustes.")
-                    Models.Ready(translationModels(ids))
-                }.getOrElse { e ->
-                    when (e) {
-                        is ProviderError -> Models.Failed(e.userMessage)
-                        else -> Models.Failed("Falha ao listar modelos: " + (e.message ?: e.javaClass.simpleName))
-                    }
+        modelLoader.load(
+            provider = provider,
+            isStillCurrent = { callbacks.currentProvider() == provider },
+            onLoading = { callbacks.onModelsStateChanged(Models.Loading) },
+            onResult = { result ->
+                callbacks.onModelsStateChanged(result)
+                if (result is Models.Ready) {
+                    resolveListedModel(
+                        ids = result.ids,
+                        savedModel = store.lastModel(provider),
+                    )?.let(::selectModel)
                 }
-            }
-            if (callbacks.currentProvider() != provider) return@launch
-            callbacks.onModelsStateChanged(result)
-            if (result is Models.Ready) {
-                store.lastModel(provider)?.takeIf { it in result.ids }?.let(::selectModel)
-            }
-        }
+            },
+        )
     }
 
     fun selectModel(id: String) {

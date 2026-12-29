@@ -71,4 +71,23 @@ class ProviderSettingsTest {
         assertEquals(setOf("high"), s.rejectedEfforts(Provider.ANTHROPIC, "model-a"))
         assertEquals(emptySet<String>(), s.rejectedEfforts(Provider.ANTHROPIC, "model-b"))
     }
+
+    @Test fun multiKeyPoolRoundTripsDeduplicatesAndReportsKeyCount() {
+        val s = ProviderSettings(context)
+        val keyA = "sk-test-NOT-A-REAL-KEY-A"
+        val keyB = "sk-test-NOT-A-REAL-KEY-B"
+        val keyC = "sk-test-NOT-A-REAL-KEY-C"
+        try {
+            s.setKey(Provider.OPENAI, " $keyA , $keyB \n $keyA \n $keyC , ")
+            assertTrue(s.hasKey(Provider.OPENAI))
+            assertEquals(keyA, s.key(Provider.OPENAI))
+            assertEquals(listOf(keyA, keyB, keyC), s.keys(Provider.OPENAI))
+            assertEquals(3, s.keyCount(Provider.OPENAI))
+            assertEquals(listOf(keyA, keyB, keyC), ProviderSettings(context).keys(Provider.OPENAI))
+        } finally {
+            s.setKey(Provider.OPENAI, "")
+        }
+        assertFalse(s.hasKey(Provider.OPENAI))
+        assertEquals(0, s.keyCount(Provider.OPENAI))
+    }
 }

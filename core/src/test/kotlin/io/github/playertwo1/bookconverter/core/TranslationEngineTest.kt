@@ -6,6 +6,7 @@ import io.github.playertwo1.bookconverter.core.epub.EpubExporter
 import io.github.playertwo1.bookconverter.core.provider.ErrorKind
 import io.github.playertwo1.bookconverter.core.provider.ProviderClient
 import io.github.playertwo1.bookconverter.core.provider.ProviderError
+import io.github.playertwo1.bookconverter.core.provider.RotatingProviderClient
 import io.github.playertwo1.bookconverter.core.provider.Translation
 import io.github.playertwo1.bookconverter.core.translate.ChunkStatus
 import io.github.playertwo1.bookconverter.core.translate.Effort
@@ -1328,5 +1329,117 @@ class TranslationEngineTest {
         assertEquals(JobOutcome.Failed(authError.userMessage), outcome)
         assertEquals(3, store.chunks.count { it.status == ChunkStatus.PENDING })
         assertEquals(0, store.chunks.count { it.status == ChunkStatus.FAILED })
+    }
+
+    @Test
+    fun rotatingClientFailsOverOnInvalidKeyAndCompletesJob() = runBlocking {
+        val store = FakeTranslationStore()
+        store.addChunk(id = 1L, chunkIndex = 0, blockCount = 1, sourceText = "⟦1⟧\nHello")
+        store.addChunk(id = 2L, chunkIndex = 1, blockCount = 1, sourceText = "⟦1⟧\nWorld")
+
+        val badCalls = AtomicInteger(0)
+        val goodCalls = AtomicInteger(0)
+        val client = RotatingProviderClient(
+            delegates = listOf(
+                FakeClient { _, _, _, _ ->
+                    badCalls.incrementAndGet()
+                    throw ProviderError(401, "Revoked key", ErrorKind.INVALID_KEY)
+                },
+                FakeClient { model, _, text, _ ->
+                    goodCalls.incrementAndGet()
+                    Translation(text.replace("Hello", "Olá").replace("World", "Mundo"), model, 10L, 10L)
+                },
+            ),
+        )
+
+        val outcome = TranslationEngine(delayFn = {}).runJob(
+            jobId = 109L,
+            client = client,
+            model = "m",
+            store = store,
+            maxConcurrency = 1,
+        )
+
+        assertEquals(JobOutcome.Completed, outcome)
+        assertEquals(1, badCalls.get())
+        assertEquals(2, goodCalls.get())
+        assertEquals(2, store.chunks.count { it.status == ChunkStatus.COMPLETED })
+    }
+
+    @Test
+    fun rotatingClientFailsOverOnRateLimitWithoutPausingJob() = runBlocking {
+        val store = FakeTranslationStore()
+        store.addChunk(id = 1L, chunkIndex = 0, blockCount = 1, sourceText = "⟦1⟧\nFirst")
+        store.addChunk(id = 2L, chunkIndex = 1, blockCount = 1, sourceText = "⟦1⟧\nSecond")
+
+        val delays = mutableListOf<Long>()
+        val client = RotatingProviderClient(
+            delegates = listOf(
+                FakeClient { _, _, _, _ ->
+                    throw ProviderError(429, "Key 1 quota reached", ErrorKind.RATE_LIMIT)
+                },
+                FakeClient { model, _, text, _ ->
+                    Translation(text.replace("First", "Primeiro").replace("Second", "Segundo"), model, 10L, 10L)
+                },
+            ),
+        )
+
+        val outcome = TranslationEngine(delayFn = { delays += it }).runJob(
+            jobId = 110L,
+            client = client,
+            model = "m",
+            store = store,
+            maxConcurrency = 1,
+        )
+
+        assertEquals(JobOutcome.Completed, outcome)
+        assertTrue("Expected zero rate-limit backoff delays when backup key is healthy, got $delays", delays.isEmpty())
+    }
+
+    @Test
+    fun rotatingClientReturnsFailedWhenAllKeysAreInvalidAndWaitingRateLimitWhenAllKeysAreRateLimited() = runBlocking {
+        val invalidStore = FakeTranslationStore()
+        invalidStore.addChunk(id = 1L, chunkIndex = 0, blockCount = 1, sourceText = "⟦1⟧\nSource")
+        val allInvalid = RotatingProviderClient(
+            delegates = listOf(
+                FakeClient { _, _, _, _ -> throw ProviderError(401, "Bad 1", ErrorKind.INVALID_KEY) },
+                FakeClient { _, _, _, _ -> throw ProviderError(401, "Bad 2", ErrorKind.INVALID_KEY) },
+            ),
+        )
+
+        val failedOutcome = TranslationEngine(delayFn = {}).runJob(
+            jobId = 111L,
+            client = allInvalid,
+            model = "m",
+            store = invalidStore,
+            maxConcurrency = 1,
+        )
+        assertTrue("Expected JobOutcome.Failed when all keys are invalid, got $failedOutcome", failedOutcome is JobOutcome.Failed)
+        assertEquals(ChunkStatus.PENDING, invalidStore.chunks[0].status)
+
+        val rateLimitStore = FakeTranslationStore()
+        rateLimitStore.addChunk(id = 1L, chunkIndex = 0, blockCount = 1, sourceText = "⟦1⟧\nSource")
+        var now = 1_000L
+        val allRateLimited = RotatingProviderClient(
+            delegates = listOf(
+                FakeClient { _, _, _, _ -> throw ProviderError(429, "Quota 1", ErrorKind.RATE_LIMIT) },
+                FakeClient { _, _, _, _ -> throw ProviderError(429, "Quota 2", ErrorKind.RATE_LIMIT) },
+            ),
+            rateLimitCooldownMs = 300_000L,
+            nowMs = { now },
+        )
+
+        val waitingOutcome = TranslationEngine(delayFn = { now += 1_000L }).runJob(
+            jobId = 112L,
+            client = allRateLimited,
+            model = "m",
+            store = rateLimitStore,
+            maxConcurrency = 1,
+        )
+        assertTrue(
+            "Expected JobOutcome.WaitingRateLimit when all keys are rate limited, got $waitingOutcome",
+            waitingOutcome is JobOutcome.WaitingRateLimit,
+        )
+        assertEquals(ChunkStatus.PENDING, rateLimitStore.chunks[0].status)
     }
 }

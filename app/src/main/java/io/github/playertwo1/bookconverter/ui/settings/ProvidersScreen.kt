@@ -94,6 +94,7 @@ fun ProvidersScreen(onBack: () -> Unit) {
     var confirmChatGptSignOut by rememberSaveable { mutableStateOf(false) }
     // Stores only the provider enum name so dialog state never holds raw keys or tokens.
     var providerNameToRemoveKey by rememberSaveable { mutableStateOf<String?>(null) }
+    var confirmRemoveLocalConfig by rememberSaveable { mutableStateOf(false) }
 
     AdaptiveInsetContainer {
         Column(
@@ -140,6 +141,7 @@ fun ProvidersScreen(onBack: () -> Unit) {
                     onCancelSignIn = vm::cancelSignIn,
                     onRequestSignOutChatGpt = { confirmChatGptSignOut = true },
                     onRequestRemoveKey = { providerNameToRemoveKey = p.name },
+                    onRequestRemoveLocalConfig = { confirmRemoveLocalConfig = true },
                 )
             }
             Card(Modifier.padding(bottom = 8.dp)) {
@@ -197,22 +199,58 @@ fun ProvidersScreen(onBack: () -> Unit) {
         }
     }
 
-    providerNameToRemoveKey?.let { providerName ->
-        val targetProvider = Provider.entries.firstOrNull { it.name == providerName }
-        val targetRow = targetProvider?.let { p -> rows.firstOrNull { it.provider == p && it.hasKey } }
-        if (targetProvider != null && targetRow != null) {
-            DestructiveConfirmDialog(
-                title = "Remover chave de API?",
-                message = "Deseja remover a chave de API salva para ${targetProvider.label}?",
-                secondaryMessage = "As traduções com ${targetProvider.label} ficarão indisponíveis até que você salve uma nova chave.",
-                confirmLabel = "Remover chave",
-                onConfirm = {
+    val removalRow = providerNameToRemoveKey?.let { name ->
+        Provider.entries.firstOrNull { it.name == name }
+    }?.let { p -> rows.firstOrNull { it.provider == p && it.hasStoredKey } }
+    val showRemoveLocalDialog = removalRow == null &&
+        confirmRemoveLocalConfig &&
+        rows.any { it.provider == Provider.LOCAL && it.hasKey }
+    if (removalRow != null || showRemoveLocalDialog) {
+        val targetProvider = removalRow?.provider
+        val multiple = (removalRow?.keyCount ?: 0) > 1
+        DestructiveConfirmDialog(
+            title = when {
+                targetProvider == null -> "Remover servidor local?"
+                multiple -> "Remover chaves de API?"
+                else -> "Remover chave de API?"
+            },
+            message = when {
+                targetProvider == null ->
+                    "Deseja remover a URL e as credenciais salvas para ${Provider.LOCAL.label}?"
+                multiple ->
+                    "Deseja remover todas as ${removalRow.keyCount} chaves de API salvas para ${targetProvider.label}?"
+                else ->
+                    "Deseja remover a chave de API salva para ${targetProvider.label}?"
+            },
+            secondaryMessage = when {
+                targetProvider == Provider.LOCAL ->
+                    "O servidor local continuará configurado, mas as requisições passarão a ser enviadas sem cabeçalho Authorization."
+                targetProvider != null && multiple ->
+                    "As traduções com ${targetProvider.label} ficarão indisponíveis até que você salve novas chaves."
+                targetProvider != null ->
+                    "As traduções com ${targetProvider.label} ficarão indisponíveis até que você salve uma nova chave."
+                else ->
+                    "Você poderá configurar novamente a URL do Ollama ou LM Studio quando quiser."
+            },
+            confirmLabel = when {
+                targetProvider == null -> "Remover servidor"
+                multiple -> "Remover chaves"
+                else -> "Remover chave"
+            },
+            onConfirm = {
+                if (targetProvider != null) {
                     providerNameToRemoveKey = null
                     vm.removeKey(targetProvider)
-                },
-                onDismiss = { providerNameToRemoveKey = null },
-            )
-        }
+                } else {
+                    confirmRemoveLocalConfig = false
+                    vm.removeLocalConfig()
+                }
+            },
+            onDismiss = {
+                providerNameToRemoveKey = null
+                confirmRemoveLocalConfig = false
+            },
+        )
     }
 }
 
@@ -239,6 +277,7 @@ internal fun ProviderCard(
     onCancelSignIn: () -> Unit,
     onRequestSignOutChatGpt: () -> Unit,
     onRequestRemoveKey: () -> Unit,
+    onRequestRemoveLocalConfig: () -> Unit = {},
 ) {
     val p = row.provider
     val dotColor = providerStatusDotColor(row, BookconverterTheme.colors)
@@ -268,7 +307,10 @@ internal fun ProviderCard(
                     fontSize = 13.sp,
                     modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
                 )
-                row.baseUrl?.let { Text("Gateway: $it", color = BookconverterTheme.colors.textTertiary, fontSize = 12.sp) }
+                row.baseUrl?.let {
+                    val prefix = if (p == Provider.LOCAL) "Servidor" else "Gateway"
+                    Text("$prefix: $it", color = BookconverterTheme.colors.textTertiary, fontSize = 12.sp)
+                }
                 if (!row.tuning.isDefault) {
                     Text(
                         "${row.maxConcurrency} paralelas · ${row.requestIntervalMs} ms · ${row.maxChunkChars} caracteres",
@@ -309,6 +351,7 @@ internal fun ProviderCard(
                     onClearFeedback = onClearFeedback,
                     onVerify = onVerify,
                     onRequestRemoveKey = onRequestRemoveKey,
+                    onRequestRemoveLocalConfig = onRequestRemoveLocalConfig,
                 )
             }
         }
@@ -441,21 +484,41 @@ internal fun ChatGptFields(
 }
 
 @Composable
-private fun statusLine(row: ProviderRow): Pair<String, Color> = when {
-    row.signingIn -> "Aguardando o login no navegador…" to BookconverterTheme.colors.textSecondary
+private fun statusLine(row: ProviderRow): Pair<String, Color> {
+    val text = providerStatusLineText(row)
+    val isFailed = (row.provider == Provider.CHATGPT && row.check is Check.Failed) ||
+        (row.provider != Provider.CHATGPT && row.hasKey && row.check is Check.Failed)
+    val color = if (isFailed && !row.signingIn) BookconverterTheme.colors.danger else BookconverterTheme.colors.textSecondary
+    return text to color
+}
+
+internal fun providerStatusLineText(row: ProviderRow): String = when {
+    row.signingIn -> "Aguardando o login no navegador…"
     // A failed sign-in leaves no session; its message must win over the plain "não conectado".
-    row.provider == Provider.CHATGPT && row.check is Check.Failed -> (row.check as Check.Failed).message to BookconverterTheme.colors.danger
-    row.provider == Provider.CHATGPT && !row.hasKey -> "Não conectado · entrar com a conta" to BookconverterTheme.colors.textSecondary
+    row.provider == Provider.CHATGPT && row.check is Check.Failed -> row.check.message
+    row.provider == Provider.CHATGPT && !row.hasKey -> "Não conectado · entrar com a conta"
     row.provider == Provider.CHATGPT ->
         "Conectado como ${row.account}" +
-            ((row.check as? Check.Ok)?.let { " · ${count(it.models)} modelos" } ?: "") to BookconverterTheme.colors.textSecondary
-    !row.hasKey -> "Sem chave" to BookconverterTheme.colors.textSecondary
-    else -> when (val c = row.check) {
-        Check.Idle -> "Chave salva · verificar conexão" to BookconverterTheme.colors.textSecondary
-        Check.Running -> "Verificando…" to BookconverterTheme.colors.textSecondary
-        is Check.Ok -> "Conectado · ${count(c.models)} modelos" to BookconverterTheme.colors.textSecondary
-        is Check.Failed -> c.message to BookconverterTheme.colors.danger
+            ((row.check as? Check.Ok)?.let { " · ${count(it.models)} modelos" } ?: "")
+    !row.hasKey -> if (row.provider == Provider.LOCAL) "Não configurado" else "Sem chave"
+    else -> configuredProviderStatusText(row)
+}
+
+private fun configuredProviderStatusText(row: ProviderRow): String = when (val c = row.check) {
+    Check.Idle -> when {
+        row.provider == Provider.LOCAL && row.keyCount > 1 ->
+            "Servidor salvo · ${row.keyCount} chaves · verificar conexão"
+        row.provider == Provider.LOCAL -> "Servidor salvo · verificar conexão"
+        row.keyCount > 1 -> "${row.keyCount} chaves salvas · verificar conexão"
+        else -> "Chave salva · verificar conexão"
     }
+    Check.Running -> "Verificando…"
+    is Check.Ok -> if (row.keyCount > 1) {
+        "Conectado · ${row.keyCount} chaves · ${count(c.models)} modelos"
+    } else {
+        "Conectado · ${count(c.models)} modelos"
+    }
+    is Check.Failed -> c.message
 }
 
 @Composable
@@ -475,18 +538,20 @@ internal fun ProviderFields(
     onClearFeedback: () -> Unit,
     onVerify: () -> Unit,
     onRequestRemoveKey: () -> Unit,
+    onRequestRemoveLocalConfig: () -> Unit = {},
 ) {
     val p = row.provider
+    val isLocal = p == Provider.LOCAL
     val focusManager = LocalFocusManager.current
     // Typed key lives only here: plain remember, never rememberSaveable, so it stays out of saved instance state.
     var key by remember(p) { mutableStateOf("") }
-    var url by remember(p) { mutableStateOf(row.baseUrl.orEmpty()) }
+    var url by remember(p) { mutableStateOf(row.baseUrl ?: if (isLocal) p.defaultBase else "") }
     var urlDirty by remember(p) { mutableStateOf(false) }
     var syncedBaseUrl by remember(p) { mutableStateOf(row.baseUrl) }
     if (row.baseUrl != syncedBaseUrl) {
         syncedBaseUrl = row.baseUrl
         if (!urlDirty) {
-            url = row.baseUrl.orEmpty()
+            url = row.baseUrl ?: if (isLocal) p.defaultBase else ""
         }
     }
 
@@ -519,13 +584,31 @@ internal fun ProviderFields(
             key = it
             onClearFeedback()
         },
-        label = "Chave de API",
-        placeholder = if (row.hasKey) "Salva — deixe em branco para manter" else "Cole sua chave",
+        label = if (isLocal) "Chave de API (opcional)" else "Chave de API",
+        placeholder = when {
+            row.keyCount > 1 -> "${row.keyCount} chaves salvas — deixe em branco para manter"
+            row.hasStoredKey -> "Salva — deixe em branco para manter"
+            isLocal -> "Opcional — deixe em branco se não precisar"
+            else -> "Cole uma ou mais chaves (vírgula ou quebra de linha)"
+        },
         isError = validationError?.target == ProviderFieldErrorTarget.API_KEY,
         imeAction = ImeAction.Next,
         keyboardActions = KeyboardActions(
             onNext = { focusManager.moveFocus(FocusDirection.Down) },
         ),
+        singleLine = false,
+        maxLines = 4,
+        supportingText = {
+            Text(
+                if (isLocal) {
+                    "Opcional. Se o servidor exigir autenticação, informe uma ou mais chaves separadas por vírgula ou quebra de linha."
+                } else {
+                    "Separe várias chaves por vírgula ou quebra de linha para rotação automática em caso de limite ou erro."
+                },
+                color = BookconverterTheme.colors.textTertiary,
+                fontSize = 12.sp,
+            )
+        },
     )
     Spacer(Modifier.height(8.dp))
     OutlinedTextField(
@@ -535,7 +618,7 @@ internal fun ProviderFields(
             urlDirty = true
             onClearFeedback()
         },
-        label = { Text("URL base (opcional)") },
+        label = { Text(if (isLocal) "URL do servidor" else "URL base (opcional)") },
         placeholder = { Text(p.defaultBase) },
         isError = validationError?.target == ProviderFieldErrorTarget.BASE_URL,
         keyboardOptions = KeyboardOptions(
@@ -554,7 +637,11 @@ internal fun ProviderFields(
         modifier = Modifier.fillMaxWidth(),
     )
     Text(
-        "Para Cloudflare AI Gateway ou endpoints compatíveis. OpenAI, OpenRouter e Gemini incluem a versão (/v1, /v1beta); Anthropic não.",
+        text = if (isLocal) {
+            "Compatível com Ollama, LM Studio e servidores OpenAI locais. HTTP permitido apenas para localhost, .local e IPs privados de LAN; endereços públicos exigem HTTPS."
+        } else {
+            "Para Cloudflare AI Gateway ou endpoints compatíveis. OpenAI, OpenRouter e Gemini incluem a versão (/v1, /v1beta); Anthropic não."
+        },
         color = BookconverterTheme.colors.textTertiary,
         fontSize = 12.sp,
         modifier = Modifier.padding(top = 4.dp),
@@ -620,7 +707,7 @@ internal fun ProviderFields(
         validationError = validationError,
         saveConfirmation = saveConfirmation,
     )
-    if (row.hasKey) {
+    if (row.hasStoredKey) {
         TextButton(
             onClick = onRequestRemoveKey,
             modifier = Modifier
@@ -628,7 +715,17 @@ internal fun ProviderFields(
                 .padding(top = 4.dp)
                 .defaultMinSize(minHeight = AdaptiveControlsDefaults.MinTouchTargetHeight),
             colors = ButtonDefaults.textButtonColors(contentColor = BookconverterTheme.colors.danger),
-        ) { Text("Remover chave", fontSize = 15.sp) }
+        ) { Text(if (row.keyCount > 1) "Remover chaves (${row.keyCount})" else "Remover chave", fontSize = 15.sp) }
+    }
+    if (isLocal && row.hasKey) {
+        TextButton(
+            onClick = onRequestRemoveLocalConfig,
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(top = 4.dp)
+                .defaultMinSize(minHeight = AdaptiveControlsDefaults.MinTouchTargetHeight),
+            colors = ButtonDefaults.textButtonColors(contentColor = BookconverterTheme.colors.danger),
+        ) { Text("Remover servidor", fontSize = 15.sp) }
     }
 }
 

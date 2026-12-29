@@ -19,6 +19,7 @@ enum class Provider(val label: String, val defaultBaseUrl: String) {
     ANTHROPIC("Anthropic / Claude", "https://api.anthropic.com"),
     GEMINI("Google Gemini", "https://generativelanguage.googleapis.com/v1beta"),
     OPENROUTER("OpenRouter / Genérico", "https://openrouter.ai/api"),
+    LOCAL("Local / Ollama", "http://localhost:11434/v1"),
 }
 
 data class Translation(val text: String, val model: String, val inputTokens: Long?, val outputTokens: Long?)
@@ -88,6 +89,7 @@ fun providerClient(provider: Provider, apiKey: String, baseUrl: String? = null):
     Provider.GEMINI -> GeminiClient(apiKey, baseUrl ?: "https://generativelanguage.googleapis.com/v1beta")
     Provider.ANTHROPIC -> AnthropicClient(apiKey, baseUrl)
     Provider.OPENROUTER -> OpenRouterClient(apiKey, baseUrl)
+    Provider.LOCAL -> LocalLlmClient(apiKey, baseUrl)
 }
 
 /**
@@ -383,12 +385,18 @@ class AnthropicClient(
     }
 }
 
-class OpenRouterClient(
+/**
+ * Shared OpenAI Chat Completions-compatible client used by [OpenRouterClient] and [LocalLlmClient].
+ * Omits the `Authorization` header when [apiKey] is blank so keyless local servers work without credentials.
+ */
+open class OpenAiCompatibleClient(
     private val apiKey: String,
     baseUrl: String? = null,
+    defaultBaseUrl: String,
+    private val extraHeaders: Map<String, String> = emptyMap(),
     private val clientHttp: OkHttpClient = http,
 ) : ProviderClient {
-    private val base = (baseUrl?.trim()?.takeIf { it.isNotEmpty() } ?: Provider.OPENROUTER.defaultBaseUrl).trimEnd('/')
+    private val base = (baseUrl?.trim()?.takeIf { it.isNotEmpty() } ?: defaultBaseUrl).trimEnd('/')
 
     private val chatUrl: String
         get() = when {
@@ -406,9 +414,13 @@ class OpenRouterClient(
 
     private fun req(url: String): Request.Builder = Request.Builder()
         .url(url)
-        .header("Authorization", "Bearer $apiKey")
-        .header("HTTP-Referer", "https://github.com/playertwo1/bookconverter-android")
-        .header("X-Title", "BookConverter")
+        .apply {
+            val trimmedKey = apiKey.trim()
+            if (trimmedKey.isNotEmpty()) {
+                header("Authorization", "Bearer $trimmedKey")
+            }
+            extraHeaders.forEach { (name, value) -> header(name, value) }
+        }
 
     fun fetchModels(): List<String> {
         val request = req(modelsUrl).get().build()
@@ -472,3 +484,34 @@ class OpenRouterClient(
         )
     }
 }
+
+class OpenRouterClient(
+    apiKey: String,
+    baseUrl: String? = null,
+    clientHttp: OkHttpClient = http,
+) : OpenAiCompatibleClient(
+    apiKey = apiKey,
+    baseUrl = baseUrl,
+    defaultBaseUrl = Provider.OPENROUTER.defaultBaseUrl,
+    extraHeaders = OPENROUTER_HEADERS,
+    clientHttp = clientHttp,
+) {
+    private companion object {
+        val OPENROUTER_HEADERS = mapOf(
+            "HTTP-Referer" to "https://github.com/playertwo1/bookconverter-android",
+            "X-Title" to "BookConverter",
+        )
+    }
+}
+
+class LocalLlmClient(
+    apiKey: String = "",
+    baseUrl: String? = null,
+    clientHttp: OkHttpClient = http,
+) : OpenAiCompatibleClient(
+    apiKey = apiKey,
+    baseUrl = baseUrl,
+    defaultBaseUrl = Provider.LOCAL.defaultBaseUrl,
+    extraHeaders = emptyMap(),
+    clientHttp = clientHttp,
+)

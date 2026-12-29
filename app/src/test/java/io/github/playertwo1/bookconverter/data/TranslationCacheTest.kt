@@ -112,7 +112,7 @@ class TranslationCacheTest {
             chunks = chunks,
             preview = basePreview,
             useTranslationCache = false,
-            cachedChunkSources = emptySet(),
+            cachedQueuedChunkIndices = emptySet(),
         ).withRecalculatedPreview()
 
         val withHalfCached = NewTranslationState(
@@ -121,7 +121,7 @@ class TranslationCacheTest {
             chunks = chunks,
             preview = basePreview,
             useTranslationCache = true,
-            cachedChunkSources = setOf(Prompt.encode(chunk0)),
+            cachedQueuedChunkIndices = setOf(0),
         ).withRecalculatedPreview()
 
         val withAllCached = NewTranslationState(
@@ -130,7 +130,7 @@ class TranslationCacheTest {
             chunks = chunks,
             preview = basePreview,
             useTranslationCache = true,
-            cachedChunkSources = setOf(Prompt.encode(chunk0), Prompt.encode(chunk1)),
+            cachedQueuedChunkIndices = setOf(0, 1),
         ).withRecalculatedPreview()
 
         val fullEstimate = (withoutCache.preview as PreviewState.Done).estimate
@@ -152,7 +152,7 @@ class TranslationCacheTest {
             encodedChunks = chunks.map(Prompt::encode),
             preview = basePreview,
             useTranslationCache = true,
-            cachedChunkSources = setOf(Prompt.encode(chunk0)),
+            cachedQueuedChunkIndices = setOf(0),
         )
         assertEquals(1, withPreEncoded.cachedChunkCount)
         assertEquals(listOf(chunk1), withPreEncoded.uncachedQueuedChunks)
@@ -173,6 +173,31 @@ class TranslationCacheTest {
             withPreEncoded.copy(useTranslationCache = false),
         )
         assertEquals(false, io.github.playertwo1.bookconverter.ui.translate.isOnlyCustomInstructionsChanged(baseSig, cacheOffSig))
+    }
+
+    @Test
+    fun indexKeyedCacheHandlesDuplicateSourceTextAndPreservesRollingContextFromCachedPredecessors() {
+        val chunk0 = Chunk(blocks = listOf(Block(0, 0, "<p>Repeated refrain.</p>", "Repeated refrain.")))
+        val chunk1 = Chunk(blocks = listOf(Block(0, 1, "<p>Middle narrative paragraph with context.</p>", "Middle narrative paragraph with context.")))
+        val chunk2 = Chunk(blocks = listOf(Block(0, 2, "<p>Repeated refrain.</p>", "Repeated refrain.")))
+        val chunks = listOf(chunk0, chunk1, chunk2)
+
+        val state = NewTranslationState(
+            provider = Provider.OPENAI,
+            model = "gpt-4o",
+            chunks = chunks,
+            useTranslationCache = true,
+            useSlidingWindowContext = true,
+            slidingWindowParagraphLimit = 2,
+            // Only index 0 is cached; index 2 has identical source text but different preceding context
+            cachedQueuedChunkIndices = setOf(0),
+        )
+
+        assertEquals(1, state.cachedChunkCount)
+        assertEquals(listOf(chunk1, chunk2), state.uncachedQueuedChunks)
+        // Chunk 1's preceding context comes from cached chunk 0; computing over full queuedChunks preserves it
+        val avgContextChars = state.averagePrecedingContextCharsForUncached()
+        assertTrue("Expected positive preceding context chars from cached predecessor, got $avgContextChars", avgContextChars > 0)
     }
 
     @Test

@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<network-security-config>
+    <!--
+        Android network_security_config does not support CIDR ranges or IP wildcards.
+        Cleartext is permitted here for user-configured local/LAN servers (Ollama, LM Studio),
+        while SharedHttpClient enforces that http:// is restricted to loopback, .local,
+        and private LAN IP ranges (RFC 1918, link-local, unique local IPv6).
+    -->
+    <base-config cleartextTrafficPermitted="true">
+        <trust-anchors>
+            <certificates src="system" />
+        </trust-anchors>
+    </base-config>
+</network-security-config>

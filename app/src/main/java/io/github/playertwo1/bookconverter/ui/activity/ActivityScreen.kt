@@ -7,10 +7,12 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -30,9 +32,14 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.SnackbarDuration
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarVisuals
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -42,7 +49,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -55,6 +65,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import io.github.playertwo1.bookconverter.data.JobStatus
 import io.github.playertwo1.bookconverter.data.JobWithBook
 import io.github.playertwo1.bookconverter.ui.components.AdaptiveControlsDefaults
+import io.github.playertwo1.bookconverter.ui.components.AdaptiveFormDialog
 import io.github.playertwo1.bookconverter.ui.components.AdaptiveInsetContainer
 import io.github.playertwo1.bookconverter.ui.components.AdaptiveOutlinedButton
 import io.github.playertwo1.bookconverter.ui.components.JobStatusBadge
@@ -78,99 +89,121 @@ fun ActivityScreen(
     vm: ActivityViewModel = viewModel(),
 ) {
     val uiState by vm.uiState.collectAsStateWithLifecycle()
+    val snackbarHostState = remember { SnackbarHostState() }
     var pendingJobId by rememberSaveable { mutableStateOf<Long?>(null) }
     var pendingActionType by rememberSaveable { mutableStateOf<String?>(null) }
     var pendingBookTitle by rememberSaveable { mutableStateOf<String?>(null) }
     var budgetDialogJobId by rememberSaveable { mutableStateOf<Long?>(null) }
 
+    LaunchedEffect(uiState.feedback) {
+        val banner = uiState.feedback ?: return@LaunchedEffect
+        snackbarHostState.currentSnackbarData?.dismiss()
+        snackbarHostState.showSnackbar(
+            ActivitySnackbarVisuals(
+                message = banner.message,
+                isError = banner.isError,
+            ),
+        )
+        vm.dismissFeedback()
+    }
+
     AdaptiveInsetContainer(modifier = modifier, includeIme = false) {
-        LazyColumn(
-            modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(start = 24.dp, end = 24.dp, top = 24.dp, bottom = 96.dp),
-        ) {
-            item {
-                Text("Atividade", style = MaterialTheme.typography.displaySmall, color = BookconverterTheme.colors.textPrimary)
-                Spacer(Modifier.height(20.dp))
+        Box(modifier = Modifier.fillMaxSize()) {
+            LazyColumn(
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(start = 24.dp, end = 24.dp, top = 24.dp, bottom = 96.dp),
+            ) {
+                item {
+                    Text("Atividade", style = MaterialTheme.typography.displaySmall, color = BookconverterTheme.colors.textPrimary)
+                    Spacer(Modifier.height(20.dp))
+                }
+
+                if (uiState.isEmpty) {
+                    item {
+                        EmptyActivityView(onOpenLibrary = onOpenLibrary)
+                    }
+                } else {
+                    // 1. Active / In Progress Section
+                    if (uiState.activeJobs.isNotEmpty()) {
+                        item {
+                            SectionHeader("Em andamento")
+                        }
+                        items(uiState.activeJobs, key = { it.id }) { job ->
+                            ActiveJobCard(
+                                job = job,
+                                onPause = { vm.pauseJob(job.id) },
+                                onResume = { clearBudget -> vm.resumeJob(job.id, clearBudget) },
+                                onRetryNow = { vm.retryJobNow(isBatchCheck = job.status == JobStatus.WAITING_BATCH) },
+                                onIncreaseBudget = { budgetDialogJobId = job.id },
+                                onReconfigure = { onStartNewTranslation(job.bookId) },
+                                onCancel = {
+                                    pendingJobId = job.id
+                                    pendingActionType = "cancel"
+                                    pendingBookTitle = job.bookTitle
+                                },
+                                onReviewExport = { onReviewExport(job.id) },
+                            )
+                            Spacer(Modifier.height(16.dp))
+                        }
+                    }
+
+                    // 2. Queue Section
+                    if (uiState.queuedJobs.isNotEmpty()) {
+                        item {
+                            SectionHeader("Fila de espera (${uiState.queuedJobs.size})")
+                        }
+                        itemsIndexed(uiState.queuedJobs, key = { _, job -> job.id }) { index, job ->
+                            QueuedJobCard(
+                                position = index + 1,
+                                job = job,
+                                onCancel = {
+                                    pendingJobId = job.id
+                                    pendingActionType = "cancel"
+                                    pendingBookTitle = job.bookTitle
+                                },
+                            )
+                            Spacer(Modifier.height(12.dp))
+                        }
+                    }
+
+                    // 3. History Section
+                    if (uiState.historyJobs.isNotEmpty()) {
+                        item {
+                            SectionHeader("Histórico")
+                        }
+                        items(uiState.historyJobs, key = { it.id }) { job ->
+                            HistoryJobCard(
+                                job = job,
+                                onResume = { vm.resumeJob(job.id) },
+                                onOpenProviders = onOpenProviders,
+                                onStartNewTranslation = { onStartNewTranslation(job.bookId) },
+                                onDelete = {
+                                    pendingJobId = job.id
+                                    pendingActionType = "delete"
+                                    pendingBookTitle = job.bookTitle
+                                },
+                                onReviewExport = { onReviewExport(job.id) },
+                            )
+                            Spacer(Modifier.height(12.dp))
+                        }
+                    }
+                }
             }
 
-            uiState.feedback?.let { banner ->
-                item {
-                    ActivityFeedbackBannerCard(
-                        banner = banner,
-                        onDismiss = { vm.dismissFeedback() },
-                    )
-                }
-            }
-
-            if (uiState.isEmpty) {
-                item {
-                    EmptyActivityView(onOpenLibrary = onOpenLibrary)
-                }
-            } else {
-                // 1. Active / In Progress Section
-                if (uiState.activeJobs.isNotEmpty()) {
-                    item {
-                        SectionHeader("Em andamento")
-                    }
-                    items(uiState.activeJobs, key = { it.id }) { job ->
-                        ActiveJobCard(
-                            job = job,
-                            onPause = { vm.pauseJob(job.id) },
-                            onResume = { clearBudget -> vm.resumeJob(job.id, clearBudget) },
-                            onRetryNow = { vm.retryJobNow(isBatchCheck = job.status == JobStatus.WAITING_BATCH) },
-                            onIncreaseBudget = { budgetDialogJobId = job.id },
-                            onReconfigure = { onStartNewTranslation(job.bookId) },
-                            onCancel = {
-                                pendingJobId = job.id
-                                pendingActionType = "cancel"
-                                pendingBookTitle = job.bookTitle
-                            },
-                            onReviewExport = { onReviewExport(job.id) },
-                        )
-                        Spacer(Modifier.height(16.dp))
-                    }
-                }
-
-                // 2. Queue Section
-                if (uiState.queuedJobs.isNotEmpty()) {
-                    item {
-                        SectionHeader("Fila de espera (${uiState.queuedJobs.size})")
-                    }
-                    itemsIndexed(uiState.queuedJobs, key = { _, job -> job.id }) { index, job ->
-                        QueuedJobCard(
-                            position = index + 1,
-                            job = job,
-                            onCancel = {
-                                pendingJobId = job.id
-                                pendingActionType = "cancel"
-                                pendingBookTitle = job.bookTitle
-                            },
-                        )
-                        Spacer(Modifier.height(12.dp))
-                    }
-                }
-
-                // 3. History Section
-                if (uiState.historyJobs.isNotEmpty()) {
-                    item {
-                        SectionHeader("Histórico")
-                    }
-                    items(uiState.historyJobs, key = { it.id }) { job ->
-                        HistoryJobCard(
-                            job = job,
-                            onResume = { vm.resumeJob(job.id) },
-                            onOpenProviders = onOpenProviders,
-                            onStartNewTranslation = { onStartNewTranslation(job.bookId) },
-                            onDelete = {
-                                pendingJobId = job.id
-                                pendingActionType = "delete"
-                                pendingBookTitle = job.bookTitle
-                            },
-                            onReviewExport = { onReviewExport(job.id) },
-                        )
-                        Spacer(Modifier.height(12.dp))
-                    }
-                }
+            SnackbarHost(
+                hostState = snackbarHostState,
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(start = 16.dp, end = 16.dp, bottom = 84.dp)
+                    .testTag("activity_snackbar_host"),
+            ) { data ->
+                val isError = (data.visuals as? ActivitySnackbarVisuals)?.isError == true
+                ActivityFeedbackSnackbar(
+                    message = data.visuals.message,
+                    actionLabel = data.visuals.actionLabel ?: "OK",
+                    isError = isError,
+                    onAction = { data.performAction() },
+                )
             }
         }
     }
@@ -215,38 +248,60 @@ fun ActivityScreen(
     }
 }
 
+private data class ActivitySnackbarVisuals(
+    override val message: String,
+    val isError: Boolean,
+    override val actionLabel: String? = "OK",
+    override val withDismissAction: Boolean = false,
+    override val duration: SnackbarDuration = if (isError) SnackbarDuration.Long else SnackbarDuration.Short,
+) : SnackbarVisuals
+
 @Composable
-private fun ActivityFeedbackBannerCard(
-    banner: ActivityFeedbackBanner,
-    onDismiss: () -> Unit,
+private fun ActivityFeedbackSnackbar(
+    message: String,
+    actionLabel: String,
+    isError: Boolean,
+    onAction: () -> Unit,
 ) {
-    val accentColor = if (banner.isError) BookconverterTheme.colors.danger else BookconverterTheme.colors.positive
+    val accentColor = if (isError) BookconverterTheme.colors.danger else BookconverterTheme.colors.positive
+    val actionColor = if (isError) BookconverterTheme.colors.danger else BookconverterTheme.colors.accentText
     M3Surface(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(bottom = 16.dp),
+            .semantics { liveRegion = LiveRegionMode.Polite },
         color = BookconverterTheme.colors.surface,
-        shape = RoundedCornerShape(16.dp),
-        border = BorderStroke(1.dp, accentColor.copy(alpha = 0.5f)),
+        shape = RoundedCornerShape(14.dp),
+        border = BorderStroke(1.dp, BookconverterTheme.colors.stroke),
+        shadowElevation = 6.dp,
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(start = 16.dp, top = 10.dp, end = 8.dp, bottom = 10.dp),
+                .height(IntrinsicSize.Min),
             verticalAlignment = Alignment.CenterVertically,
         ) {
+            Box(
+                modifier = Modifier
+                    .width(4.dp)
+                    .fillMaxHeight()
+                    .background(accentColor),
+            )
             Text(
-                text = banner.message,
-                color = accentColor,
+                text = message,
+                color = BookconverterTheme.colors.textPrimary,
                 fontSize = 14.sp,
                 fontWeight = FontWeight.Medium,
-                modifier = Modifier.weight(1f),
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(start = 14.dp, top = 12.dp, end = 8.dp, bottom = 12.dp),
             )
             TextButton(
-                onClick = onDismiss,
-                modifier = Modifier.defaultMinSize(minHeight = AdaptiveControlsDefaults.MinTouchTargetHeight),
+                onClick = onAction,
+                modifier = Modifier
+                    .padding(end = 6.dp)
+                    .defaultMinSize(minHeight = AdaptiveControlsDefaults.MinTouchTargetHeight),
             ) {
-                Text("OK", color = BookconverterTheme.colors.textPrimary)
+                Text(actionLabel, color = actionColor, fontWeight = FontWeight.SemiBold)
             }
         }
     }
@@ -413,7 +468,9 @@ private fun ActiveJobCard(
                         }
                         PrimaryButton(
                             onClick = onRetryNow,
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .semantics { contentDescription = "$immediateLabel tradução de ${job.bookTitle}" },
                             minHeight = AdaptiveControlsDefaults.MinTouchTargetHeight,
                         ) {
                             Text(immediateLabel, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
@@ -426,7 +483,10 @@ private fun ActiveJobCard(
                     ) {
                         Button(
                             onClick = onPause,
-                            modifier = Modifier.weight(1f).defaultMinSize(minHeight = AdaptiveControlsDefaults.MinTouchTargetHeight),
+                            modifier = Modifier
+                                .weight(1f)
+                                .defaultMinSize(minHeight = AdaptiveControlsDefaults.MinTouchTargetHeight)
+                                .semantics { contentDescription = "Pausar tradução de ${job.bookTitle}" },
                             shape = RoundedCornerShape(12.dp),
                             colors = ButtonDefaults.buttonColors(
                                 containerColor = BookconverterTheme.colors.field,
@@ -437,7 +497,10 @@ private fun ActiveJobCard(
                         }
                         OutlinedButton(
                             onClick = onCancel,
-                            modifier = Modifier.weight(1f).defaultMinSize(minHeight = AdaptiveControlsDefaults.MinTouchTargetHeight),
+                            modifier = Modifier
+                                .weight(1f)
+                                .defaultMinSize(minHeight = AdaptiveControlsDefaults.MinTouchTargetHeight)
+                                .semantics { contentDescription = "Cancelar tradução de ${job.bookTitle}" },
                             shape = RoundedCornerShape(12.dp),
                             border = BorderStroke(1.dp, BookconverterTheme.colors.danger),
                             colors = ButtonDefaults.outlinedButtonColors(contentColor = BookconverterTheme.colors.danger),
@@ -453,13 +516,18 @@ private fun ActiveJobCard(
                     ) {
                         PrimaryButton(
                             onClick = { onResume(false) },
-                            modifier = Modifier.weight(1f),
+                            modifier = Modifier
+                                .weight(1f)
+                                .semantics { contentDescription = "Retomar tradução de ${job.bookTitle}" },
                         ) {
                             Text("Retomar", fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
                         }
                         OutlinedButton(
                             onClick = onCancel,
-                            modifier = Modifier.weight(1f).defaultMinSize(minHeight = AdaptiveControlsDefaults.MinTouchTargetHeight),
+                            modifier = Modifier
+                                .weight(1f)
+                                .defaultMinSize(minHeight = AdaptiveControlsDefaults.MinTouchTargetHeight)
+                                .semantics { contentDescription = "Cancelar tradução de ${job.bookTitle}" },
                             shape = RoundedCornerShape(12.dp),
                             border = BorderStroke(1.dp, BookconverterTheme.colors.danger),
                             colors = ButtonDefaults.outlinedButtonColors(contentColor = BookconverterTheme.colors.danger),
@@ -478,12 +546,18 @@ private fun ActiveJobCard(
                         if (batchBlocked) {
                             PrimaryButton(
                                 onClick = { onResume(true) },
+                                modifier = Modifier.semantics {
+                                    contentDescription = "Continuar sem teto tradução de ${job.bookTitle}"
+                                },
                                 minHeight = AdaptiveControlsDefaults.MinTouchTargetHeight,
                             ) {
                                 Text("Continuar sem teto", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
                             }
                             AdaptiveOutlinedButton(
                                 onClick = onReconfigure,
+                                modifier = Modifier.semantics {
+                                    contentDescription = "Reconfigurar tradução de ${job.bookTitle}"
+                                },
                                 minHeight = AdaptiveControlsDefaults.MinTouchTargetHeight,
                                 shape = RoundedCornerShape(12.dp),
                             ) {
@@ -492,12 +566,18 @@ private fun ActiveJobCard(
                         } else {
                             PrimaryButton(
                                 onClick = onIncreaseBudget,
+                                modifier = Modifier.semantics {
+                                    contentDescription = "Aumentar teto de ${job.bookTitle}"
+                                },
                                 minHeight = AdaptiveControlsDefaults.MinTouchTargetHeight,
                             ) {
                                 Text("Aumentar teto", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
                             }
                             AdaptiveOutlinedButton(
                                 onClick = { onResume(true) },
+                                modifier = Modifier.semantics {
+                                    contentDescription = "Continuar sem teto tradução de ${job.bookTitle}"
+                                },
                                 minHeight = AdaptiveControlsDefaults.MinTouchTargetHeight,
                                 shape = RoundedCornerShape(12.dp),
                             ) {
@@ -506,6 +586,9 @@ private fun ActiveJobCard(
                         }
                         AdaptiveOutlinedButton(
                             onClick = onCancel,
+                            modifier = Modifier.semantics {
+                                contentDescription = "Cancelar tradução de ${job.bookTitle}"
+                            },
                             minHeight = AdaptiveControlsDefaults.MinTouchTargetHeight,
                             shape = RoundedCornerShape(12.dp),
                             border = BorderStroke(1.dp, BookconverterTheme.colors.danger),
@@ -523,7 +606,8 @@ private fun ActiveJobCard(
                     onClick = onReviewExport,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .defaultMinSize(minHeight = 48.dp),
+                        .defaultMinSize(minHeight = 48.dp)
+                        .semantics { contentDescription = "Revisar ou exportar tradução de ${job.bookTitle}" },
                     shape = RoundedCornerShape(12.dp),
                     border = BorderStroke(1.dp, BookconverterTheme.colors.stroke),
                     colors = ButtonDefaults.outlinedButtonColors(contentColor = BookconverterTheme.colors.textPrimary),
@@ -707,7 +791,9 @@ private fun HistoryJobCard(
                 if (job.status == JobStatus.COMPLETED) {
                     PrimaryButton(
                         onClick = onReviewExport,
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .semantics { contentDescription = "Revisar ou exportar tradução de ${job.bookTitle}" },
                     ) {
                         Text("Revisar / Exportar", fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
                     }
@@ -716,7 +802,8 @@ private fun HistoryJobCard(
                         onClick = onReviewExport,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .defaultMinSize(minHeight = 48.dp),
+                            .defaultMinSize(minHeight = 48.dp)
+                            .semantics { contentDescription = "Revisar ou exportar tradução de ${job.bookTitle}" },
                         shape = RoundedCornerShape(12.dp),
                         colors = ButtonDefaults.buttonColors(
                             containerColor = BookconverterTheme.colors.field,
@@ -739,13 +826,18 @@ private fun HistoryJobCard(
                     recovery?.kind == FailedJobRecoveryKind.CREDENTIAL -> {
                         PrimaryButton(
                             onClick = onOpenProviders,
+                            modifier = Modifier.semantics {
+                                contentDescription = "Abrir provedores para ${job.bookTitle}"
+                            },
                             minHeight = AdaptiveControlsDefaults.MinTouchTargetHeight,
                         ) {
                             Text("Abrir provedores", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
                         }
                         TextButton(
                             onClick = onResume,
-                            modifier = Modifier.defaultMinSize(minHeight = AdaptiveControlsDefaults.MinTouchTargetHeight),
+                            modifier = Modifier
+                                .defaultMinSize(minHeight = AdaptiveControlsDefaults.MinTouchTargetHeight)
+                                .semantics { contentDescription = "Retomar tradução de ${job.bookTitle}" },
                         ) {
                             Text("Retomar", color = BookconverterTheme.colors.accentText, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
                         }
@@ -753,6 +845,9 @@ private fun HistoryJobCard(
                     recovery?.kind == FailedJobRecoveryKind.UNSUPPORTED_BATCH -> {
                         PrimaryButton(
                             onClick = onStartNewTranslation,
+                            modifier = Modifier.semantics {
+                                contentDescription = "Iniciar nova tradução de ${job.bookTitle}"
+                            },
                             minHeight = AdaptiveControlsDefaults.MinTouchTargetHeight,
                         ) {
                             Text("Nova tradução", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
@@ -761,7 +856,9 @@ private fun HistoryJobCard(
                     job.status == JobStatus.FAILED || job.status == JobStatus.CANCELLED -> {
                         TextButton(
                             onClick = onResume,
-                            modifier = Modifier.defaultMinSize(minHeight = AdaptiveControlsDefaults.MinTouchTargetHeight),
+                            modifier = Modifier
+                                .defaultMinSize(minHeight = AdaptiveControlsDefaults.MinTouchTargetHeight)
+                                .semantics { contentDescription = "Retomar tradução de ${job.bookTitle}" },
                         ) {
                             Text("Retomar", color = BookconverterTheme.colors.accentText, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
                         }
@@ -769,7 +866,9 @@ private fun HistoryJobCard(
                 }
                 TextButton(
                     onClick = onDelete,
-                    modifier = Modifier.defaultMinSize(minHeight = AdaptiveControlsDefaults.MinTouchTargetHeight),
+                    modifier = Modifier
+                        .defaultMinSize(minHeight = AdaptiveControlsDefaults.MinTouchTargetHeight)
+                        .semantics { contentDescription = "Excluir tradução de ${job.bookTitle}" },
                 ) {
                     Text("Excluir", color = BookconverterTheme.colors.textSecondary, fontSize = 13.sp)
                 }
@@ -879,63 +978,9 @@ private fun IncreaseBudgetDialog(
     }
     val validation = validateNewTokenBudget(budgetInput, usedTokens)
 
-    AlertDialog(
+    AdaptiveFormDialog(
+        title = "Aumentar teto de tokens",
         onDismissRequest = onDismiss,
-        containerColor = BookconverterTheme.colors.surface,
-        titleContentColor = BookconverterTheme.colors.textPrimary,
-        textContentColor = BookconverterTheme.colors.textSecondary,
-        title = {
-            Text("Aumentar teto de tokens")
-        },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Text(
-                    text = "Defina um novo teto acima de ${count(usedTokens)} tokens já usados em \"${job.bookTitle}\".",
-                    fontSize = 14.sp,
-                    color = BookconverterTheme.colors.textPrimary,
-                )
-                job.tokenBudget?.let { current ->
-                    Text(
-                        text = "Teto atual: ${count(current)} tokens",
-                        fontSize = 12.sp,
-                        color = BookconverterTheme.colors.textSecondary,
-                    )
-                }
-                FlowRow(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    presets.forEach { preset ->
-                        AdaptiveOutlinedButton(
-                            onClick = { budgetInput = preset.targetBudget.toString() },
-                            minHeight = AdaptiveControlsDefaults.MinTouchTargetHeight,
-                            shape = RoundedCornerShape(12.dp),
-                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
-                        ) {
-                            Text(preset.label, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                        }
-                    }
-                }
-                OutlinedTextField(
-                    value = budgetInput,
-                    onValueChange = { next -> budgetInput = next.filter(Char::isDigit) },
-                    modifier = Modifier.fillMaxWidth(),
-                    singleLine = true,
-                    label = { Text("Novo teto de tokens") },
-                    isError = validation is BudgetValidationResult.Invalid,
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                    colors = bookconverterTextFieldColors(),
-                )
-                if (validation is BudgetValidationResult.Invalid) {
-                    Text(
-                        text = validation.message,
-                        color = BookconverterTheme.colors.danger,
-                        fontSize = 12.sp,
-                    )
-                }
-            }
-        },
         confirmButton = {
             PrimaryButton(
                 onClick = {
@@ -949,15 +994,56 @@ private fun IncreaseBudgetDialog(
                 Text("Salvar e retomar", fontWeight = FontWeight.SemiBold)
             }
         },
-        dismissButton = {
-            TextButton(
-                onClick = onDismiss,
-                modifier = Modifier.defaultMinSize(minHeight = AdaptiveControlsDefaults.MinTouchTargetHeight),
-            ) {
-                Text("Cancelar", color = BookconverterTheme.colors.textSecondary)
+        dismissLabel = "Cancelar",
+    ) {
+        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Text(
+                text = "Defina um novo teto acima de ${count(usedTokens)} tokens já usados em \"${job.bookTitle}\".",
+                fontSize = 14.sp,
+                color = BookconverterTheme.colors.textPrimary,
+            )
+            job.tokenBudget?.let { current ->
+                Text(
+                    text = "Teto atual: ${count(current)} tokens",
+                    fontSize = 12.sp,
+                    color = BookconverterTheme.colors.textSecondary,
+                )
             }
-        },
-    )
+            FlowRow(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                presets.forEach { preset ->
+                    AdaptiveOutlinedButton(
+                        onClick = { budgetInput = preset.targetBudget.toString() },
+                        minHeight = AdaptiveControlsDefaults.MinTouchTargetHeight,
+                        shape = RoundedCornerShape(12.dp),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                    ) {
+                        Text(preset.label, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                    }
+                }
+            }
+            OutlinedTextField(
+                value = budgetInput,
+                onValueChange = { next -> budgetInput = next.filter(Char::isDigit) },
+                modifier = Modifier.fillMaxWidth(),
+                singleLine = true,
+                label = { Text("Novo teto de tokens") },
+                isError = validation is BudgetValidationResult.Invalid,
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                colors = bookconverterTextFieldColors(),
+            )
+            if (validation is BudgetValidationResult.Invalid) {
+                Text(
+                    text = validation.message,
+                    color = BookconverterTheme.colors.danger,
+                    fontSize = 12.sp,
+                )
+            }
+        }
+    }
 }
 
 @Composable

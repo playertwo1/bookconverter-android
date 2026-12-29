@@ -75,11 +75,72 @@ class AdaptiveFormDialogContractTest {
             findReplaceSection.contains("AdaptiveToggleChip("),
         )
 
-        val translateSrc = resolveSource("io/github/playertwo1/bookconverter/ui/translate/NewTranslationScreen.kt")
+        val setupComponentsSrc = resolveSource("io/github/playertwo1/bookconverter/ui/translate/TranslationSetupComponents.kt")
         assertEquals(
-            "NewTranslationScreen must use AdaptiveFormDialog for provider consent dialog",
+            "TranslationSetupComponents must use AdaptiveFormDialog for shared ProviderConsentDialog",
             1,
-            Regex("""AdaptiveFormDialog\s*\(""").findAll(translateSrc).count(),
+            Regex("""AdaptiveFormDialog\s*\(""").findAll(setupComponentsSrc).count(),
+        )
+        val translateSrc = resolveSource("io/github/playertwo1/bookconverter/ui/translate/NewTranslationScreen.kt")
+        assertTrue(
+            "NewTranslationScreen must delegate consent dialog to shared ProviderConsentDialog",
+            translateSrc.contains("ProviderConsentDialog("),
+        )
+        val batchSrc = resolveSource("io/github/playertwo1/bookconverter/ui/translate/BatchTranslationScreen.kt")
+        assertTrue(
+            "BatchTranslationScreen must delegate consent dialog to shared ProviderConsentDialog",
+            batchSrc.contains("ProviderConsentDialog("),
+        )
+    }
+
+    @Test
+    fun activityScreenPinsSnackbarUsesAdaptiveFormDialogAndBookScopedSemantics() {
+        val src = resolveSource("io/github/playertwo1/bookconverter/ui/activity/ActivityScreen.kt")
+        assertTrue("ActivityScreen must render a pinned SnackbarHost", src.contains("SnackbarHost("))
+        assertTrue(
+            "ActivityScreen must not render feedback inline as ActivityFeedbackBannerCard",
+            !src.contains("ActivityFeedbackBannerCard("),
+        )
+        assertEquals(
+            "ActivityScreen must use AdaptiveFormDialog for IncreaseBudgetDialog",
+            1,
+            Regex("""AdaptiveFormDialog\s*\(""").findAll(src).count(),
+        )
+        val activeCardSection = src.substringAfter("private fun ActiveJobCard(").substringBefore("private fun QueuedJobCard(")
+        assertTrue(
+            "ActiveJobCard must expose book-scoped contentDescription semantics",
+            activeCardSection.contains("contentDescription = ") && activeCardSection.contains("\${job.bookTitle}"),
+        )
+        val historyCardSection = src.substringAfter("private fun HistoryJobCard(").substringBefore("private fun BatchPill(")
+        assertTrue(
+            "HistoryJobCard must expose book-scoped contentDescription semantics",
+            historyCardSection.contains("contentDescription = ") && historyCardSection.contains("\${job.bookTitle}"),
+        )
+    }
+
+    @Test
+    fun settingsScreenUsesScrollableDriveFolderDialogAndRadioSelectableSemantics() {
+        val src = resolveSource("io/github/playertwo1/bookconverter/ui/settings/SettingsScreen.kt")
+        val driveDialogSection = src.substringAfter("private fun DriveFolderPickerDialog(")
+            .substringBefore("private fun StatusBanner(")
+        assertEquals(
+            "DriveFolderPickerDialog must use AdaptiveFormDialog",
+            1,
+            Regex("""AdaptiveFormDialog\s*\(""").findAll(driveDialogSection).count(),
+        )
+        assertTrue(
+            "DriveFolderPickerDialog must not nest LazyColumn inside AdaptiveFormDialog",
+            !driveDialogSection.contains("LazyColumn("),
+        )
+        val slidingWindowSection = src.substringAfter("private fun SlidingWindowSettingsCard(")
+            .substringBefore("private fun BackupSettingsCard(")
+        assertTrue(
+            "SlidingWindowSettingsCard must use Modifier.selectable with Role.RadioButton",
+            slidingWindowSection.contains(".selectable(") && slidingWindowSection.contains("role = Role.RadioButton"),
+        )
+        assertTrue(
+            "SlidingWindowSettingsCard must not use clickable(role = Role.RadioButton)",
+            !slidingWindowSection.contains(".clickable(role = Role.RadioButton)"),
         )
     }
 

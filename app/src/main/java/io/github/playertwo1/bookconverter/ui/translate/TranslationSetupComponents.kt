@@ -1,5 +1,9 @@
 package io.github.playertwo1.bookconverter.ui.translate
 
+import android.Manifest
+import android.content.pm.PackageManager
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -33,9 +37,11 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
@@ -43,12 +49,16 @@ import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.content.ContextCompat
 import io.github.playertwo1.bookconverter.core.provider.EFFORT_LEVELS
 import io.github.playertwo1.bookconverter.core.provider.Provider
 import io.github.playertwo1.bookconverter.data.SeriesSummary
+import io.github.playertwo1.bookconverter.data.label
 import io.github.playertwo1.bookconverter.data.privacyUrl
 import io.github.playertwo1.bookconverter.data.shortLabel
 import io.github.playertwo1.bookconverter.ui.components.AdaptiveControlsDefaults
+import io.github.playertwo1.bookconverter.ui.components.AdaptiveFormDialog
+import io.github.playertwo1.bookconverter.ui.components.AdaptiveOutlinedButton
 import io.github.playertwo1.bookconverter.ui.components.AdaptiveSwitchRow
 import io.github.playertwo1.bookconverter.ui.count
 import io.github.playertwo1.bookconverter.ui.theme.BookconverterTheme
@@ -412,6 +422,16 @@ internal fun BatchApiModeCard(
 
 @Composable
 internal fun ProviderPrivacyNotice(provider: Provider) {
+    val privacyUrl = provider.privacyUrl
+    if (privacyUrl == null) {
+        Text(
+            "O texto é enviado apenas ao servidor local ou na sua rede local (LAN) configurado em Ajustes. Nenhum provedor de nuvem de terceiros recebe o conteúdo.",
+            fontSize = 13.sp,
+            color = BookconverterTheme.colors.textSecondary,
+            modifier = Modifier.padding(top = 8.dp),
+        )
+        return
+    }
     val uriHandler = LocalUriHandler.current
     Box(
         modifier = Modifier
@@ -422,12 +442,12 @@ internal fun ProviderPrivacyNotice(provider: Provider) {
             .clickable(
                 role = Role.Button,
                 onClickLabel = "Abrir política de privacidade",
-            ) { uriHandler.openUri(provider.privacyUrl) }
+            ) { uriHandler.openUri(privacyUrl) }
             .padding(vertical = 8.dp),
         contentAlignment = Alignment.CenterStart,
     ) {
         Text(
-            provider.privacyUrl,
+            privacyUrl,
             color = BookconverterTheme.colors.accentText,
             fontSize = 13.sp,
             textDecoration = TextDecoration.Underline,
@@ -808,6 +828,248 @@ internal fun TranslationStartFooter(
                     fontSize = 16.sp,
                     fontWeight = FontWeight.SemiBold,
                 )
+            }
+        }
+    }
+}
+
+@Composable
+internal fun rememberNotificationPermissionStartHandler(
+    canStart: () -> Boolean = { true },
+    onProceed: () -> Unit,
+): () -> Unit {
+    val context = LocalContext.current
+    val launcher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission(),
+    ) { _ ->
+        if (canStart()) {
+            onProceed()
+        }
+    }
+    return {
+        if (canStart()) {
+            val granted = ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.POST_NOTIFICATIONS,
+            ) == PackageManager.PERMISSION_GRANTED
+            if (!granted) {
+                launcher.launch(Manifest.permission.POST_NOTIFICATIONS)
+            } else {
+                onProceed()
+            }
+        }
+    }
+}
+
+@Composable
+internal fun TranslationSetupTopBar(
+    title: String,
+    onBack: () -> Unit,
+    backEnabled: Boolean = true,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 24.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(
+            Modifier
+                .size(48.dp)
+                .clickable(
+                    enabled = backEnabled,
+                    role = Role.Button,
+                    onClickLabel = "Voltar",
+                    onClick = onBack,
+                )
+                .semantics { contentDescription = "Voltar" },
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(
+                "‹",
+                fontSize = 28.sp,
+                color = if (backEnabled) {
+                    BookconverterTheme.colors.textPrimary
+                } else {
+                    BookconverterTheme.colors.textTertiary
+                },
+                modifier = Modifier.clearAndSetSemantics {},
+            )
+        }
+        Text(
+            title,
+            fontSize = 17.sp,
+            color = BookconverterTheme.colors.textPrimary,
+            fontWeight = FontWeight.SemiBold,
+        )
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun TranslationLoadErrorCard(
+    message: String,
+    onRetry: () -> Unit,
+    onBack: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    M3Surface(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(top = 24.dp),
+        shape = RoundedCornerShape(16.dp),
+        color = BookconverterTheme.colors.dangerSoft,
+        border = BorderStroke(1.dp, BookconverterTheme.colors.danger),
+    ) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Text(
+                text = message,
+                color = BookconverterTheme.colors.danger,
+                fontSize = 14.sp,
+                fontWeight = FontWeight.Medium,
+            )
+            FlowRow(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                PrimaryButton(
+                    onClick = onRetry,
+                    minHeight = AdaptiveControlsDefaults.MinTouchTargetHeight,
+                    shape = RoundedCornerShape(12.dp),
+                ) {
+                    Text("Tentar novamente", fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                }
+                AdaptiveOutlinedButton(
+                    onClick = onBack,
+                    minHeight = AdaptiveControlsDefaults.MinTouchTargetHeight,
+                    shape = RoundedCornerShape(12.dp),
+                ) {
+                    Text("Voltar", fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+internal fun TranslationCacheCard(
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+    subtitle: String,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    highlightSubtitle: Boolean = false,
+) {
+    val primaryColor = if (enabled) BookconverterTheme.colors.textPrimary else BookconverterTheme.colors.textTertiary
+    M3Surface(
+        modifier = modifier
+            .padding(top = 12.dp)
+            .fillMaxWidth(),
+        color = BookconverterTheme.colors.surface,
+        shape = RoundedCornerShape(16.dp),
+        border = BorderStroke(1.dp, BookconverterTheme.colors.stroke),
+    ) {
+        AdaptiveSwitchRow(
+            checked = checked,
+            onCheckedChange = onCheckedChange,
+            enabled = enabled,
+            modifier = Modifier
+                .fillMaxWidth()
+                .defaultMinSize(minHeight = 64.dp)
+                .clip(RoundedCornerShape(16.dp)),
+            contentPadding = PaddingValues(16.dp),
+            spacing = 12.dp,
+        ) {
+            Column(Modifier.weight(1f)) {
+                Text(
+                    "Reaproveitar cache local",
+                    color = primaryColor,
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                Text(
+                    subtitle,
+                    color = if (highlightSubtitle) {
+                        BookconverterTheme.colors.accent
+                    } else {
+                        BookconverterTheme.colors.textSecondary
+                    },
+                    fontSize = 12.sp,
+                    modifier = Modifier.padding(top = 4.dp),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+internal fun ProviderConsentDialog(
+    provider: Provider,
+    bodyText: String,
+    confirmLabel: String,
+    onConfirm: () -> Unit,
+    onDismiss: () -> Unit,
+    confirmEnabled: Boolean = true,
+) {
+    AdaptiveFormDialog(
+        title = "Enviar texto para ${provider.label}?",
+        onDismissRequest = onDismiss,
+        confirmButton = {
+            TextButton(
+                enabled = confirmEnabled,
+                onClick = onConfirm,
+                modifier = Modifier.defaultMinSize(
+                    minHeight = AdaptiveControlsDefaults.MinTouchTargetHeight,
+                ),
+            ) {
+                Text(confirmLabel, color = BookconverterTheme.colors.accentText)
+            }
+        },
+    ) {
+        Text(
+            bodyText,
+            fontSize = 13.sp,
+        )
+        ProviderPrivacyNotice(provider = provider)
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun BatchCeilingConflictCard(
+    message: String,
+    onUseNormalMode: () -> Unit,
+    onConfirmBatchWithoutCeiling: () -> Unit,
+    enabled: Boolean = true,
+) {
+    TranslationSetupCard {
+        Column(Modifier.weight(1f)) {
+            Text(
+                message,
+                color = BookconverterTheme.colors.textPrimary,
+                fontSize = 13.sp,
+            )
+            FlowRow(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 12.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                AdaptiveOutlinedButton(
+                    onClick = onUseNormalMode,
+                    enabled = enabled,
+                    minHeight = AdaptiveControlsDefaults.MinTouchTargetHeight,
+                ) { Text("Modo normal com teto", fontSize = 13.sp) }
+                AdaptiveOutlinedButton(
+                    onClick = onConfirmBatchWithoutCeiling,
+                    enabled = enabled,
+                    minHeight = AdaptiveControlsDefaults.MinTouchTargetHeight,
+                ) { Text("Batch sem teto", fontSize = 13.sp) }
             }
         }
     }

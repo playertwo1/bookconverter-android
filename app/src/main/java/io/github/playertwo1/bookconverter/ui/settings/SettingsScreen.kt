@@ -16,13 +16,12 @@ import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
@@ -70,6 +69,7 @@ import io.github.playertwo1.bookconverter.core.provider.DriveFolder
 import io.github.playertwo1.bookconverter.core.update.UpdateCheckResult
 import io.github.playertwo1.bookconverter.data.CachedBookSummary
 import io.github.playertwo1.bookconverter.ui.components.AdaptiveControlsDefaults
+import io.github.playertwo1.bookconverter.ui.components.AdaptiveFormDialog
 import io.github.playertwo1.bookconverter.ui.components.AdaptiveInsetContainer
 import io.github.playertwo1.bookconverter.ui.components.AdaptiveSelectableOptionRow
 import io.github.playertwo1.bookconverter.ui.components.AdaptiveSwitchRow
@@ -1011,13 +1011,23 @@ private fun SlidingWindowSettingsCard(
             ) {
                 for (option in 1..6) {
                     val selected = paragraphLimit == option
+                    val optionDescription = if (option == 1) {
+                        "1 parágrafo anterior"
+                    } else {
+                        "$option parágrafos anteriores"
+                    }
                     androidx.compose.foundation.layout.Box(
                         modifier = Modifier
                             .weight(1f)
                             .defaultMinSize(minHeight = 48.dp)
                             .clip(RoundedCornerShape(12.dp))
                             .background(if (selected) BookconverterTheme.colors.accentSoft else BookconverterTheme.colors.field)
-                            .clickable(role = Role.RadioButton) { onSelectParagraphLimit(option) },
+                            .selectable(
+                                selected = selected,
+                                role = Role.RadioButton,
+                                onClick = { onSelectParagraphLimit(option) },
+                            )
+                            .semantics { contentDescription = optionDescription },
                         contentAlignment = Alignment.Center,
                     ) {
                         Text(
@@ -1322,221 +1332,197 @@ private fun DriveFolderPickerDialog(
 ) {
     var newFolderNameInput by rememberSaveable { mutableStateOf("") }
 
-    AlertDialog(
+    AdaptiveFormDialog(
+        title = "Escolher pasta no Drive",
         onDismissRequest = onDismiss,
-        containerColor = BookconverterTheme.colors.surface,
-        titleContentColor = BookconverterTheme.colors.textPrimary,
-        textContentColor = BookconverterTheme.colors.textSecondary,
-        shape = RoundedCornerShape(16.dp),
-        title = {
-            Column {
-                Text(
-                    "Escolher pasta no Drive",
-                    fontWeight = FontWeight.SemiBold,
-                    fontSize = 18.sp,
-                    color = BookconverterTheme.colors.textPrimary,
-                )
-                Spacer(Modifier.height(4.dp))
-                Text(
-                    "Pasta atual: $currentBrowseName",
-                    color = BookconverterTheme.colors.accentText,
-                    fontSize = 13.sp,
-                )
-            }
-        },
-        text = {
-            Column(
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                if (currentBrowseId != DRIVE_ROOT_FOLDER_ID) {
-                    AdaptiveTwoColumnRow(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(8.dp))
-                            .background(BookconverterTheme.colors.field)
-                            .padding(horizontal = 4.dp),
-                        spacing = 8.dp,
-                        first = { itemModifier ->
-                            Row(
-                                modifier = itemModifier
-                                    .defaultMinSize(minHeight = AdaptiveControlsDefaults.MinTouchTargetHeight)
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .clickable(
-                                        role = Role.Button,
-                                        onClickLabel = "Voltar para a pasta anterior",
-                                        onClick = onNavigateBack,
-                                    )
-                                    .padding(horizontal = 8.dp, vertical = 10.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Text(
-                                    "← Voltar",
-                                    color = BookconverterTheme.colors.accentText,
-                                    fontSize = 14.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                )
-                            }
-                        },
-                        second = { itemModifier ->
-                            TextButton(
-                                onClick = onNavigateRoot,
-                                modifier = itemModifier.defaultMinSize(minHeight = AdaptiveControlsDefaults.MinTouchTargetHeight),
-                            ) {
-                                Text("Ir para raiz", color = BookconverterTheme.colors.textTertiary, fontSize = 12.sp)
-                            }
-                        },
-                    )
-                    Spacer(Modifier.height(10.dp))
-                }
-
-                if (isFoldersLoading) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(vertical = 24.dp),
-                        horizontalArrangement = Arrangement.Center,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(20.dp),
-                            color = BookconverterTheme.colors.accent,
-                            strokeWidth = 2.dp,
-                        )
-                        Spacer(Modifier.width(10.dp))
-                        Text("Carregando pastas...", color = BookconverterTheme.colors.textSecondary, fontSize = 13.sp)
-                    }
-                } else if (foldersError != null) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(8.dp))
-                            .background(BookconverterTheme.colors.danger.copy(alpha = 0.15f))
-                            .padding(12.dp),
-                    ) {
-                        Text(foldersError, color = BookconverterTheme.colors.danger, fontSize = 13.sp)
-                        Spacer(Modifier.height(8.dp))
-                        TextButton(
-                            onClick = onRetryLoad,
-                            modifier = Modifier.defaultMinSize(minHeight = 48.dp),
-                        ) {
-                            Text("Tentar novamente", color = BookconverterTheme.colors.accentText, fontSize = 13.sp)
-                        }
-                    }
-                } else if (foldersList.isEmpty()) {
-                    Text(
-                        "Nenhuma subpasta encontrada.",
-                        color = BookconverterTheme.colors.textTertiary,
-                        fontSize = 13.sp,
-                        modifier = Modifier.padding(vertical = 12.dp),
-                    )
-                } else {
-                    Text(
-                        "Subpastas (toque para abrir):",
-                        color = BookconverterTheme.colors.textSecondary,
-                        fontSize = 12.sp,
-                        modifier = Modifier.padding(bottom = 6.dp),
-                    )
-                    LazyColumn(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(max = 220.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        items(foldersList, key = { it.id }) { folder ->
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .defaultMinSize(minHeight = AdaptiveControlsDefaults.MinTouchTargetHeight)
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .background(BookconverterTheme.colors.field)
-                                    .clickable(
-                                        role = Role.Button,
-                                        onClickLabel = "Abrir pasta ${folder.name}",
-                                    ) { onOpenFolder(folder) }
-                                    .padding(horizontal = 12.dp, vertical = 10.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Text(
-                                    "📁",
-                                    fontSize = 16.sp,
-                                    modifier = Modifier.clearAndSetSemantics {},
-                                )
-                                Spacer(Modifier.width(8.dp))
-                                Text(
-                                    folder.name,
-                                    color = BookconverterTheme.colors.textPrimary,
-                                    fontSize = 14.sp,
-                                    modifier = Modifier.weight(1f),
-                                )
-                                Text(
-                                    "›",
-                                    color = BookconverterTheme.colors.textSecondary,
-                                    fontSize = 16.sp,
-                                    modifier = Modifier.clearAndSetSemantics {},
-                                )
-                            }
-                        }
-                    }
-                }
-
-                Spacer(Modifier.height(16.dp))
-
-                Text("Criar nova subpasta:", color = BookconverterTheme.colors.textSecondary, fontSize = 12.sp)
-                Spacer(Modifier.height(6.dp))
-                Column(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    OutlinedTextField(
-                        value = newFolderNameInput,
-                        onValueChange = { newFolderNameInput = it },
-                        placeholder = { Text("Nome da pasta", fontSize = 13.sp) },
-                        singleLine = true,
-                        colors = bookconverterTextFieldColors(),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .defaultMinSize(minHeight = 48.dp),
-                    )
-                    PrimaryButton(
-                        onClick = {
-                            onCreateFolder(newFolderNameInput) {
-                                newFolderNameInput = ""
-                            }
-                        },
-                        enabled = newFolderNameInput.isNotBlank() && !isCreatingFolder,
-                        modifier = Modifier
-                            .align(Alignment.End)
-                            .defaultMinSize(minHeight = 48.dp),
-                    ) {
-                        if (isCreatingFolder) {
-                            CircularProgressIndicator(
-                                modifier = Modifier.size(16.dp),
-                                color = BookconverterTheme.colors.textTertiary,
-                                strokeWidth = 2.dp,
-                            )
-                        } else {
-                            Text("+ Criar", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-                        }
-                    }
-                }
-            }
-        },
+        modifier = Modifier.imePadding(),
         confirmButton = {
             PrimaryButton(
                 onClick = onConfirmFolder,
                 enabled = !isFoldersLoading && !isCreatingFolder && foldersError == null,
+                minHeight = AdaptiveControlsDefaults.MinTouchTargetHeight,
             ) {
                 Text("Selecionar esta pasta", fontWeight = FontWeight.SemiBold)
             }
         },
-        dismissButton = {
-            TextButton(
-                onClick = onDismiss,
-                modifier = Modifier.defaultMinSize(minHeight = 48.dp),
+        dismissLabel = "Cancelar",
+    ) {
+        Text(
+            "Pasta atual: $currentBrowseName",
+            color = BookconverterTheme.colors.accentText,
+            fontSize = 13.sp,
+        )
+        Spacer(Modifier.height(10.dp))
+
+        if (currentBrowseId != DRIVE_ROOT_FOLDER_ID) {
+            AdaptiveTwoColumnRow(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(BookconverterTheme.colors.field)
+                    .padding(horizontal = 4.dp),
+                spacing = 8.dp,
+                first = { itemModifier ->
+                    Row(
+                        modifier = itemModifier
+                            .defaultMinSize(minHeight = AdaptiveControlsDefaults.MinTouchTargetHeight)
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable(
+                                role = Role.Button,
+                                onClickLabel = "Voltar para a pasta anterior",
+                                onClick = onNavigateBack,
+                            )
+                            .padding(horizontal = 8.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            "← Voltar",
+                            color = BookconverterTheme.colors.accentText,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    }
+                },
+                second = { itemModifier ->
+                    TextButton(
+                        onClick = onNavigateRoot,
+                        modifier = itemModifier.defaultMinSize(minHeight = AdaptiveControlsDefaults.MinTouchTargetHeight),
+                    ) {
+                        Text("Ir para raiz", color = BookconverterTheme.colors.textTertiary, fontSize = 12.sp)
+                    }
+                },
+            )
+            Spacer(Modifier.height(10.dp))
+        }
+
+        if (isFoldersLoading) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = 24.dp),
+                horizontalArrangement = Arrangement.Center,
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text("Cancelar", color = BookconverterTheme.colors.textSecondary)
+                CircularProgressIndicator(
+                    modifier = Modifier.size(20.dp),
+                    color = BookconverterTheme.colors.accent,
+                    strokeWidth = 2.dp,
+                )
+                Spacer(Modifier.width(10.dp))
+                Text("Carregando pastas...", color = BookconverterTheme.colors.textSecondary, fontSize = 13.sp)
             }
-        },
-    )
+        } else if (foldersError != null) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(BookconverterTheme.colors.danger.copy(alpha = 0.15f))
+                    .padding(12.dp),
+            ) {
+                Text(foldersError, color = BookconverterTheme.colors.danger, fontSize = 13.sp)
+                Spacer(Modifier.height(8.dp))
+                TextButton(
+                    onClick = onRetryLoad,
+                    modifier = Modifier.defaultMinSize(minHeight = AdaptiveControlsDefaults.MinTouchTargetHeight),
+                ) {
+                    Text("Tentar novamente", color = BookconverterTheme.colors.accentText, fontSize = 13.sp)
+                }
+            }
+        } else if (foldersList.isEmpty()) {
+            Text(
+                "Nenhuma subpasta encontrada.",
+                color = BookconverterTheme.colors.textTertiary,
+                fontSize = 13.sp,
+                modifier = Modifier.padding(vertical = 12.dp),
+            )
+        } else {
+            Text(
+                "Subpastas (toque para abrir):",
+                color = BookconverterTheme.colors.textSecondary,
+                fontSize = 12.sp,
+                modifier = Modifier.padding(bottom = 6.dp),
+            )
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                foldersList.forEach { folder ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .defaultMinSize(minHeight = AdaptiveControlsDefaults.MinTouchTargetHeight)
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(BookconverterTheme.colors.field)
+                            .clickable(
+                                role = Role.Button,
+                                onClickLabel = "Abrir pasta ${folder.name}",
+                            ) { onOpenFolder(folder) }
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            "📁",
+                            fontSize = 16.sp,
+                            modifier = Modifier.clearAndSetSemantics {},
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            folder.name,
+                            color = BookconverterTheme.colors.textPrimary,
+                            fontSize = 14.sp,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Text(
+                            "›",
+                            color = BookconverterTheme.colors.textSecondary,
+                            fontSize = 16.sp,
+                            modifier = Modifier.clearAndSetSemantics {},
+                        )
+                    }
+                }
+            }
+        }
+
+        Spacer(Modifier.height(16.dp))
+
+        Text("Criar nova subpasta:", color = BookconverterTheme.colors.textSecondary, fontSize = 12.sp)
+        Spacer(Modifier.height(6.dp))
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            OutlinedTextField(
+                value = newFolderNameInput,
+                onValueChange = { newFolderNameInput = it },
+                placeholder = { Text("Nome da pasta", fontSize = 13.sp) },
+                singleLine = true,
+                colors = bookconverterTextFieldColors(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .defaultMinSize(minHeight = AdaptiveControlsDefaults.MinTouchTargetHeight),
+            )
+            PrimaryButton(
+                onClick = {
+                    onCreateFolder(newFolderNameInput) {
+                        newFolderNameInput = ""
+                    }
+                },
+                enabled = newFolderNameInput.isNotBlank() && !isCreatingFolder,
+                modifier = Modifier
+                    .align(Alignment.End)
+                    .defaultMinSize(minHeight = AdaptiveControlsDefaults.MinTouchTargetHeight),
+            ) {
+                if (isCreatingFolder) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(16.dp),
+                        color = BookconverterTheme.colors.textTertiary,
+                        strokeWidth = 2.dp,
+                    )
+                } else {
+                    Text("+ Criar", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                }
+            }
+        }
+    }
 }
 
 @Composable

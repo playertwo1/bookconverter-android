@@ -1085,8 +1085,8 @@ class ScannedPdfViewModelTest {
             val observerLock = Any()
 
             val persistCurrent: () -> Unit = {
-                val cur = uiState.value
-                controller.saveImmediate(
+                controller.saveImmediate {
+                    val cur = uiState.value
                     ScannedPdfSession(
                         docHash = docHash,
                         displayName = cur.displayName,
@@ -1097,8 +1097,8 @@ class ScannedPdfViewModelTest {
                         pages = cur.pages.map {
                             SavedScannedPage(it.pageNumber, it.stableId, it.status, it.text, it.unreadableMarker.ifBlank { null })
                         },
-                    ),
-                )
+                    )
+                }
             }
 
             coroutineScope {

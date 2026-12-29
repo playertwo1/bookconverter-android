@@ -100,7 +100,7 @@ fun validateNewTokenBudget(rawInput: String, usedTokens: Long): BudgetValidation
     }
 }
 
-private val BATCH_UNSUPPORTED_PROVIDERS = setOf("CHATGPT", "OPENROUTER")
+private val BATCH_UNSUPPORTED_PROVIDERS = setOf("CHATGPT", "OPENROUTER", "LOCAL")
 
 private val UNSUPPORTED_BATCH_MARKERS = listOf(
     "não suporta modo batch",

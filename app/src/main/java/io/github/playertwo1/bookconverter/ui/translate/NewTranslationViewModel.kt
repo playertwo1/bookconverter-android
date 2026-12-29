@@ -10,6 +10,7 @@ import io.github.playertwo1.bookconverter.core.epub.ContentFilterEvaluator
 import io.github.playertwo1.bookconverter.core.epub.ContentFilterRules
 import io.github.playertwo1.bookconverter.core.epub.ContentFilterStats
 import io.github.playertwo1.bookconverter.core.epub.Epub
+import io.github.playertwo1.bookconverter.core.epub.EpubFilterSession
 import io.github.playertwo1.bookconverter.core.epub.TocEntry
 import io.github.playertwo1.bookconverter.core.metadata.AggregatedSearchResponse
 import io.github.playertwo1.bookconverter.core.metadata.BookMetadataAggregator
@@ -69,6 +70,8 @@ import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.File
 
@@ -147,8 +150,8 @@ data class NewTranslationState(
     val useTranslationCache: Boolean = true,
     val useSlidingWindowContext: Boolean = DEFAULT_SLIDING_WINDOW_ENABLED,
     val slidingWindowParagraphLimit: Int = DEFAULT_SLIDING_WINDOW_PARAGRAPHS,
-    /** Encoded source texts of chunks that already match a cached translation for the current settings. */
-    val cachedChunkSources: Set<String> = emptySet(),
+    /** Zero-based indices in [queuedChunks] that already match a cached translation for the current settings. */
+    val cachedQueuedChunkIndices: Set<Int> = emptySet(),
     /** Ceiling the user expressly chose to send in Batch without; null = not confirmed. */
     val batchWithoutCeilingFor: String? = null,
     val metadataFetch: BookMetadataFetchState = BookMetadataFetchState.Idle,
@@ -186,61 +189,17 @@ data class NewTranslationState(
     /** Chunks that actually need an LLM API call (excluding cache hits when caching is enabled). */
     val uncachedQueuedChunks: List<Chunk>
         get() {
-            val all = chunks ?: return emptyList()
-            val selected = selectedSpineIndices
-            if (selected != null && selected.isEmpty()) return emptyList()
-            if (!useTranslationCache || cachedChunkSources.isEmpty()) return queuedChunks
-
-            val usePreEncodedMeta = encodedMetadataAndTocChunks.size == metadataAndTocChunks.size
-            val usePreEncodedMain = encodedChunks.size == all.size
-            val selectedMainIndices = ArrayList<Int>(all.size)
-            for (i in all.indices) {
-                if (selected == null || all[i].blocks.first().spineIndex in selected) {
-                    selectedMainIndices.add(i)
-                }
-            }
-            if (selectedMainIndices.isEmpty()) return emptyList()
-
-            val result = ArrayList<Chunk>(metadataAndTocChunks.size + selectedMainIndices.size)
-            for (i in metadataAndTocChunks.indices) {
-                val encoded = if (usePreEncodedMeta) encodedMetadataAndTocChunks[i] else Prompt.encode(metadataAndTocChunks[i])
-                if (encoded !in cachedChunkSources) {
-                    result.add(metadataAndTocChunks[i])
-                }
-            }
-            for (i in selectedMainIndices) {
-                val encoded = if (usePreEncodedMain) encodedChunks[i] else Prompt.encode(all[i])
-                if (encoded !in cachedChunkSources) {
-                    result.add(all[i])
-                }
-            }
-            return result
+            val queued = queuedChunks
+            if (queued.isEmpty()) return emptyList()
+            if (!useTranslationCache || cachedQueuedChunkIndices.isEmpty()) return queued
+            return queued.filterIndexed { index, _ -> index !in cachedQueuedChunkIndices }
         }
     val cachedChunkCount: Int
         get() {
-            if (!useTranslationCache || cachedChunkSources.isEmpty()) return 0
-            val all = chunks ?: return 0
-            val selected = selectedSpineIndices
-            if (selected != null && selected.isEmpty()) return 0
-
-            val usePreEncodedMain = encodedChunks.size == all.size
-            var hasSelectedMain = false
-            var hits = 0
-            for (i in all.indices) {
-                if (selected == null || all[i].blocks.first().spineIndex in selected) {
-                    hasSelectedMain = true
-                    val encoded = if (usePreEncodedMain) encodedChunks[i] else Prompt.encode(all[i])
-                    if (encoded in cachedChunkSources) hits++
-                }
-            }
-            if (!hasSelectedMain) return 0
-
-            val usePreEncodedMeta = encodedMetadataAndTocChunks.size == metadataAndTocChunks.size
-            for (i in metadataAndTocChunks.indices) {
-                val encoded = if (usePreEncodedMeta) encodedMetadataAndTocChunks[i] else Prompt.encode(metadataAndTocChunks[i])
-                if (encoded in cachedChunkSources) hits++
-            }
-            return hits
+            if (!useTranslationCache || cachedQueuedChunkIndices.isEmpty()) return 0
+            val queuedSize = queuedChunks.size
+            if (queuedSize == 0) return 0
+            return cachedQueuedChunkIndices.count { it in 0 until queuedSize }
         }
     val selectedChapterCount: Int
         get() = chapters.count { it.spineIndex in effectiveSelectedSpineIndices }
@@ -282,14 +241,21 @@ data class NewTranslationState(
         return copy(customInstructions = clamped, preview = PreviewState.Idle)
     }
 
-    fun averagePrecedingContextCharsFor(targetChunks: List<Chunk>): Int {
-        if (!useSlidingWindowContext || targetChunks.isEmpty()) return 0
+    fun averagePrecedingContextCharsForUncached(): Int {
+        if (!useSlidingWindowContext) return 0
+        val queued = queuedChunks
+        if (queued.isEmpty()) return 0
         val contexts = computePrecedingContextsForChunks(
-            chunks = targetChunks,
+            chunks = queued,
             enabled = true,
             paragraphLimit = slidingWindowParagraphLimit,
         )
-        return averagePrecedingContextChars(contexts)
+        val uncachedContexts = if (!useTranslationCache || cachedQueuedChunkIndices.isEmpty()) {
+            contexts
+        } else {
+            contexts.filterIndexed { index, _ -> index !in cachedQueuedChunkIndices }
+        }
+        return averagePrecedingContextChars(uncachedContexts)
     }
 
     fun withRecalculatedPreview(): NewTranslationState {
@@ -302,7 +268,7 @@ data class NewTranslationState(
                 result = done.result,
                 chunks = uncached,
                 customInstructions = normalizedCustomInstructions,
-                averagePrecedingContextChars = averagePrecedingContextCharsFor(uncached),
+                averagePrecedingContextChars = averagePrecedingContextCharsForUncached(),
             )
         }
         return copy(preview = done.copy(estimate = nextEstimate))
@@ -319,6 +285,7 @@ data class NewTranslationState(
             encodedMetadataAndTocChunks = data.encodedMetadataAndTocChunks,
             chapters = data.chapters,
             selectedSpineIndices = preservedSelection,
+            cachedQueuedChunkIndices = emptySet(),
             maxChunkChars = data.maxChunkChars,
             preview = PreviewState.Idle,
         )
@@ -351,6 +318,72 @@ private data class PreparedEpubBook(
     val rechunked: RechunkedBookData,
     val filterStats: ContentFilterStats,
 )
+
+internal data class EpubFilterSessionKey(
+    val bookId: Long,
+    val privatePath: String,
+    val sha256: String,
+)
+
+internal class EpubFilterSessionCache(
+    private val buildSession: (Book) -> EpubFilterSession = { book ->
+        Epub.open(File(book.privatePath)).use { epub -> epub.buildFilterSession() }
+    },
+) {
+    private val mutex = Mutex()
+
+    @Volatile
+    private var cachedKey: EpubFilterSessionKey? = null
+
+    @Volatile
+    private var cachedSession: EpubFilterSession? = null
+
+    suspend fun getOrBuild(book: Book): EpubFilterSession = mutex.withLock {
+        val key = EpubFilterSessionKey(book.id, book.privatePath, book.sha256)
+        val existing = cachedSession
+        if (existing != null && cachedKey == key) {
+            return existing
+        }
+        val built = buildSession(book)
+        cachedKey = key
+        cachedSession = built
+        built
+    }
+
+    suspend fun clear() = mutex.withLock {
+        cachedKey = null
+        cachedSession = null
+    }
+
+    fun clearAsync(scope: CoroutineScope) {
+        scope.launch { clear() }
+    }
+
+    fun clearImmediate() {
+        cachedKey = null
+        cachedSession = null
+    }
+}
+
+private fun prepareEpubBookFromSession(
+    session: EpubFilterSession,
+    filterRules: ContentFilterRules,
+    maxChunkChars: Int,
+): PreparedEpubBook {
+    val extracted = session.extractBlocks(filterRules)
+    val rawBlocks = RawBookBlocks(
+        spineBlocks = extracted.blocks,
+        metadataAndTocBlocks = session.metadataAndTocBlocks,
+        spine = session.spine,
+        toc = session.toc,
+    )
+    val rechunked = rechunkRawBookBlocks(rawBlocks, maxChunkChars)
+    return PreparedEpubBook(
+        rawBlocks = rawBlocks,
+        rechunked = rechunked,
+        filterStats = extracted.stats,
+    )
+}
 
 private fun prepareEpubBook(
     book: Book,
@@ -563,6 +596,7 @@ internal class BookLoadRunner(
                 encodedMetadataAndTocChunks = emptyList(),
                 chapters = emptyList(),
                 selectedSpineIndices = null,
+                cachedQueuedChunkIndices = emptySet(),
                 contentFilterError = null,
             )
         }
@@ -778,6 +812,7 @@ internal class ContentFilterReloadCoordinator(
                         encodedMetadataAndTocChunks = finalEncodedMetaChunks ?: st.encodedMetadataAndTocChunks,
                         chapters = finalChapters,
                         selectedSpineIndices = nextSelection,
+                        cachedQueuedChunkIndices = emptySet(),
                         contentFilterStats = content.stats,
                         contentFilterReloading = false,
                         contentFilterError = null,
@@ -983,13 +1018,12 @@ class NewTranslationViewModel internal constructor(
             onEffortSelected = { effort -> _state.update { it.copy(effort = effort, preview = PreviewState.Idle) } },
         ),
     )
+    private val filterSessionCache = EpubFilterSessionCache()
     private val contentFilterPreviewCoordinator: ContentFilterPreviewCoordinator = ContentFilterPreviewCoordinator(
         scope = viewModelScope,
         state = _state,
         previewAction = { book, filterRules ->
-            Epub.open(File(book.privatePath)).use { epub ->
-                epub.previewFilterStats(filterRules)
-            }
+            filterSessionCache.getOrBuild(book).previewFilterStats(filterRules)
         },
     )
     private val contentFilterReloadCoordinator: ContentFilterReloadCoordinator = ContentFilterReloadCoordinator(
@@ -1000,11 +1034,16 @@ class NewTranslationViewModel internal constructor(
         onCancelPreview = { previewJob?.cancel() },
         onRawBlocksUpdated = { bookLoadRunner.updateLoadedRawBlocks(it) },
         reloadAction = { book, filterRules ->
-            val prepared = prepareEpubBook(
-                book = book,
-                filterRules = filterRules,
-                maxChunkChars = _state.value.maxChunkChars,
-            )
+            val session = filterSessionCache.getOrBuild(book)
+            val prepared = try {
+                prepareEpubBookFromSession(
+                    session = session,
+                    filterRules = filterRules,
+                    maxChunkChars = _state.value.maxChunkChars,
+                )
+            } finally {
+                filterSessionCache.clear()
+            }
             FilteredBookContent(
                 chunks = prepared.rechunked.chunks,
                 encodedChunks = prepared.rechunked.encodedChunks,
@@ -1078,7 +1117,7 @@ class NewTranslationViewModel internal constructor(
                     if (isOnlyCustomInstructionsChanged(prev, sig) && sig.useCache) {
                         kotlinx.coroutines.delay(CACHE_INSTRUCTIONS_DEBOUNCE_MS)
                     }
-                    val matchedSources = if (
+                    val matchedIndices = if (
                         !sig.useCache ||
                         sig.book == null ||
                         sig.provider == null ||
@@ -1101,7 +1140,7 @@ class NewTranslationViewModel internal constructor(
                                 } else {
                                     emptyList()
                                 }
-                                lookupCachedSourceTexts(
+                                lookupCachedChunkIndices(
                                     book = sig.book,
                                     seriesId = sig.seriesId,
                                     provider = sig.provider,
@@ -1111,15 +1150,15 @@ class NewTranslationViewModel internal constructor(
                                     useSlidingWindowContext = sig.useSlidingWindowContext,
                                     slidingWindowParagraphLimit = sig.slidingWindowParagraphLimit,
                                     precedingContexts = precedingContexts,
-                                ).keys
+                                )
                             }
                         }
                     }
                     _state.update { st ->
-                        if (st.cachedChunkSources == matchedSources) {
+                        if (cacheLookupSignatureFrom(st) != sig || st.cachedQueuedChunkIndices == matchedIndices) {
                             st
                         } else {
-                            st.copy(cachedChunkSources = matchedSources).withRecalculatedPreview()
+                            st.copy(cachedQueuedChunkIndices = matchedIndices).withRecalculatedPreview()
                         }
                     }
                 }
@@ -1133,7 +1172,7 @@ class NewTranslationViewModel internal constructor(
             } else {
                 st.copy(
                     useTranslationCache = enabled,
-                    cachedChunkSources = if (enabled) st.cachedChunkSources else emptySet(),
+                    cachedQueuedChunkIndices = if (enabled) st.cachedQueuedChunkIndices else emptySet(),
                 ).withRecalculatedPreview()
             }
         }
@@ -1146,6 +1185,7 @@ class NewTranslationViewModel internal constructor(
             } else {
                 st.copy(
                     useSlidingWindowContext = enabled,
+                    cachedQueuedChunkIndices = emptySet(),
                     preview = PreviewState.Idle,
                 )
             }
@@ -1160,13 +1200,14 @@ class NewTranslationViewModel internal constructor(
             } else {
                 st.copy(
                     slidingWindowParagraphLimit = clamped,
+                    cachedQueuedChunkIndices = emptySet(),
                     preview = PreviewState.Idle,
                 )
             }
         }
     }
 
-    private suspend fun lookupCachedSourceTexts(
+    private suspend fun lookupCachedChunkIndices(
         book: Book,
         seriesId: Long?,
         provider: Provider,
@@ -1176,7 +1217,7 @@ class NewTranslationViewModel internal constructor(
         useSlidingWindowContext: Boolean = false,
         slidingWindowParagraphLimit: Int = DEFAULT_SLIDING_WINDOW_PARAGRAPHS,
         precedingContexts: List<String?> = emptyList(),
-    ): Map<String, String> = TranslationJobPreparer.lookupCachedSourceTexts(
+    ): Set<Int> = TranslationJobPreparer.lookupCachedChunkIndices(
         query = TranslationJobPreparer.CacheLookupQuery(
             book = book,
             seriesId = seriesId,
@@ -1225,6 +1266,9 @@ class NewTranslationViewModel internal constructor(
 
     fun cancelContentFilterPreview() {
         contentFilterPreviewCoordinator.cancelAndReset()
+        if (!_state.value.contentFilterReloading) {
+            filterSessionCache.clearAsync(viewModelScope)
+        }
     }
 
     fun applyContentFilterRules(rules: ContentFilterRules, saveAsDefault: Boolean = false) {
@@ -1238,27 +1282,27 @@ class NewTranslationViewModel internal constructor(
             if (!current.add(spineIndex)) {
                 current.remove(spineIndex)
             }
-            st.copy(selectedSpineIndices = current).withRecalculatedPreview()
+            st.copy(selectedSpineIndices = current, cachedQueuedChunkIndices = emptySet()).withRecalculatedPreview()
         }
     }
 
     fun selectAllChapters() {
         _state.update { st ->
             val all = st.chapters.mapTo(linkedSetOf()) { it.spineIndex }
-            st.copy(selectedSpineIndices = all).withRecalculatedPreview()
+            st.copy(selectedSpineIndices = all, cachedQueuedChunkIndices = emptySet()).withRecalculatedPreview()
         }
     }
 
     fun clearAllChapters() {
         _state.update { st ->
-            st.copy(selectedSpineIndices = emptySet()).withRecalculatedPreview()
+            st.copy(selectedSpineIndices = emptySet(), cachedQueuedChunkIndices = emptySet()).withRecalculatedPreview()
         }
     }
 
     fun selectChapterRange(fromOneBased: Int, toOneBased: Int) {
         _state.update { st ->
             val rangeSelection = resolveChapterRange(st.chapters, fromOneBased, toOneBased)
-            st.copy(selectedSpineIndices = rangeSelection).withRecalculatedPreview()
+            st.copy(selectedSpineIndices = rangeSelection, cachedQueuedChunkIndices = emptySet()).withRecalculatedPreview()
         }
     }
 
@@ -1387,6 +1431,7 @@ class NewTranslationViewModel internal constructor(
         previewJob?.cancel()
         contentFilterPreviewCoordinator.cancelAndReset()
         contentFilterReloadCoordinator.cancel()
+        filterSessionCache.clearAsync(viewModelScope)
         metadataReviewBook = null
         _state.update {
             it.copy(
@@ -1663,7 +1708,7 @@ class NewTranslationViewModel internal constructor(
                                 result = r,
                                 chunks = uncached,
                                 customInstructions = customInstructions,
-                                averagePrecedingContextChars = s.averagePrecedingContextCharsFor(uncached),
+                                averagePrecedingContextChars = s.averagePrecedingContextCharsForUncached(),
                             )
                         },
                     )
@@ -1699,7 +1744,7 @@ class NewTranslationViewModel internal constructor(
                                 result = done.result,
                                 chunks = currentUncached,
                                 customInstructions = st.normalizedCustomInstructions,
-                                averagePrecedingContextChars = st.averagePrecedingContextCharsFor(currentUncached),
+                                averagePrecedingContextChars = st.averagePrecedingContextCharsForUncached(),
                             )
                         },
                     )
@@ -1772,5 +1817,10 @@ class NewTranslationViewModel internal constructor(
                 }
             }
         }
+    }
+
+    override fun onCleared() {
+        filterSessionCache.clearImmediate()
+        super.onCleared()
     }
 }

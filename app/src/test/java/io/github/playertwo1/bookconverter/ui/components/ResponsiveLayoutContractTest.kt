@@ -159,7 +159,7 @@ class ResponsiveLayoutContractTest {
         val src = resolveSource("io/github/playertwo1/bookconverter/ui/settings/SettingsScreen.kt")
         val createFolderSection = src
             .substringAfter("Text(\"Criar nova subpasta:\"")
-            .substringBefore("confirmButton =")
+            .substringBefore("private fun StatusBanner(")
 
         // Req 8: Stacked Column with full-width OutlinedTextField above PrimaryButton("+ Criar")
         assertTrue(
@@ -249,10 +249,8 @@ class ResponsiveLayoutContractTest {
 
     @Test
     fun batchCeilingConflictCardUsesFlowRowAndAdaptiveOutlinedButton() {
-        val src = resolveSource("io/github/playertwo1/bookconverter/ui/translate/NewTranslationScreen.kt")
-        val conflictSection = src
-            .substringAfter("if (state.batchCeilingConflict)")
-            .substringBefore("Iniciar tradução")
+        val src = resolveSource("io/github/playertwo1/bookconverter/ui/translate/TranslationSetupComponents.kt")
+        val conflictSection = src.substringAfter("internal fun BatchCeilingConflictCard(")
 
         assertTrue(
             "batchCeilingConflict card must use FlowRow",
