@@ -8,6 +8,7 @@ import io.github.playertwo1.bookconverter.core.epub.EpubException
 import io.github.playertwo1.bookconverter.core.epub.Verification
 import io.github.playertwo1.bookconverter.data.AppDatabase
 import io.github.playertwo1.bookconverter.data.Book
+import io.github.playertwo1.bookconverter.data.BookAuthor
 import io.github.playertwo1.bookconverter.data.BookDeleteResult
 import io.github.playertwo1.bookconverter.data.Series
 import io.github.playertwo1.bookconverter.data.TranslationJob
@@ -36,6 +37,7 @@ sealed interface VerifyState {
         val v: Verification,
         val series: Series? = null,
         val jobs: List<TranslationJob> = emptyList(),
+        val authors: List<String> = emptyList(),
     ) : VerifyState
     data class Failed(val message: String) : VerifyState
 }
@@ -44,6 +46,9 @@ internal class VerificationRunner(
     private val scope: CoroutineScope,
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
     private val jobsFlow: Flow<List<TranslationJob>> = emptyFlow(),
+    private val bookFlow: Flow<Book?> = emptyFlow(),
+    private val authorsFlow: Flow<List<BookAuthor>> = emptyFlow(),
+    private val seriesResolver: suspend (Long) -> Series? = { null },
     private val verifyAction: suspend () -> VerifyState,
     private val deleteAction: suspend () -> BookDeleteResult = { BookDeleteResult.NotFound },
 ) {
@@ -52,6 +57,11 @@ internal class VerificationRunner(
 
     private val _jobs = MutableStateFlow<List<TranslationJob>>(emptyList())
     val jobs: StateFlow<List<TranslationJob>> = _jobs.asStateFlow()
+
+    private val latestAuthorsState = MutableStateFlow<List<String>>(emptyList())
+
+    /** Kept so a change that arrives while the EPUB is being verified is not lost. */
+    private val latestBookState = MutableStateFlow<Pair<Book, Series?>?>(null)
 
     private val _deleting = MutableStateFlow(false)
     val deleting: StateFlow<Boolean> = _deleting.asStateFlow()
@@ -67,6 +77,31 @@ internal class VerificationRunner(
                 _jobs.value = latestJobs
                 _state.update { current ->
                     if (current is VerifyState.Ready) current.copy(jobs = latestJobs) else current
+                }
+            }
+        }
+        scope.launch {
+            authorsFlow.collect { latestAuthors ->
+                val names = latestAuthors.mapNotNull { it.displayName.trim().takeIf(String::isNotEmpty) }
+                latestAuthorsState.value = names
+                _state.update { current ->
+                    if (current is VerifyState.Ready) current.copy(authors = names) else current
+                }
+            }
+        }
+        scope.launch {
+            bookFlow.collect { latestBook ->
+                if (latestBook == null) return@collect
+                val resolvedSeries = latestBook.seriesId?.let { sid ->
+                    withContext(ioDispatcher) { seriesResolver(sid) }
+                }
+                latestBookState.value = latestBook to resolvedSeries
+                _state.update { current ->
+                    if (current is VerifyState.Ready) {
+                        current.copy(book = latestBook, series = resolvedSeries)
+                    } else {
+                        current
+                    }
                 }
             }
         }
@@ -88,7 +123,13 @@ internal class VerificationRunner(
                 }
             }
             _state.value = if (result is VerifyState.Ready) {
-                result.copy(jobs = _jobs.value)
+                val latest = latestBookState.value
+                result.copy(
+                    book = latest?.first ?: result.book,
+                    series = if (latest != null) latest.second else result.series,
+                    jobs = _jobs.value,
+                    authors = result.authors.ifEmpty { latestAuthorsState.value },
+                )
             } else {
                 result
             }
@@ -135,15 +176,21 @@ class VerificationViewModel(app: Application, private val bookId: Long) : Androi
     private val db = AppDatabase.get(app)
     private val dao = db.books()
     private val seriesDao = db.series()
+    private val bookAuthorDao = db.bookAuthors()
 
     private val runner = VerificationRunner(
         scope = viewModelScope,
         jobsFlow = db.translations().observeJobsForBook(bookId),
+        bookFlow = dao.observeById(bookId),
+        authorsFlow = bookAuthorDao.observeForBook(bookId),
+        seriesResolver = { sid -> seriesDao.byId(sid) },
         verifyAction = {
             val book = dao.byId(bookId) ?: return@VerificationRunner VerifyState.Failed("Livro não encontrado")
             val v = Epub.open(File(book.privatePath)).use { it.verify() }
             val series = book.seriesId?.let { seriesDao.byId(it) }
-            VerifyState.Ready(book, v, series)
+            val authors = bookAuthorDao.byBookId(bookId)
+                .mapNotNull { it.displayName.trim().takeIf(String::isNotEmpty) }
+            VerifyState.Ready(book = book, v = v, series = series, authors = authors)
         },
         deleteAction = { QueueManager.deleteBook(app, bookId) },
     )

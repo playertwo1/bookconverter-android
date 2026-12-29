@@ -6,11 +6,14 @@ import io.github.playertwo1.bookconverter.core.epub.EpubException
 import io.github.playertwo1.bookconverter.core.epub.MobiEpubPackager
 import io.github.playertwo1.bookconverter.core.epub.MobiSniffer
 import io.github.playertwo1.bookconverter.core.epub.Verification
+import io.github.playertwo1.bookconverter.core.metadata.trimToBriefSummary
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.IOException
 import java.io.InputStream
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 import java.security.MessageDigest
 import java.util.Locale
 
@@ -22,6 +25,12 @@ class ImportResult(
 )
 
 private const val MAX_FILE_BYTES = 512L * 1024 * 1024
+internal const val MAX_COVER_BYTES = 5 * 1024 * 1024
+private const val MAX_SUMMARY_CHARS = 400
+private const val ENRICHMENT_LOCAL_ONLY = "LOCAL_ONLY"
+private const val ENRICHMENT_NEEDS_REVIEW = "NEEDS_REVIEW"
+private const val COVER_SOURCE_LOCAL = "LOCAL_EMBEDDED"
+private val ALLOWED_COVER_EXTENSIONS = setOf("jpg", "jpeg", "png", "webp", "gif")
 
 private enum class FileFormat { EPUB, MOBI }
 
@@ -133,11 +142,283 @@ private suspend fun resolveOrCreateSeries(
     return created.copy(id = seriesDao.insertSeries(created))
 }
 
+private data class ExtractedEpubMeta(
+    val verification: Verification,
+    val title: String?,
+    val authors: List<String>,
+    val language: String?,
+    val description: String?,
+    val publisher: String?,
+    val publishedDate: String?,
+    val series: String?,
+    val seriesPosition: String?,
+    val hasAmbiguousSeries: Boolean,
+    val isbn: String?,
+    val coverEntryPath: String?,
+    val coverBytes: ByteArray?,
+)
+
+private fun readExtractedEpubMeta(epubFile: File): ExtractedEpubMeta = Epub.open(epubFile).use { epub ->
+    val verification = epub.verify()
+    val coverBytes = if (verification.blocks > 0 && epub.coverEntryPath != null) {
+        epub.readCoverBytes(maxBytes = MAX_COVER_BYTES)
+    } else {
+        null
+    }
+    ExtractedEpubMeta(
+        verification = verification,
+        title = epub.title,
+        authors = epub.authors,
+        language = epub.language,
+        description = epub.description,
+        publisher = epub.publisher,
+        publishedDate = epub.publishedDate,
+        series = epub.series,
+        seriesPosition = epub.seriesPosition,
+        hasAmbiguousSeries = epub.hasAmbiguousSeries,
+        isbn = epub.isbn,
+        coverEntryPath = epub.coverEntryPath,
+        coverBytes = coverBytes,
+    )
+}
+
+private fun resolveCoverExtension(coverEntryPath: String?, bytes: ByteArray): String {
+    val ext = coverEntryPath?.substringAfterLast('.', "")?.lowercase(Locale.ROOT)
+    if (ext in ALLOWED_COVER_EXTENSIONS) return ext!!
+    return when {
+        bytes.size >= 4 && bytes[0] == 0x89.toByte() && bytes[1] == 0x50.toByte() && bytes[2] == 0x4E.toByte() && bytes[3] == 0x47.toByte() -> "png"
+        bytes.size >= 3 && bytes[0] == 0xFF.toByte() && bytes[1] == 0xD8.toByte() && bytes[2] == 0xFF.toByte() -> "jpg"
+        bytes.size >= 4 && String(bytes, 0, 4, Charsets.ISO_8859_1) == "GIF8" -> "gif"
+        bytes.size >= 12 && String(bytes, 0, 4, Charsets.ISO_8859_1) == "RIFF" && String(bytes, 8, 4, Charsets.ISO_8859_1) == "WEBP" -> "webp"
+        else -> "img"
+    }
+}
+
+internal fun saveCoverAtomic(
+    coverBytes: ByteArray?,
+    coverEntryPath: String?,
+    sha: String,
+    coversDir: File,
+): String? {
+    if (coverBytes == null || coverBytes.isEmpty() || coverBytes.size > MAX_COVER_BYTES) return null
+    return runCatching {
+        if (!coversDir.exists() && !coversDir.mkdirs() && !coversDir.isDirectory) return@runCatching null
+        val ext = resolveCoverExtension(coverEntryPath, coverBytes)
+        val target = File(coversDir, "$sha.$ext")
+        val tmp = File.createTempFile("cover-$sha-", ".tmp", coversDir)
+        try {
+            tmp.writeBytes(coverBytes)
+            try {
+                Files.move(tmp.toPath(), target.toPath(), StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)
+            } catch (_: Exception) {
+                if (!tmp.renameTo(target) && !(target.delete() && tmp.renameTo(target))) {
+                    return@runCatching null
+                }
+            }
+            target.absolutePath
+        } finally {
+            tmp.delete()
+        }
+    }.getOrNull()
+}
+
+private fun defaultCoversDir(booksDir: File): File = File(booksDir.parentFile ?: booksDir, "covers")
+
+@Suppress("LongParameterList")
+private suspend fun persistImportedBook(
+    meta: ExtractedEpubMeta,
+    fallbackTitle: String?,
+    fallbackAuthor: String?,
+    fallbackLanguage: String?,
+    format: String,
+    sha: String,
+    target: File,
+    sourceName: String,
+    sizeBytes: Long,
+    now: Long,
+    dao: BookDao,
+    seriesDao: SeriesDao?,
+    bookAuthorDao: BookAuthorDao?,
+    coversDir: File,
+): ImportResult {
+    val cleanTitle = fallbackTitle?.trim()?.takeIf { it.isNotEmpty() }
+        ?: meta.title?.trim()?.takeIf { it.isNotEmpty() }
+    val provisional = cleanTitle == null
+    val resolvedTitle = cleanTitle ?: sourceName.substringBeforeLast('.').ifBlank { sourceName }
+
+    val authors = meta.authors.ifEmpty {
+        listOfNotNull(fallbackAuthor?.trim()?.takeIf { it.isNotEmpty() })
+    }
+    val bookAuthor = fallbackAuthor?.trim()?.takeIf { it.isNotEmpty() } ?: authors.firstOrNull()
+    val resolvedLanguage = fallbackLanguage?.trim()?.takeIf { it.isNotEmpty() }
+        ?: meta.language?.trim()?.takeIf { it.isNotEmpty() }
+
+    val linkedSeries = if (meta.hasAmbiguousSeries) {
+        null
+    } else {
+        resolveOrCreateSeries(meta.series, bookAuthor, seriesDao, now)
+    }
+    val enrichmentStatus = if (meta.hasAmbiguousSeries) ENRICHMENT_NEEDS_REVIEW else ENRICHMENT_LOCAL_ONLY
+    val coverPath = saveCoverAtomic(meta.coverBytes, meta.coverEntryPath, sha, coversDir)
+    val summary = meta.description?.let { trimToBriefSummary(it, maxChars = MAX_SUMMARY_CHARS) }
+
+    val book = Book(
+        title = resolvedTitle,
+        author = bookAuthor,
+        language = resolvedLanguage,
+        format = format,
+        sha256 = sha,
+        privatePath = target.absolutePath,
+        sourceName = sourceName,
+        sizeBytes = sizeBytes,
+        importedAt = now,
+        seriesId = linkedSeries?.id,
+        isbn = meta.isbn,
+        publisher = meta.publisher,
+        publishedDate = meta.publishedDate,
+        summary = summary,
+        seriesPosition = if (meta.hasAmbiguousSeries) null else meta.seriesPosition,
+        coverPath = coverPath,
+        coverSource = if (coverPath != null) COVER_SOURCE_LOCAL else null,
+        enrichmentStatus = enrichmentStatus,
+        titleIsProvisional = provisional,
+    )
+    val bookId = dao.insert(book)
+    if (bookAuthorDao != null && authors.isNotEmpty()) {
+        bookAuthorDao.replaceForBook(
+            bookId,
+            authors.mapIndexed { idx, displayName ->
+                BookAuthor(
+                    bookId = bookId,
+                    authorOrder = idx,
+                    displayName = displayName,
+                )
+            },
+        )
+    }
+    return ImportResult(
+        book = book.copy(id = bookId),
+        alreadyInLibrary = false,
+        verification = meta.verification,
+        linkedSeriesName = linkedSeries?.name,
+    )
+}
+
+private fun copyStreamWithSha(input: InputStream, tmp: File): Pair<String, Long> {
+    val digest = MessageDigest.getInstance("SHA-256")
+    var size = 0L
+    tmp.outputStream().use { out ->
+        val buf = ByteArray(64 * 1024)
+        while (true) {
+            val n = input.read(buf)
+            if (n < 0) break
+            size += n
+            if (size > MAX_FILE_BYTES) throw EpubException("Arquivo grande demais (mais de 512 MB)")
+            digest.update(buf, 0, n)
+            out.write(buf, 0, n)
+        }
+    }
+    val sha = digest.digest().joinToString("") { "%02x".format(it) }
+    return sha to size
+}
+
+@Suppress("LongParameterList")
+private suspend fun importEpubFile(
+    tmp: File,
+    sha: String,
+    size: Long,
+    sourceName: String,
+    booksDir: File,
+    dao: BookDao,
+    now: Long,
+    seriesDao: SeriesDao?,
+    bookAuthorDao: BookAuthorDao?,
+    coversDir: File,
+): ImportResult {
+    val meta = readExtractedEpubMeta(tmp)
+    if (meta.verification.blocks == 0) throw EpubException("Nenhum texto extraível: o livro parece ter só imagens")
+    dao.bySha(sha)?.let { return ImportResult(it, alreadyInLibrary = true, meta.verification) }
+
+    val target = File(booksDir, "$sha.epub")
+    // A leftover from an import that died before the insert has the same hash, so replacing it is safe.
+    if (!tmp.renameTo(target) && !(target.delete() && tmp.renameTo(target))) {
+        throw IOException("Não consegui gravar a cópia privada do livro")
+    }
+    return persistImportedBook(
+        meta = meta,
+        fallbackTitle = null,
+        fallbackAuthor = null,
+        fallbackLanguage = null,
+        format = "EPUB",
+        sha = sha,
+        target = target,
+        sourceName = sourceName,
+        sizeBytes = size,
+        now = now,
+        dao = dao,
+        seriesDao = seriesDao,
+        bookAuthorDao = bookAuthorDao,
+        coversDir = coversDir,
+    )
+}
+
+@Suppress("LongParameterList")
+private suspend fun importMobiFile(
+    tmp: File,
+    sha: String,
+    size: Long,
+    sourceName: String,
+    booksDir: File,
+    dao: BookDao,
+    now: Long,
+    mobiToEpub: (source: File, targetEpub: File) -> MobiConvertedMeta,
+    seriesDao: SeriesDao?,
+    bookAuthorDao: BookAuthorDao?,
+    coversDir: File,
+): ImportResult {
+    val probe = MobiSniffer.probe(tmp)
+    if (probe?.isDrm == true) {
+        throw DrmProtected("Livro protegido por DRM (Amazon Kindle)")
+    }
+    dao.bySha(sha)?.let { existing ->
+        val verification = Epub.open(File(existing.privatePath)).use { it.verify() }
+        return ImportResult(existing, alreadyInLibrary = true, verification)
+    }
+
+    val target = File(booksDir, "$sha.epub")
+    return runCatching {
+        val mobiMeta = mobiToEpub(tmp, target)
+        val epubMeta = readExtractedEpubMeta(target)
+        if (epubMeta.verification.blocks == 0) {
+            throw EpubException("Livro MOBI/AZW3 sem texto extraível")
+        }
+        persistImportedBook(
+            meta = epubMeta,
+            fallbackTitle = mobiMeta.title,
+            fallbackAuthor = mobiMeta.author,
+            fallbackLanguage = mobiMeta.language,
+            format = mobiMeta.format.ifBlank { probe?.kind?.name ?: "MOBI" },
+            sha = sha,
+            target = target,
+            sourceName = sourceName,
+            sizeBytes = size,
+            now = now,
+            dao = dao,
+            seriesDao = seriesDao,
+            bookAuthorDao = bookAuthorDao,
+            coversDir = coversDir,
+        )
+    }.onFailure {
+        target.delete()
+    }.getOrThrow()
+}
+
 /**
- * Copies [input] into [booksDir] as `<sha256>.epub` and records it, but only after [Epub.read]
+ * Copies [input] into [booksDir] as `<sha256>.epub` and records it, but only after [Epub.open]
  * accepts it (readable, DRM-free, safe ZIP). Throws [EpubException] with a pt-BR message otherwise.
  * The same file imported twice returns the existing book.
  */
+@Suppress("LongParameterList")
 suspend fun importEpub(
     input: InputStream,
     sourceName: String,
@@ -146,139 +427,24 @@ suspend fun importEpub(
     now: Long = System.currentTimeMillis(),
     mobiToEpub: (source: File, targetEpub: File) -> MobiConvertedMeta = ::defaultConvertMobi,
     seriesDao: SeriesDao? = null,
+    bookAuthorDao: BookAuthorDao? = null,
+    coversDir: File? = null,
 ): ImportResult = withContext(Dispatchers.IO) {
     booksDir.mkdirs()
+    val resolvedCoversDir = coversDir ?: defaultCoversDir(booksDir)
     val tmp = File.createTempFile("import-", ".tmp", booksDir)
     try {
-        val digest = MessageDigest.getInstance("SHA-256")
-        var size = 0L
-        tmp.outputStream().use { out ->
-            val buf = ByteArray(64 * 1024)
-            while (true) {
-                val n = input.read(buf)
-                if (n < 0) break
-                size += n
-                if (size > MAX_FILE_BYTES) throw EpubException("Arquivo grande demais (mais de 512 MB)")
-                digest.update(buf, 0, n)
-                out.write(buf, 0, n)
-            }
-        }
-        val format = sniff(tmp.inputStream().use { it.readNBytes(68) })
-        when (format) {
-            FileFormat.EPUB -> {
-                val verification: Verification
-                val epubTitle: String?
-                val epubAuthor: String?
-                val epubLanguage: String?
-                val epubSeries: String?
-                val epubIsbn: String?
-                Epub.open(tmp).use { epub ->
-                    verification = epub.verify()
-                    epubTitle = epub.title
-                    epubAuthor = epub.author
-                    epubLanguage = epub.language
-                    epubSeries = epub.series
-                    epubIsbn = epub.isbn
-                }
-                if (verification.blocks == 0) throw EpubException("Nenhum texto extraível: o livro parece ter só imagens")
-                val sha = digest.digest().joinToString("") { "%02x".format(it) }
-                dao.bySha(sha)?.let { return@withContext ImportResult(it, alreadyInLibrary = true, verification) }
-
-                val target = File(booksDir, "$sha.epub")
-                // A leftover from an import that died before the insert has the same hash, so replacing it is safe.
-                if (!tmp.renameTo(target) && !(target.delete() && tmp.renameTo(target))) {
-                    throw IOException("Não consegui gravar a cópia privada do livro")
-                }
-                val bookAuthor = epubAuthor?.trim()?.takeIf { it.isNotEmpty() }
-                val linkedSeries = resolveOrCreateSeries(epubSeries, bookAuthor, seriesDao, now)
-                val book = Book(
-                    title = epubTitle?.trim()?.takeIf { it.isNotEmpty() } ?: sourceName.substringBeforeLast('.'),
-                    author = bookAuthor,
-                    language = epubLanguage?.trim()?.takeIf { it.isNotEmpty() },
-                    format = "EPUB",
-                    sha256 = sha,
-                    privatePath = target.absolutePath,
-                    sourceName = sourceName,
-                    sizeBytes = size,
-                    importedAt = now,
-                    seriesId = linkedSeries?.id,
-                    isbn = epubIsbn,
-                )
-                ImportResult(
-                    book.copy(id = dao.insert(book)),
-                    alreadyInLibrary = false,
-                    verification,
-                    linkedSeriesName = linkedSeries?.name,
-                )
-            }
-            FileFormat.MOBI -> {
-                val probe = MobiSniffer.probe(tmp)
-                if (probe?.isDrm == true) {
-                    throw DrmProtected("Livro protegido por DRM (Amazon Kindle)")
-                }
-                val sha = digest.digest().joinToString("") { "%02x".format(it) }
-                dao.bySha(sha)?.let { existing ->
-                    val verification = Epub.open(File(existing.privatePath)).use { it.verify() }
-                    return@withContext ImportResult(existing, alreadyInLibrary = true, verification)
-                }
-
-                val target = File(booksDir, "$sha.epub")
-                try {
-                    val meta = mobiToEpub(tmp, target)
-                    val verification: Verification
-                    val epubTitle: String?
-                    val epubAuthor: String?
-                    val epubLanguage: String?
-                    val epubSeries: String?
-                    val epubIsbn: String?
-                    Epub.open(target).use { epub ->
-                        verification = epub.verify()
-                        epubTitle = epub.title
-                        epubAuthor = epub.author
-                        epubLanguage = epub.language
-                        epubSeries = epub.series
-                        epubIsbn = epub.isbn
-                    }
-                    if (verification.blocks == 0) {
-                        target.delete()
-                        throw EpubException("Livro MOBI/AZW3 sem texto extraível")
-                    }
-                    val bookAuthor = meta.author?.trim()?.takeIf { it.isNotEmpty() }
-                        ?: epubAuthor?.trim()?.takeIf { it.isNotEmpty() }
-                    val linkedSeries = resolveOrCreateSeries(epubSeries, bookAuthor, seriesDao, now)
-                    val book = Book(
-                        title = meta.title?.trim()?.takeIf { it.isNotEmpty() }
-                            ?: epubTitle?.trim()?.takeIf { it.isNotEmpty() }
-                            ?: sourceName.substringBeforeLast('.'),
-                        author = bookAuthor,
-                        language = meta.language?.trim()?.takeIf { it.isNotEmpty() }
-                            ?: epubLanguage?.trim()?.takeIf { it.isNotEmpty() },
-                        format = meta.format.ifBlank { probe?.kind?.name ?: "MOBI" },
-                        sha256 = sha,
-                        privatePath = target.absolutePath,
-                        sourceName = sourceName,
-                        sizeBytes = size,
-                        importedAt = now,
-                        seriesId = linkedSeries?.id,
-                        isbn = epubIsbn,
-                    )
-                    ImportResult(
-                        book.copy(id = dao.insert(book)),
-                        alreadyInLibrary = false,
-                        verification,
-                        linkedSeriesName = linkedSeries?.name,
-                    )
-                } catch (e: Throwable) {
-                    target.delete()
-                    throw e
-                }
-            }
+        val (sha, size) = copyStreamWithSha(input, tmp)
+        when (sniff(tmp.inputStream().use { it.readNBytes(68) })) {
+            FileFormat.EPUB -> importEpubFile(tmp, sha, size, sourceName, booksDir, dao, now, seriesDao, bookAuthorDao, resolvedCoversDir)
+            FileFormat.MOBI -> importMobiFile(tmp, sha, size, sourceName, booksDir, dao, now, mobiToEpub, seriesDao, bookAuthorDao, resolvedCoversDir)
         }
     } finally {
         tmp.delete() // no-op once renamed
     }
 }
 
+@Suppress("LongParameterList")
 suspend fun importBook(
     input: InputStream,
     sourceName: String,
@@ -287,4 +453,6 @@ suspend fun importBook(
     now: Long = System.currentTimeMillis(),
     mobiToEpub: (source: File, targetEpub: File) -> MobiConvertedMeta = ::defaultConvertMobi,
     seriesDao: SeriesDao? = null,
-): ImportResult = importEpub(input, sourceName, booksDir, dao, now, mobiToEpub, seriesDao)
+    bookAuthorDao: BookAuthorDao? = null,
+    coversDir: File? = null,
+): ImportResult = importEpub(input, sourceName, booksDir, dao, now, mobiToEpub, seriesDao, bookAuthorDao, coversDir)

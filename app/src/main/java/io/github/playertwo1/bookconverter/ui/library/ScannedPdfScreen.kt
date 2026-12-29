@@ -1,6 +1,14 @@
 package io.github.playertwo1.bookconverter.ui.library
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -62,8 +70,10 @@ import io.github.playertwo1.bookconverter.ui.components.AdaptiveToggleChip
 import io.github.playertwo1.bookconverter.ui.theme.BookconverterColors
 import io.github.playertwo1.bookconverter.ui.theme.BookconverterTheme
 import io.github.playertwo1.bookconverter.ui.theme.DestructiveConfirmDialog
+import io.github.playertwo1.bookconverter.ui.theme.EditorialErrorBanner
 import io.github.playertwo1.bookconverter.ui.theme.PrimaryButton
 import io.github.playertwo1.bookconverter.ui.theme.bookconverterTextFieldColors
+import io.github.playertwo1.bookconverter.ui.theme.rememberReducedMotionEnabled
 import androidx.compose.material3.Surface as M3Surface
 
 /**
@@ -99,28 +109,47 @@ fun ScannedPdfScreen(
 
     BackHandler(onBack = handleBack)
 
+    val motion = BookconverterTheme.motion
+    val reducedMotion = rememberReducedMotionEnabled()
+    val stateDurationMs = motion.durationOrZero(motion.stateChangeMs, reducedMotion)
+
     AdaptiveInsetContainer {
         Column(Modifier.fillMaxSize()) {
             // Cabeçalho fixo: barra superior, progresso de 5 passos e banners de erro/status
             Column(
                 Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 24.dp)
+                    .padding(horizontal = BookconverterTheme.spacing.xl)
                     .testTag("scanned_pdf_pinned_header"),
             ) {
                 TopBar(title = "PDF escaneado → PDF editável", onBack = handleBack)
                 ScannedStepIndicator(step = uiState.step)
-                Spacer(Modifier.height(8.dp))
+                Spacer(Modifier.height(BookconverterTheme.spacing.xs))
 
-                uiState.errorMessage?.let { message ->
-                    ScannedBanner(
-                        text = message,
-                        color = BookconverterTheme.colors.danger,
-                        onDismiss = { onEvent(ScannedPdfEvent.ClearError) },
-                    )
+                AnimatedVisibility(
+                    visible = uiState.errorMessage != null,
+                    enter = expandVertically(tween(stateDurationMs)) + fadeIn(tween(stateDurationMs)),
+                    exit = shrinkVertically(tween(stateDurationMs)) + fadeOut(tween(stateDurationMs)),
+                ) {
+                    uiState.errorMessage?.let { message ->
+                        Column {
+                            EditorialErrorBanner(
+                                message = message,
+                                actionLabel = "Fechar",
+                                onAction = { onEvent(ScannedPdfEvent.ClearError) },
+                            )
+                            Spacer(Modifier.height(BookconverterTheme.spacing.xs))
+                        }
+                    }
                 }
-                uiState.statusText?.let { status ->
-                    ScannedBanner(text = status, color = BookconverterTheme.colors.textSecondary)
+                AnimatedVisibility(
+                    visible = uiState.statusText != null && uiState.step != ScannedPdfStep.TRANSCRIBING,
+                    enter = expandVertically(tween(stateDurationMs)) + fadeIn(tween(stateDurationMs)),
+                    exit = shrinkVertically(tween(stateDurationMs)) + fadeOut(tween(stateDurationMs)),
+                ) {
+                    uiState.statusText?.let { status ->
+                        ScannedBanner(text = status, color = BookconverterTheme.colors.textSecondary)
+                    }
                 }
             }
 
@@ -129,29 +158,39 @@ fun ScannedPdfScreen(
                     .weight(1f)
                     .fillMaxWidth()
                     .verticalScroll(rememberScrollState())
-                    .padding(horizontal = 24.dp)
+                    .padding(horizontal = BookconverterTheme.spacing.xl)
                     .testTag("scanned_pdf_scroll_content"),
             ) {
-                when (uiState.step) {
-                    ScannedPdfStep.SELECT_PDF -> SelectPdfStep(uiState = uiState, onPickPdf = onPickPdf)
-                    ScannedPdfStep.CONFIGURE -> ConfigureStep(uiState = uiState, onEvent = onEvent)
-                    ScannedPdfStep.TRANSCRIBING -> TranscribingStep(uiState = uiState, onEvent = onEvent)
-                    ScannedPdfStep.REVIEW -> ReviewStep(
-                        uiState = uiState,
-                        previewState = previewState,
-                        onExportToSaf = onExportToSaf,
-                        onSharePdf = onSharePdf,
-                        onEvent = onEvent,
-                    )
-                    ScannedPdfStep.EXPORTED -> ExportedStep(
-                        uiState = uiState,
-                        onBack = onBack,
-                        onExportToSaf = onExportToSaf,
-                        onSharePdf = onSharePdf,
-                        onEvent = onEvent,
-                    )
+                AnimatedContent(
+                    targetState = uiState.step,
+                    transitionSpec = {
+                        fadeIn(tween(stateDurationMs)) togetherWith fadeOut(tween(stateDurationMs))
+                    },
+                    label = "scanned-pdf-step-transition",
+                ) { currentStep ->
+                    Column(Modifier.fillMaxWidth()) {
+                        when (currentStep) {
+                            ScannedPdfStep.SELECT_PDF -> SelectPdfStep(uiState = uiState, onPickPdf = onPickPdf)
+                            ScannedPdfStep.CONFIGURE -> ConfigureStep(uiState = uiState, onEvent = onEvent)
+                            ScannedPdfStep.TRANSCRIBING -> TranscribingStep(uiState = uiState, onEvent = onEvent)
+                            ScannedPdfStep.REVIEW -> ReviewStep(
+                                uiState = uiState,
+                                previewState = previewState,
+                                onExportToSaf = onExportToSaf,
+                                onSharePdf = onSharePdf,
+                                onEvent = onEvent,
+                            )
+                            ScannedPdfStep.EXPORTED -> ExportedStep(
+                                uiState = uiState,
+                                onBack = onBack,
+                                onExportToSaf = onExportToSaf,
+                                onSharePdf = onSharePdf,
+                                onEvent = onEvent,
+                            )
+                        }
+                    }
                 }
-                Spacer(Modifier.height(24.dp))
+                Spacer(Modifier.height(BookconverterTheme.spacing.xl))
             }
         }
     }

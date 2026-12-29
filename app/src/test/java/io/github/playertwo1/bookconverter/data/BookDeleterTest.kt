@@ -107,11 +107,23 @@ class BookDeleterTest {
     }
 
     @Test
-    fun bookDaoDeleteByIdAndCascadeForeignKeysRemainAtVersion12() {
+    fun bookDaoDeleteByIdAndCascadeForeignKeysRemainAtVersion14() {
         val appDbSrc = resolveSource("io/github/playertwo1/bookconverter/data/AppDatabase.kt")
         assertTrue(
-            "AppDatabase must be at version = 12",
-            Regex("""version\s*=\s*12\b""").containsMatchIn(appDbSrc),
+            "AppDatabase must be at version = 14",
+            Regex("""version\s*=\s*14\b""").containsMatchIn(appDbSrc),
+        )
+
+        val bookAuthorSrc = resolveSource("io/github/playertwo1/bookconverter/data/BookAuthor.kt")
+        assertTrue(
+            "BookAuthor must declare ON DELETE CASCADE foreign key to Book",
+            bookAuthorSrc.contains("entity = Book::class") && bookAuthorSrc.contains("onDelete = ForeignKey.CASCADE"),
+        )
+
+        val driveQueueSrc = resolveSource("io/github/playertwo1/bookconverter/data/DriveUploadQueue.kt")
+        assertTrue(
+            "DriveUploadTask must declare ON DELETE CASCADE foreign key to TranslationJob",
+            driveQueueSrc.contains("entity = TranslationJob::class") && driveQueueSrc.contains("onDelete = ForeignKey.CASCADE"),
         )
 
         val cacheSrc = resolveSource("io/github/playertwo1/bookconverter/data/TranslationCache.kt")

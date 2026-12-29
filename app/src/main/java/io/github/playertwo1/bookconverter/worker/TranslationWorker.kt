@@ -13,7 +13,6 @@ import androidx.core.app.NotificationCompat
 import androidx.work.CoroutineWorker
 import androidx.work.ForegroundInfo
 import androidx.work.WorkerParameters
-import io.github.playertwo1.bookconverter.core.epub.EpubExportMode
 import io.github.playertwo1.bookconverter.core.provider.BatchItemResult
 import io.github.playertwo1.bookconverter.core.provider.BatchJobState
 import io.github.playertwo1.bookconverter.core.provider.BatchProviderClient
@@ -45,9 +44,7 @@ import io.github.playertwo1.bookconverter.data.BatchChunkCompletion
 import io.github.playertwo1.bookconverter.data.BatchChunkFailure
 import io.github.playertwo1.bookconverter.data.BatchChunkMeta
 import io.github.playertwo1.bookconverter.data.ChunkStatus
-import io.github.playertwo1.bookconverter.data.EpubExportPipeline
-import io.github.playertwo1.bookconverter.data.ExportCacheDirs
-import io.github.playertwo1.bookconverter.data.GoogleDriveSettings
+import io.github.playertwo1.bookconverter.data.DriveUploadCoordinator
 import io.github.playertwo1.bookconverter.data.JobStatus
 import io.github.playertwo1.bookconverter.data.ProviderSettings
 import io.github.playertwo1.bookconverter.data.ProviderTuning
@@ -64,7 +61,6 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
-import java.io.File
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
 import io.github.playertwo1.bookconverter.core.translate.JobStatus as CoreJobStatus
@@ -694,35 +690,14 @@ class TranslationRunner(private val applicationContext: Context) {
         )
     }
 
+    @Suppress("TooGenericExceptionCaught")
     private suspend fun maybeAutoUploadToDrive(jobId: Long, db: AppDatabase) {
         try {
-            val driveSettings = GoogleDriveSettings(applicationContext)
-            if (!driveSettings.autoUploadOnComplete || !driveSettings.isConnected) {
-                return
-            }
-            val job = db.translations().jobById(jobId) ?: return
-            val book = db.books().byId(job.bookId) ?: return
-            val originalFile = File(book.privatePath)
-            if (!originalFile.exists()) {
-                Log.w(TAG, "Auto-upload Drive: arquivo original não encontrado")
-                return
-            }
-
-            val chunks = db.translations().chunksForJob(job.id)
-            EpubExportPipeline.withTempExport(
-                originalFile = originalFile,
-                exportsDir = ExportCacheDirs.driveUploads(applicationContext.cacheDir),
-                tempFileName = "tmp_drive_${job.id}_${System.currentTimeMillis()}.epub",
-                chunks = chunks,
-                mode = EpubExportMode.MONOLINGUAL,
-            ) { tempOut, _ ->
-                val safeTitle = EpubExportPipeline.sanitizeTitle(book.title)
-                val fileName = EpubExportPipeline.epubFileName(safeTitle, EpubExportMode.MONOLINGUAL)
-                driveSettings.uploadToConfiguredFolder(fileName, "application/epub+zip", tempOut)
-                Log.i(TAG, "Auto-upload para o Google Drive concluído: $fileName")
-            }
+            DriveUploadCoordinator(applicationContext, db).enqueueUploadForCompletedJob(jobId)
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
-            Log.w(TAG, "Falha no auto-upload para o Google Drive: ${e.message}")
+            Log.w(TAG, "Falha ao enfileirar auto-upload para o Google Drive: ${e.message}")
         }
     }
 

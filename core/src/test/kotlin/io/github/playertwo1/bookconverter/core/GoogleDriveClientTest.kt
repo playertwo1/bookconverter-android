@@ -1,6 +1,8 @@
 package io.github.playertwo1.bookconverter.core
 
+import io.github.playertwo1.bookconverter.core.provider.DriveAccountInfo
 import io.github.playertwo1.bookconverter.core.provider.DriveFolder
+import io.github.playertwo1.bookconverter.core.provider.DriveFolderMetadata
 import io.github.playertwo1.bookconverter.core.provider.DriveUploadedFile
 import io.github.playertwo1.bookconverter.core.provider.ErrorKind
 import io.github.playertwo1.bookconverter.core.provider.GoogleDriveApi
@@ -492,5 +494,188 @@ class GoogleDriveClientTest {
                 api.listFolders("invalid_token")
             },
         )
+    }
+
+    @Test
+    fun scopeDriveFileUsesLeastPrivilegeDriveFileScope() {
+        assertEquals("https://www.googleapis.com/auth/drive.file", GoogleDriveAuth.SCOPE_DRIVE_FILE)
+        assertEquals("https://www.googleapis.com/auth/drive.file", GoogleDriveApi.SCOPE_DRIVE_FILE)
+    }
+
+    @Test
+    fun getAboutUserFetchesEmailAndDisplayName() {
+        json(200, """{"user":{"emailAddress":"leitor@example.com","displayName":"Leitor Teste"}}""")
+
+        val account = api.getAboutUser("token_about")
+
+        assertEquals(DriveAccountInfo("leitor@example.com", "Leitor Teste"), account)
+        val req = server.takeRequest()
+        assertEquals("GET", req.method)
+        assertEquals("Bearer token_about", req.getHeader("Authorization"))
+        val url = req.requestUrl!!
+        assertEquals("/drive/v3/about", url.encodedPath)
+        assertEquals("user(emailAddress,displayName)", url.queryParameter("fields"))
+    }
+
+    @Test
+    fun getAboutUserThrowsWhenEmailMissing() {
+        json(200, """{"user":{"displayName":"Sem Email"}}""")
+
+        assertEquals(ErrorKind.BAD_OUTPUT, kindOf { api.getAboutUser("token_about") })
+    }
+
+    @Test
+    fun findAppFolderQueriesByAppPropertyNeverByName() {
+        json(200, """{"files":[{"id":"app_fold_1","name":"BookConverter"}]}""")
+
+        val found = api.findAppFolder("token_find")
+
+        assertEquals(DriveFolder("app_fold_1", "BookConverter"), found)
+        val req = server.takeRequest()
+        val url = req.requestUrl!!
+        assertEquals("/drive/v3/files", url.encodedPath)
+        val q = url.queryParameter("q").orEmpty()
+        assertTrue(q.contains("appProperties has { key='bookconverterAppFolder' and value='v1' }"))
+        assertTrue(q.contains("trashed=false"))
+        assertFalse("Query must never match folder only by name", q.contains("name="))
+    }
+
+    @Test
+    fun createAppFolderPostsBookConverterWithAppPropertiesMarker() {
+        json(200, """{"id":"app_fold_new","name":"BookConverter"}""")
+
+        val created = api.createAppFolder("token_create")
+
+        assertEquals(DriveFolder("app_fold_new", "BookConverter"), created)
+        val req = server.takeRequest()
+        assertEquals("POST", req.method)
+        val body = req.body.readUtf8()
+        assertTrue(body.contains(""""name":"BookConverter""""))
+        assertTrue(body.contains(""""mimeType":"application/vnd.google-apps.folder""""))
+        assertTrue(body.contains(""""bookconverterAppFolder":"v1""""))
+    }
+
+    @Test
+    fun getFolderMetadataReturnsNullOn404AndParsesMetadata() {
+        json(404, """{"error":{"code":404,"message":"File not found"}}""")
+        assertNull(api.getFolderMetadata("token_meta", "missing_id"))
+
+        json(
+            200,
+            """{"id":"fold_1","name":"BookConverter","mimeType":"application/vnd.google-apps.folder","trashed":false,"appProperties":{"bookconverterAppFolder":"v1"}}""",
+        )
+        val meta = api.getFolderMetadata("token_meta", "fold_1")
+        assertEquals(
+            DriveFolderMetadata(
+                id = "fold_1",
+                name = "BookConverter",
+                trashed = false,
+                appMarker = "v1",
+            ),
+            meta,
+        )
+    }
+
+    @Test
+    fun ensureAppFolderReusesCachedFolderWithoutSearchingOrCreating() {
+        json(
+            200,
+            """{"id":"cached_1","name":"BookConverter","mimeType":"application/vnd.google-apps.folder","trashed":false,"appProperties":{"bookconverterAppFolder":"v1"}}""",
+        )
+
+        val folder = api.ensureAppFolder("token_ensure", cachedFolderId = "cached_1")
+
+        assertEquals(DriveFolder("cached_1", "BookConverter"), folder)
+        assertEquals(1, server.requestCount)
+    }
+
+    @Test
+    fun ensureAppFolderFindsExistingMarkedFolderWhenCachedIsTrashed() {
+        json(
+            200,
+            """{"id":"cached_trashed","name":"BookConverter","mimeType":"application/vnd.google-apps.folder","trashed":true,"appProperties":{"bookconverterAppFolder":"v1"}}""",
+        )
+        json(200, """{"files":[{"id":"existing_marked","name":"BookConverter"}]}""")
+
+        val folder = api.ensureAppFolder("token_ensure", cachedFolderId = "cached_trashed")
+
+        assertEquals(DriveFolder("existing_marked", "BookConverter"), folder)
+        assertEquals(2, server.requestCount)
+    }
+
+    @Test
+    fun ensureAppFolderCreatesBookConverterWhenNoneExists() {
+        json(200, """{"files":[]}""")
+        json(200, """{"id":"created_1","name":"BookConverter"}""")
+
+        val folder = api.ensureAppFolder("token_ensure", cachedFolderId = null)
+
+        assertEquals(DriveFolder("created_1", "BookConverter"), folder)
+        assertEquals(2, server.requestCount)
+    }
+
+    @Test
+    fun uploadFileIncludesRevisionKeyInAppProperties() {
+        json(200, """{"id":"file_rev_1","name":"Duna-pt-BR.epub","webViewLink":"https://drive.google.com/file/d/file_rev_1/view"}""")
+
+        val uploaded = api.uploadFile(
+            accessToken = "token_rev",
+            folderId = "folder_bc",
+            fileName = "Duna-pt-BR.epub",
+            mimeType = "application/epub+zip",
+            bytes = "epub-bytes".toByteArray(Charsets.UTF_8),
+            revisionKey = "rev_abc_123",
+        )
+
+        assertEquals("file_rev_1", uploaded.id)
+        val req = server.takeRequest()
+        val body = req.body.readUtf8()
+        assertTrue(body.contains(""""appProperties":{"bookconverterRevisionKey":"rev_abc_123"}"""))
+    }
+
+    @Test
+    fun findUploadedFileByRevisionQueriesByRevisionKeyAndFolder() {
+        json(200, """{"files":[{"id":"existing_1","name":"Duna-pt-BR.epub","webViewLink":"https://drive.google.com/file/d/existing_1/view"}]}""")
+
+        val found = api.findUploadedFileByRevision(
+            accessToken = "token_find_rev",
+            folderId = "folder_bc",
+            revisionKey = "rev_abc_123",
+        )
+
+        assertEquals(
+            DriveUploadedFile("existing_1", "Duna-pt-BR.epub", "https://drive.google.com/file/d/existing_1/view"),
+            found,
+        )
+        val req = server.takeRequest()
+        val url = req.requestUrl!!
+        val q = url.queryParameter("q").orEmpty()
+        assertTrue(q.contains("appProperties has { key='bookconverterRevisionKey' and value='rev_abc_123' }"))
+        assertTrue(q.contains("trashed=false"))
+        assertTrue(q.contains("'folder_bc' in parents"))
+
+        json(200, """{"files":[]}""")
+        assertNull(api.findUploadedFileByRevision("token_find_rev", "folder_bc", "rev_missing"))
+    }
+
+    @Test
+    fun classifyApiErrorDistinguishes401Quota403Permission403404And429And5xx() {
+        json(401, """{"error":{"code":401,"message":"Invalid Credentials"}}""")
+        assertEquals(ErrorKind.SIGNED_OUT, kindOf { api.listFolders("t") })
+
+        json(403, """{"error":{"errors":[{"reason":"userRateLimitExceeded"}]}}""")
+        assertEquals(ErrorKind.RATE_LIMIT, kindOf { api.listFolders("t") })
+
+        json(403, """{"error":{"errors":[{"reason":"insufficientPermissions"}]}}""")
+        assertEquals(ErrorKind.SIGNED_OUT, kindOf { api.listFolders("t") })
+
+        json(404, """{"error":{"code":404,"message":"File not found"}}""")
+        assertEquals(ErrorKind.OTHER, kindOf { api.listFolders("t") })
+
+        json(429, """{"error":{"code":429,"message":"Too many requests"}}""")
+        assertEquals(ErrorKind.RATE_LIMIT, kindOf { api.listFolders("t") })
+
+        json(503, """{"error":{"code":503,"message":"Backend Error"}}""")
+        assertEquals(ErrorKind.SERVER, kindOf { api.listFolders("t") })
     }
 }

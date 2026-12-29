@@ -6,6 +6,12 @@ import android.os.Build
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -26,6 +32,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
@@ -50,7 +57,6 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.core.content.FileProvider
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -60,8 +66,13 @@ import io.github.playertwo1.bookconverter.ui.components.AdaptiveControlsDefaults
 import io.github.playertwo1.bookconverter.ui.components.AdaptiveInsetContainer
 import io.github.playertwo1.bookconverter.ui.components.AdaptiveOutlinedButton
 import io.github.playertwo1.bookconverter.ui.theme.BookconverterTheme
+import io.github.playertwo1.bookconverter.ui.theme.EditorialErrorBanner
+import io.github.playertwo1.bookconverter.ui.theme.EditorialIcons
+import io.github.playertwo1.bookconverter.ui.theme.EditorialStatusPill
+import io.github.playertwo1.bookconverter.ui.theme.EditorialTone
 import io.github.playertwo1.bookconverter.ui.theme.PrimaryButton
 import io.github.playertwo1.bookconverter.ui.theme.bookconverterTextFieldColors
+import io.github.playertwo1.bookconverter.ui.theme.rememberReducedMotionEnabled
 import kotlinx.coroutines.launch
 import java.io.File
 import androidx.compose.material3.Surface as M3Surface
@@ -142,40 +153,52 @@ internal fun PdfConversionScreenContent(
     onSaveEpub: (String) -> Unit,
     onShareEpub: (File) -> Unit,
 ) {
+    val motion = BookconverterTheme.motion
+    val reducedMotion = rememberReducedMotionEnabled()
+    val stateDurationMs = motion.durationOrZero(motion.stateChangeMs, reducedMotion)
+
     AdaptiveInsetContainer {
         Column(modifier = Modifier.fillMaxSize()) {
             // Compact top bar matching sibling screens
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 24.dp, vertical = 8.dp),
+                    .padding(horizontal = BookconverterTheme.spacing.xl, vertical = BookconverterTheme.spacing.xs),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Box(
                     Modifier
-                        .size(48.dp)
+                        .size(BookconverterTheme.spacing.touchTarget)
                         .clickable(role = Role.Button, onClickLabel = "Voltar", onClick = onBack)
                         .semantics { contentDescription = "Voltar" },
                     contentAlignment = Alignment.Center,
                 ) {
-                    Text("‹", fontSize = 28.sp, color = BookconverterTheme.colors.textPrimary)
+                    Icon(
+                        imageVector = EditorialIcons.ArrowBack,
+                        contentDescription = null,
+                        tint = BookconverterTheme.colors.textPrimary,
+                        modifier = Modifier.size(22.dp),
+                    )
                 }
-                Spacer(Modifier.width(8.dp))
+                Spacer(Modifier.width(BookconverterTheme.spacing.xs))
                 Text(
                     "PDF em EPUB",
-                    fontSize = 17.sp,
+                    style = BookconverterTheme.typography.editorialTitle,
                     color = BookconverterTheme.colors.textPrimary,
-                    fontWeight = FontWeight.SemiBold,
                     modifier = Modifier.weight(1f),
                 )
             }
 
             // Pinned status region: stays visible above the scrollable list
-            if (state.busy || state.feedback != null) {
+            AnimatedVisibility(
+                visible = state.busy || state.feedback != null,
+                enter = expandVertically(tween(stateDurationMs)) + fadeIn(tween(stateDurationMs)),
+                exit = shrinkVertically(tween(stateDurationMs)) + fadeOut(tween(stateDurationMs)),
+            ) {
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 24.dp, vertical = 8.dp)
+                        .padding(horizontal = BookconverterTheme.spacing.xl, vertical = BookconverterTheme.spacing.xs)
                         .testTag("pdf_conversion_pinned_status"),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
@@ -247,11 +270,7 @@ internal fun PdfConversionScreenContent(
                 if (!apiSupported) {
                     item {
                         Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                            Text(
-                                formatUnsupportedApiMessage(),
-                                color = MaterialTheme.colorScheme.error,
-                                style = MaterialTheme.typography.bodyMedium,
-                            )
+                            EditorialErrorBanner(message = formatUnsupportedApiMessage())
                             AdaptiveOutlinedButton(
                                 onClick = { onOpenScannedPdf(null) },
                                 enabled = !state.busy,
@@ -307,7 +326,11 @@ internal fun PdfConversionScreenContent(
                 }
                 if (state.previews.isNotEmpty()) {
                     item {
-                        Text("Prévia do texto", style = MaterialTheme.typography.titleMedium)
+                        Text(
+                            "Prévia do texto",
+                            style = BookconverterTheme.typography.sectionHeading,
+                            color = BookconverterTheme.colors.textPrimary,
+                        )
                     }
                     items(state.previews, key = { it.pageNumber }) { page ->
                         PdfPagePreviewCard(
@@ -495,7 +518,11 @@ internal fun PdfConversionScreenContent(
                             PdfConversionViewModel.suggestedEpubFileName(state.title)
                         }
                         Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                            Text("EPUB validado: $exportFileName", style = MaterialTheme.typography.titleSmall)
+                            EditorialStatusPill(
+                                label = "EPUB validado: $exportFileName",
+                                tone = EditorialTone.Positive,
+                                icon = EditorialIcons.CheckCircle,
+                            )
                             PrimaryButton(
                                 onClick = onAddToLibrary,
                                 enabled = !state.busy,

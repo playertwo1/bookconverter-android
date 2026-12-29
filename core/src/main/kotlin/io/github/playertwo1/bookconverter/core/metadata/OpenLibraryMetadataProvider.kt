@@ -129,6 +129,8 @@ class OpenLibraryMetadataProvider(
             editionObj.stringField("by_statement")
         }
 
+        val coverId = extractFirstCoverId(editionObj)
+
         return SourceBookCandidate(
             source = source,
             title = title,
@@ -144,6 +146,7 @@ class OpenLibraryMetadataProvider(
             characters = characters,
             places = places,
             editionFieldsUnverified = matchingIsbn == null || editionKey?.matches(EDITION_KEY) != true,
+            coverId = coverId,
         )
     }
 
@@ -176,7 +179,6 @@ class OpenLibraryMetadataProvider(
             val publisher = doc.firstArrayString("publisher")
             val year = doc.stringField("first_publish_year")
             val language = doc.firstArrayString("language")?.let(::normalizeOpenLibraryLanguage)
-            val summary = doc.firstArrayString("first_sentence")
             SourceBookCandidate(
                 source = source,
                 title = title,
@@ -185,7 +187,7 @@ class OpenLibraryMetadataProvider(
                 publisher = publisher,
                 publishedDate = year,
                 language = language,
-                summary = trimToBriefSummary(summary),
+                summary = null, // Never use first_sentence as a book synopsis
                 seriesName = null,
                 seriesPosition = null,
                 openLibraryKey = doc.stringField("key"),
@@ -240,6 +242,11 @@ private fun extractOpenLibraryNamedItems(rawTags: List<String>, isPerson: Boolea
 }
 
 private const val MAX_NAMED_ITEMS = 25
+
+private fun extractFirstCoverId(editionObj: JsonObject): Long? = editionObj["covers"]
+    ?.asJsonArrayOrNull()
+    ?.mapNotNull { runCatching { it.jsonPrimitive.contentOrNull?.toLongOrNull() }.getOrNull() }
+    ?.firstOrNull { it > 0L }
 
 private fun extractOpenLibraryText(element: JsonElement?): String? {
     if (element == null) return null

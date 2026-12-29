@@ -355,16 +355,25 @@ private class OverlayEpubArchive(
     override fun close() = Unit
 }
 
+private data class EpubMetadata(
+    val title: String?,
+    val authors: List<String>,
+    val language: String?,
+    val languages: List<String>,
+    val description: String?,
+    val publisher: String?,
+    val publishedDate: String?,
+    val series: String?,
+    val seriesPosition: String?,
+    val hasAmbiguousSeries: Boolean,
+    val isbn: String?,
+    val coverEntryPath: String?,
+)
+
 class Epub private constructor(
     private val archive: EpubEntrySource,
     private val opfPath: String,
-    val title: String?,
-    val author: String?,
-    val language: String?,
-    val languages: List<String> = listOfNotNull(language),
-    val description: String? = null,
-    val series: String? = null,
-    val isbn: String? = null,
+    private val metadata: EpubMetadata,
     val version: String?,
     /** Entry paths of the spine XHTML documents, in reading order. */
     val spine: List<String>,
@@ -374,6 +383,20 @@ class Epub private constructor(
     val tocWarnings: List<String>,
     val obfuscatedFonts: Boolean,
 ) : Closeable {
+    val title: String? get() = metadata.title
+    val authors: List<String> get() = metadata.authors
+    val author: String? get() = metadata.authors.firstOrNull()
+    val language: String? get() = metadata.language
+    val languages: List<String> get() = metadata.languages
+    val description: String? get() = metadata.description
+    val publisher: String? get() = metadata.publisher
+    val publishedDate: String? get() = metadata.publishedDate
+    val series: String? get() = metadata.series
+    val seriesPosition: String? get() = metadata.seriesPosition
+    val hasAmbiguousSeries: Boolean get() = metadata.hasAmbiguousSeries
+    val isbn: String? get() = metadata.isbn
+    val coverEntryPath: String? get() = metadata.coverEntryPath
+
     /**
      * Every ZIP entry, in original order, as raw bytes.
      * For in-memory [Epub.read] instances this returns the backing map directly;
@@ -390,6 +413,30 @@ class Epub private constructor(
     fun hasEntry(path: String): Boolean = path in archive
 
     fun readEntry(path: String): ByteArray? = archive.readBytesOrNull(path)
+
+    /**
+     * Reads the embedded cover image bytes if [coverEntryPath] is present and its size does not
+     * exceed [maxBytes]. Returns `null` when absent, unreadable, or larger than [maxBytes].
+     */
+    fun readCoverBytes(maxBytes: Int = DEFAULT_MAX_COVER_BYTES): ByteArray? {
+        val path = coverEntryPath ?: return null
+        if (maxBytes <= 0 || path !in archive) return null
+        val declaredSize = archive.entryZipMetadata(path)?.size
+        if (declaredSize != null && declaredSize > maxBytes) return null
+        return archive.openStream(path).use { input ->
+            val buf = ByteArrayOutputStream()
+            val chunk = ByteArray(minOf(STREAM_BUFFER_BYTES, maxBytes))
+            var total = 0
+            while (true) {
+                val n = input.read(chunk)
+                if (n < 0) break
+                total += n
+                if (total > maxBytes) return@use null
+                buf.write(chunk, 0, n)
+            }
+            buf.toByteArray().takeIf { it.isNotEmpty() }
+        }
+    }
 
     override fun close() {
         archive.close()
@@ -822,6 +869,11 @@ class Epub private constructor(
         private const val MAX_ENTRIES = 10_000
         private const val MAX_TOTAL_BYTES = 512L * 1024 * 1024
         private const val STREAM_BUFFER_BYTES = 64 * 1024
+        const val DEFAULT_MAX_COVER_BYTES = 16 * 1024 * 1024
+        private val NON_AUTHOR_ROLES = setOf(
+            "edt", "trl", "ill", "pbl", "bkd", "cov", "com", "art", "adp", "ctb", "aui", "aft", "wpr",
+        )
+        private val WHITESPACE_REGEX = Regex("\\s+")
 
         // "div" counts only as a leaf: some books (Gutenberg boilerplate, cheap conversions) put prose in bare divs.
         private val BLOCK_TAGS = setOf("p", "div", "h1", "h2", "h3", "h4", "h5", "h6", "li", "blockquote", "dt", "dd", "figcaption", "td", "th")
@@ -949,19 +1001,30 @@ class Epub private constructor(
             val packageElement = requireEpub(byLocal(opf, "package").firstOrNull()) { "OPF sem elemento package" }
             val tocResult = readToc(archive, opf, opfDir, manifest, spine, precomputedAnchors)
             val metadataEl = byLocal(opf, "metadata").firstOrNull()
-            val languages = (metadataEl?.let { byLocal(it, "language") } ?: byLocal(opf, "language"))
+            val metadataScope = metadataEl ?: opf
+            val languages = byLocal(metadataScope, "language")
                 .map { it.text().trim() }
                 .filter { it.isNotEmpty() }
+            val authors = extractAuthors(metadataScope)
+            val seriesInfo = extractSeriesInfo(metadataScope)
+            val coverEntryPath = extractCoverEntryPath(archive, metadataScope, manifest.values, opfDir)
             return Epub(
                 archive = archive,
                 opfPath = opfPath,
-                title = (metadataEl?.let { byLocal(it, "title") } ?: byLocal(opf, "title")).firstOrNull()?.text(),
-                author = (metadataEl?.let { byLocal(it, "creator") } ?: byLocal(opf, "creator")).firstOrNull()?.text(),
-                language = languages.firstOrNull(),
-                languages = languages,
-                description = (metadataEl?.let { byLocal(it, "description") } ?: byLocal(opf, "description")).firstOrNull()?.text(),
-                series = extractSeries(opf),
-                isbn = extractIsbn(opf),
+                metadata = EpubMetadata(
+                    title = byLocal(metadataScope, "title").firstOrNull()?.text()?.trim()?.takeIf { it.isNotEmpty() },
+                    authors = authors,
+                    language = languages.firstOrNull(),
+                    languages = languages,
+                    description = extractCleanDescription(metadataScope),
+                    publisher = byLocal(metadataScope, "publisher").firstOrNull()?.text()?.trim()?.takeIf { it.isNotEmpty() },
+                    publishedDate = extractPublishedDate(metadataScope),
+                    series = seriesInfo.series,
+                    seriesPosition = seriesInfo.seriesPosition,
+                    hasAmbiguousSeries = seriesInfo.hasAmbiguousSeries,
+                    isbn = extractIsbn(opf),
+                    coverEntryPath = coverEntryPath,
+                ),
                 version = packageElement.attr("version").takeIf { it.isNotBlank() },
                 spine = spine,
                 declaredSpine = declaredSpine,
@@ -971,23 +1034,172 @@ class Epub private constructor(
             )
         }
 
-        private fun extractSeries(opf: Document): String? {
-            val metas = byLocal(opf, "meta")
-            val collectionTypes = metas
-                .filter { it.attr("property").trim() == "collection-type" && it.attr("refines").trim().startsWith("#") }
-                .associate { it.attr("refines").trim().removePrefix("#") to it.text().trim().lowercase() }
+        private data class SeriesExtraction(
+            val series: String? = null,
+            val seriesPosition: String? = null,
+            val hasAmbiguousSeries: Boolean = false,
+        )
 
-            val collections = metas.filter { it.attr("property").trim() == "belongs-to-collection" && it.text().isNotBlank() }
-            val epub3Series = collections.firstOrNull { collectionTypes[it.attr("id").trim()] == "series" }
-                ?: collections.firstOrNull {
-                    val id = it.attr("id").trim()
-                    id.isBlank() || id !in collectionTypes
+        private fun extractAuthors(metadata: Element): List<String> {
+            val metas = byLocal(metadata, "meta")
+            val refinedRoles = HashMap<String, String>()
+            for (meta in metas) {
+                if (meta.attr("property").trim().equals("role", ignoreCase = true)) {
+                    val refId = meta.attr("refines").trim().removePrefix("#")
+                    val role = meta.text().trim().lowercase()
+                    if (refId.isNotEmpty() && role.isNotEmpty()) {
+                        refinedRoles.putIfAbsent(refId, role)
+                    }
                 }
-            if (epub3Series != null) return epub3Series.text().trim()
+            }
 
-            return metas
+            data class CreatorCandidate(val name: String, val role: String?)
+
+            val candidates = byLocal(metadata, "creator").mapNotNull { el ->
+                val name = el.text().trim()
+                if (name.isEmpty()) return@mapNotNull null
+                val attrRole = el.attributes().firstOrNull { attr ->
+                    attr.key.substringAfter(':').equals("role", ignoreCase = true)
+                }?.value?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }
+                val id = el.attr("id").trim()
+                val role = attrRole ?: id.takeIf { it.isNotEmpty() }?.let { refinedRoles[it] }
+                CreatorCandidate(name = name, role = role)
+            }
+
+            val withoutExcluded = candidates.filter { it.role == null || it.role !in NON_AUTHOR_ROLES }
+            val preferred = withoutExcluded.filter { it.role == null || it.role == "aut" }
+            val chosen = if (preferred.isNotEmpty()) preferred else withoutExcluded
+            return chosen.map { it.name }.distinct()
+        }
+
+        private fun extractPublishedDate(metadata: Element): String? {
+            val dates = byLocal(metadata, "date")
+                .mapNotNull { el ->
+                    val text = el.text().trim()
+                    if (text.isEmpty()) return@mapNotNull null
+                    val event = el.attributes().firstOrNull { attr ->
+                        attr.key.substringAfter(':').equals("event", ignoreCase = true)
+                    }?.value?.trim()?.lowercase()
+                    text to event
+                }
+            return dates.firstOrNull { it.second == "publication" }?.first
+                ?: dates.firstOrNull()?.first
+        }
+
+        private fun extractCleanDescription(metadata: Element): String? {
+            val el = byLocal(metadata, "description").firstOrNull() ?: return null
+            val raw = if (el.children().isNotEmpty()) el.html() else el.text()
+            if (raw.isBlank()) return null
+            val doc = Jsoup.parseBodyFragment(raw)
+            doc.select("script, style, iframe, object, embed, noscript").remove()
+            return doc.body().text().replace(WHITESPACE_REGEX, " ").trim().takeIf { it.isNotEmpty() }
+        }
+
+        private data class Ep3Series(val name: String, val position: String?, val isExplicitSeries: Boolean)
+
+        private fun collectRefinedMetaMap(metas: List<Element>, propertyName: String, lowercaseValue: Boolean): Map<String, String> {
+            val map = HashMap<String, String>()
+            for (meta in metas) {
+                if (!meta.attr("property").trim().equals(propertyName, ignoreCase = true)) continue
+                val ref = meta.attr("refines").trim()
+                if (!ref.startsWith("#")) continue
+                val targetId = ref.removePrefix("#").trim()
+                val value = meta.text().trim()
+                if (targetId.isNotEmpty() && value.isNotEmpty()) {
+                    map.putIfAbsent(targetId, if (lowercaseValue) value.lowercase() else value)
+                }
+            }
+            return map
+        }
+
+        private fun collectEp3SeriesPool(metas: List<Element>): List<Ep3Series> {
+            val collectionTypes = collectRefinedMetaMap(metas, "collection-type", lowercaseValue = true)
+            val groupPositions = collectRefinedMetaMap(metas, "group-position", lowercaseValue = false)
+            val candidates = metas
+                .filter { it.attr("property").trim().equals("belongs-to-collection", ignoreCase = true) }
+                .mapNotNull { el ->
+                    val name = el.text().trim().takeIf { it.isNotEmpty() } ?: return@mapNotNull null
+                    val id = el.attr("id").trim()
+                    val type = id.takeIf { it.isNotEmpty() }?.let { collectionTypes[it] }
+                    if (type != null && type != "series") return@mapNotNull null
+                    val position = id.takeIf { it.isNotEmpty() }?.let { groupPositions[it] }
+                    Ep3Series(name = name, position = position, isExplicitSeries = type == "series")
+                }
+            val explicit = candidates.filter { it.isExplicitSeries }
+            return explicit.ifEmpty { candidates }
+        }
+
+        private fun extractSeriesInfo(metadata: Element): SeriesExtraction {
+            val metas = byLocal(metadata, "meta")
+            val ep3Pool = collectEp3SeriesPool(metas)
+            val calibreSeries = metas
                 .firstOrNull { it.attr("name").trim().equals("calibre:series", ignoreCase = true) && it.attr("content").isNotBlank() }
                 ?.attr("content")?.trim()
+            val calibreIndex = metas
+                .firstOrNull { it.attr("name").trim().equals("calibre:series_index", ignoreCase = true) && it.attr("content").isNotBlank() }
+                ?.attr("content")?.trim()
+
+            val distinctEp3Names = ep3Pool.map { normalizeSeriesKey(it.name) }.distinct()
+            val singleEp3 = ep3Pool.firstOrNull()
+            return when {
+                distinctEp3Names.size > 1 -> SeriesExtraction(hasAmbiguousSeries = true)
+                singleEp3 != null && calibreSeries != null && normalizeSeriesKey(calibreSeries) != normalizeSeriesKey(singleEp3.name) ->
+                    SeriesExtraction(hasAmbiguousSeries = true)
+                singleEp3 != null -> SeriesExtraction(
+                    series = singleEp3.name,
+                    seriesPosition = singleEp3.position ?: if (calibreSeries != null) calibreIndex else null,
+                )
+                calibreSeries != null -> SeriesExtraction(series = calibreSeries, seriesPosition = calibreIndex)
+                else -> SeriesExtraction()
+            }
+        }
+
+        private fun normalizeSeriesKey(name: String): String = name.trim().replace(WHITESPACE_REGEX, " ").lowercase()
+
+        private fun extractCoverEntryPath(
+            archive: EpubEntrySource,
+            metadata: Element,
+            manifestItems: Collection<Element>,
+            opfDir: String,
+        ): String? {
+            fun resolveImageItem(item: Element?): String? {
+                if (item == null) return null
+                val mediaType = item.attr("media-type").trim().lowercase()
+                if (!mediaType.startsWith("image/")) return null
+                val href = item.attr("href").trim()
+                if (href.isEmpty()) return null
+                val path = resolveSafe(opfDir, href) ?: return null
+                return path.takeIf { it in archive }
+            }
+
+            val epub3CoverItem = manifestItems.firstOrNull { item ->
+                "cover-image" in item.attr("properties").trim().lowercase().split(WHITESPACE_REGEX)
+            }
+            resolveImageItem(epub3CoverItem)?.let { return it }
+
+            val coverMetaId = byLocal(metadata, "meta")
+                .firstOrNull { it.attr("name").trim().equals("cover", ignoreCase = true) }
+                ?.attr("content")?.trim()?.takeIf { it.isNotEmpty() }
+                ?: return null
+            val epub2CoverItem = manifestItems.firstOrNull { it.attr("id").trim() == coverMetaId }
+            return resolveImageItem(epub2CoverItem)
+        }
+
+        private fun resolveSafe(dir: String, href: String): String? {
+            val decoded = runCatching { URLDecoder.decode(href.substringBefore('#'), "UTF-8") }.getOrNull() ?: return null
+            if (decoded.isBlank() || decoded.startsWith("/") || '\\' in decoded) return null
+            val parts = ArrayList<String>()
+            for (p in (if (dir.isEmpty()) decoded else "$dir/$decoded").split('/')) {
+                when (p) {
+                    "", "." -> {}
+                    ".." -> {
+                        if (parts.isEmpty()) return null
+                        parts.removeAt(parts.size - 1)
+                    }
+                    else -> parts.add(p)
+                }
+            }
+            return parts.joinToString("/").takeIf { it.isNotEmpty() }
         }
 
         private fun extractIsbn(opf: Document): String? {

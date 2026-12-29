@@ -4,6 +4,8 @@ import android.app.Application
 import android.content.Intent
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.Crossfade
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -27,6 +29,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -56,6 +59,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -96,6 +100,7 @@ import io.github.playertwo1.bookconverter.ui.theme.BookconverterTheme
 import io.github.playertwo1.bookconverter.ui.theme.PrimaryButton
 import io.github.playertwo1.bookconverter.ui.theme.Serif
 import io.github.playertwo1.bookconverter.ui.theme.bookconverterTextFieldColors
+import io.github.playertwo1.bookconverter.ui.theme.rememberReducedMotionEnabled
 import io.github.playertwo1.bookconverter.ui.translate.Models
 import io.github.playertwo1.bookconverter.ui.translate.ProviderPrivacyNotice
 import io.github.playertwo1.bookconverter.ui.translate.TranslationEffortSection
@@ -457,240 +462,257 @@ internal fun ReviewExportContent(
                     )
                 }
 
-                Spacer(Modifier.height(8.dp))
+                Spacer(Modifier.height(BookconverterTheme.spacing.xs))
 
-                when (activeTab) {
-                    ReviewExportTab.REVISAR -> {
-                        // Pinned Compact Review Toolbar
-                        ReviewPinnedToolbar(
-                            uiState = uiState,
-                            selectedChapterTitle = selectedChapterTitle,
-                            filtersExpanded = filtersExpanded,
-                            onToggleFilters = { filtersExpanded = !filtersExpanded },
-                            onSearchQueryChange = onSearchQueryChange,
-                            onSetFilter = onSetFilter,
-                            onOpenChapterDialog = { showChapterDialog = true },
-                            onOpenFindAndReplace = onOpenFindAndReplace,
-                            onUndoFindAndReplace = onUndoFindAndReplace,
-                            onOpenEnginePicker = {
-                                if (!uiState.isBusy) {
-                                    onOpenRetranslationEnginePicker()
-                                    showEnginePickerSheet = true
-                                }
-                            },
-                        )
+                val reviewListState = rememberLazyListState()
+                val tabStateHolder = rememberSaveableStateHolder()
+                val motion = BookconverterTheme.motion
+                val reducedMotion = rememberReducedMotionEnabled()
 
-                        HorizontalDivider(color = BookconverterTheme.colors.stroke)
+                Crossfade(
+                    targetState = activeTab,
+                    animationSpec = tween(
+                        durationMillis = motion.durationOrZero(motion.stateChangeMs, reducedMotion),
+                    ),
+                    label = "review-export-tab-crossfade",
+                    modifier = Modifier.weight(1f).fillMaxWidth(),
+                ) { currentTab ->
+                    tabStateHolder.SaveableStateProvider("review-tab-${currentTab.name}") {
+                        when (currentTab) {
+                            ReviewExportTab.REVISAR -> Column(Modifier.fillMaxSize()) {
+                                // Pinned Compact Review Toolbar
+                                ReviewPinnedToolbar(
+                                    uiState = uiState,
+                                    selectedChapterTitle = selectedChapterTitle,
+                                    filtersExpanded = filtersExpanded,
+                                    onToggleFilters = { filtersExpanded = !filtersExpanded },
+                                    onSearchQueryChange = onSearchQueryChange,
+                                    onSetFilter = onSetFilter,
+                                    onOpenChapterDialog = { showChapterDialog = true },
+                                    onOpenFindAndReplace = onOpenFindAndReplace,
+                                    onUndoFindAndReplace = onUndoFindAndReplace,
+                                    onOpenEnginePicker = {
+                                        if (!uiState.isBusy) {
+                                            onOpenRetranslationEnginePicker()
+                                            showEnginePickerSheet = true
+                                        }
+                                    },
+                                )
 
-                        LazyColumn(
-                            modifier = Modifier
-                                .weight(1f)
-                                .fillMaxWidth()
-                                .testTag("review_blocks_list"),
-                            contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 12.dp, bottom = 88.dp),
-                            verticalArrangement = Arrangement.spacedBy(12.dp),
-                        ) {
-                            // Match count summary, reset action & bulk retranslate action
-                            if (uiState.totalBlocksCount > 0) {
-                                item(key = "filter_summary") {
-                                    val filteredCount = uiState.filteredBlocks.size
-                                    val canStartBatch = filteredCount > 0 && !uiState.isBusy
-                                    val hasChapterOrSearchFilter = uiState.selectedSpineIndex != null || uiState.searchQuery.isNotBlank()
+                                HorizontalDivider(color = BookconverterTheme.colors.stroke)
 
-                                    Column(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                                    ) {
-                                        Row(
-                                            modifier = Modifier.fillMaxWidth(),
-                                            horizontalArrangement = Arrangement.SpaceBetween,
-                                            verticalAlignment = Alignment.CenterVertically,
-                                        ) {
-                                            Text(
-                                                text = "Mostrando $filteredCount de ${uiState.totalBlocksCount} blocos",
-                                                fontSize = 13.sp,
-                                                color = BookconverterTheme.colors.textSecondary,
-                                                modifier = Modifier
-                                                    .weight(1f)
-                                                    .padding(end = 8.dp),
-                                            )
-                                            if (uiState.hasActiveFilters) {
-                                                TextButton(
-                                                    onClick = onResetFilters,
-                                                    modifier = Modifier
-                                                        .defaultMinSize(minHeight = AdaptiveControlsDefaults.MinTouchTargetHeight)
-                                                        .semantics { contentDescription = "Limpar todos os filtros" },
+                                LazyColumn(
+                                    state = reviewListState,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .fillMaxWidth()
+                                        .testTag("review_blocks_list"),
+                                    contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 12.dp, bottom = 88.dp),
+                                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                                ) {
+                                    // Match count summary, reset action & bulk retranslate action
+                                    if (uiState.totalBlocksCount > 0) {
+                                        item(key = "filter_summary") {
+                                            val filteredCount = uiState.filteredBlocks.size
+                                            val canStartBatch = filteredCount > 0 && !uiState.isBusy
+                                            val hasChapterOrSearchFilter = uiState.selectedSpineIndex != null || uiState.searchQuery.isNotBlank()
+
+                                            Column(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                                            ) {
+                                                Row(
+                                                    modifier = Modifier.fillMaxWidth(),
+                                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                                    verticalAlignment = Alignment.CenterVertically,
                                                 ) {
                                                     Text(
-                                                        text = "Limpar filtros",
-                                                        color = BookconverterTheme.colors.accentText,
+                                                        text = "Mostrando $filteredCount de ${uiState.totalBlocksCount} blocos",
                                                         fontSize = 13.sp,
-                                                        fontWeight = FontWeight.SemiBold,
+                                                        color = BookconverterTheme.colors.textSecondary,
+                                                        modifier = Modifier
+                                                            .weight(1f)
+                                                            .padding(end = 8.dp),
                                                     )
+                                                    if (uiState.hasActiveFilters) {
+                                                        TextButton(
+                                                            onClick = onResetFilters,
+                                                            modifier = Modifier
+                                                                .defaultMinSize(minHeight = AdaptiveControlsDefaults.MinTouchTargetHeight)
+                                                                .semantics { contentDescription = "Limpar todos os filtros" },
+                                                        ) {
+                                                            Text(
+                                                                text = "Limpar filtros",
+                                                                color = BookconverterTheme.colors.accentText,
+                                                                fontSize = 13.sp,
+                                                                fontWeight = FontWeight.SemiBold,
+                                                            )
+                                                        }
+                                                    }
+                                                }
+
+                                                if (canStartBatch) {
+                                                    val buttonLabel = batchRetranslateButtonLabel(
+                                                        filter = uiState.filter,
+                                                        count = filteredCount,
+                                                        hasChapterOrSearchFilter = hasChapterOrSearchFilter,
+                                                    )
+                                                    val buttonContentDescription = if (filteredCount == 1) {
+                                                        "Retraduzir 1 bloco filtrado"
+                                                    } else {
+                                                        "Retraduzir $filteredCount blocos filtrados em lote"
+                                                    }
+                                                    AdaptiveOutlinedButton(
+                                                        onClick = {
+                                                            val targets = uiState.filteredBlocks.map {
+                                                                ReviewBlockKey(it.chunkId, it.blockInChunkIndex)
+                                                            }
+                                                            if (targets.size > 1) {
+                                                                pendingBatchTargets = targets
+                                                            } else {
+                                                                onStartBatchRetranslation(targets)
+                                                            }
+                                                        },
+                                                        modifier = Modifier
+                                                            .fillMaxWidth()
+                                                            .semantics { contentDescription = buttonContentDescription },
+                                                        minHeight = AdaptiveControlsDefaults.MinTouchTargetHeight,
+                                                        border = BorderStroke(1.dp, BookconverterTheme.colors.accent),
+                                                        colors = ButtonDefaults.outlinedButtonColors(
+                                                            containerColor = BookconverterTheme.colors.accentSoft,
+                                                            contentColor = BookconverterTheme.colors.accentText,
+                                                        ),
+                                                        shape = RoundedCornerShape(10.dp),
+                                                    ) {
+                                                        Text(
+                                                            text = buttonLabel,
+                                                            color = BookconverterTheme.colors.accentText,
+                                                            fontSize = 13.sp,
+                                                            fontWeight = FontWeight.SemiBold,
+                                                            textAlign = TextAlign.Center,
+                                                        )
+                                                    }
                                                 }
                                             }
                                         }
+                                    }
 
-                                        if (canStartBatch) {
-                                            val buttonLabel = batchRetranslateButtonLabel(
-                                                filter = uiState.filter,
-                                                count = filteredCount,
-                                                hasChapterOrSearchFilter = hasChapterOrSearchFilter,
+                                    // Inline batch retranslation progress / summary banner
+                                    val batchState = uiState.batchRetranslate
+                                    if (batchState.isRunning || batchState.isFinished) {
+                                        item(key = "batch_retranslate_banner") {
+                                            BatchRetranslateBanner(
+                                                state = batchState,
+                                                retryEnabled = !uiState.isBusy,
+                                                onCancel = onCancelBatchRetranslation,
+                                                onRetryFailed = onRetryFailedBatchBlocks,
+                                                onDismiss = onDismissBatchSummary,
                                             )
-                                            val buttonContentDescription = if (filteredCount == 1) {
-                                                "Retraduzir 1 bloco filtrado"
-                                            } else {
-                                                "Retraduzir $filteredCount blocos filtrados em lote"
+                                        }
+                                    }
+
+                                    // Blocks list
+                                    if (uiState.filteredBlocks.isEmpty()) {
+                                        item(key = "empty_blocks") {
+                                            val hasSearchOrChapterFilter = uiState.searchQuery.isNotBlank() || uiState.selectedSpineIndex != null
+                                            val emptyMessage = when {
+                                                uiState.searchQuery.isNotBlank() && uiState.selectedSpineIndex != null ->
+                                                    "Nenhum bloco encontrado neste capítulo para \"${uiState.searchQuery.trim()}\"."
+                                                uiState.searchQuery.isNotBlank() ->
+                                                    "Nenhum bloco encontrado para \"${uiState.searchQuery.trim()}\"."
+                                                uiState.selectedSpineIndex != null ->
+                                                    "Nenhum bloco encontrado neste capítulo com o filtro selecionado."
+                                                uiState.filter == ReviewFilter.PENDENTES -> "Nenhum bloco pendente!"
+                                                uiState.filter == ReviewFilter.TRADUZIDOS -> "Nenhum bloco traduzido ainda."
+                                                else -> "Nenhum bloco disponível."
                                             }
-                                            AdaptiveOutlinedButton(
-                                                onClick = {
-                                                    val targets = uiState.filteredBlocks.map {
-                                                        ReviewBlockKey(it.chunkId, it.blockInChunkIndex)
-                                                    }
-                                                    if (targets.size > 1) {
-                                                        pendingBatchTargets = targets
-                                                    } else {
-                                                        onStartBatchRetranslation(targets)
-                                                    }
-                                                },
+                                            Column(
                                                 modifier = Modifier
                                                     .fillMaxWidth()
-                                                    .semantics { contentDescription = buttonContentDescription },
-                                                minHeight = AdaptiveControlsDefaults.MinTouchTargetHeight,
-                                                border = BorderStroke(1.dp, BookconverterTheme.colors.accent),
-                                                colors = ButtonDefaults.outlinedButtonColors(
-                                                    containerColor = BookconverterTheme.colors.accentSoft,
-                                                    contentColor = BookconverterTheme.colors.accentText,
-                                                ),
-                                                shape = RoundedCornerShape(10.dp),
+                                                    .padding(vertical = 40.dp),
+                                                horizontalAlignment = Alignment.CenterHorizontally,
+                                                verticalArrangement = Arrangement.spacedBy(12.dp),
                                             ) {
                                                 Text(
-                                                    text = buttonLabel,
-                                                    color = BookconverterTheme.colors.accentText,
-                                                    fontSize = 13.sp,
-                                                    fontWeight = FontWeight.SemiBold,
-                                                    textAlign = TextAlign.Center,
+                                                    text = emptyMessage,
+                                                    color = BookconverterTheme.colors.textSecondary,
+                                                    fontSize = 14.sp,
                                                 )
+                                                if (hasSearchOrChapterFilter || uiState.hasActiveFilters) {
+                                                    TextButton(
+                                                        onClick = onResetFilters,
+                                                        modifier = Modifier
+                                                            .defaultMinSize(minHeight = AdaptiveControlsDefaults.MinTouchTargetHeight)
+                                                            .semantics { contentDescription = "Limpar filtros e mostrar todos os blocos" },
+                                                    ) {
+                                                        Text(
+                                                            text = "Limpar filtros",
+                                                            color = BookconverterTheme.colors.accentText,
+                                                            fontWeight = FontWeight.SemiBold,
+                                                        )
+                                                    }
+                                                }
                                             }
+                                        }
+                                    } else {
+                                        items(
+                                            items = uiState.filteredBlocks,
+                                            key = { "${it.chunkId}_${it.blockInChunkIndex}" },
+                                        ) { blockItem ->
+                                            val blockKey = "${blockItem.chunkId}:${blockItem.blockInChunkIndex}"
+                                            val isBlockRetranslating = uiState.retranslatingBlockKey == blockKey ||
+                                                uiState.batchRetranslate.activeBlockKey == blockKey
+                                            val canRetranslateBlock = !isBlockRetranslating && !uiState.isBusy
+                                            val canEditBlock = !uiState.isBusy
+                                            ReviewBlockCard(
+                                                item = blockItem,
+                                                chapterLabel = chapterLabelFor(blockItem.spineIndex, uiState.chapterTitlesBySpine),
+                                                isRetranslating = isBlockRetranslating,
+                                                editEnabled = canEditBlock,
+                                                retranslateEnabled = canRetranslateBlock,
+                                                onEdit = {
+                                                    if (uiState.isBusy) return@ReviewBlockCard
+                                                    val draft = createReviewBlockEditDraft(blockItem)
+                                                    editingChunkId = draft.chunkId
+                                                    editingBlockIndex = draft.blockInChunkIndex
+                                                    editingGlobalIndex = draft.globalIndex
+                                                    editingOriginalText = draft.originalText
+                                                    editingIsUntranslated = draft.isUntranslated
+                                                    editingInitialText = draft.initialTranslatedText
+                                                    editingText = draft.initialTranslatedText
+                                                    showDiscardEditConfirm = false
+                                                },
+                                                onRetranslate = {
+                                                    onRetranslateBlock(blockItem.chunkId, blockItem.blockInChunkIndex)
+                                                },
+                                            )
                                         }
                                     }
                                 }
                             }
 
-                            // Inline batch retranslation progress / summary banner
-                            val batchState = uiState.batchRetranslate
-                            if (batchState.isRunning || batchState.isFinished) {
-                                item(key = "batch_retranslate_banner") {
-                                    BatchRetranslateBanner(
-                                        state = batchState,
-                                        retryEnabled = !uiState.isBusy,
-                                        onCancel = onCancelBatchRetranslation,
-                                        onRetryFailed = onRetryFailedBatchBlocks,
-                                        onDismiss = onDismissBatchSummary,
-                                    )
-                                }
-                            }
+                            ReviewExportTab.EXPORTAR -> Column(Modifier.fillMaxSize()) {
+                                HorizontalDivider(color = BookconverterTheme.colors.stroke)
 
-                            // Blocks list
-                            if (uiState.filteredBlocks.isEmpty()) {
-                                item(key = "empty_blocks") {
-                                    val hasSearchOrChapterFilter = uiState.searchQuery.isNotBlank() || uiState.selectedSpineIndex != null
-                                    val emptyMessage = when {
-                                        uiState.searchQuery.isNotBlank() && uiState.selectedSpineIndex != null ->
-                                            "Nenhum bloco encontrado neste capítulo para \"${uiState.searchQuery.trim()}\"."
-                                        uiState.searchQuery.isNotBlank() ->
-                                            "Nenhum bloco encontrado para \"${uiState.searchQuery.trim()}\"."
-                                        uiState.selectedSpineIndex != null ->
-                                            "Nenhum bloco encontrado neste capítulo com o filtro selecionado."
-                                        uiState.filter == ReviewFilter.PENDENTES -> "Nenhum bloco pendente!"
-                                        uiState.filter == ReviewFilter.TRADUZIDOS -> "Nenhum bloco traduzido ainda."
-                                        else -> "Nenhum bloco disponível."
-                                    }
-                                    Column(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .padding(vertical = 40.dp),
-                                        horizontalAlignment = Alignment.CenterHorizontally,
-                                        verticalArrangement = Arrangement.spacedBy(12.dp),
-                                    ) {
-                                        Text(
-                                            text = emptyMessage,
-                                            color = BookconverterTheme.colors.textSecondary,
-                                            fontSize = 14.sp,
-                                        )
-                                        if (hasSearchOrChapterFilter || uiState.hasActiveFilters) {
-                                            TextButton(
-                                                onClick = onResetFilters,
-                                                modifier = Modifier
-                                                    .defaultMinSize(minHeight = AdaptiveControlsDefaults.MinTouchTargetHeight)
-                                                    .semantics { contentDescription = "Limpar filtros e mostrar todos os blocos" },
-                                            ) {
-                                                Text(
-                                                    text = "Limpar filtros",
-                                                    color = BookconverterTheme.colors.accentText,
-                                                    fontWeight = FontWeight.SemiBold,
-                                                )
-                                            }
-                                        }
-                                    }
-                                }
-                            } else {
-                                items(
-                                    items = uiState.filteredBlocks,
-                                    key = { "${it.chunkId}_${it.blockInChunkIndex}" },
-                                ) { blockItem ->
-                                    val blockKey = "${blockItem.chunkId}:${blockItem.blockInChunkIndex}"
-                                    val isBlockRetranslating = uiState.retranslatingBlockKey == blockKey ||
-                                        uiState.batchRetranslate.activeBlockKey == blockKey
-                                    val canRetranslateBlock = !isBlockRetranslating && !uiState.isBusy
-                                    val canEditBlock = !uiState.isBusy
-                                    ReviewBlockCard(
-                                        item = blockItem,
-                                        chapterLabel = chapterLabelFor(blockItem.spineIndex, uiState.chapterTitlesBySpine),
-                                        isRetranslating = isBlockRetranslating,
-                                        editEnabled = canEditBlock,
-                                        retranslateEnabled = canRetranslateBlock,
-                                        onEdit = {
-                                            if (uiState.isBusy) return@ReviewBlockCard
-                                            val draft = createReviewBlockEditDraft(blockItem)
-                                            editingChunkId = draft.chunkId
-                                            editingBlockIndex = draft.blockInChunkIndex
-                                            editingGlobalIndex = draft.globalIndex
-                                            editingOriginalText = draft.originalText
-                                            editingIsUntranslated = draft.isUntranslated
-                                            editingInitialText = draft.initialTranslatedText
-                                            editingText = draft.initialTranslatedText
-                                            showDiscardEditConfirm = false
-                                        },
-                                        onRetranslate = {
-                                            onRetranslateBlock(blockItem.chunkId, blockItem.blockInChunkIndex)
-                                        },
-                                    )
-                                }
+                                ExportTabContent(
+                                    uiState = uiState,
+                                    exportActionsEnabled = exportActionsEnabled,
+                                    onSetExportMode = onSetExportMode,
+                                    onOpenBilingualStyle = { showBilingualStyleDialog = true },
+                                    onSaveEpub = onSaveEpub,
+                                    onShareEpub = onShareEpub,
+                                    onUploadToDrive = onUploadToDrive,
+                                    onExportDocx = onExportDocx,
+                                    onExportPdf = onExportPdf,
+                                    onOpenSettings = onOpenSettings,
+                                    onClearStatusMessage = onClearStatusMessage,
+                                    onClearErrorMessage = onClearErrorMessage,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .fillMaxWidth(),
+                                )
                             }
                         }
-                    }
-
-                    ReviewExportTab.EXPORTAR -> {
-                        HorizontalDivider(color = BookconverterTheme.colors.stroke)
-
-                        ExportTabContent(
-                            uiState = uiState,
-                            exportActionsEnabled = exportActionsEnabled,
-                            onSetExportMode = onSetExportMode,
-                            onOpenBilingualStyle = { showBilingualStyleDialog = true },
-                            onSaveEpub = onSaveEpub,
-                            onShareEpub = onShareEpub,
-                            onUploadToDrive = onUploadToDrive,
-                            onExportDocx = onExportDocx,
-                            onExportPdf = onExportPdf,
-                            onOpenSettings = onOpenSettings,
-                            onClearStatusMessage = onClearStatusMessage,
-                            onClearErrorMessage = onClearErrorMessage,
-                            modifier = Modifier
-                                .weight(1f)
-                                .fillMaxWidth(),
-                        )
                     }
                 }
             }
@@ -1051,6 +1073,7 @@ internal fun ReviewExportContent(
                         .background(BookconverterTheme.colors.field)
                         .border(1.dp, BookconverterTheme.colors.stroke, RoundedCornerShape(8.dp))
                         .padding(10.dp)
+                        .semantics(mergeDescendants = true) {}
                         .testTag("edit_dialog_original_text"),
                 ) {
                     Text(

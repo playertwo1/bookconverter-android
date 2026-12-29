@@ -93,6 +93,7 @@ data class SourceBookCandidate(
     val characters: List<MetadataNamedItem> = emptyList(),
     val places: List<MetadataNamedItem> = emptyList(),
     val editionFieldsUnverified: Boolean = false,
+    val coverId: Long? = null,
 )
 
 sealed interface SourceSearchResult {

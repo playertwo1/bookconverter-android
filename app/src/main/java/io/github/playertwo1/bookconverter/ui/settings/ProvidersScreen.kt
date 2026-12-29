@@ -1,6 +1,12 @@
 package io.github.playertwo1.bookconverter.ui.settings
 
 import android.app.Application
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -24,6 +30,7 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Icon
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -68,8 +75,10 @@ import io.github.playertwo1.bookconverter.ui.count
 import io.github.playertwo1.bookconverter.ui.theme.BookconverterColors
 import io.github.playertwo1.bookconverter.ui.theme.BookconverterTheme
 import io.github.playertwo1.bookconverter.ui.theme.DestructiveConfirmDialog
+import io.github.playertwo1.bookconverter.ui.theme.EditorialIcons
 import io.github.playertwo1.bookconverter.ui.theme.PrimaryButton
 import io.github.playertwo1.bookconverter.ui.theme.bookconverterTextFieldColors
+import io.github.playertwo1.bookconverter.ui.theme.rememberReducedMotionEnabled
 import androidx.compose.material3.Surface as M3Surface
 
 internal fun providerStatusDotColor(
@@ -111,9 +120,18 @@ fun ProvidersScreen(onBack: () -> Unit) {
                         .semantics { contentDescription = "Voltar" },
                     contentAlignment = Alignment.Center,
                 ) {
-                    Text("‹", fontSize = 28.sp, color = BookconverterTheme.colors.textPrimary)
+                    Icon(
+                        imageVector = EditorialIcons.ArrowBack,
+                        contentDescription = null,
+                        tint = BookconverterTheme.colors.textPrimary,
+                        modifier = Modifier.size(22.dp),
+                    )
                 }
-                Text("Provedores de IA", fontSize = 17.sp, color = BookconverterTheme.colors.textPrimary, fontWeight = FontWeight.SemiBold)
+                Text(
+                    "Provedores de IA",
+                    style = BookconverterTheme.typography.editorialTitle,
+                    color = BookconverterTheme.colors.textPrimary,
+                )
             }
             Spacer(Modifier.height(16.dp))
             rows.forEach { row ->
@@ -281,7 +299,10 @@ internal fun ProviderCard(
 ) {
     val p = row.provider
     val dotColor = providerStatusDotColor(row, BookconverterTheme.colors)
-    Card(Modifier.padding(bottom = 8.dp)) {
+    val motion = BookconverterTheme.motion
+    val reducedMotion = rememberReducedMotionEnabled()
+    val expansionDuration = motion.durationOrZero(motion.expansionMs, reducedMotion)
+    Card(Modifier.padding(bottom = BookconverterTheme.spacing.xs)) {
         Row(
             Modifier
                 .fillMaxWidth()
@@ -297,29 +318,37 @@ internal fun ProviderCard(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Box(Modifier.size(8.dp).clip(CircleShape).background(dotColor))
-            Spacer(Modifier.width(16.dp))
+            Spacer(Modifier.width(BookconverterTheme.spacing.md))
             Column(Modifier.weight(1f)) {
-                Text(p.label, color = BookconverterTheme.colors.textPrimary, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
+                Text(
+                    p.label,
+                    color = BookconverterTheme.colors.textPrimary,
+                    style = BookconverterTheme.typography.sectionHeading,
+                )
                 val (line, color) = statusLine(row)
                 Text(
                     text = line,
                     color = color,
-                    fontSize = 13.sp,
+                    style = BookconverterTheme.typography.authorText,
                     modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
                 )
                 row.baseUrl?.let {
                     val prefix = if (p == Provider.LOCAL) "Servidor" else "Gateway"
-                    Text("$prefix: $it", color = BookconverterTheme.colors.textTertiary, fontSize = 12.sp)
+                    Text(
+                        "$prefix: $it",
+                        color = BookconverterTheme.colors.textTertiary,
+                        style = BookconverterTheme.typography.metadataText,
+                    )
                 }
                 if (!row.tuning.isDefault) {
                     Text(
                         "${row.maxConcurrency} paralelas · ${row.requestIntervalMs} ms · ${row.maxChunkChars} caracteres",
                         color = BookconverterTheme.colors.textTertiary,
-                        fontSize = 12.sp,
+                        style = BookconverterTheme.typography.metadataText,
                     )
                 }
             }
-            Spacer(Modifier.width(12.dp))
+            Spacer(Modifier.width(BookconverterTheme.spacing.sm))
             Text(
                 text = if (open) "▴" else "▾",
                 color = BookconverterTheme.colors.textSecondary,
@@ -327,32 +356,38 @@ internal fun ProviderCard(
                 modifier = Modifier.clearAndSetSemantics {},
             )
         }
-        if (open) {
-            if (p == Provider.CHATGPT) {
-                ChatGptFields(
-                    row = row,
-                    validationError = validationError,
-                    saveConfirmation = saveConfirmation,
-                    onSaveTuning = onSaveTuning,
-                    onResetTuning = onResetTuning,
-                    onClearFeedback = onClearFeedback,
-                    onVerify = onVerify,
-                    onSignIn = onSignInChatGpt,
-                    onCancelSignIn = onCancelSignIn,
-                    onRequestSignOut = onRequestSignOutChatGpt,
-                )
-            } else {
-                ProviderFields(
-                    row = row,
-                    validationError = validationError,
-                    saveConfirmation = saveConfirmation,
-                    onSave = onSave,
-                    onResetTuning = onResetTuning,
-                    onClearFeedback = onClearFeedback,
-                    onVerify = onVerify,
-                    onRequestRemoveKey = onRequestRemoveKey,
-                    onRequestRemoveLocalConfig = onRequestRemoveLocalConfig,
-                )
+        AnimatedVisibility(
+            visible = open,
+            enter = expandVertically(tween(expansionDuration)) + fadeIn(tween(expansionDuration)),
+            exit = shrinkVertically(tween(expansionDuration)) + fadeOut(tween(expansionDuration)),
+        ) {
+            Column {
+                if (p == Provider.CHATGPT) {
+                    ChatGptFields(
+                        row = row,
+                        validationError = validationError,
+                        saveConfirmation = saveConfirmation,
+                        onSaveTuning = onSaveTuning,
+                        onResetTuning = onResetTuning,
+                        onClearFeedback = onClearFeedback,
+                        onVerify = onVerify,
+                        onSignIn = onSignInChatGpt,
+                        onCancelSignIn = onCancelSignIn,
+                        onRequestSignOut = onRequestSignOutChatGpt,
+                    )
+                } else {
+                    ProviderFields(
+                        row = row,
+                        validationError = validationError,
+                        saveConfirmation = saveConfirmation,
+                        onSave = onSave,
+                        onResetTuning = onResetTuning,
+                        onClearFeedback = onClearFeedback,
+                        onVerify = onVerify,
+                        onRequestRemoveKey = onRequestRemoveKey,
+                        onRequestRemoveLocalConfig = onRequestRemoveLocalConfig,
+                    )
+                }
             }
         }
     }
@@ -843,7 +878,14 @@ private fun CollapsibleProviderTuningSection(
                 modifier = Modifier.clearAndSetSemantics {},
             )
         }
-        if (expanded) {
+        val motion = BookconverterTheme.motion
+        val reducedMotion = rememberReducedMotionEnabled()
+        val expansionDuration = motion.durationOrZero(motion.expansionMs, reducedMotion)
+        AnimatedVisibility(
+            visible = expanded,
+            enter = expandVertically(tween(expansionDuration)) + fadeIn(tween(expansionDuration)),
+            exit = shrinkVertically(tween(expansionDuration)) + fadeOut(tween(expansionDuration)),
+        ) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()

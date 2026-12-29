@@ -175,6 +175,44 @@ class VerificationViewModelTest {
     }
 
     @Test
+    fun bookChangedWhileVerifyingIsNotReplacedByTheStaleCopy() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        val stale = sampleBook()
+        val bookFlow = MutableStateFlow<Book?>(stale)
+        val verifyGate = CompletableDeferred<Unit>()
+        try {
+            val runner = VerificationRunner(
+                scope = scope,
+                ioDispatcher = Dispatchers.Unconfined,
+                bookFlow = bookFlow,
+                verifyAction = {
+                    verifyGate.await()
+                    VerifyState.Ready(book = stale, v = sampleVerification(), series = null)
+                },
+            )
+            runner.verify()
+            bookFlow.value = stale.copy(title = "Título novo")
+            verifyGate.complete(Unit)
+
+            waitUntil { runner.state.value is VerifyState.Ready }
+            assertEquals("Título novo", (runner.state.value as VerifyState.Ready).book.title)
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun statusPillFollowsTheSamePrecedenceAsTheLibrary() {
+        fun job(id: Long, status: String) = sampleJob(id = id, status = status, blockDone = 1, blockTotal = 10, updatedAt = 100L - id)
+        val done = job(3L, JobStatus.COMPLETED)
+
+        assertEquals(1L, jobForStatusPill(listOf(job(1L, JobStatus.WAITING_NETWORK), done))?.id)
+        assertEquals(3L, jobForStatusPill(listOf(job(1L, JobStatus.PAUSED_BUDGET), done))?.id)
+        assertEquals(2L, jobForStatusPill(listOf(job(1L, JobStatus.FAILED), job(2L, JobStatus.PAUSED_BUDGET)))?.id)
+        assertEquals(null, jobForStatusPill(emptyList()))
+    }
+
+    @Test
     fun jobsEmittedDuringFailureArePreservedAfterRetrySucceeds() = runBlocking {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
         val book = sampleBook()

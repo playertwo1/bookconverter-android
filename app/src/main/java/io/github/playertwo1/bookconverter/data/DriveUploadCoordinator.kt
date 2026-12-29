@@ -1,0 +1,462 @@
+package io.github.playertwo1.bookconverter.data
+
+import android.content.Context
+import android.util.Log
+import io.github.playertwo1.bookconverter.core.epub.EpubExportMode
+import io.github.playertwo1.bookconverter.core.provider.DriveFolder
+import io.github.playertwo1.bookconverter.core.provider.DriveFolderMetadata
+import io.github.playertwo1.bookconverter.core.provider.DriveUploadedFile
+import io.github.playertwo1.bookconverter.core.provider.ErrorKind
+import io.github.playertwo1.bookconverter.core.provider.GoogleDriveApi
+import io.github.playertwo1.bookconverter.core.provider.ProviderError
+import io.github.playertwo1.bookconverter.worker.DriveUploadWorker
+import kotlinx.coroutines.CancellationException
+import java.io.File
+import java.security.MessageDigest
+
+internal sealed interface DriveTokenResult {
+    data class Token(val accessToken: String) : DriveTokenResult
+    data class NeedsReconnect(val message: String) : DriveTokenResult
+    data class RetryableError(val message: String) : DriveTokenResult
+}
+
+internal interface DriveUploadBackend {
+    val isConnected: Boolean
+    val accountEmail: String?
+    val selectedFolderId: String
+    val selectedFolderName: String
+    var autoUploadOnComplete: Boolean
+    val hasLegacyCredentials: Boolean
+
+    suspend fun ensureAccessToken(): DriveTokenResult
+    suspend fun reauthorizeAfter401(): DriveTokenResult
+    suspend fun getFolderMetadata(accessToken: String, folderId: String): DriveFolderMetadata?
+    suspend fun findUploadedFileByRevision(accessToken: String, folderId: String?, revisionKey: String): DriveUploadedFile?
+    suspend fun uploadFile(
+        accessToken: String,
+        folderId: String?,
+        fileName: String,
+        mimeType: String,
+        file: File,
+        revisionKey: String,
+    ): DriveUploadedFile
+    suspend fun recreateAppFolder(): DriveFolder
+    fun clearAuth()
+    fun clearLegacyCredentials()
+}
+
+internal class GoogleDriveSettingsBackend(
+    private val settings: GoogleDriveSettings,
+    private val api: GoogleDriveApi = GoogleDriveApi(),
+) : DriveUploadBackend {
+    override val isConnected: Boolean get() = settings.isConnected
+    override val accountEmail: String? get() = settings.accountEmail
+    override val selectedFolderId: String get() = settings.selectedFolderId
+    override val selectedFolderName: String get() = settings.selectedFolderName
+    override var autoUploadOnComplete: Boolean
+        get() = settings.autoUploadOnComplete
+        set(value) {
+            settings.autoUploadOnComplete = value
+        }
+    override val hasLegacyCredentials: Boolean get() = settings.hasLegacyCredentials
+
+    override suspend fun ensureAccessToken(): DriveTokenResult {
+        if (settings.authMode == DriveAuthMode.NATIVE_PLAY_SERVICES) return authorizeNative()
+        val token = settings.validAccessToken()?.takeIf { it.isNotBlank() }
+            ?: return DriveTokenResult.NeedsReconnect("Reconectar para enviar")
+        return DriveTokenResult.Token(token)
+    }
+
+    override suspend fun reauthorizeAfter401(): DriveTokenResult {
+        if (settings.authMode != DriveAuthMode.NATIVE_PLAY_SERVICES) {
+            settings.clearAuth()
+            return DriveTokenResult.NeedsReconnect("Reconectar para enviar")
+        }
+        settings.discardRejectedNativeToken()
+        return authorizeNative()
+    }
+
+    private suspend fun authorizeNative(): DriveTokenResult = when (val result = settings.authorizeNative()) {
+        is NativeDriveAuthResult.Authorized -> {
+            settings.nativeAccessToken = result.accessToken
+            DriveTokenResult.Token(result.accessToken)
+        }
+        is NativeDriveAuthResult.ResolutionRequired -> DriveTokenResult.NeedsReconnect("Reconectar para enviar")
+        NativeDriveAuthResult.Cancelled -> DriveTokenResult.NeedsReconnect("Reconectar para enviar")
+        is NativeDriveAuthResult.PlayServicesUnavailable -> DriveTokenResult.NeedsReconnect(result.message)
+        is NativeDriveAuthResult.ConfigurationError -> DriveTokenResult.NeedsReconnect(result.message)
+        is NativeDriveAuthResult.Failed -> DriveTokenResult.RetryableError(result.message)
+    }
+
+    override suspend fun getFolderMetadata(accessToken: String, folderId: String): DriveFolderMetadata? = api.getFolderMetadata(accessToken, folderId)
+
+    override suspend fun findUploadedFileByRevision(
+        accessToken: String,
+        folderId: String?,
+        revisionKey: String,
+    ): DriveUploadedFile? = api.findUploadedFileByRevision(accessToken, folderId, revisionKey)
+
+    override suspend fun uploadFile(
+        accessToken: String,
+        folderId: String?,
+        fileName: String,
+        mimeType: String,
+        file: File,
+        revisionKey: String,
+    ): DriveUploadedFile = api.uploadFile(
+        accessToken = accessToken,
+        folderId = folderId,
+        fileName = fileName,
+        mimeType = mimeType,
+        file = file,
+        revisionKey = revisionKey,
+    )
+
+    override suspend fun recreateAppFolder(): DriveFolder = settings.recreateAppFolder()
+
+    override fun clearAuth() = settings.clearAuth()
+
+    override fun clearLegacyCredentials() = settings.clearLegacyCredentials()
+}
+
+internal enum class DriveProcessOutcome {
+    DONE,
+    RETRY,
+}
+
+class DriveUploadCoordinator internal constructor(
+    private val driveUploads: DriveUploadDao,
+    private val findBook: suspend (Long) -> Book?,
+    private val findJob: suspend (Long) -> TranslationJob?,
+    private val findChunks: suspend (Long) -> List<TranslationChunk>,
+    private val backend: DriveUploadBackend,
+    private val exportsDir: File,
+    private val scheduleWorker: (newTask: Boolean) -> Unit,
+    private val cancelWorker: () -> Unit,
+    private val now: () -> Long = System::currentTimeMillis,
+) {
+    constructor(
+        context: Context,
+        db: AppDatabase = AppDatabase.get(context.applicationContext),
+        settings: GoogleDriveSettings = GoogleDriveSettings(context.applicationContext),
+    ) : this(
+        driveUploads = db.driveUploads(),
+        findBook = db.books()::byId,
+        findJob = db.translations()::jobById,
+        findChunks = db.translations()::chunksForJob,
+        backend = GoogleDriveSettingsBackend(settings),
+        exportsDir = ExportCacheDirs.driveUploads(context.applicationContext.cacheDir),
+        scheduleWorker = { newTask -> DriveUploadWorker.enqueue(context.applicationContext, newTask) },
+        cancelWorker = { DriveUploadWorker.cancel(context.applicationContext) },
+    )
+
+    suspend fun enqueueUploadForCompletedJob(jobId: Long): Boolean {
+        if (!backend.autoUploadOnComplete || !backend.isConnected) return false
+        val accountEmail = backend.accountEmail ?: return false
+        val job = findJob(jobId) ?: return false
+        val book = findBook(job.bookId) ?: return false
+        val chunks = findChunks(job.id)
+        val revisionKey = computeOutputRevisionKey(job, chunks)
+        val safeTitle = EpubExportPipeline.sanitizeTitle(book.title)
+        val fileName = EpubExportPipeline.epubFileName(safeTitle, EpubExportMode.MONOLINGUAL)
+        val timestamp = now()
+
+        val insertedId = driveUploads.insertOrIgnore(
+            DriveUploadTask(
+                jobId = job.id,
+                bookId = book.id,
+                bookTitle = book.title,
+                fileName = fileName,
+                outputRevisionKey = revisionKey,
+                accountEmail = accountEmail,
+                targetFolderId = backend.selectedFolderId,
+                targetFolderName = backend.selectedFolderName,
+                status = DriveUploadStatus.PENDING,
+                attemptCount = 0,
+                createdAt = timestamp,
+                updatedAt = timestamp,
+            ),
+        )
+        scheduleWorker(insertedId > 0L)
+        return insertedId > 0L
+    }
+
+    internal suspend fun processPendingUploads(): DriveProcessOutcome {
+        if (!backend.isConnected) return DriveProcessOutcome.DONE
+        val accountEmail = backend.accountEmail ?: return DriveProcessOutcome.DONE
+        // The worker is unique, so an UPLOADING row here was left by a run that was killed or stopped.
+        driveUploads.resetStaleUploading(now())
+        val tasks = driveUploads.pendingForAccount(accountEmail)
+        if (tasks.isEmpty()) return DriveProcessOutcome.DONE
+
+        var shouldRetry = false
+        for (task in tasks) {
+            val outcome = processSingleTask(task)
+            if (outcome == DriveProcessOutcome.RETRY) {
+                shouldRetry = true
+            }
+        }
+        return if (shouldRetry) DriveProcessOutcome.RETRY else DriveProcessOutcome.DONE
+    }
+
+    @Suppress("TooGenericExceptionCaught")
+    private suspend fun processSingleTask(task: DriveUploadTask): DriveProcessOutcome {
+        driveUploads.markStatus(
+            id = task.id,
+            status = DriveUploadStatus.UPLOADING,
+            attemptCount = task.attemptCount,
+            lastError = task.lastError,
+            updatedAt = now(),
+        )
+
+        val token = when (val tokenResult = backend.ensureAccessToken()) {
+            is DriveTokenResult.Token -> tokenResult.accessToken
+            is DriveTokenResult.NeedsReconnect -> {
+                driveUploads.markStatus(
+                    id = task.id,
+                    status = DriveUploadStatus.NEEDS_RECONNECT,
+                    attemptCount = task.attemptCount,
+                    lastError = tokenResult.message,
+                    updatedAt = now(),
+                )
+                return DriveProcessOutcome.DONE
+            }
+            is DriveTokenResult.RetryableError -> {
+                return handleRetryableFailure(task, tokenResult.message)
+            }
+        }
+
+        val folderId = task.targetFolderId.takeIf { it.isNotBlank() && it != "root" }
+        return try {
+            executeUploadWithToken(task, token, folderId)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: ProviderError) {
+            if (e.status == 401) {
+                when (val reauth = backend.reauthorizeAfter401()) {
+                    is DriveTokenResult.Token -> {
+                        try {
+                            executeUploadWithToken(task, reauth.accessToken, folderId)
+                        } catch (retryCe: CancellationException) {
+                            throw retryCe
+                        } catch (retryErr: ProviderError) {
+                            handleProviderError(task, retryErr)
+                        } catch (retryEx: Exception) {
+                            handleRetryableFailure(task, retryEx.message ?: "Falha no envio ao Drive")
+                        }
+                    }
+                    is DriveTokenResult.NeedsReconnect -> {
+                        driveUploads.markStatus(
+                            id = task.id,
+                            status = DriveUploadStatus.NEEDS_RECONNECT,
+                            attemptCount = task.attemptCount,
+                            lastError = reauth.message,
+                            updatedAt = now(),
+                        )
+                        DriveProcessOutcome.DONE
+                    }
+                    is DriveTokenResult.RetryableError -> handleRetryableFailure(task, reauth.message)
+                }
+            } else {
+                handleProviderError(task, e)
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "Erro inesperado no envio ao Drive: ${e.message}")
+            handleRetryableFailure(task, e.message ?: "Erro inesperado no envio ao Drive")
+        }
+    }
+
+    private suspend fun executeUploadWithToken(
+        task: DriveUploadTask,
+        accessToken: String,
+        folderId: String?,
+    ): DriveProcessOutcome {
+        if (folderId != null) {
+            val meta = backend.getFolderMetadata(accessToken, folderId)
+            if (meta == null || meta.trashed) {
+                driveUploads.markStatus(
+                    id = task.id,
+                    status = DriveUploadStatus.FOLDER_INACCESSIBLE,
+                    attemptCount = task.attemptCount,
+                    lastError = "Pasta \"${task.targetFolderName}\" inacessível no Google Drive.",
+                    updatedAt = now(),
+                )
+                return DriveProcessOutcome.DONE
+            }
+        }
+
+        val existing = backend.findUploadedFileByRevision(accessToken, folderId, task.outputRevisionKey)
+        if (existing != null) {
+            driveUploads.markCompleted(task.id, existing.id, now())
+            return DriveProcessOutcome.DONE
+        }
+
+        val book = findBook(task.bookId)
+        val originalFile = book?.privatePath?.let(::File)
+        if (book == null || originalFile == null || !originalFile.exists()) {
+            driveUploads.markStatus(
+                id = task.id,
+                status = DriveUploadStatus.FAILED_PERMANENT,
+                attemptCount = task.attemptCount,
+                lastError = "Arquivo original do livro não encontrado no aparelho.",
+                updatedAt = now(),
+            )
+            return DriveProcessOutcome.DONE
+        }
+
+        val chunks = findChunks(task.jobId)
+        val tempFileName = "tmp_drive_${task.jobId}_${task.id}_${now()}.epub"
+        val uploaded = EpubExportPipeline.withTempExport(
+            originalFile = originalFile,
+            exportsDir = exportsDir,
+            tempFileName = tempFileName,
+            chunks = chunks,
+            mode = EpubExportMode.MONOLINGUAL,
+        ) { tempOut, _ ->
+            backend.uploadFile(
+                accessToken = accessToken,
+                folderId = folderId,
+                fileName = task.fileName,
+                mimeType = "application/epub+zip",
+                file = tempOut,
+                revisionKey = task.outputRevisionKey,
+            )
+        }
+        driveUploads.markCompleted(task.id, uploaded.id, now())
+        return DriveProcessOutcome.DONE
+    }
+
+    private suspend fun handleProviderError(task: DriveUploadTask, error: ProviderError): DriveProcessOutcome {
+        val status = error.status
+        return when {
+            status == 401 -> {
+                driveUploads.markStatus(
+                    id = task.id,
+                    status = DriveUploadStatus.NEEDS_RECONNECT,
+                    attemptCount = task.attemptCount,
+                    lastError = "Reconectar para enviar",
+                    updatedAt = now(),
+                )
+                DriveProcessOutcome.DONE
+            }
+            status == 403 && error.kind != ErrorKind.RATE_LIMIT -> {
+                driveUploads.markStatus(
+                    id = task.id,
+                    status = DriveUploadStatus.NEEDS_RECONNECT,
+                    attemptCount = task.attemptCount,
+                    lastError = "Permissão do Google Drive negada. Reconectar para enviar.",
+                    updatedAt = now(),
+                )
+                DriveProcessOutcome.DONE
+            }
+            status == 404 -> {
+                driveUploads.markStatus(
+                    id = task.id,
+                    status = DriveUploadStatus.FOLDER_INACCESSIBLE,
+                    attemptCount = task.attemptCount,
+                    lastError = "Pasta \"${task.targetFolderName}\" inacessível no Google Drive.",
+                    updatedAt = now(),
+                )
+                DriveProcessOutcome.DONE
+            }
+            status == 429 ||
+                (status != null && status >= 500) ||
+                error.kind == ErrorKind.RATE_LIMIT ||
+                error.kind == ErrorKind.SERVER ||
+                error.kind == ErrorKind.NETWORK -> {
+                handleRetryableFailure(task, error.userMessage)
+            }
+            else -> {
+                driveUploads.markStatus(
+                    id = task.id,
+                    status = DriveUploadStatus.FAILED_PERMANENT,
+                    attemptCount = task.attemptCount + 1,
+                    lastError = error.userMessage,
+                    updatedAt = now(),
+                )
+                DriveProcessOutcome.DONE
+            }
+        }
+    }
+
+    private suspend fun handleRetryableFailure(task: DriveUploadTask, message: String): DriveProcessOutcome {
+        val nextAttempt = task.attemptCount + 1
+        return if (nextAttempt >= MAX_RETRY_ATTEMPTS) {
+            driveUploads.markStatus(
+                id = task.id,
+                status = DriveUploadStatus.FAILED_RETRYABLE,
+                attemptCount = nextAttempt,
+                lastError = message,
+                updatedAt = now(),
+            )
+            DriveProcessOutcome.DONE
+        } else {
+            driveUploads.markStatus(
+                id = task.id,
+                status = DriveUploadStatus.PENDING,
+                attemptCount = nextAttempt,
+                lastError = message,
+                updatedAt = now(),
+            )
+            DriveProcessOutcome.RETRY
+        }
+    }
+
+    suspend fun reconcilePendingUploads() {
+        driveUploads.resetStaleUploading(now())
+        if (!backend.isConnected) return
+        val email = backend.accountEmail ?: return
+        if (driveUploads.pendingForAccount(email).isNotEmpty()) {
+            scheduleWorker(false)
+        }
+    }
+
+    suspend fun requeueAndSchedulePending() {
+        val email = backend.accountEmail ?: return
+        driveUploads.requeueRecoverableForAccount(email, now())
+        if (driveUploads.pendingForAccount(email).isNotEmpty()) {
+            scheduleWorker(true)
+        }
+    }
+
+    suspend fun recreateFolderAndResume(): DriveFolder {
+        val email = backend.accountEmail
+            ?: throw ProviderError(401, "Google Drive não conectado", ErrorKind.SIGNED_OUT)
+        val folder = backend.recreateAppFolder()
+        driveUploads.updateFolderForAccount(email, folder.id, folder.name, now())
+        if (driveUploads.pendingForAccount(email).isNotEmpty()) {
+            scheduleWorker(true)
+        }
+        return folder
+    }
+
+    suspend fun disconnectAndCancelPending() {
+        val email = backend.accountEmail
+        if (email != null) {
+            driveUploads.cancelPendingForAccount(email, now())
+        }
+        backend.clearAuth()
+        cancelWorker()
+    }
+
+    companion object {
+        private const val TAG = "DriveUploadCoordinator"
+        const val MAX_RETRY_ATTEMPTS = 3
+
+        suspend fun reconcilePendingUploads(context: Context) {
+            DriveUploadCoordinator(context.applicationContext).reconcilePendingUploads()
+        }
+
+        internal fun computeOutputRevisionKey(
+            job: TranslationJob,
+            chunks: List<TranslationChunk>,
+        ): String {
+            val digest = MessageDigest.getInstance("SHA-256")
+            digest.update("${job.id}:${job.bookId}:${job.updatedAt}:${job.blockDone}:${chunks.size}".toByteArray(Charsets.UTF_8))
+            chunks.sortedBy { it.chunkIndex }.forEach { chunk ->
+                digest.update("|${chunk.id}:${chunk.chunkIndex}:${chunk.updatedAt}:${chunk.status}".toByteArray(Charsets.UTF_8))
+            }
+            return digest.digest().joinToString("") { "%02x".format(it) }.take(32)
+        }
+    }
+}

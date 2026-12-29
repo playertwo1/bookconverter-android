@@ -9,6 +9,7 @@ import io.github.playertwo1.bookconverter.core.epub.Epub
 import io.github.playertwo1.bookconverter.core.epub.PdfEpubPackager
 import io.github.playertwo1.bookconverter.data.AppDatabase
 import io.github.playertwo1.bookconverter.data.ExportCacheDirs
+import io.github.playertwo1.bookconverter.data.MetadataEnrichmentCoordinator
 import io.github.playertwo1.bookconverter.data.PdfTextSourceFactory
 import io.github.playertwo1.bookconverter.data.importEpub
 import io.github.playertwo1.bookconverter.ui.runSuspendCatching
@@ -791,15 +792,26 @@ class PdfConversionViewModel(app: Application) : AndroidViewModel(app) {
                 state = _state,
                 importBookId = {
                     withContext(Dispatchers.IO) {
-                        file.inputStream().buffered().use { input ->
+                        val app = getApplication<Application>()
+                        val result = file.inputStream().buffered().use { input ->
                             importEpub(
-                                input,
-                                exportFileName,
-                                File(getApplication<Application>().filesDir, "books"),
-                                database.books(),
+                                input = input,
+                                sourceName = exportFileName,
+                                booksDir = File(app.filesDir, "books"),
+                                dao = database.books(),
                                 seriesDao = database.series(),
-                            ).book.id
+                                bookAuthorDao = database.bookAuthors(),
+                                coversDir = File(app.filesDir, "covers"),
+                            )
                         }
+                        if (!result.alreadyInLibrary) {
+                            MetadataEnrichmentCoordinator.scheduleBookEnrichment(
+                                context = app,
+                                bookId = result.book.id,
+                                metadataRevision = result.book.metadataRevision,
+                            )
+                        }
+                        result.book.id
                     }
                 },
                 onAdded = onAdded,

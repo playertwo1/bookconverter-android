@@ -1,16 +1,26 @@
 package io.github.playertwo1.bookconverter.data
 
 import io.github.playertwo1.bookconverter.core.metadata.AggregatedBookCandidate
+import io.github.playertwo1.bookconverter.core.metadata.EnrichmentDecision
+import io.github.playertwo1.bookconverter.core.metadata.EnrichmentStatus
+import io.github.playertwo1.bookconverter.core.metadata.FieldOption
+import io.github.playertwo1.bookconverter.core.metadata.FieldProvenance
+import io.github.playertwo1.bookconverter.core.metadata.FieldProvenanceEntry
+import io.github.playertwo1.bookconverter.core.metadata.LocalBookSnapshot
+import io.github.playertwo1.bookconverter.core.metadata.MetadataEnrichmentPolicy
 import io.github.playertwo1.bookconverter.core.metadata.MetadataField
 import io.github.playertwo1.bookconverter.core.metadata.MetadataNamedItem
 import io.github.playertwo1.bookconverter.core.metadata.MetadataSource
 import io.github.playertwo1.bookconverter.core.metadata.normalizeEntityComparisonKey
 import io.github.playertwo1.bookconverter.core.metadata.normalizeIsbn
 import io.github.playertwo1.bookconverter.core.metadata.normalizeSeriesPosition
+import io.github.playertwo1.bookconverter.core.metadata.parseFieldProvenance
 import io.github.playertwo1.bookconverter.core.metadata.parseMetadataSources
 import io.github.playertwo1.bookconverter.core.metadata.parseNamedItems
+import io.github.playertwo1.bookconverter.core.metadata.serializeFieldProvenance
 import io.github.playertwo1.bookconverter.core.metadata.serializeMetadataSources
 import io.github.playertwo1.bookconverter.core.metadata.serializeNamedItems
+import io.github.playertwo1.bookconverter.core.metadata.serializePendingReview
 import io.github.playertwo1.bookconverter.core.metadata.trimToBriefSummary
 
 /**
@@ -113,14 +123,16 @@ fun applyMetadataToBook(
     existing: Book,
     selection: BookMetadataReviewSelection,
     targetSeriesId: Long? = existing.seriesId,
+    markManualEdit: Boolean = false,
 ): Book {
     val removed = removedMetadataFields(existing.metadataSourcesJson, selection.values.keys)
     val sources = (parseMetadataSources(existing.metadataSourcesJson) - removed).toMutableMap()
-    fun value(field: MetadataField, current: String?): String? = selection.resolveValue(field, current, removed, sources, book = true)
+    fun value(field: MetadataField, current: String?): String? = selection.resolveValue(field, current, removed, sources, book = true, allowBlankClear = markManualEdit)
 
-    return existing.copy(
-        title = value(MetadataField.TITLE, existing.title)
-            ?: existing.sourceName.substringBeforeLast('.').ifBlank { "Livro sem título" },
+    val newTitle = value(MetadataField.TITLE, existing.title)
+        ?: existing.sourceName.substringBeforeLast('.').ifBlank { "Livro sem título" }
+    val baseUpdated = existing.copy(
+        title = newTitle,
         author = value(MetadataField.AUTHOR, existing.author),
         isbn = value(MetadataField.ISBN, existing.isbn),
         publisher = value(MetadataField.PUBLISHER, existing.publisher),
@@ -135,6 +147,38 @@ fun applyMetadataToBook(
         metadataSourcesJson = serializeMetadataSources(sources),
         charactersJson = serializeNamedItems(selection.characters),
         locationsJson = serializeNamedItems(selection.locations),
+    )
+    if (!markManualEdit) return baseUpdated
+
+    val provenance = parseFieldProvenance(existing.fieldSourcesJson).toMutableMap()
+    val editedBookFields = buildSet {
+        selection.appliedFields.forEach { field ->
+            if (field == MetadataField.AUTHOR && !selection.bookAuthorApplied) return@forEach
+            if (field != MetadataField.SERIES_NAME && field != MetadataField.SERIES_SUMMARY) {
+                add(field)
+            }
+        }
+        removed.forEach { field ->
+            if (field != MetadataField.SERIES_NAME && field != MetadataField.SERIES_SUMMARY) {
+                add(field)
+            }
+        }
+        if (targetSeriesId != existing.seriesId) {
+            add(MetadataField.SERIES_NAME)
+        }
+    }
+    editedBookFields.forEach { field ->
+        provenance[field] = FieldProvenanceEntry(
+            provenance = FieldProvenance.MANUAL_PROTECTED,
+            source = sources[field],
+        )
+    }
+    return baseUpdated.copy(
+        metadataRevision = existing.metadataRevision + 1,
+        fieldSourcesJson = serializeFieldProvenance(provenance),
+        pendingReviewJson = null,
+        enrichmentStatus = EnrichmentStatus.ENRICHED.storageValue,
+        titleIsProvisional = if (MetadataField.TITLE in editedBookFields) false else existing.titleIsProvisional,
     )
 }
 
@@ -167,9 +211,17 @@ private fun BookMetadataReviewSelection.resolveValue(
     removed: Set<MetadataField>,
     provenance: MutableMap<MetadataField, MetadataSource>,
     book: Boolean,
+    allowBlankClear: Boolean = false,
 ): String? {
+    val isFieldSelected = if (field == MetadataField.AUTHOR && book) bookAuthorApplied else field in appliedFields
     val incoming = appliedValue(field, book)
-    if (incoming == null) return current.takeUnless { field in removed }
+    if (incoming == null) {
+        if (allowBlankClear && isFieldSelected && field in values) {
+            provenance.remove(field)
+            return null
+        }
+        return current.takeUnless { field in removed }
+    }
     if (incoming == current && field !in provenance) return current
     val source = sources[field]
     if (source == null) provenance.remove(field) else provenance[field] = source
@@ -236,4 +288,168 @@ fun formatSourceAttribution(
     if (sources.isEmpty()) return null
     val names = sources.sortedBy { it.ordinal }.joinToString(", ") { it.displayName }
     return "Fontes: $names"
+}
+
+fun Book.toLocalBookSnapshot(seriesName: String? = null): LocalBookSnapshot = LocalBookSnapshot(
+    title = title,
+    author = author,
+    language = language,
+    isbn = isbn,
+    publisher = publisher,
+    publishedDate = publishedDate,
+    summary = summary,
+    seriesName = seriesName,
+    seriesPosition = seriesPosition,
+    titleIsProvisional = titleIsProvisional,
+    metadataRevision = metadataRevision,
+    fieldProvenance = parseFieldProvenance(fieldSourcesJson),
+)
+
+/**
+ * Partial, non-destructive automatic application for D10:
+ * - Never clears absent fields.
+ * - Never overwrites MANUAL_PROTECTED (even when empty) or LOCAL_RELIABLE fields.
+ * - Never alters characters, locations, glossary, or series memory automatically.
+ */
+fun applyEnrichmentDecisionToBook(
+    existing: Book,
+    decision: EnrichmentDecision,
+    targetSeriesId: Long? = existing.seriesId,
+    currentSeriesName: String? = null,
+): Book = when (decision) {
+    is EnrichmentDecision.EditionConfirmed -> applyEditionConfirmedToBook(
+        existing = existing,
+        decision = decision,
+        targetSeriesId = targetSeriesId,
+        currentSeriesName = currentSeriesName,
+    )
+    is EnrichmentDecision.WorkOnly -> applyWorkOnlyToBook(
+        existing = existing,
+        decision = decision,
+        targetSeriesId = targetSeriesId,
+        currentSeriesName = currentSeriesName,
+    )
+    is EnrichmentDecision.NeedsReview -> existing.copy(
+        enrichmentStatus = EnrichmentStatus.NEEDS_REVIEW.storageValue,
+        pendingReviewJson = serializePendingReview(decision.review),
+    )
+    is EnrichmentDecision.NotFound -> existing.copy(
+        enrichmentStatus = EnrichmentStatus.NOT_FOUND.storageValue,
+        pendingReviewJson = null,
+    )
+    is EnrichmentDecision.WaitingNetwork -> existing.copy(
+        enrichmentStatus = EnrichmentStatus.WAITING_NETWORK.storageValue,
+    )
+}
+
+private fun resolveEnrichedField(
+    field: MetadataField,
+    currentValue: String?,
+    fieldsToApply: Map<MetadataField, FieldOption>,
+    snapshot: LocalBookSnapshot,
+    sources: MutableMap<MetadataField, MetadataSource>,
+    provenance: MutableMap<MetadataField, FieldProvenanceEntry>,
+): String? {
+    val option = fieldsToApply[field] ?: return currentValue
+    if (!MetadataEnrichmentPolicy.canApplyField(snapshot, field)) return currentValue
+    val cleaned = when (field) {
+        MetadataField.ISBN -> normalizeIsbn(option.value) ?: option.value
+        MetadataField.SERIES_POSITION -> normalizeSeriesPosition(option.value) ?: option.value
+        MetadataField.SUMMARY, MetadataField.SERIES_SUMMARY -> trimToBriefSummary(option.value, maxChars = 400) ?: option.value
+        else -> option.value.trim()
+    }.takeIf { it.isNotEmpty() } ?: return currentValue
+    sources[field] = option.source
+    provenance[field] = FieldProvenanceEntry(
+        provenance = FieldProvenance.EXTERNAL_CONFIRMED,
+        source = option.source,
+    )
+    return cleaned
+}
+
+private fun recordAppliedSeriesProvenance(
+    fields: Map<MetadataField, FieldOption>,
+    targetSeriesId: Long?,
+    snapshot: LocalBookSnapshot,
+    sources: MutableMap<MetadataField, MetadataSource>,
+    provenance: MutableMap<MetadataField, FieldProvenanceEntry>,
+) {
+    val seriesOption = fields[MetadataField.SERIES_NAME] ?: return
+    if (targetSeriesId == null) return
+    if (!MetadataEnrichmentPolicy.canApplyField(snapshot, MetadataField.SERIES_NAME)) return
+    sources[MetadataField.SERIES_NAME] = seriesOption.source
+    provenance[MetadataField.SERIES_NAME] = FieldProvenanceEntry(
+        provenance = FieldProvenance.EXTERNAL_CONFIRMED,
+        source = seriesOption.source,
+    )
+}
+
+private fun applyEditionConfirmedToBook(
+    existing: Book,
+    decision: EnrichmentDecision.EditionConfirmed,
+    targetSeriesId: Long?,
+    currentSeriesName: String?,
+): Book {
+    val provenance = parseFieldProvenance(existing.fieldSourcesJson).toMutableMap()
+    val sources = parseMetadataSources(existing.metadataSourcesJson).toMutableMap()
+    val snapshot = existing.toLocalBookSnapshot(seriesName = currentSeriesName)
+    val fields = decision.fieldsToApply
+    val newTitle = resolveEnrichedField(MetadataField.TITLE, existing.title, fields, snapshot, sources, provenance) ?: existing.title
+    val newIsbn = resolveEnrichedField(MetadataField.ISBN, existing.isbn, fields, snapshot, sources, provenance)
+    val isbnChanged = newIsbn != null && existing.isbn != null && !newIsbn.equals(existing.isbn, ignoreCase = true)
+    val invalidateOldRemoteCover = isbnChanged && existing.coverSource != BookCoverManager.COVER_SOURCE_LOCAL
+    recordAppliedSeriesProvenance(fields, targetSeriesId, snapshot, sources, provenance)
+    return existing.copy(
+        title = newTitle,
+        author = resolveEnrichedField(MetadataField.AUTHOR, existing.author, fields, snapshot, sources, provenance),
+        isbn = newIsbn,
+        publisher = resolveEnrichedField(MetadataField.PUBLISHER, existing.publisher, fields, snapshot, sources, provenance),
+        publishedDate = resolveEnrichedField(MetadataField.PUBLISHED_DATE, existing.publishedDate, fields, snapshot, sources, provenance),
+        language = resolveEnrichedField(MetadataField.LANGUAGE, existing.language, fields, snapshot, sources, provenance),
+        summary = resolveEnrichedField(MetadataField.SUMMARY, existing.summary, fields, snapshot, sources, provenance),
+        seriesPosition = if (targetSeriesId == null) {
+            existing.seriesPosition
+        } else {
+            resolveEnrichedField(MetadataField.SERIES_POSITION, existing.seriesPosition, fields, snapshot, sources, provenance)
+        },
+        seriesId = targetSeriesId,
+        openLibraryKey = existing.openLibraryKey ?: decision.openLibraryKey,
+        wikidataQid = existing.wikidataQid ?: decision.wikidataQid,
+        hardcoverId = existing.hardcoverId ?: decision.hardcoverId,
+        coverPath = if (invalidateOldRemoteCover) null else existing.coverPath,
+        coverSource = if (invalidateOldRemoteCover) null else existing.coverSource,
+        metadataSourcesJson = serializeMetadataSources(sources),
+        fieldSourcesJson = serializeFieldProvenance(provenance),
+        enrichmentStatus = EnrichmentStatus.ENRICHED.storageValue,
+        pendingReviewJson = null,
+        titleIsProvisional = if (MetadataField.TITLE in fields && newTitle != existing.title) false else existing.titleIsProvisional,
+    )
+}
+
+private fun applyWorkOnlyToBook(
+    existing: Book,
+    decision: EnrichmentDecision.WorkOnly,
+    targetSeriesId: Long?,
+    currentSeriesName: String?,
+): Book {
+    val provenance = parseFieldProvenance(existing.fieldSourcesJson).toMutableMap()
+    val sources = parseMetadataSources(existing.metadataSourcesJson).toMutableMap()
+    val snapshot = existing.toLocalBookSnapshot(seriesName = currentSeriesName)
+    val fields = decision.fieldsToApply
+    recordAppliedSeriesProvenance(fields, targetSeriesId, snapshot, sources, provenance)
+    return existing.copy(
+        summary = resolveEnrichedField(MetadataField.SUMMARY, existing.summary, fields, snapshot, sources, provenance),
+        seriesPosition = if (targetSeriesId == null) {
+            existing.seriesPosition
+        } else {
+            resolveEnrichedField(MetadataField.SERIES_POSITION, existing.seriesPosition, fields, snapshot, sources, provenance)
+        },
+        seriesId = targetSeriesId,
+        openLibraryKey = existing.openLibraryKey ?: decision.openLibraryKey,
+        wikidataQid = existing.wikidataQid ?: decision.wikidataQid,
+        hardcoverId = existing.hardcoverId ?: decision.hardcoverId,
+        metadataSourcesJson = serializeMetadataSources(sources),
+        fieldSourcesJson = serializeFieldProvenance(provenance),
+        enrichmentStatus = EnrichmentStatus.ENRICHED.storageValue,
+        pendingReviewJson = null,
+    )
 }

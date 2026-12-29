@@ -46,7 +46,8 @@ class MigrationTest {
                 AppDatabase.MIGRATION_9_10,
                 AppDatabase.MIGRATION_10_11,
                 AppDatabase.MIGRATION_11_12,
-                AppDatabase.MIGRATION_11_12,
+                AppDatabase.MIGRATION_12_13,
+                AppDatabase.MIGRATION_13_14,
             )
             .build()
         runBlocking {
@@ -95,7 +96,8 @@ class MigrationTest {
                 AppDatabase.MIGRATION_9_10,
                 AppDatabase.MIGRATION_10_11,
                 AppDatabase.MIGRATION_11_12,
-                AppDatabase.MIGRATION_11_12,
+                AppDatabase.MIGRATION_12_13,
+                AppDatabase.MIGRATION_13_14,
             )
             .build()
 
@@ -230,7 +232,8 @@ class MigrationTest {
                 AppDatabase.MIGRATION_9_10,
                 AppDatabase.MIGRATION_10_11,
                 AppDatabase.MIGRATION_11_12,
-                AppDatabase.MIGRATION_11_12,
+                AppDatabase.MIGRATION_12_13,
+                AppDatabase.MIGRATION_13_14,
             )
             .build()
 
@@ -345,7 +348,8 @@ class MigrationTest {
                 AppDatabase.MIGRATION_9_10,
                 AppDatabase.MIGRATION_10_11,
                 AppDatabase.MIGRATION_11_12,
-                AppDatabase.MIGRATION_11_12,
+                AppDatabase.MIGRATION_12_13,
+                AppDatabase.MIGRATION_13_14,
             )
             .build()
 
@@ -408,7 +412,8 @@ class MigrationTest {
                 AppDatabase.MIGRATION_9_10,
                 AppDatabase.MIGRATION_10_11,
                 AppDatabase.MIGRATION_11_12,
-                AppDatabase.MIGRATION_11_12,
+                AppDatabase.MIGRATION_12_13,
+                AppDatabase.MIGRATION_13_14,
             )
             .build()
 
@@ -569,7 +574,8 @@ class MigrationTest {
                 AppDatabase.MIGRATION_9_10,
                 AppDatabase.MIGRATION_10_11,
                 AppDatabase.MIGRATION_11_12,
-                AppDatabase.MIGRATION_11_12,
+                AppDatabase.MIGRATION_12_13,
+                AppDatabase.MIGRATION_13_14,
             )
             .build()
 
@@ -654,7 +660,8 @@ class MigrationTest {
                 AppDatabase.MIGRATION_9_10,
                 AppDatabase.MIGRATION_10_11,
                 AppDatabase.MIGRATION_11_12,
-                AppDatabase.MIGRATION_11_12,
+                AppDatabase.MIGRATION_12_13,
+                AppDatabase.MIGRATION_13_14,
             )
             .build()
 
@@ -755,7 +762,8 @@ class MigrationTest {
                 AppDatabase.MIGRATION_9_10,
                 AppDatabase.MIGRATION_10_11,
                 AppDatabase.MIGRATION_11_12,
-                AppDatabase.MIGRATION_11_12,
+                AppDatabase.MIGRATION_12_13,
+                AppDatabase.MIGRATION_13_14,
             )
             .build()
 
@@ -833,7 +841,8 @@ class MigrationTest {
                 AppDatabase.MIGRATION_9_10,
                 AppDatabase.MIGRATION_10_11,
                 AppDatabase.MIGRATION_11_12,
-                AppDatabase.MIGRATION_11_12,
+                AppDatabase.MIGRATION_12_13,
+                AppDatabase.MIGRATION_13_14,
             )
             .build()
 
@@ -905,7 +914,8 @@ class MigrationTest {
                 AppDatabase.MIGRATION_9_10,
                 AppDatabase.MIGRATION_10_11,
                 AppDatabase.MIGRATION_11_12,
-                AppDatabase.MIGRATION_11_12,
+                AppDatabase.MIGRATION_12_13,
+                AppDatabase.MIGRATION_13_14,
             )
             .build()
 
@@ -1027,7 +1037,8 @@ class MigrationTest {
                 AppDatabase.MIGRATION_9_10,
                 AppDatabase.MIGRATION_10_11,
                 AppDatabase.MIGRATION_11_12,
-                AppDatabase.MIGRATION_11_12,
+                AppDatabase.MIGRATION_12_13,
+                AppDatabase.MIGRATION_13_14,
             )
             .build()
 
@@ -1094,7 +1105,8 @@ class MigrationTest {
                 AppDatabase.MIGRATION_9_10,
                 AppDatabase.MIGRATION_10_11,
                 AppDatabase.MIGRATION_11_12,
-                AppDatabase.MIGRATION_11_12,
+                AppDatabase.MIGRATION_12_13,
+                AppDatabase.MIGRATION_13_14,
             )
             .build()
 
@@ -1183,7 +1195,8 @@ class MigrationTest {
                 AppDatabase.MIGRATION_9_10,
                 AppDatabase.MIGRATION_10_11,
                 AppDatabase.MIGRATION_11_12,
-                AppDatabase.MIGRATION_11_12,
+                AppDatabase.MIGRATION_12_13,
+                AppDatabase.MIGRATION_13_14,
             )
             .build()
 
@@ -1252,7 +1265,8 @@ class MigrationTest {
                 AppDatabase.MIGRATION_9_10,
                 AppDatabase.MIGRATION_10_11,
                 AppDatabase.MIGRATION_11_12,
-                AppDatabase.MIGRATION_11_12,
+                AppDatabase.MIGRATION_12_13,
+                AppDatabase.MIGRATION_13_14,
             )
             .build()
 
@@ -1295,6 +1309,7 @@ class MigrationTest {
         }
 
         val migratedDb = helper.runMigrationsAndValidate(dbName, 12, true, AppDatabase.MIGRATION_11_12)
+        helper.runMigrationsAndValidate(dbName, 13, true, AppDatabase.MIGRATION_12_13)
         migratedDb.close()
 
         val context = InstrumentationRegistry.getInstrumentation().targetContext
@@ -1311,6 +1326,8 @@ class MigrationTest {
                 AppDatabase.MIGRATION_9_10,
                 AppDatabase.MIGRATION_10_11,
                 AppDatabase.MIGRATION_11_12,
+                AppDatabase.MIGRATION_12_13,
+                AppDatabase.MIGRATION_13_14,
             )
             .build()
 
@@ -1337,6 +1354,136 @@ class MigrationTest {
             assertNotNull(persistedNewJob)
             assertEquals(true, persistedNewJob?.useSlidingWindowContext)
             assertEquals(5, persistedNewJob?.slidingWindowParagraphLimit)
+        }
+        db.close()
+    }
+
+    @Test
+    fun migration12To13CreatesDriveUploadTaskAndCascadeDeletesWithJob() {
+        val dbName = "migration-test-12-13"
+        helper.createDatabase(dbName, 12).apply {
+            execSQL(
+                "INSERT INTO Book (id, title, author, language, format, sha256, privatePath, sourceName, sizeBytes, importedAt) " +
+                    "VALUES (1, 'Dune', 'Frank Herbert', 'en', 'EPUB', 'sha_dune_v12', '/data/dune.epub', 'dune.epub', 4096, 1000)",
+            )
+            execSQL(
+                "INSERT INTO TranslationJob (id, bookId, status, provider, modelId, effort, tokenBudget, blockTotal, blockDone, inputTokens, outputTokens, failureReason, createdAt, updatedAt, executionMode, useSlidingWindowContext, slidingWindowParagraphLimit) " +
+                    "VALUES (1, 1, 'COMPLETED', 'OPENAI', 'gpt-4o', 'medium', NULL, 4, 4, 100, 120, NULL, 1000, 2000, 'SYNC', 0, 3)",
+            )
+            close()
+        }
+
+        val migratedDb = helper.runMigrationsAndValidate(dbName, 13, true, AppDatabase.MIGRATION_12_13)
+        helper.runMigrationsAndValidate(dbName, 14, true, AppDatabase.MIGRATION_13_14)
+        migratedDb.close()
+
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val db = Room.databaseBuilder(context, AppDatabase::class.java, dbName)
+            .addMigrations(
+                AppDatabase.MIGRATION_1_2,
+                AppDatabase.MIGRATION_2_3,
+                AppDatabase.MIGRATION_3_4,
+                AppDatabase.MIGRATION_4_5,
+                AppDatabase.MIGRATION_5_6,
+                AppDatabase.MIGRATION_6_7,
+                AppDatabase.MIGRATION_7_8,
+                AppDatabase.MIGRATION_8_9,
+                AppDatabase.MIGRATION_9_10,
+                AppDatabase.MIGRATION_10_11,
+                AppDatabase.MIGRATION_11_12,
+                AppDatabase.MIGRATION_12_13,
+                AppDatabase.MIGRATION_13_14,
+            )
+            .build()
+
+        runBlocking {
+            val insertedId = db.driveUploads().insertOrIgnore(
+                DriveUploadTask(
+                    jobId = 1L,
+                    bookId = 1L,
+                    bookTitle = "Dune",
+                    fileName = "Dune-pt-BR.epub",
+                    outputRevisionKey = "rev-1",
+                    accountEmail = "user@gmail.com",
+                    targetFolderId = "fold-1",
+                    targetFolderName = "BookConverter",
+                    createdAt = 3000L,
+                    updatedAt = 3000L,
+                ),
+            )
+            assertTrue(insertedId > 0L)
+            assertEquals(1, db.driveUploads().pendingForAccount("user@gmail.com").size)
+
+            // Deleting the book cascades to TranslationJob -> DriveUploadTask
+            db.books().deleteById(1L)
+            assertEquals(0, db.driveUploads().pendingForAccount("user@gmail.com").size)
+        }
+        db.close()
+    }
+
+    @Test
+    fun migration13To14PreservesBooksAndBackfillsWholeLegacyAuthor() {
+        val dbName = "migration-test-13-14"
+        helper.createDatabase(dbName, 13).apply {
+            execSQL(
+                "INSERT INTO Book (id, title, author, language, format, sha256, privatePath, sourceName, sizeBytes, importedAt) " +
+                    "VALUES (1, 'O Senhor dos Anéis', 'Tolkien, J. R. R.', 'pt', 'EPUB', 'sha_lotr_v13', '/data/lotr.epub', 'lotr.epub', 4096, 1000)",
+            )
+            execSQL(
+                "INSERT INTO Book (id, title, author, language, format, sha256, privatePath, sourceName, sizeBytes, importedAt) " +
+                    "VALUES (2, 'Sem Autor', NULL, 'en', 'EPUB', 'sha_noauthor_v13', '/data/noauthor.epub', 'noauthor.epub', 2048, 2000)",
+            )
+            execSQL(
+                "INSERT INTO Book (id, title, author, language, format, sha256, privatePath, sourceName, sizeBytes, importedAt) " +
+                    "VALUES (3, 'Autor Em Branco', '   ', 'en', 'EPUB', 'sha_blankauthor_v13', '/data/blank.epub', 'blank.epub', 2048, 3000)",
+            )
+            close()
+        }
+
+        val migratedDb = helper.runMigrationsAndValidate(dbName, 14, true, AppDatabase.MIGRATION_13_14)
+        migratedDb.close()
+
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val db = Room.databaseBuilder(context, AppDatabase::class.java, dbName)
+            .addMigrations(
+                AppDatabase.MIGRATION_1_2,
+                AppDatabase.MIGRATION_2_3,
+                AppDatabase.MIGRATION_3_4,
+                AppDatabase.MIGRATION_4_5,
+                AppDatabase.MIGRATION_5_6,
+                AppDatabase.MIGRATION_6_7,
+                AppDatabase.MIGRATION_7_8,
+                AppDatabase.MIGRATION_8_9,
+                AppDatabase.MIGRATION_9_10,
+                AppDatabase.MIGRATION_10_11,
+                AppDatabase.MIGRATION_11_12,
+                AppDatabase.MIGRATION_12_13,
+                AppDatabase.MIGRATION_13_14,
+            )
+            .build()
+
+        runBlocking {
+            val lotr = db.books().byId(1L)
+            assertNotNull(lotr)
+            assertEquals("O Senhor dos Anéis", lotr?.title)
+            assertEquals("Tolkien, J. R. R.", lotr?.author)
+            assertEquals("LOCAL_ONLY", lotr?.enrichmentStatus)
+            assertEquals(1, lotr?.metadataRevision)
+            assertEquals(false, lotr?.titleIsProvisional)
+
+            // Backfill keeps the whole legacy author string without splitting on commas
+            val lotrAuthors = db.bookAuthors().byBookId(1L)
+            assertEquals(1, lotrAuthors.size)
+            assertEquals(0, lotrAuthors[0].authorOrder)
+            assertEquals("Tolkien, J. R. R.", lotrAuthors[0].displayName)
+            assertEquals("tolkien, j. r. r.", lotrAuthors[0].normalizedName)
+
+            assertTrue(db.bookAuthors().byBookId(2L).isEmpty())
+            assertTrue(db.bookAuthors().byBookId(3L).isEmpty())
+
+            // Deleting the book cascades to BookAuthor
+            db.books().deleteById(1L)
+            assertTrue(db.bookAuthors().byBookId(1L).isEmpty())
         }
         db.close()
     }

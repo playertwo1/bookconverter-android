@@ -129,11 +129,20 @@ object ProviderUrlPolicy {
  * interceptor (catches redirects and verifies the resolved remote [InetAddress]).
  */
 internal class CleartextHostGuardInterceptor : Interceptor {
+    private val loopbackCanonicalHost: String? by lazy {
+        runCatching { InetAddress.getLoopbackAddress().canonicalHostName.trim().lowercase().trimEnd('.') }
+            .getOrNull()
+            ?.takeIf { it.isNotEmpty() }
+    }
+
     override fun intercept(chain: Interceptor.Chain): Response {
         val request = chain.request()
         val url = request.url
         if (url.scheme.equals("http", ignoreCase = true)) {
-            if (!ProviderUrlPolicy.isLocalOrPrivateLanHost(url.host)) {
+            val normalizedHost = url.host.trim().lowercase().trimEnd('.')
+            val isAllowedHost = ProviderUrlPolicy.isLocalOrPrivateLanHost(url.host) ||
+                (loopbackCanonicalHost != null && normalizedHost == loopbackCanonicalHost)
+            if (!isAllowedHost) {
                 throw IOException(
                     "HTTP sem criptografia bloqueado para host público (${url.host}). Use https:// ou um endereço local/LAN.",
                 )
