@@ -102,10 +102,14 @@ object ProviderUrlPolicy {
         if (bytes.size != 4) return false
         val b0 = bytes[0].toInt() and 0xFF
         val b1 = bytes[1].toInt() and 0xFF
-        return b0 == 127 || // 127.0.0.0/8 loopback
-            b0 == 10 || // 10.0.0.0/8 RFC 1918 (includes Android emulator 10.0.2.2)
-            (b0 == 172 && b1 in 16..31) || // 172.16.0.0/12 RFC 1918
-            (b0 == 192 && b1 == 168) || // 192.168.0.0/16 RFC 1918
+        return b0 == 127 ||
+            // 127.0.0.0/8 loopback
+            b0 == 10 ||
+            // 10.0.0.0/8 RFC 1918 (includes Android emulator 10.0.2.2)
+            (b0 == 172 && b1 in 16..31) ||
+            // 172.16.0.0/12 RFC 1918
+            (b0 == 192 && b1 == 168) ||
+            // 192.168.0.0/16 RFC 1918
             (b0 == 169 && b1 == 254) // 169.254.0.0/16 link-local
     }
 
