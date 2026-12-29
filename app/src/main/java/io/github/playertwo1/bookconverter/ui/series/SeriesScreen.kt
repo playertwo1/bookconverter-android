@@ -4,6 +4,14 @@ import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -24,6 +32,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
@@ -32,6 +41,8 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -46,17 +57,20 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontStyle
@@ -94,9 +108,13 @@ import io.github.playertwo1.bookconverter.ui.sizeLabel
 import io.github.playertwo1.bookconverter.ui.theme.BookconverterTheme
 import io.github.playertwo1.bookconverter.ui.theme.DangerButton
 import io.github.playertwo1.bookconverter.ui.theme.DestructiveConfirmDialog
+import io.github.playertwo1.bookconverter.ui.theme.EditorialBookCover
+import io.github.playertwo1.bookconverter.ui.theme.EditorialDivider
+import io.github.playertwo1.bookconverter.ui.theme.EditorialIcons
 import io.github.playertwo1.bookconverter.ui.theme.PrimaryButton
 import io.github.playertwo1.bookconverter.ui.theme.Serif
 import io.github.playertwo1.bookconverter.ui.theme.bookconverterTextFieldColors
+import io.github.playertwo1.bookconverter.ui.theme.rememberReducedMotionEnabled
 import androidx.compose.material3.Surface as M3Surface
 
 internal fun handleSeriesDetailBack(
@@ -138,9 +156,23 @@ fun SeriesScreen(
     var showCreateDialog by rememberSaveable { mutableStateOf(false) }
     var pendingBookForSeries by remember { mutableStateOf<Book?>(null) }
     val unlinkedBooks = remember(allBooks) { allBooks.filter { it.seriesId == null } }
+    val booksBySeriesId = remember(allBooks) {
+        allBooks
+            .filter { it.seriesId != null }
+            .groupBy { it.seriesId!! }
+            .mapValues { (_, list) -> list.sortedWith(SeriesVolumeComparator) }
+    }
+    var expandedSeriesIds by rememberSaveable(
+        stateSaver = listSaver(
+            save = { it.toList() },
+            restore = { it.toSet() },
+        ),
+    ) { mutableStateOf(emptySet<Long>()) }
 
     SeriesListScreen(
         seriesList = seriesList,
+        booksBySeriesId = booksBySeriesId,
+        expandedSeriesIds = expandedSeriesIds,
         unlinkedBooks = unlinkedBooks,
         message = message,
         onDismissMessage = { vm.clearMessage() },
@@ -151,6 +183,13 @@ fun SeriesScreen(
         onCreateFromBook = { book ->
             pendingBookForSeries = book
             showCreateDialog = true
+        },
+        onToggleSeriesExpand = { seriesId ->
+            expandedSeriesIds = if (seriesId in expandedSeriesIds) {
+                expandedSeriesIds - seriesId
+            } else {
+                expandedSeriesIds + seriesId
+            }
         },
         onSelectSeries = onOpenSeries,
         modifier = modifier,
@@ -356,14 +395,18 @@ private fun MissingSeriesCard(
 @Composable
 private fun SeriesListScreen(
     seriesList: List<SeriesSummary>,
+    booksBySeriesId: Map<Long, List<Book>>,
+    expandedSeriesIds: Set<Long>,
     unlinkedBooks: List<Book>,
     message: String?,
     onDismissMessage: () -> Unit,
     onOpenCreate: () -> Unit,
     onCreateFromBook: (Book) -> Unit,
+    onToggleSeriesExpand: (Long) -> Unit,
     onSelectSeries: (Long) -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val reducedMotion = rememberReducedMotionEnabled()
     AdaptiveInsetContainer(modifier = modifier) {
         LazyColumn(
             modifier = Modifier.fillMaxSize(),
@@ -413,7 +456,15 @@ private fun SeriesListScreen(
                     )
                 }
                 items(seriesList, key = { it.series.id }) { summary ->
-                    SeriesCard(summary = summary, onClick = { onSelectSeries(summary.series.id) })
+                    val seriesBooks = booksBySeriesId[summary.series.id].orEmpty()
+                    SeriesCard(
+                        summary = summary,
+                        books = seriesBooks,
+                        expanded = summary.series.id in expandedSeriesIds,
+                        reducedMotion = reducedMotion,
+                        onToggleExpand = { onToggleSeriesExpand(summary.series.id) },
+                        onClick = { onSelectSeries(summary.series.id) },
+                    )
                 }
             } else {
                 item {
@@ -521,9 +572,31 @@ private fun SeriesListScreen(
 @Composable
 private fun SeriesCard(
     summary: SeriesSummary,
+    books: List<Book>,
+    expanded: Boolean,
+    reducedMotion: Boolean,
+    onToggleExpand: () -> Unit,
     onClick: () -> Unit,
 ) {
     val series = summary.series
+    val colors = BookconverterTheme.colors
+    val spacing = BookconverterTheme.spacing
+    val motion = BookconverterTheme.motion
+    val expandMs = motion.durationOrZero(motion.expansionMs, reducedMotion)
+    val shrinkMs = motion.durationOrZero(motion.stateChangeMs, reducedMotion)
+    val borderColor by animateColorAsState(
+        targetValue = if (expanded) colors.accent.copy(alpha = 0.55f) else colors.stroke,
+        animationSpec = tween(durationMillis = expandMs),
+        label = "series-tab-card-border",
+    )
+    val chevronRotation by animateFloatAsState(
+        targetValue = if (expanded) 180f else 0f,
+        animationSpec = tween(durationMillis = expandMs),
+        label = "series-tab-chevron",
+    )
+    val representativeCoverPath = remember(books) {
+        books.firstNotNullOfOrNull { it.coverPath?.takeIf { path -> path.isNotBlank() } }
+    }
     val booksText = when (summary.bookCount) {
         0 -> "Nenhum livro"
         1 -> "1 livro"
@@ -541,74 +614,154 @@ private fun SeriesCard(
             .padding(bottom = 12.dp)
             .clip(RoundedCornerShape(16.dp))
             .clickable(onClickLabel = "Abrir série", role = Role.Button, onClick = onClick),
-        color = BookconverterTheme.colors.surface,
+        color = colors.surface,
         shape = RoundedCornerShape(16.dp),
-        border = BorderStroke(1.dp, BookconverterTheme.colors.stroke),
+        border = BorderStroke(1.dp, borderColor),
     ) {
-        Row(
-            modifier = Modifier
-                .defaultMinSize(minHeight = 72.dp)
-                .padding(16.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Box(
+        Column(modifier = Modifier.fillMaxWidth()) {
+            Row(
                 modifier = Modifier
-                    .size(8.dp)
-                    .clip(CircleShape)
-                    .background(BookconverterTheme.colors.accent),
-            )
-            Spacer(Modifier.width(16.dp))
-            Column(Modifier.weight(1f)) {
-                Text(
-                    text = series.name,
-                    color = BookconverterTheme.colors.textPrimary,
-                    fontSize = 17.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
+                    .defaultMinSize(minHeight = 72.dp)
+                    .padding(16.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(spacing.sm),
+            ) {
+                EditorialBookCover(
+                    title = series.name,
+                    author = series.author,
+                    coverPath = representativeCoverPath,
+                    reducedMotion = reducedMotion,
+                    modifier = Modifier.width(44.dp),
                 )
-                if (!series.author.isNullOrBlank()) {
+                Column(Modifier.weight(1f)) {
                     Text(
-                        text = series.author,
-                        color = BookconverterTheme.colors.textSecondary,
-                        fontSize = 13.sp,
+                        text = series.name,
+                        color = colors.textPrimary,
+                        fontSize = 17.sp,
+                        fontWeight = FontWeight.SemiBold,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
-                }
-                Spacer(Modifier.height(4.dp))
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Text(
-                        text = "$booksText · $termsText",
-                        color = BookconverterTheme.colors.textSecondary,
-                        fontSize = 13.sp,
-                    )
-                    Box(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(4.dp))
-                            .background(BookconverterTheme.colors.accentSoft)
-                            .padding(horizontal = 6.dp, vertical = 2.dp),
+                    if (!series.author.isNullOrBlank()) {
+                        Text(
+                            text = series.author,
+                            color = colors.textSecondary,
+                            fontSize = 13.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    Spacer(Modifier.height(4.dp))
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         Text(
-                            text = "v${series.glossaryVersion}",
-                            color = BookconverterTheme.colors.accentText,
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Bold,
+                            text = "$booksText · $termsText",
+                            color = colors.textSecondary,
+                            fontSize = 13.sp,
+                        )
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(4.dp))
+                                .background(colors.accentSoft)
+                                .padding(horizontal = 6.dp, vertical = 2.dp),
+                        ) {
+                            Text(
+                                text = "v${series.glossaryVersion}",
+                                color = colors.accentText,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                            )
+                        }
+                    }
+                }
+                if (books.isNotEmpty()) {
+                    IconButton(
+                        onClick = onToggleExpand,
+                        modifier = Modifier
+                            .defaultMinSize(minWidth = spacing.touchTarget, minHeight = spacing.touchTarget)
+                            .semantics {
+                                contentDescription = if (expanded) "Recolher volumes de ${series.name}" else "Expandir volumes de ${series.name}"
+                                stateDescription = if (expanded) "Expandido" else "Recolhido"
+                            },
+                    ) {
+                        Icon(
+                            imageVector = EditorialIcons.ChevronDown,
+                            contentDescription = null,
+                            tint = colors.textSecondary,
+                            modifier = Modifier
+                                .size(20.dp)
+                                .rotate(chevronRotation)
+                                .clearAndSetSemantics {},
                         )
                     }
                 }
+                Text(
+                    "›",
+                    color = colors.textSecondary,
+                    fontSize = 22.sp,
+                    modifier = Modifier
+                        .padding(start = 4.dp)
+                        .clearAndSetSemantics {},
+                )
             }
-            Text(
-                "›",
-                color = BookconverterTheme.colors.textSecondary,
-                fontSize = 22.sp,
-                modifier = Modifier
-                    .padding(start = 8.dp)
-                    .clearAndSetSemantics {},
-            )
+            AnimatedVisibility(
+                visible = expanded && books.isNotEmpty(),
+                enter = expandVertically(tween(expandMs)) + fadeIn(tween(expandMs)),
+                exit = shrinkVertically(tween(shrinkMs)) + fadeOut(tween(shrinkMs)),
+            ) {
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    EditorialDivider()
+                    books.forEachIndexed { index, book ->
+                        if (index > 0) {
+                            EditorialDivider(modifier = Modifier.padding(horizontal = spacing.md))
+                        }
+                        val positionText = book.seriesPosition?.trim()?.takeIf { it.isNotEmpty() } ?: "—"
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = spacing.md, vertical = spacing.sm),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(spacing.sm),
+                        ) {
+                            Text(
+                                text = positionText,
+                                style = BookconverterTheme.typography.tabularNumber,
+                                color = if (positionText == "—") colors.textTertiary else colors.accentText,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.widthIn(min = 28.dp, max = 56.dp),
+                            )
+                            EditorialBookCover(
+                                title = book.title,
+                                author = book.author,
+                                coverPath = book.coverPath,
+                                reducedMotion = reducedMotion,
+                                modifier = Modifier.width(36.dp),
+                            )
+                            Column(Modifier.weight(1f)) {
+                                Text(
+                                    text = book.title,
+                                    color = colors.textPrimary,
+                                    style = BookconverterTheme.typography.bookTitle,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                if (!book.author.isNullOrBlank()) {
+                                    Text(
+                                        text = book.author,
+                                        color = colors.textSecondary,
+                                        style = BookconverterTheme.typography.metadataText,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 }
@@ -1047,15 +1200,30 @@ private fun SeriesDetailScreen(
                                         Row(
                                             modifier = Modifier.fillMaxWidth(),
                                             verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(10.dp),
                                         ) {
-                                            Column(Modifier.weight(1f)) {
-                                                val displayTitle = if (!book.seriesPosition.isNullOrBlank()) {
-                                                    "Livro ${book.seriesPosition} · ${book.title}"
+                                            val positionText = book.seriesPosition?.trim()?.takeIf { it.isNotEmpty() } ?: "—"
+                                            Text(
+                                                text = positionText,
+                                                style = BookconverterTheme.typography.tabularNumber,
+                                                color = if (positionText == "—") {
+                                                    BookconverterTheme.colors.textTertiary
                                                 } else {
-                                                    book.title
-                                                }
+                                                    BookconverterTheme.colors.accentText
+                                                },
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.widthIn(min = 24.dp, max = 52.dp),
+                                            )
+                                            EditorialBookCover(
+                                                title = book.title,
+                                                author = book.author,
+                                                coverPath = book.coverPath,
+                                                modifier = Modifier.width(40.dp),
+                                            )
+                                            Column(Modifier.weight(1f)) {
                                                 Text(
-                                                    text = displayTitle,
+                                                    text = book.title,
                                                     color = BookconverterTheme.colors.textPrimary,
                                                     fontSize = 14.sp,
                                                     fontWeight = FontWeight.Medium,

@@ -3,14 +3,18 @@ package io.github.playertwo1.bookconverter.ui.library
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.animation.Crossfade
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
@@ -22,7 +26,6 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -32,6 +35,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
@@ -53,7 +57,6 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -62,8 +65,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.ImageBitmap
-import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
@@ -72,7 +74,6 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -80,7 +81,6 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import io.github.playertwo1.bookconverter.core.metadata.EnrichmentStatus
 import io.github.playertwo1.bookconverter.core.metadata.parsePendingReview
 import io.github.playertwo1.bookconverter.data.BookAuthor
-import io.github.playertwo1.bookconverter.data.BookCoverManager
 import io.github.playertwo1.bookconverter.data.MetadataEnrichmentMode
 import io.github.playertwo1.bookconverter.ui.components.AdaptiveControlsDefaults
 import io.github.playertwo1.bookconverter.ui.components.AdaptiveFilterPill
@@ -92,12 +92,12 @@ import io.github.playertwo1.bookconverter.ui.languageLabel
 import io.github.playertwo1.bookconverter.ui.sizeLabel
 import io.github.playertwo1.bookconverter.ui.theme.BookconverterTheme
 import io.github.playertwo1.bookconverter.ui.theme.EditorialActionPillButton
+import io.github.playertwo1.bookconverter.ui.theme.EditorialBookCover
 import io.github.playertwo1.bookconverter.ui.theme.EditorialDivider
 import io.github.playertwo1.bookconverter.ui.theme.EditorialEmptyState
 import io.github.playertwo1.bookconverter.ui.theme.EditorialIcons
 import io.github.playertwo1.bookconverter.ui.theme.EditorialStatusPill
 import io.github.playertwo1.bookconverter.ui.theme.EditorialTone
-import io.github.playertwo1.bookconverter.ui.theme.EditorialTypographicCover
 import io.github.playertwo1.bookconverter.ui.theme.PrimaryButton
 import io.github.playertwo1.bookconverter.ui.theme.bookconverterCheckboxColors
 import io.github.playertwo1.bookconverter.ui.theme.bookconverterTextFieldColors
@@ -181,7 +181,31 @@ fun LibraryScreen(
     val colors = BookconverterTheme.colors
     val radii = BookconverterTheme.radii
     val typography = BookconverterTheme.typography
+    val motion = BookconverterTheme.motion
     val reducedMotion = rememberReducedMotionEnabled()
+
+    val recentListState = rememberSaveable(saver = LazyListState.Saver) { LazyListState() }
+    val authorListState = rememberSaveable(saver = LazyListState.Saver) { LazyListState() }
+    val seriesListState = rememberSaveable(saver = LazyListState.Saver) { LazyListState() }
+    val activeListState = when (viewMode) {
+        LibraryViewMode.RECENTES -> recentListState
+        LibraryViewMode.AUTORES -> authorListState
+        LibraryViewMode.SERIES -> seriesListState
+    }
+    val listAlpha = remember { Animatable(1f) }
+    var lastAnimatedMode by remember { mutableStateOf(viewMode) }
+    LaunchedEffect(viewMode, reducedMotion) {
+        if (viewMode != lastAnimatedMode) {
+            lastAnimatedMode = viewMode
+            val duration = motion.durationOrZero(motion.stateChangeMs, reducedMotion)
+            if (duration == 0) {
+                listAlpha.snapTo(1f)
+            } else {
+                listAlpha.snapTo(0.25f)
+                listAlpha.animateTo(1f, animationSpec = tween(durationMillis = duration))
+            }
+        }
+    }
 
     val translatedCount = bookItems.count { it.hasCompletedTranslation }
     val pendingCount = bookItems.size - translatedCount
@@ -192,6 +216,7 @@ fun LibraryScreen(
     AdaptiveInsetContainer(includeIme = false) {
         Box(Modifier.fillMaxSize()) {
             LazyColumn(
+                state = activeListState,
                 modifier = Modifier.fillMaxSize(),
                 contentPadding = PaddingValues(
                     start = spacing.md,
@@ -713,42 +738,45 @@ fun LibraryScreen(
                                 items(visibleItems, key = { "recent:${it.book.id}" }) { item ->
                                     val authorsText = formatAuthorsLabel(item, authorsByBookId)
                                     val series = item.book.seriesId?.let { seriesById[it] }
-                                    EditorialBookRow(
-                                        item = item,
-                                        authorsText = authorsText,
-                                        seriesName = series?.name,
-                                        deleting = deletingBookId == item.book.id,
-                                        selectionMode = selection.active,
-                                        selected = selection.isSelected(item.book.id),
-                                        reducedMotion = reducedMotion,
-                                        onOpen = onOpenBook,
-                                        onToggleSelect = { vm.toggleBookSelection(item.book.id) },
-                                        onLongPressSelect = { vm.enterSelectionMode(listOf(item.book.id)) },
-                                        onReviewExport = onReviewExport,
-                                        onOpenActivity = onOpenActivity,
-                                        onRequestDelete = { pendingDeleteBookId = item.book.id },
-                                    )
-                                    EditorialDivider()
+                                    val itemModifier = (if (reducedMotion) Modifier else Modifier.animateItem())
+                                        .graphicsLayer { alpha = listAlpha.value }
+                                    Column(modifier = itemModifier) {
+                                        EditorialBookRow(
+                                            item = item,
+                                            authorsText = authorsText,
+                                            seriesName = series?.name,
+                                            deleting = deletingBookId == item.book.id,
+                                            selectionMode = selection.active,
+                                            selected = selection.isSelected(item.book.id),
+                                            reducedMotion = reducedMotion,
+                                            onOpen = onOpenBook,
+                                            onToggleSelect = { vm.toggleBookSelection(item.book.id) },
+                                            onLongPressSelect = { vm.enterSelectionMode(listOf(item.book.id)) },
+                                            onReviewExport = onReviewExport,
+                                            onOpenActivity = onOpenActivity,
+                                            onRequestDelete = { pendingDeleteBookId = item.book.id },
+                                        )
+                                        EditorialDivider()
+                                    }
                                 }
                             }
 
                             LibraryViewMode.AUTORES -> {
-                                authorGroups.forEach { group ->
+                                items(authorGroups, key = { "author:${it.key}" }) { group ->
                                     val expanded = group.key in expandedAuthorKeys
-                                    item(key = "author:${group.key}") {
-                                        AuthorGroupHeader(
-                                            group = group,
-                                            expanded = expanded,
-                                            reducedMotion = reducedMotion,
-                                            onClick = { vm.toggleAuthorExpanded(group.key) },
-                                        )
-                                        EditorialDivider()
-                                    }
-                                    if (expanded) {
-                                        items(
-                                            items = group.books,
-                                            key = { "author:${group.key}:book:${it.book.id}" },
-                                        ) { item ->
+                                    val itemModifier = (if (reducedMotion) Modifier else Modifier.animateItem())
+                                        .graphicsLayer { alpha = listAlpha.value }
+                                    AuthorGroupCard(
+                                        group = group,
+                                        expanded = expanded,
+                                        reducedMotion = reducedMotion,
+                                        onToggle = { vm.toggleAuthorExpanded(group.key) },
+                                        modifier = itemModifier.padding(bottom = spacing.xs),
+                                    ) {
+                                        group.books.forEachIndexed { index, item ->
+                                            if (index > 0) {
+                                                EditorialDivider(modifier = Modifier.padding(horizontal = spacing.sm))
+                                            }
                                             val authorsText = formatAuthorsLabel(item, authorsByBookId)
                                             val series = item.book.seriesId?.let { seriesById[it] }
                                             EditorialBookRow(
@@ -765,31 +793,29 @@ fun LibraryScreen(
                                                 onReviewExport = onReviewExport,
                                                 onOpenActivity = onOpenActivity,
                                                 onRequestDelete = { pendingDeleteBookId = item.book.id },
-                                                modifier = Modifier.padding(start = spacing.md),
+                                                modifier = Modifier.padding(horizontal = spacing.sm),
                                             )
-                                            EditorialDivider(modifier = Modifier.padding(start = spacing.md))
                                         }
                                     }
                                 }
                             }
 
                             LibraryViewMode.SERIES -> {
-                                seriesGroups.forEach { group ->
+                                items(seriesGroups, key = { "series:${it.key}" }) { group ->
                                     val expanded = group.key in expandedSeriesKeys
-                                    item(key = "series:${group.key}") {
-                                        SeriesGroupHeader(
-                                            group = group,
-                                            expanded = expanded,
-                                            reducedMotion = reducedMotion,
-                                            onClick = { vm.toggleSeriesExpanded(group.key) },
-                                        )
-                                        EditorialDivider()
-                                    }
-                                    if (expanded) {
-                                        items(
-                                            items = group.books,
-                                            key = { "series:${group.key}:book:${it.book.id}" },
-                                        ) { item ->
+                                    val itemModifier = (if (reducedMotion) Modifier else Modifier.animateItem())
+                                        .graphicsLayer { alpha = listAlpha.value }
+                                    SeriesGroupCard(
+                                        group = group,
+                                        expanded = expanded,
+                                        reducedMotion = reducedMotion,
+                                        onToggle = { vm.toggleSeriesExpanded(group.key) },
+                                        modifier = itemModifier.padding(bottom = spacing.xs),
+                                    ) {
+                                        group.books.forEachIndexed { index, item ->
+                                            if (index > 0) {
+                                                EditorialDivider(modifier = Modifier.padding(horizontal = spacing.sm))
+                                            }
                                             val authorsText = formatAuthorsLabel(item, authorsByBookId)
                                             SeriesVolumeRow(
                                                 item = item,
@@ -806,7 +832,6 @@ fun LibraryScreen(
                                                 onOpenActivity = onOpenActivity,
                                                 onRequestDelete = { pendingDeleteBookId = item.book.id },
                                             )
-                                            EditorialDivider(modifier = Modifier.padding(start = spacing.md))
                                         }
                                     }
                                 }
@@ -982,51 +1007,6 @@ private fun LibraryViewModeTabs(
     }
 }
 
-@Composable
-private fun EditorialBookCover(
-    title: String,
-    author: String?,
-    coverPath: String?,
-    reducedMotion: Boolean,
-    modifier: Modifier = Modifier,
-    cornerRadius: Dp = BookconverterTheme.radii.cover,
-) {
-    val colors = BookconverterTheme.colors
-    val motion = BookconverterTheme.motion
-    val shape = RoundedCornerShape(cornerRadius)
-
-    val bitmap by produceState<ImageBitmap?>(initialValue = null, coverPath) {
-        value = BookCoverManager.loadCoverBitmap(coverPath)
-    }
-
-    Crossfade(
-        targetState = bitmap,
-        animationSpec = tween(durationMillis = motion.durationOrZero(motion.stateChangeMs, reducedMotion)),
-        label = "book-cover-crossfade",
-        modifier = modifier,
-    ) { loadedBitmap ->
-        if (loadedBitmap != null) {
-            Image(
-                bitmap = loadedBitmap,
-                contentDescription = null,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .aspectRatio(2f / 3f)
-                    .clip(shape)
-                    .border(1.dp, colors.stroke, shape),
-            )
-        } else {
-            EditorialTypographicCover(
-                title = title,
-                author = author,
-                cornerRadius = cornerRadius,
-                modifier = Modifier.fillMaxWidth(),
-            )
-        }
-    }
-}
-
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun EditorialBookRow(
@@ -1165,80 +1145,119 @@ private fun EditorialBookRow(
 }
 
 @Composable
-private fun AuthorGroupHeader(
+private fun AuthorGroupCard(
     group: AuthorGroup,
     expanded: Boolean,
     reducedMotion: Boolean,
-    onClick: () -> Unit,
+    onToggle: () -> Unit,
+    modifier: Modifier = Modifier,
+    content: @Composable () -> Unit,
 ) {
     val colors = BookconverterTheme.colors
     val spacing = BookconverterTheme.spacing
+    val radii = BookconverterTheme.radii
     val typography = BookconverterTheme.typography
     val motion = BookconverterTheme.motion
+    val expandMs = motion.durationOrZero(motion.expansionMs, reducedMotion)
+    val shrinkMs = motion.durationOrZero(motion.stateChangeMs, reducedMotion)
     val rotation by animateFloatAsState(
-        targetValue = if (expanded) 0f else -90f,
-        animationSpec = tween(durationMillis = motion.durationOrZero(motion.expansionMs, reducedMotion)),
+        targetValue = if (expanded) 180f else 0f,
+        animationSpec = tween(durationMillis = expandMs),
         label = "author-chevron",
+    )
+    val borderColor by animateColorAsState(
+        targetValue = if (expanded) colors.accent.copy(alpha = 0.55f) else colors.stroke,
+        animationSpec = tween(durationMillis = expandMs),
+        label = "author-card-border",
     )
     val countLabel = if (group.bookCount == 1) "1 livro" else "${group.bookCount} livros"
 
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .defaultMinSize(minHeight = spacing.touchTarget)
-            .clickable(
-                role = Role.Button,
-                onClickLabel = if (expanded) "Recolher ${group.displayName}" else "Expandir ${group.displayName}",
-                onClick = onClick,
-            )
-            .semantics {
-                stateDescription = if (expanded) "Expandido" else "Recolhido"
-            }
-            .padding(vertical = spacing.sm),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(spacing.sm),
+    M3Surface(
+        modifier = modifier.fillMaxWidth(),
+        color = colors.surface,
+        shape = RoundedCornerShape(radii.card),
+        border = BorderStroke(1.dp, borderColor),
     ) {
-        Column(modifier = Modifier.weight(1f)) {
-            Text(
-                text = group.displayName,
-                style = typography.sectionHeading,
-                color = if (group.isUnknown) colors.textSecondary else colors.textPrimary,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-            )
-            Text(
-                text = countLabel,
-                style = typography.metadataText,
-                color = colors.textSecondary,
-            )
+        Column(modifier = Modifier.fillMaxWidth()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .defaultMinSize(minHeight = spacing.touchTarget)
+                    .clickable(
+                        role = Role.Button,
+                        onClickLabel = if (expanded) "Recolher ${group.displayName}" else "Expandir ${group.displayName}",
+                        onClick = onToggle,
+                    )
+                    .semantics {
+                        stateDescription = if (expanded) "Expandido" else "Recolhido"
+                    }
+                    .padding(horizontal = spacing.md, vertical = spacing.sm),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(spacing.sm),
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = group.displayName,
+                        style = typography.sectionHeading,
+                        color = if (group.isUnknown) colors.textSecondary else colors.textPrimary,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        text = countLabel,
+                        style = typography.metadataText,
+                        color = colors.textSecondary,
+                    )
+                }
+                Icon(
+                    imageVector = EditorialIcons.ChevronDown,
+                    contentDescription = null,
+                    tint = colors.textSecondary,
+                    modifier = Modifier
+                        .size(20.dp)
+                        .rotate(rotation)
+                        .clearAndSetSemantics {},
+                )
+            }
+            AnimatedVisibility(
+                visible = expanded,
+                enter = expandVertically(tween(expandMs)) + fadeIn(tween(expandMs)),
+                exit = shrinkVertically(tween(shrinkMs)) + fadeOut(tween(shrinkMs)),
+            ) {
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    EditorialDivider()
+                    content()
+                }
+            }
         }
-        Icon(
-            imageVector = EditorialIcons.ChevronDown,
-            contentDescription = null,
-            tint = colors.textSecondary,
-            modifier = Modifier
-                .size(20.dp)
-                .rotate(rotation)
-                .clearAndSetSemantics {},
-        )
     }
 }
 
 @Composable
-private fun SeriesGroupHeader(
+private fun SeriesGroupCard(
     group: SeriesGroup,
     expanded: Boolean,
     reducedMotion: Boolean,
-    onClick: () -> Unit,
+    onToggle: () -> Unit,
+    modifier: Modifier = Modifier,
+    content: @Composable () -> Unit,
 ) {
     val colors = BookconverterTheme.colors
     val spacing = BookconverterTheme.spacing
+    val radii = BookconverterTheme.radii
     val typography = BookconverterTheme.typography
     val motion = BookconverterTheme.motion
+    val expandMs = motion.durationOrZero(motion.expansionMs, reducedMotion)
+    val shrinkMs = motion.durationOrZero(motion.stateChangeMs, reducedMotion)
     val rotation by animateFloatAsState(
-        targetValue = if (expanded) 0f else -90f,
-        animationSpec = tween(durationMillis = motion.durationOrZero(motion.expansionMs, reducedMotion)),
+        targetValue = if (expanded) 180f else 0f,
+        animationSpec = tween(durationMillis = expandMs),
         label = "series-chevron",
+    )
+    val borderColor by animateColorAsState(
+        targetValue = if (expanded) colors.accent.copy(alpha = 0.55f) else colors.stroke,
+        animationSpec = tween(durationMillis = expandMs),
+        label = "series-card-border",
     )
     val countLabel = if (group.isUnassigned) {
         if (group.volumeCount == 1) "1 livro" else "${group.volumeCount} livros"
@@ -1246,57 +1265,76 @@ private fun SeriesGroupHeader(
         if (group.volumeCount == 1) "1 volume" else "${group.volumeCount} volumes"
     }
 
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .defaultMinSize(minHeight = spacing.touchTarget)
-            .clickable(
-                role = Role.Button,
-                onClickLabel = if (expanded) "Recolher ${group.name}" else "Expandir ${group.name}",
-                onClick = onClick,
-            )
-            .semantics {
-                stateDescription = if (expanded) "Expandido" else "Recolhido"
-            }
-            .padding(vertical = spacing.sm),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(spacing.sm),
+    M3Surface(
+        modifier = modifier.fillMaxWidth(),
+        color = colors.surface,
+        shape = RoundedCornerShape(radii.card),
+        border = BorderStroke(1.dp, borderColor),
     ) {
-        if (!group.isUnassigned) {
-            EditorialBookCover(
-                title = group.name,
-                author = group.author,
-                coverPath = group.coverPath,
-                reducedMotion = reducedMotion,
-                modifier = Modifier.width(40.dp),
-            )
+        Column(modifier = Modifier.fillMaxWidth()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .defaultMinSize(minHeight = spacing.touchTarget)
+                    .clickable(
+                        role = Role.Button,
+                        onClickLabel = if (expanded) "Recolher ${group.name}" else "Expandir ${group.name}",
+                        onClick = onToggle,
+                    )
+                    .semantics {
+                        stateDescription = if (expanded) "Expandido" else "Recolhido"
+                    }
+                    .padding(horizontal = spacing.md, vertical = spacing.sm),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(spacing.sm),
+            ) {
+                if (!group.isUnassigned) {
+                    EditorialBookCover(
+                        title = group.name,
+                        author = group.author,
+                        coverPath = group.coverPath,
+                        reducedMotion = reducedMotion,
+                        modifier = Modifier.width(40.dp),
+                    )
+                }
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = group.name,
+                        style = typography.sectionHeading,
+                        color = if (group.isUnassigned) colors.textSecondary else colors.textPrimary,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    val meta = listOfNotNull(group.author, countLabel).joinToString(" · ")
+                    Text(
+                        text = meta,
+                        style = typography.metadataText,
+                        color = colors.textSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                Icon(
+                    imageVector = EditorialIcons.ChevronDown,
+                    contentDescription = null,
+                    tint = colors.textSecondary,
+                    modifier = Modifier
+                        .size(20.dp)
+                        .rotate(rotation)
+                        .clearAndSetSemantics {},
+                )
+            }
+            AnimatedVisibility(
+                visible = expanded,
+                enter = expandVertically(tween(expandMs)) + fadeIn(tween(expandMs)),
+                exit = shrinkVertically(tween(shrinkMs)) + fadeOut(tween(shrinkMs)),
+            ) {
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    EditorialDivider()
+                    content()
+                }
+            }
         }
-        Column(modifier = Modifier.weight(1f)) {
-            Text(
-                text = group.name,
-                style = typography.sectionHeading,
-                color = if (group.isUnassigned) colors.textSecondary else colors.textPrimary,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-            )
-            val meta = listOfNotNull(group.author, countLabel).joinToString(" · ")
-            Text(
-                text = meta,
-                style = typography.metadataText,
-                color = colors.textSecondary,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
-        Icon(
-            imageVector = EditorialIcons.ChevronDown,
-            contentDescription = null,
-            tint = colors.textSecondary,
-            modifier = Modifier
-                .size(20.dp)
-                .rotate(rotation)
-                .clearAndSetSemantics {},
-        )
     }
 }
 

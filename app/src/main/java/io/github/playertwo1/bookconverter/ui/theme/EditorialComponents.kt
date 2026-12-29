@@ -1,6 +1,9 @@
 package io.github.playertwo1.bookconverter.ui.theme
 
+import androidx.compose.animation.Crossfade
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -32,12 +35,16 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.produceState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -46,6 +53,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import io.github.playertwo1.bookconverter.data.BookCoverManager
 import java.util.Locale
 
 @Composable
@@ -291,6 +299,51 @@ fun EditorialTypographicCover(
                     Spacer(Modifier.height(2.dp))
                 }
             }
+        }
+    }
+}
+
+@Composable
+fun EditorialBookCover(
+    title: String,
+    modifier: Modifier = Modifier,
+    author: String? = null,
+    coverPath: String? = null,
+    reducedMotion: Boolean = rememberReducedMotionEnabled(),
+    cornerRadius: Dp = BookconverterTheme.radii.cover,
+    contentDescription: String? = null,
+) {
+    val colors = BookconverterTheme.colors
+    val motion = BookconverterTheme.motion
+    val shape = RoundedCornerShape(cornerRadius)
+
+    val bitmap by produceState<ImageBitmap?>(initialValue = null, coverPath) {
+        value = BookCoverManager.loadCoverBitmap(coverPath)
+    }
+
+    Crossfade(
+        targetState = bitmap,
+        animationSpec = tween(durationMillis = motion.durationOrZero(motion.stateChangeMs, reducedMotion)),
+        label = "editorial-book-cover-crossfade",
+        modifier = modifier.aspectRatio(2f / 3f),
+    ) { loadedBitmap ->
+        if (loadedBitmap != null) {
+            Image(
+                bitmap = loadedBitmap,
+                contentDescription = contentDescription,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .clip(shape)
+                    .border(1.dp, colors.stroke, shape),
+            )
+        } else {
+            EditorialTypographicCover(
+                title = title,
+                author = author,
+                cornerRadius = cornerRadius,
+                modifier = Modifier.fillMaxSize(),
+            )
         }
     }
 }

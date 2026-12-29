@@ -2,13 +2,10 @@ package io.github.playertwo1.bookconverter.ui.verify
 
 import android.app.Application
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.Image
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -18,7 +15,6 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -41,16 +37,13 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -81,13 +74,13 @@ import io.github.playertwo1.bookconverter.ui.languageLabel
 import io.github.playertwo1.bookconverter.ui.sizeLabel
 import io.github.playertwo1.bookconverter.ui.theme.BookconverterTheme
 import io.github.playertwo1.bookconverter.ui.theme.EditorialActionPillButton
+import io.github.playertwo1.bookconverter.ui.theme.EditorialBookCover
 import io.github.playertwo1.bookconverter.ui.theme.EditorialDivider
 import io.github.playertwo1.bookconverter.ui.theme.EditorialErrorBanner
 import io.github.playertwo1.bookconverter.ui.theme.EditorialIcons
 import io.github.playertwo1.bookconverter.ui.theme.EditorialSectionHeader
 import io.github.playertwo1.bookconverter.ui.theme.EditorialStatusPill
 import io.github.playertwo1.bookconverter.ui.theme.EditorialTone
-import io.github.playertwo1.bookconverter.ui.theme.EditorialTypographicCover
 import io.github.playertwo1.bookconverter.ui.theme.PrimaryButton
 import io.github.playertwo1.bookconverter.ui.theme.bookconverterTextFieldColors
 import io.github.playertwo1.bookconverter.ui.theme.rememberReducedMotionEnabled
@@ -345,12 +338,16 @@ private fun ReadyContent(
             .padding(top = spacing.xs, bottom = spacing.lg),
         contentAlignment = Alignment.Center,
     ) {
-        DetailBookCover(
+        EditorialBookCover(
             title = book.title,
             author = authorsDisplay.ifBlank { null },
             coverPath = book.coverPath,
             reducedMotion = reducedMotion,
-            modifier = Modifier.widthIn(max = 176.dp),
+            cornerRadius = BookconverterTheme.radii.card,
+            contentDescription = "Capa de ${book.title}",
+            modifier = Modifier
+                .widthIn(max = 176.dp)
+                .fillMaxWidth(),
         )
     }
 
@@ -670,51 +667,6 @@ private fun ReadyContent(
             },
             onDismiss = { showDeleteBookDialog = false },
         )
-    }
-}
-
-@Composable
-private fun DetailBookCover(
-    title: String,
-    author: String?,
-    coverPath: String?,
-    reducedMotion: Boolean,
-    modifier: Modifier = Modifier,
-) {
-    val colors = BookconverterTheme.colors
-    val motion = BookconverterTheme.motion
-    val cornerRadius = BookconverterTheme.radii.card
-    val shape = RoundedCornerShape(cornerRadius)
-
-    val bitmap by produceState<ImageBitmap?>(initialValue = null, coverPath) {
-        value = BookCoverManager.loadCoverBitmap(coverPath)
-    }
-
-    Crossfade(
-        targetState = bitmap,
-        animationSpec = tween(durationMillis = motion.durationOrZero(motion.stateChangeMs, reducedMotion)),
-        label = "detail-cover-crossfade",
-        modifier = modifier,
-    ) { loadedBitmap ->
-        if (loadedBitmap != null) {
-            Image(
-                bitmap = loadedBitmap,
-                contentDescription = "Capa de $title",
-                contentScale = ContentScale.Crop,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .aspectRatio(2f / 3f)
-                    .clip(shape)
-                    .border(1.dp, colors.stroke, shape),
-            )
-        } else {
-            EditorialTypographicCover(
-                title = title,
-                author = author,
-                cornerRadius = cornerRadius,
-                modifier = Modifier.fillMaxWidth(),
-            )
-        }
     }
 }
 
