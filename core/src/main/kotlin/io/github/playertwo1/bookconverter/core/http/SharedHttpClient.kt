@@ -15,6 +15,8 @@ object SharedHttpClient {
         OkHttpClient.Builder()
             .addInterceptor(cleartextGuard)
             .addNetworkInterceptor(cleartextGuard)
+            // Cabeçalhos de chave (x-api-key, x-goog-api-key) não podem cair para http:// num redirect.
+            .followSslRedirects(false)
             .build()
     }
 

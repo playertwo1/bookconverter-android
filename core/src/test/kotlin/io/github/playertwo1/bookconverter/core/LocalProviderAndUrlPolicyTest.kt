@@ -127,6 +127,16 @@ class LocalProviderAndUrlPolicyTest {
     }
 
     @Test
+    fun sharedHttpClientsNeverFollowRedirectsAcrossSchemes() {
+        val clients = listOf(
+            SharedHttpClient.longTimeout,
+            SharedHttpClient.shortTimeout,
+            SharedHttpClient.withTimeoutSeconds(30),
+        )
+        assertTrue(clients.none { it.followSslRedirects })
+    }
+
+    @Test
     fun localLlmClientOmitsAuthorizationAndOpenRouterHeadersWhenKeyIsBlank() {
         server.enqueue(
             MockResponse()
