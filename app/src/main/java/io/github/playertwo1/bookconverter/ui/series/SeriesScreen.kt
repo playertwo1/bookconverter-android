@@ -89,6 +89,7 @@ import io.github.playertwo1.bookconverter.ui.components.AdaptiveFormDialog
 import io.github.playertwo1.bookconverter.ui.components.AdaptiveInsetContainer
 import io.github.playertwo1.bookconverter.ui.components.AdaptiveSelectablePill
 import io.github.playertwo1.bookconverter.ui.components.AdaptiveSelectablePillGroup
+import io.github.playertwo1.bookconverter.ui.library.SeriesVolumeComparator
 import io.github.playertwo1.bookconverter.ui.sizeLabel
 import io.github.playertwo1.bookconverter.ui.theme.BookconverterTheme
 import io.github.playertwo1.bookconverter.ui.theme.DangerButton
@@ -692,10 +693,7 @@ private fun SeriesDetailScreen(
     val linkedBooks = remember(allBooks, series.id) {
         allBooks
             .filter { it.seriesId == series.id }
-            .sortedWith(
-                compareBy<Book> { it.seriesPosition?.toDoubleOrNull() ?: Double.MAX_VALUE }
-                    .thenBy { it.title.lowercase() },
-            )
+            .sortedWith(SeriesVolumeComparator)
     }
     val filteredGlossary = remember(glossary, glossaryQuery) {
         filterGlossaryEntries(glossary, glossaryQuery)

@@ -9,11 +9,13 @@ import io.github.playertwo1.bookconverter.core.epub.EpubException
 import io.github.playertwo1.bookconverter.core.provider.Provider
 import io.github.playertwo1.bookconverter.data.AppDatabase
 import io.github.playertwo1.bookconverter.data.Book
+import io.github.playertwo1.bookconverter.data.BookAuthor
 import io.github.playertwo1.bookconverter.data.BookDeleteResult
 import io.github.playertwo1.bookconverter.data.BookTranslationSummary
 import io.github.playertwo1.bookconverter.data.ImportResult
 import io.github.playertwo1.bookconverter.data.JobStatus
 import io.github.playertwo1.bookconverter.data.ProviderSettings
+import io.github.playertwo1.bookconverter.data.Series
 import io.github.playertwo1.bookconverter.data.importEpub
 import io.github.playertwo1.bookconverter.ui.components.formatBookDeletedMessage
 import io.github.playertwo1.bookconverter.ui.runSuspendCatching
@@ -250,6 +252,7 @@ fun filterLibraryBookItems(
     items: List<LibraryBookItem>,
     filter: LibraryFilter,
     query: String,
+    authorsByBookId: Map<Long, List<BookAuthor>> = emptyMap(),
 ): List<LibraryBookItem> {
     val byFilter = when (filter) {
         LibraryFilter.ALL -> items
@@ -260,7 +263,8 @@ fun filterLibraryBookItems(
     if (needle.isEmpty()) return byFilter
     return byFilter.filter { item ->
         item.book.title.contains(needle, ignoreCase = true) ||
-            item.book.author.orEmpty().contains(needle, ignoreCase = true)
+            item.book.author.orEmpty().contains(needle, ignoreCase = true) ||
+            authorsByBookId[item.book.id].orEmpty().any { it.displayName.contains(needle, ignoreCase = true) }
     }
 }
 
@@ -544,6 +548,53 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
     private val _filter = MutableStateFlow(LibraryFilter.ALL)
     val filter: StateFlow<LibraryFilter> = _filter.asStateFlow()
 
+    private val _searchQuery = MutableStateFlow("")
+    val searchQuery: StateFlow<String> = _searchQuery.asStateFlow()
+
+    private val _viewMode = MutableStateFlow(LibraryViewMode.RECENTES)
+    val viewMode: StateFlow<LibraryViewMode> = _viewMode.asStateFlow()
+
+    private val _expandedAuthorKeys = MutableStateFlow<Set<String>>(emptySet())
+    val expandedAuthorKeys: StateFlow<Set<String>> = _expandedAuthorKeys.asStateFlow()
+
+    private val _expandedSeriesKeys = MutableStateFlow<Set<String>>(emptySet())
+    val expandedSeriesKeys: StateFlow<Set<String>> = _expandedSeriesKeys.asStateFlow()
+
+    val authorsByBookId: StateFlow<Map<Long, List<BookAuthor>>> = bookAuthorDao.observeAll()
+        .combine(books) { authors, _ ->
+            authors.groupBy { it.bookId }
+        }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyMap())
+
+    val seriesById: StateFlow<Map<Long, Series>> = seriesDao.observeAll()
+        .combine(books) { seriesList, _ ->
+            seriesList.associateBy { it.id }
+        }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyMap())
+
+    val visibleBookItems: StateFlow<List<LibraryBookItem>> = combine(
+        bookItems,
+        filter,
+        searchQuery,
+        authorsByBookId,
+    ) { items, activeFilter, query, authorsMap ->
+        filterLibraryBookItems(items, activeFilter, query, authorsMap)
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val authorGroups: StateFlow<List<AuthorGroup>> = combine(
+        visibleBookItems,
+        authorsByBookId,
+    ) { visible, authorsMap ->
+        groupBooksByAuthor(visible, authorsMap)
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val seriesGroups: StateFlow<List<SeriesGroup>> = combine(
+        visibleBookItems,
+        seriesById,
+    ) { visible, seriesMap ->
+        groupBooksBySeries(visible, seriesMap)
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
     private val _message = MutableStateFlow<String?>(null)
     val message: StateFlow<String?> = _message.asStateFlow()
 
@@ -597,6 +648,31 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
 
     fun setFilter(filter: LibraryFilter) {
         _filter.value = filter
+    }
+
+    fun setSearchQuery(query: String) {
+        _searchQuery.value = query
+    }
+
+    fun clearFilters() {
+        _filter.value = LibraryFilter.ALL
+        _searchQuery.value = ""
+    }
+
+    fun setViewMode(mode: LibraryViewMode) {
+        _viewMode.value = mode
+    }
+
+    fun toggleAuthorExpanded(key: String) {
+        _expandedAuthorKeys.update { current ->
+            if (key in current) current - key else current + key
+        }
+    }
+
+    fun toggleSeriesExpanded(key: String) {
+        _expandedSeriesKeys.update { current ->
+            if (key in current) current - key else current + key
+        }
     }
 
     fun enterSelectionMode(initialBookIds: List<Long> = emptyList()) {
