@@ -65,24 +65,7 @@ fun extractParagraphsFromEncodedSource(encodedSource: String): List<String> {
     }
 }
 
-/**
- * Selects up to [paragraphLimit] trailing paragraphs (clamped to `1..6`) and caps the joined
- * result at [maxChars] characters, preserving the most recent prose at the end.
- */
-fun extractPrecedingContextFromParagraphs(
-    paragraphs: List<String>,
-    paragraphLimit: Int = DEFAULT_SLIDING_WINDOW_PARAGRAPHS,
-    maxChars: Int = MAX_SLIDING_WINDOW_CHARS,
-): String? {
-    if (paragraphs.isEmpty() || maxChars <= 0) return null
-    val limit = clampSlidingWindowParagraphs(paragraphLimit)
-    val cleaned = paragraphs.map(::sanitizeContextParagraph).filter { it.isNotEmpty() }
-    if (cleaned.isEmpty()) return null
-    val selected = cleaned.takeLast(limit)
-    return joinBoundedTrailingParagraphs(selected, maxChars)
-}
-
-private fun joinBoundedTrailingParagraphs(
+internal fun joinBoundedTrailingParagraphs(
     paragraphs: List<String>,
     maxChars: Int,
 ): String? {
@@ -108,25 +91,15 @@ private fun joinBoundedTrailingParagraphs(
 }
 
 /**
- * Extracts bounded preceding source context from [previousChunk] for [currentChunk].
- * Never crosses a `spineIndex` boundary and never attaches context to metadata/TOC chunks (`spineIndex < 0`).
+ * Formats chronologically ordered preceding paragraphs (oldest first, newest last) into a bounded
+ * sliding-window context string, or returns `null` when empty.
  */
-fun extractPrecedingContext(
-    previousChunk: Chunk?,
-    currentChunk: Chunk,
-    paragraphLimit: Int = DEFAULT_SLIDING_WINDOW_PARAGRAPHS,
+fun formatPrecedingContext(
+    paragraphs: List<String>,
     maxChars: Int = MAX_SLIDING_WINDOW_CHARS,
 ): String? {
-    if (previousChunk == null) return null
-    val currentSpineIndex = currentChunk.blocks.first().spineIndex
-    val previousSpineIndex = previousChunk.blocks.first().spineIndex
-    if (currentSpineIndex < 0 || previousSpineIndex < 0) return null
-    if (previousSpineIndex != currentSpineIndex) return null
-    return extractPrecedingContextFromParagraphs(
-        paragraphs = previousChunk.blocks.map { it.html },
-        paragraphLimit = paragraphLimit,
-        maxChars = maxChars,
-    )
+    if (paragraphs.isEmpty() || maxChars <= 0) return null
+    return joinBoundedTrailingParagraphs(paragraphs, maxChars)
 }
 
 /**
@@ -226,6 +199,69 @@ fun computePrecedingContextsById(
         }
     }
     return result
+}
+
+/**
+ * Result of walking a reverse-ordered page of preceding chunks (`chunkIndex` descending) for a
+ * target chunk at `targetSpineIndex`.
+ */
+data class ReverseWindowCollection(
+    /** Collected paragraphs in reverse chronological order (newest first). */
+    val paragraphsReversed: List<String>,
+    /** True when the walk stopped at a spine boundary, negative `spineIndex`, or hit `paragraphLimit`. */
+    val complete: Boolean,
+)
+
+/**
+ * Walks [reversePrecedingChunks] (`chunkIndex` descending) and appends up to `limit` sanitized
+ * paragraphs belonging to [targetSpineIndex] onto [alreadyCollectedReversed].
+ */
+fun collectPrecedingParagraphsFromReverseChunks(
+    targetSpineIndex: Int,
+    reversePrecedingChunks: List<IndexedSourceChunk>,
+    paragraphLimit: Int = DEFAULT_SLIDING_WINDOW_PARAGRAPHS,
+    alreadyCollectedReversed: List<String> = emptyList(),
+): ReverseWindowCollection {
+    if (targetSpineIndex < 0) {
+        return ReverseWindowCollection(emptyList(), complete = true)
+    }
+    val limit = clampSlidingWindowParagraphs(paragraphLimit)
+    val collected = ArrayList<String>(limit)
+    collected.addAll(alreadyCollectedReversed.take(limit))
+    if (collected.size >= limit) {
+        return ReverseWindowCollection(collected, complete = true)
+    }
+    for (chunk in reversePrecedingChunks) {
+        if (chunk.spineIndex != targetSpineIndex) {
+            return ReverseWindowCollection(collected, complete = true)
+        }
+        val paragraphs = extractParagraphsFromEncodedSource(chunk.sourceText)
+        for (i in paragraphs.lastIndex downTo 0) {
+            collected.add(paragraphs[i])
+            if (collected.size >= limit) {
+                return ReverseWindowCollection(collected, complete = true)
+            }
+        }
+    }
+    return ReverseWindowCollection(collected, complete = false)
+}
+
+/**
+ * Computes preceding context for a single chunk at [targetSpineIndex] from reverse-ordered
+ * preceding chunks (`chunkIndex` descending). Matches [computePrecedingContextsById] exactly.
+ */
+fun computePrecedingContextFromReverseChunks(
+    targetSpineIndex: Int,
+    reversePrecedingChunks: List<IndexedSourceChunk>,
+    paragraphLimit: Int = DEFAULT_SLIDING_WINDOW_PARAGRAPHS,
+    maxChars: Int = MAX_SLIDING_WINDOW_CHARS,
+): String? {
+    val result = collectPrecedingParagraphsFromReverseChunks(
+        targetSpineIndex = targetSpineIndex,
+        reversePrecedingChunks = reversePrecedingChunks,
+        paragraphLimit = paragraphLimit,
+    )
+    return formatPrecedingContext(result.paragraphsReversed.asReversed(), maxChars)
 }
 
 /**

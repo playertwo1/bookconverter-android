@@ -533,4 +533,5 @@ fun batchProviderClient(
     Provider.ANTHROPIC -> AnthropicBatchClient(apiKey, baseUrl, http)
     Provider.GEMINI -> GeminiBatchClient(apiKey, baseUrl, http)
     Provider.OPENROUTER -> throw ProviderError(null, "Batch API não é suportada pelo OpenRouter / Genérico", ErrorKind.PLAN_UNAVAILABLE)
+    Provider.LOCAL -> throw ProviderError(null, "Batch API não é suportada pelo Local / Ollama", ErrorKind.PLAN_UNAVAILABLE)
 }

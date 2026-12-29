@@ -842,39 +842,54 @@ internal fun QuickTranslateContent(
                         }
                     },
                 ) {
-                    Text(
-                        "Para traduzir, o app envia o texto colado (${count(state.sourceText.trim().length)} caracteres) " +
-                            "ao provedor ${consentProvider.label} usando a sua " +
-                            (if (consentProvider == Provider.CHATGPT) "conta do ChatGPT" else "chave") +
-                            ". O provedor processa e pode reter o texto conforme a política dele:",
-                        fontSize = 13.sp,
-                    )
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(top = 4.dp)
-                            .defaultMinSize(minHeight = AdaptiveControlsDefaults.MinTouchTargetHeight)
-                            .clip(RoundedCornerShape(8.dp))
-                            .clickable(
-                                role = Role.Button,
-                                onClickLabel = "Abrir política de privacidade",
-                            ) { onOpenPrivacyUrl(consentProvider.privacyUrl) }
-                            .padding(vertical = 8.dp),
-                        contentAlignment = Alignment.CenterStart,
-                    ) {
+                    val consentPrivacyUrl = consentProvider.privacyUrl
+                    if (consentPrivacyUrl == null) {
                         Text(
-                            consentProvider.privacyUrl,
-                            color = BookconverterTheme.colors.accentText,
+                            "Para traduzir, o app envia o texto colado (${count(state.sourceText.trim().length)} caracteres) " +
+                                "ao servidor configurado em ${consentProvider.label}.",
                             fontSize = 13.sp,
-                            textDecoration = TextDecoration.Underline,
                         )
-                    }
-                    if (consentProvider == Provider.GEMINI) {
                         Text(
-                            "No nível gratuito da API Gemini, o Google pode usar o conteúdo para melhorar os produtos.",
+                            "O texto é enviado apenas ao servidor local ou na sua rede local (LAN) configurado em Ajustes. Nenhum provedor de nuvem de terceiros recebe o conteúdo.",
                             fontSize = 13.sp,
+                            color = BookconverterTheme.colors.textSecondary,
                             modifier = Modifier.padding(top = 8.dp),
                         )
+                    } else {
+                        Text(
+                            "Para traduzir, o app envia o texto colado (${count(state.sourceText.trim().length)} caracteres) " +
+                                "ao provedor ${consentProvider.label} usando a sua " +
+                                (if (consentProvider == Provider.CHATGPT) "conta do ChatGPT" else "chave") +
+                                ". O provedor processa e pode reter o texto conforme a política dele:",
+                            fontSize = 13.sp,
+                        )
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(top = 4.dp)
+                                .defaultMinSize(minHeight = AdaptiveControlsDefaults.MinTouchTargetHeight)
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable(
+                                    role = Role.Button,
+                                    onClickLabel = "Abrir política de privacidade",
+                                ) { onOpenPrivacyUrl(consentPrivacyUrl) }
+                                .padding(vertical = 8.dp),
+                            contentAlignment = Alignment.CenterStart,
+                        ) {
+                            Text(
+                                consentPrivacyUrl,
+                                color = BookconverterTheme.colors.accentText,
+                                fontSize = 13.sp,
+                                textDecoration = TextDecoration.Underline,
+                            )
+                        }
+                        if (consentProvider == Provider.GEMINI) {
+                            Text(
+                                "No nível gratuito da API Gemini, o Google pode usar o conteúdo para melhorar os produtos.",
+                                fontSize = 13.sp,
+                                modifier = Modifier.padding(top = 8.dp),
+                            )
+                        }
                     }
                 }
             }

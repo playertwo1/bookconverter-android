@@ -107,6 +107,88 @@ data class DeclaredSpineItem(
 data class EpubRewriteResult(val bytes: ByteArray, val warnings: List<String>)
 data class EpubFileRewriteResult(val warnings: List<String>)
 
+/**
+ * Reusable in-memory snapshot of an EPUB's parsed spine leaf elements and OPF/TOC metadata.
+ * Allows repeated [previewFilterStats] evaluations and a final [extractBlocks] pass without
+ * re-opening the ZIP archive or re-parsing XHTML documents.
+ */
+class EpubFilterSession internal constructor(
+    private val leafBlocks: List<LeafBlock>,
+    val metadataAndTocBlocks: List<Block>,
+    val spine: List<String>,
+    val toc: List<TocEntry>,
+) {
+    internal class LeafBlock(
+        val spineIndex: Int,
+        val blockIndex: Int,
+        val element: Element,
+        val text: String,
+        val html: String,
+    )
+
+    fun previewFilterStats(filterRules: ContentFilterRules = ContentFilterRules.DEFAULT): ContentFilterStats {
+        val evaluator = ContentFilterEvaluator.compile(filterRules)
+        var retainedBlocks = 0
+        var excludedBlocks = 0
+        var retainedChars = 0
+        var excludedChars = 0
+        for (leaf in leafBlocks) {
+            val charCount = leaf.html.length
+            if (evaluator.shouldExclude(leaf.element, leaf.text)) {
+                excludedBlocks++
+                excludedChars += charCount
+            } else {
+                retainedBlocks++
+                retainedChars += charCount
+            }
+        }
+        return ContentFilterStats(
+            totalBlocks = leafBlocks.size,
+            retainedBlocks = retainedBlocks,
+            excludedBlocks = excludedBlocks,
+            totalChars = retainedChars + excludedChars,
+            retainedChars = retainedChars,
+            excludedChars = excludedChars,
+        )
+    }
+
+    fun extractBlocks(filterRules: ContentFilterRules = ContentFilterRules.DEFAULT): BlockExtractionResult {
+        val evaluator = ContentFilterEvaluator.compile(filterRules)
+        val retained = ArrayList<Block>(leafBlocks.size)
+        var excludedBlocks = 0
+        var retainedChars = 0
+        var excludedChars = 0
+        for (leaf in leafBlocks) {
+            val charCount = leaf.html.length
+            if (evaluator.shouldExclude(leaf.element, leaf.text)) {
+                excludedBlocks++
+                excludedChars += charCount
+            } else {
+                retainedChars += charCount
+                retained.add(
+                    Block(
+                        spineIndex = leaf.spineIndex,
+                        index = leaf.blockIndex,
+                        html = leaf.html,
+                        text = leaf.text,
+                    ),
+                )
+            }
+        }
+        return BlockExtractionResult(
+            blocks = retained,
+            stats = ContentFilterStats(
+                totalBlocks = leafBlocks.size,
+                retainedBlocks = retained.size,
+                excludedBlocks = excludedBlocks,
+                totalChars = retainedChars + excludedChars,
+                retainedChars = retainedChars,
+                excludedChars = excludedChars,
+            ),
+        )
+    }
+}
+
 internal class RewritePassStats(
     val warnings: List<String>,
     val blockCountsBySpine: IntArray,
@@ -436,6 +518,36 @@ class Epub private constructor(
             totalChars = retainedChars + excludedChars,
             retainedChars = retainedChars,
             excludedChars = excludedChars,
+        )
+    }
+
+    /**
+     * Parses every spine document once and retains the leaf elements alongside OPF/TOC metadata so
+     * repeated content-filter previews and the final Apply reload can evaluate rules in memory
+     * without re-opening the ZIP or re-parsing XHTML documents.
+     */
+    fun buildFilterSession(): EpubFilterSession {
+        val leaves = ArrayList<EpubFilterSession.LeafBlock>()
+        for (i in spine.indices) {
+            val body = bodyOf(parse(spine[i])) ?: continue
+            var blockIdx = 0
+            forEachLeafBlock(body) { el, text ->
+                leaves.add(
+                    EpubFilterSession.LeafBlock(
+                        spineIndex = i,
+                        blockIndex = blockIdx++,
+                        element = el,
+                        text = text,
+                        html = el.html(),
+                    ),
+                )
+            }
+        }
+        return EpubFilterSession(
+            leafBlocks = leaves,
+            metadataAndTocBlocks = metadataAndTocBlocks(),
+            spine = spine,
+            toc = toc,
         )
     }
 

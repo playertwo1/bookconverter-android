@@ -188,7 +188,7 @@ internal object TranslationJobPreparer {
         val slidingWindowParagraphLimit: Int = DEFAULT_SLIDING_WINDOW_PARAGRAPHS,
     )
 
-    suspend fun lookupCachedSourceTexts(
+    suspend fun lookupCachedChunkIndices(
         query: CacheLookupQuery,
         encodedSources: List<String>,
         seriesDao: SeriesDao,
@@ -197,8 +197,8 @@ internal object TranslationJobPreparer {
         now: Long = System.currentTimeMillis(),
         ttlMs: Long = TranslationCachePolicy.DEFAULT_TTL_MS,
         touchOnHit: Boolean = false,
-    ): Map<String, String> {
-        if (encodedSources.isEmpty()) return emptyMap()
+    ): Set<Int> {
+        if (encodedSources.isEmpty()) return emptySet()
         val snapshot = loadSeriesSnapshot(seriesDao, query.seriesId)
         val cacheContext = TranslationCacheContext(
             bookId = query.book.id,
@@ -211,70 +211,15 @@ internal object TranslationJobPreparer {
             useSlidingWindowContext = query.useSlidingWindowContext,
             slidingWindowParagraphLimit = clampSlidingWindowParagraphs(query.slidingWindowParagraphLimit),
         )
-        if (!query.useSlidingWindowContext) {
-            return findCachedTranslationsBySource(
-                translationDao = translationDao,
-                cacheContext = cacheContext,
-                encodedSources = encodedSources,
-                now = now,
-                ttlMs = ttlMs,
-                touchOnHit = touchOnHit,
-            )
-        }
-        val byIndex = findCachedTranslationsByIndex(
-            translationDao = translationDao,
-            cacheContext = cacheContext,
-            encodedSources = encodedSources,
-            precedingContexts = precedingContexts,
-            now = now,
-            ttlMs = ttlMs,
-            touchOnHit = touchOnHit,
-        )
-        val result = LinkedHashMap<String, String>(byIndex.size)
-        for ((index, translated) in byIndex) {
-            result[encodedSources[index]] = translated
-        }
-        return result
-    }
-
-    suspend fun countCachedChunks(
-        query: CacheLookupQuery,
-        chunks: List<Chunk>,
-        seriesDao: SeriesDao,
-        translationDao: TranslationDao,
-        now: Long = System.currentTimeMillis(),
-        ttlMs: Long = TranslationCachePolicy.DEFAULT_TTL_MS,
-        touchOnHit: Boolean = false,
-    ): Int {
-        if (chunks.isEmpty()) return 0
-        val snapshot = loadSeriesSnapshot(seriesDao, query.seriesId)
-        val clampedLimit = clampSlidingWindowParagraphs(query.slidingWindowParagraphLimit)
-        val cacheContext = TranslationCacheContext(
-            bookId = query.book.id,
-            provider = query.provider.name,
-            modelId = query.model,
-            glossarySnapshot = snapshot.glossarySnapshot,
-            styleNotesSnapshot = snapshot.styleNotesSnapshot,
-            customInstructionsSnapshot = query.customInstructions,
-            bookContext = BookContextBuilder.build(query.book, snapshot.series),
-            useSlidingWindowContext = query.useSlidingWindowContext,
-            slidingWindowParagraphLimit = clampedLimit,
-        )
-        val encodedSources = chunks.map(Prompt::encode)
-        val precedingContexts = computePrecedingContextsForChunks(
-            chunks = chunks,
-            enabled = query.useSlidingWindowContext,
-            paragraphLimit = clampedLimit,
-        )
         return findCachedTranslationsByIndex(
             translationDao = translationDao,
             cacheContext = cacheContext,
             encodedSources = encodedSources,
-            precedingContexts = precedingContexts,
+            precedingContexts = if (query.useSlidingWindowContext) precedingContexts else emptyList(),
             now = now,
             ttlMs = ttlMs,
             touchOnHit = touchOnHit,
-        ).size
+        ).keys
     }
 
     fun loadAllChunksForBook(

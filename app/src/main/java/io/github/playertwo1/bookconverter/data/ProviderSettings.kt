@@ -8,6 +8,7 @@ import io.github.playertwo1.bookconverter.core.epub.BilingualStyleCss
 import io.github.playertwo1.bookconverter.core.epub.BilingualStylePreset
 import io.github.playertwo1.bookconverter.core.epub.ContentFilterEvaluator
 import io.github.playertwo1.bookconverter.core.epub.ContentFilterRules
+import io.github.playertwo1.bookconverter.core.http.ProviderUrlPolicy
 import io.github.playertwo1.bookconverter.core.provider.ChatGptAuth
 import io.github.playertwo1.bookconverter.core.provider.ChatGptClient
 import io.github.playertwo1.bookconverter.core.provider.ChatGptTokens
@@ -15,6 +16,7 @@ import io.github.playertwo1.bookconverter.core.provider.ErrorKind
 import io.github.playertwo1.bookconverter.core.provider.Provider
 import io.github.playertwo1.bookconverter.core.provider.ProviderClient
 import io.github.playertwo1.bookconverter.core.provider.ProviderError
+import io.github.playertwo1.bookconverter.core.provider.RotatingProviderClient
 import io.github.playertwo1.bookconverter.core.provider.providerClient
 import io.github.playertwo1.bookconverter.core.translate.TranslationEngine
 import java.util.UUID
@@ -70,18 +72,31 @@ class ProviderSettings internal constructor(
         cipher = KeystorePrefsCipher(prefs, ALIAS),
     )
 
-    /** "Usable": an API key, or for CHATGPT a signed-in session. */
-    fun hasKey(p: Provider) = prefs.contains(if (p == Provider.CHATGPT) OAUTH else "key.$p")
+    /** "Usable": an API key, a signed-in ChatGPT session, or for LOCAL a saved valid base URL. */
+    fun hasKey(p: Provider): Boolean = when (p) {
+        Provider.CHATGPT -> prefs.contains(OAUTH)
+        Provider.LOCAL -> baseUrl(Provider.LOCAL)?.let {
+            ProviderUrlPolicy.isValidProviderBaseUrl(Provider.LOCAL, it, allowBlank = false)
+        } == true
+        else -> prefs.contains("key.$p")
+    }
+
+    /** True when an encrypted API key is explicitly stored for [p] (useful for optional keys on [Provider.LOCAL]). */
+    fun hasStoredApiKey(p: Provider): Boolean = prefs.contains("key.$p")
 
     /** Null when unset, or when the Keystore key is gone (e.g. data restored on another device): the user re-enters it. */
-    fun key(p: Provider): String? = cipher.decrypt("key.$p")
+    fun key(p: Provider): String? = keys(p).firstOrNull()
+
+    /** All configured API keys for [p] in order, or empty when unset / undecryptable. */
+    fun keys(p: Provider): List<String> = parseApiKeys(cipher.decrypt("key.$p"))
 
     fun setKey(p: Provider, key: String?) {
-        val k = key?.trim().orEmpty()
-        if (k.isEmpty()) {
+        val parsed = parseApiKeys(key)
+        if (parsed.isEmpty()) {
             prefs.edit().remove("key.$p").remove("ok.$p").apply()
         } else {
-            prefs.edit().putString("key.$p", cipher.encrypt(k)).remove("ok.$p").apply()
+            val normalized = parsed.joinToString("\n")
+            prefs.edit().putString("key.$p", cipher.encrypt(normalized)).remove("ok.$p").apply()
         }
     }
 
@@ -137,14 +152,14 @@ class ProviderSettings internal constructor(
     /** Gateway base URL (e.g. Cloudflare AI Gateway); null = the provider's own endpoint. */
     fun baseUrl(p: Provider): String? = prefs.getString("base.$p", null)
 
-    /** Returns false (and keeps the old value) when [url] is not https. */
+    /** Returns false (and keeps the old value) when [url] violates [ProviderUrlPolicy] for [p]. */
     fun setBaseUrl(p: Provider, url: String?): Boolean {
         val u = url?.trim()?.trimEnd('/').orEmpty()
         if (u.isEmpty()) {
             prefs.edit().remove("base.$p").remove("ok.$p").apply()
             return true
         }
-        if (!u.startsWith("https://") || u.length <= "https://".length) return false
+        if (!ProviderUrlPolicy.isValidProviderBaseUrl(p, u, allowBlank = false)) return false
         prefs.edit().putString("base.$p", u).remove("ok.$p").apply()
         return true
     }
@@ -218,10 +233,6 @@ class ProviderSettings internal constructor(
             editor.apply()
         }
 
-    fun resetContentFilterRules() {
-        contentFilterRules = ContentFilterRules.DEFAULT
-    }
-
     fun resolveModel(provider: Provider, client: ProviderClient): String = resolveProviderModel(
         provider = provider,
         savedModel = lastModel(provider),
@@ -231,11 +242,29 @@ class ProviderSettings internal constructor(
 
     fun client(p: Provider): ProviderClient? = when (p) {
         Provider.CHATGPT -> chatGptTokens()?.let { ChatGptClient(::chatGptAccessToken) }
+        Provider.LOCAL -> baseUrl(p)
+            ?.takeIf { ProviderUrlPolicy.isValidProviderBaseUrl(p, it, allowBlank = false) }
+            ?.let { url ->
+                val apiKeys = keys(p)
+                when (apiKeys.size) {
+                    0 -> providerClient(p, "", url)
+                    1 -> providerClient(p, apiKeys[0], url)
+                    else -> RotatingProviderClient(apiKeys.map { providerClient(p, it, url) })
+                }
+            }
         Provider.OPENAI,
         Provider.ANTHROPIC,
         Provider.GEMINI,
         Provider.OPENROUTER,
-        -> key(p)?.let { providerClient(p, it, baseUrl(p)) }
+        -> {
+            val apiKeys = keys(p)
+            val url = baseUrl(p)
+            when (apiKeys.size) {
+                0 -> null
+                1 -> providerClient(p, apiKeys[0], url)
+                else -> RotatingProviderClient(apiKeys.map { providerClient(p, it, url) })
+            }
+        }
     }
 
     private companion object {
@@ -252,6 +281,25 @@ class ProviderSettings internal constructor(
     }
 }
 
+/**
+ * Splits a raw API key input on commas or newlines, trims whitespace, drops blanks,
+ * and removes duplicates while preserving order.
+ */
+fun parseApiKeys(raw: String?): List<String> {
+    if (raw.isNullOrBlank()) return emptyList()
+    return raw.split(',', '\n', '\r')
+        .map { it.trim() }
+        .filter { it.isNotEmpty() }
+        .distinct()
+}
+
+/** Number of configured credentials for [p] (API keys, or 1/0 for ChatGPT OAuth). */
+fun ProviderSettings.keyCount(p: Provider): Int = if (p == Provider.CHATGPT) {
+    if (hasKey(p)) 1 else 0
+} else {
+    keys(p).size
+}
+
 /** Shown in the UI and in the consent dialog. */
 val Provider.label get() = when (this) {
     Provider.OPENAI -> "OpenAI (chave de API)"
@@ -259,6 +307,7 @@ val Provider.label get() = when (this) {
     Provider.ANTHROPIC -> "Anthropic / Claude"
     Provider.GEMINI -> "Google Gemini"
     Provider.OPENROUTER -> "OpenRouter / Genérico"
+    Provider.LOCAL -> "Local / Ollama"
 }
 
 val Provider.shortLabel get() = when (this) {
@@ -267,6 +316,7 @@ val Provider.shortLabel get() = when (this) {
     Provider.ANTHROPIC -> "Claude"
     Provider.GEMINI -> "Gemini"
     Provider.OPENROUTER -> "OpenRouter"
+    Provider.LOCAL -> "Local / Ollama"
 }
 
 /** Default endpoint, shown as the hint of the base-URL field. */
@@ -275,13 +325,15 @@ val Provider.defaultBase get() = when (this) {
     Provider.ANTHROPIC -> "https://api.anthropic.com"
     Provider.GEMINI -> "https://generativelanguage.googleapis.com/v1beta"
     Provider.OPENROUTER -> "https://openrouter.ai/api/v1"
+    Provider.LOCAL -> "http://localhost:11434/v1"
 }
 
-val Provider.privacyUrl get() = when (this) {
+val Provider.privacyUrl: String? get() = when (this) {
     Provider.OPENAI, Provider.CHATGPT -> "https://openai.com/policies/row-privacy-policy/"
     Provider.ANTHROPIC -> "https://www.anthropic.com/legal/privacy"
     Provider.GEMINI -> "https://ai.google.dev/gemini-api/terms"
     Provider.OPENROUTER -> "https://openrouter.ai/privacy"
+    Provider.LOCAL -> null
 }
 
 internal object BilingualStylePreferencesCodec {

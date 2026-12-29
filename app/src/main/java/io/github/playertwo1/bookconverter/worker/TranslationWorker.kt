@@ -33,7 +33,11 @@ import io.github.playertwo1.bookconverter.core.translate.StoredChunk
 import io.github.playertwo1.bookconverter.core.translate.TranslationEngine
 import io.github.playertwo1.bookconverter.core.translate.TranslationPromptAssembler
 import io.github.playertwo1.bookconverter.core.translate.TranslationStore
+import io.github.playertwo1.bookconverter.core.translate.clampSlidingWindowParagraphs
+import io.github.playertwo1.bookconverter.core.translate.collectPrecedingParagraphsFromReverseChunks
 import io.github.playertwo1.bookconverter.core.translate.computePrecedingContextsById
+import io.github.playertwo1.bookconverter.core.translate.extractParagraphsFromEncodedSource
+import io.github.playertwo1.bookconverter.core.translate.formatPrecedingContext
 import io.github.playertwo1.bookconverter.data.AppDatabase
 import io.github.playertwo1.bookconverter.data.BatchApplySummary
 import io.github.playertwo1.bookconverter.data.BatchChunkCompletion
@@ -57,6 +61,7 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
 import io.github.playertwo1.bookconverter.core.translate.JobStatus as CoreJobStatus
 
@@ -189,7 +194,7 @@ class TranslationRunner(private val applicationContext: Context) {
                         preloadedBook = book,
                     )
                     val cacheContext = jobContext.toCacheContext()
-                    val precedingContextByChunkId = loadPrecedingContextsForJob(dao, job)
+                    val activePrecedingContexts = ConcurrentHashMap<Long, String>()
 
                     val store = object : TranslationStore {
                         override suspend fun reconcileInProgress(jobId: Long) {
@@ -198,13 +203,29 @@ class TranslationRunner(private val applicationContext: Context) {
 
                         override suspend fun nextPendingChunk(jobId: Long): StoredChunk? {
                             val chunk = dao.nextPendingChunk(jobId) ?: return null
+                            val precedingContext = if (job.useSlidingWindowContext) {
+                                resolvePrecedingContextForChunk(
+                                    dao = dao,
+                                    jobId = job.id,
+                                    chunkIndex = chunk.chunkIndex,
+                                    spineIndex = chunk.spineIndex,
+                                    paragraphLimit = job.slidingWindowParagraphLimit,
+                                )
+                            } else {
+                                null
+                            }
+                            if (precedingContext != null) {
+                                activePrecedingContexts[chunk.id] = precedingContext
+                            } else {
+                                activePrecedingContexts.remove(chunk.id)
+                            }
                             return StoredChunk(
                                 id = chunk.id,
                                 chunkIndex = chunk.chunkIndex,
                                 blockCount = chunk.blockCount,
                                 sourceText = chunk.sourceText,
                                 attemptCount = chunk.attemptCount,
-                                precedingContext = precedingContextByChunkId[chunk.id],
+                                precedingContext = precedingContext,
                             )
                         }
 
@@ -213,6 +234,7 @@ class TranslationRunner(private val applicationContext: Context) {
                         }
 
                         override suspend fun resetChunkToPending(chunkId: Long) {
+                            activePrecedingContexts.remove(chunkId)
                             dao.resetChunkToPending(chunkId, System.currentTimeMillis())
                         }
 
@@ -223,6 +245,7 @@ class TranslationRunner(private val applicationContext: Context) {
                             inputTokens: Long,
                             outputTokens: Long,
                         ) {
+                            val precedingContext = activePrecedingContexts.remove(chunkId)
                             dao.markChunkCompletedAndSyncJob(
                                 jobId = jobId,
                                 chunkId = chunkId,
@@ -231,7 +254,7 @@ class TranslationRunner(private val applicationContext: Context) {
                                 outputTokens = outputTokens,
                                 updatedAt = System.currentTimeMillis(),
                                 cacheContext = cacheContext,
-                                precedingContext = precedingContextByChunkId[chunkId],
+                                precedingContext = precedingContext,
                             )
                         }
 
@@ -242,6 +265,7 @@ class TranslationRunner(private val applicationContext: Context) {
                             inputTokens: Long,
                             outputTokens: Long,
                         ): JobProgress {
+                            val precedingContext = activePrecedingContexts.remove(chunkId)
                             val currentJob = dao.markChunkCompletedAndGetJob(
                                 jobId = jobId,
                                 chunkId = chunkId,
@@ -250,7 +274,7 @@ class TranslationRunner(private val applicationContext: Context) {
                                 outputTokens = outputTokens,
                                 updatedAt = System.currentTimeMillis(),
                                 cacheContext = cacheContext,
-                                precedingContext = precedingContextByChunkId[chunkId],
+                                precedingContext = precedingContext,
                             )
                             return if (currentJob != null) {
                                 JobProgress(
@@ -268,6 +292,7 @@ class TranslationRunner(private val applicationContext: Context) {
                             attemptCount: Int,
                             errorMessage: String,
                         ) {
+                            activePrecedingContexts.remove(chunkId)
                             dao.markChunkFailed(
                                 chunkId = chunkId,
                                 attemptCount = attemptCount,
@@ -448,6 +473,16 @@ class TranslationRunner(private val applicationContext: Context) {
             return BatchRunResult.DONE
         }
 
+        if (provider == Provider.LOCAL) {
+            dao.updateJobStatus(
+                job.id,
+                JobStatus.FAILED,
+                "Local / Ollama não suporta modo Batch.",
+                now,
+            )
+            return BatchRunResult.DONE
+        }
+
         val apiKey = settings.key(provider)
         if (apiKey.isNullOrBlank()) {
             dao.updateJobStatus(
@@ -475,8 +510,8 @@ class TranslationRunner(private val applicationContext: Context) {
         )
         val cacheContext = jobContext.toCacheContext()
         val promptAssembler = jobContext.createPromptAssembler()
-        val precedingContextByChunkId = loadPrecedingContextsForJob(dao, job)
 
+        var cachedBatchChunkMeta: Map<Long, BatchChunkMeta>? = null
         var committedAnyCompleted = false
         return try {
             executeBatchJobStep(
@@ -487,9 +522,36 @@ class TranslationRunner(private val applicationContext: Context) {
                 },
                 failedChunkCount = { dao.countChunksByStatus(job.id, ChunkStatus.FAILED) },
                 totalChunkCount = { dao.countChunksForJob(job.id) },
-                buildRequestItem = createBatchRequestItemBuilder(promptAssembler, precedingContextByChunkId),
-                batchChunkMeta = { dao.batchChunkMetaForJob(job.id).associateBy { it.id } },
+                buildRequestItem = createLazyBatchRequestItemBuilder(
+                    promptAssembler = promptAssembler,
+                    enabled = job.useSlidingWindowContext,
+                    paragraphLimit = job.slidingWindowParagraphLimit,
+                    seedPrecedingParagraphs = { chunkIndex, spineIndex, limit ->
+                        runBlocking {
+                            resolvePrecedingParagraphsForChunk(
+                                dao = dao,
+                                jobId = job.id,
+                                chunkIndex = chunkIndex,
+                                spineIndex = spineIndex,
+                                paragraphLimit = limit,
+                            )
+                        }
+                    },
+                ),
+                batchChunkMeta = {
+                    dao.batchChunkMetaForJob(job.id).associateBy { it.id }.also { cachedBatchChunkMeta = it }
+                },
                 applyBatchResults = { completed, failed, commitTime ->
+                    val windowPrecedingContexts = if (job.useSlidingWindowContext && completed.isNotEmpty()) {
+                        resolvePrecedingContextsForBatchCompletions(
+                            dao = dao,
+                            job = job,
+                            completed = completed,
+                            chunksById = cachedBatchChunkMeta.orEmpty(),
+                        )
+                    } else {
+                        emptyMap()
+                    }
                     dao.applyBatchResultsWindowAndSyncJob(
                         jobId = job.id,
                         completed = completed,
@@ -497,7 +559,7 @@ class TranslationRunner(private val applicationContext: Context) {
                         updatedAt = commitTime,
                         cacheContext = cacheContext,
                         pruneCacheOnCommit = false,
-                        precedingContextByChunkId = precedingContextByChunkId,
+                        precedingContextByChunkId = windowPrecedingContexts,
                     )
                     if (completed.isNotEmpty()) {
                         committedAnyCompleted = true
@@ -647,6 +709,7 @@ class TranslationRunner(private val applicationContext: Context) {
         private const val INTERRUPTED_REASON = "Interrompida pelo sistema. Retoma do último bloco salvo."
         internal const val DEFAULT_BATCH_PAGE_SIZE = 32
         internal const val DEFAULT_BATCH_COMMIT_WINDOW = 32
+        internal const val DEFAULT_PRECEDING_WINDOW_PAGE_SIZE = 8
         internal val lock = Mutex()
 
         internal suspend fun awaitIdle() {
@@ -676,6 +739,126 @@ class TranslationRunner(private val applicationContext: Context) {
         }
 
         internal fun resolveSyncExecutionTuning(tuning: ProviderTuning?): ProviderTuning = (tuning ?: ProviderTuning()).clamped()
+
+        internal suspend fun resolvePrecedingParagraphsForChunk(
+            dao: TranslationDao,
+            jobId: Long,
+            chunkIndex: Int,
+            spineIndex: Int,
+            paragraphLimit: Int,
+            pageSize: Int = DEFAULT_PRECEDING_WINDOW_PAGE_SIZE,
+        ): List<String> {
+            if (spineIndex < 0 || chunkIndex <= 0) return emptyList()
+            val limit = clampSlidingWindowParagraphs(paragraphLimit)
+            var collectedReversed: List<String> = emptyList()
+            var beforeIndex = chunkIndex
+            while (beforeIndex > 0) {
+                val rows = dao.precedingChunkSourceWindowRows(jobId, beforeIndex, pageSize)
+                if (rows.isEmpty()) break
+                val step = collectPrecedingParagraphsFromReverseChunks(
+                    targetSpineIndex = spineIndex,
+                    reversePrecedingChunks = rows.map { row ->
+                        IndexedSourceChunk(
+                            id = row.id,
+                            chunkIndex = row.chunkIndex,
+                            spineIndex = row.spineIndex,
+                            sourceText = row.sourceText,
+                        )
+                    },
+                    paragraphLimit = limit,
+                    alreadyCollectedReversed = collectedReversed,
+                )
+                collectedReversed = step.paragraphsReversed
+                if (step.complete || rows.size < pageSize) break
+                val nextBefore = rows.last().chunkIndex
+                if (nextBefore >= beforeIndex) break
+                beforeIndex = nextBefore
+            }
+            return collectedReversed.asReversed()
+        }
+
+        internal suspend fun resolvePrecedingContextForChunk(
+            dao: TranslationDao,
+            jobId: Long,
+            chunkIndex: Int,
+            spineIndex: Int,
+            paragraphLimit: Int,
+        ): String? = formatPrecedingContext(
+            resolvePrecedingParagraphsForChunk(
+                dao = dao,
+                jobId = jobId,
+                chunkIndex = chunkIndex,
+                spineIndex = spineIndex,
+                paragraphLimit = paragraphLimit,
+            ),
+        )
+
+        internal suspend fun resolvePrecedingContextsForBatchCompletions(
+            dao: TranslationDao,
+            job: TranslationJob,
+            completed: List<BatchChunkCompletion>,
+            chunksById: Map<Long, BatchChunkMeta>,
+        ): Map<Long, String?> {
+            if (!job.useSlidingWindowContext || completed.isEmpty()) return emptyMap()
+            val result = HashMap<Long, String?>(completed.size)
+            for (item in completed) {
+                val meta = chunksById[item.chunkId] ?: continue
+                result[item.chunkId] = resolvePrecedingContextForChunk(
+                    dao = dao,
+                    jobId = job.id,
+                    chunkIndex = meta.chunkIndex,
+                    spineIndex = meta.spineIndex,
+                    paragraphLimit = job.slidingWindowParagraphLimit,
+                )
+            }
+            return result
+        }
+
+        internal fun createLazyBatchRequestItemBuilder(
+            promptAssembler: TranslationPromptAssembler,
+            enabled: Boolean,
+            paragraphLimit: Int,
+            seedPrecedingParagraphs: (chunkIndex: Int, spineIndex: Int, limit: Int) -> List<String>,
+        ): (TranslationChunk) -> BatchRequestItem {
+            val limit = clampSlidingWindowParagraphs(paragraphLimit)
+            val rollingParagraphs = ArrayDeque<String>()
+            var lastChunkIndex: Int? = null
+            var lastSpineIndex: Int? = null
+            return { chunk ->
+                val precedingContext = if (!enabled || chunk.spineIndex < 0) {
+                    rollingParagraphs.clear()
+                    lastChunkIndex = null
+                    lastSpineIndex = null
+                    null
+                } else {
+                    val isContiguous = lastChunkIndex != null &&
+                        chunk.chunkIndex == lastChunkIndex!! + 1 &&
+                        lastSpineIndex == chunk.spineIndex
+                    if (!isContiguous) {
+                        rollingParagraphs.clear()
+                        rollingParagraphs.addAll(seedPrecedingParagraphs(chunk.chunkIndex, chunk.spineIndex, limit))
+                    }
+                    val ctx = formatPrecedingContext(rollingParagraphs.toList())
+                    for (paragraph in extractParagraphsFromEncodedSource(chunk.sourceText)) {
+                        rollingParagraphs.addLast(paragraph)
+                        while (rollingParagraphs.size > limit) {
+                            rollingParagraphs.removeFirst()
+                        }
+                    }
+                    lastChunkIndex = chunk.chunkIndex
+                    lastSpineIndex = chunk.spineIndex
+                    ctx
+                }
+                BatchRequestItem(
+                    customId = chunk.id.toString(),
+                    systemPrompt = promptAssembler.systemPromptFor(
+                        sourceText = chunk.sourceText,
+                        precedingContext = precedingContext,
+                    ),
+                    userText = chunk.sourceText,
+                )
+            }
+        }
 
         internal suspend fun loadPrecedingContextsForJob(
             dao: TranslationDao,

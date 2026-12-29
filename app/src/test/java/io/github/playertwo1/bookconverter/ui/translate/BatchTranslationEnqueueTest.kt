@@ -137,6 +137,12 @@ class BatchTranslationEnqueueTest {
 
         override suspend fun chunkSourceWindowRowsForJob(jobId: Long): List<io.github.playertwo1.bookconverter.data.ChunkSourceWindowRow> = emptyList()
 
+        override suspend fun precedingChunkSourceWindowRows(
+            jobId: Long,
+            beforeChunkIndex: Int,
+            limit: Int,
+        ): List<io.github.playertwo1.bookconverter.data.ChunkSourceWindowRow> = emptyList()
+
         override fun observeAllJobsWithBook(): Flow<List<JobWithBook>> = flowOf(emptyList())
         override suspend fun jobById(jobId: Long): TranslationJob? = insertedJobs.firstOrNull { it.id == jobId }
         override fun observeJobById(jobId: Long): Flow<TranslationJob?> = flowOf(null)

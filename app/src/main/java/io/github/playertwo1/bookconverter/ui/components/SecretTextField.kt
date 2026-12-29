@@ -52,6 +52,8 @@ fun SecretTextField(
     isError: Boolean = false,
     imeAction: ImeAction = ImeAction.Default,
     keyboardActions: KeyboardActions = KeyboardActions.Default,
+    singleLine: Boolean = true,
+    maxLines: Int = if (singleLine) 1 else Int.MAX_VALUE,
     supportingText: (@Composable () -> Unit)? = null,
 ) {
     // Plain remember (never rememberSaveable) so visibility resets to masked on recreation.
@@ -80,7 +82,8 @@ fun SecretTextField(
             imeAction = imeAction,
         ),
         keyboardActions = keyboardActions,
-        singleLine = true,
+        singleLine = singleLine,
+        maxLines = maxLines,
         colors = bookconverterTextFieldColors(),
         trailingIcon = {
             Box(

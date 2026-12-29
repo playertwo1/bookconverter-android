@@ -20,6 +20,7 @@ class CatalogFallbackModelTest {
             Provider.ANTHROPIC to "claude-3-5-haiku-20241022",
             Provider.GEMINI to "gemini-1.5-flash",
             Provider.OPENROUTER to "deepseek/deepseek-chat",
+            Provider.LOCAL to "llama3.2",
         )
         assertEquals(Provider.entries.toSet(), expected.keys)
         for (provider in Provider.entries) {

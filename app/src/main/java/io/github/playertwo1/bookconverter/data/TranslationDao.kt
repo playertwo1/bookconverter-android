@@ -107,6 +107,8 @@ data class BatchChunkMeta(
     val status: String,
     val blockCount: Int,
     val attemptCount: Int,
+    val chunkIndex: Int = 0,
+    val spineIndex: Int = -1,
 )
 
 data class ChunkSourceWindowRow(
@@ -522,6 +524,21 @@ interface TranslationDao {
     @Query("SELECT id, chunkIndex, spineIndex, sourceText FROM TranslationChunk WHERE jobId = :jobId ORDER BY chunkIndex ASC")
     suspend fun chunkSourceWindowRowsForJob(jobId: Long): List<ChunkSourceWindowRow>
 
+    @Query(
+        """
+        SELECT id, chunkIndex, spineIndex, sourceText
+        FROM TranslationChunk
+        WHERE jobId = :jobId AND chunkIndex < :beforeChunkIndex
+        ORDER BY chunkIndex DESC
+        LIMIT :limit
+        """,
+    )
+    suspend fun precedingChunkSourceWindowRows(
+        jobId: Long,
+        beforeChunkIndex: Int,
+        limit: Int,
+    ): List<ChunkSourceWindowRow>
+
     @Transaction
     suspend fun markChunkCompletedAndSyncJob(
         jobId: Long,
@@ -601,36 +618,15 @@ interface TranslationDao {
         cacheContext: TranslationCacheContext? = null,
         pruneCacheOnCommit: Boolean = true,
         precedingContextByChunkId: Map<Long, String?> = emptyMap(),
-    ) {
-        if (failed.isEmpty() && completed.isEmpty()) return
-
-        val distinctIds = LinkedHashSet<Long>(failed.size + completed.size)
-        for (item in failed) distinctIds.add(item.chunkId)
-        for (item in completed) distinctIds.add(item.chunkId)
-
-        val snapshotsById = loadChunkProgressSnapshots(this, distinctIds)
-        val failedDeltaDone = applyBatchWindowFailures(this, jobId, failed, snapshotsById)
-        val completionDelta = applyBatchWindowCompletions(
-            dao = this,
-            jobId = jobId,
-            completed = completed,
-            updatedAt = updatedAt,
-            cacheContext = cacheContext,
-            snapshotsById = snapshotsById,
-            precedingContextByChunkId = precedingContextByChunkId,
-        )
-
-        applyJobProgressDelta(
-            jobId = jobId,
-            deltaDone = failedDeltaDone + completionDelta.deltaDone,
-            deltaInputTokens = completionDelta.deltaInputTokens,
-            deltaOutputTokens = completionDelta.deltaOutputTokens,
-            updatedAt = updatedAt,
-        )
-        if (completionDelta.wroteCacheEntry && pruneCacheOnCommit) {
-            pruneCache(now = completionDelta.latestCacheWriteAt)
-        }
-    }
+    ) = applyBatchResultsWindowAndSyncJobImpl(
+        jobId = jobId,
+        completed = completed,
+        failed = failed,
+        updatedAt = updatedAt,
+        cacheContext = cacheContext,
+        pruneCacheOnCommit = pruneCacheOnCommit,
+        precedingContextByChunkId = precedingContextByChunkId,
+    )
 
     @Transaction
     suspend fun applyBatchResultsAndSyncJob(
@@ -692,34 +688,16 @@ interface TranslationDao {
         updatedAt: Long,
         markCompleted: Boolean = true,
         cacheContext: TranslationCacheContext? = null,
-    ) {
-        val previous = chunkProgressSnapshot(chunkId) ?: return
-        val deltaDone = if (markCompleted) {
-            updateChunkEdited(chunkId, translatedText, updatedAt)
-            if (previous.status == ChunkStatus.COMPLETED) 0 else 1
-        } else {
-            val nextStatus = if (previous.status == ChunkStatus.COMPLETED) {
-                ChunkStatus.PENDING
-            } else {
-                previous.status
-            }
-            updateChunkPartialEdit(chunkId, nextStatus, translatedText, updatedAt)
-            if (previous.status == ChunkStatus.COMPLETED) -1 else 0
-        }
-        applyJobProgressDelta(
-            jobId = previous.jobId,
-            deltaDone = deltaDone,
-            deltaInputTokens = 0L,
-            deltaOutputTokens = 0L,
-            updatedAt = updatedAt,
-        )
-        if (markCompleted &&
-            upsertChunkCacheIfEligible(this, cacheContext, previous.sourceText, translatedText, updatedAt) &&
-            TranslationCacheEvictionCadence.shouldPruneAfterSingleWrite()
-        ) {
-            pruneCache(now = updatedAt)
-        }
-    }
+        precedingContext: String? = null,
+    ) = saveEditedChunkAndSyncJobImpl(
+        dao = this,
+        chunkId = chunkId,
+        translatedText = translatedText,
+        updatedAt = updatedAt,
+        markCompleted = markCompleted,
+        cacheContext = cacheContext,
+        precedingContext = precedingContext,
+    )
 
     @Transaction
     suspend fun applyBulkChunkUpdatesAndSyncJob(
@@ -727,50 +705,15 @@ interface TranslationDao {
         updates: List<BulkChunkUpdate>,
         updatedAt: Long,
         cacheContext: TranslationCacheContext? = null,
-    ) {
-        if (updates.isEmpty()) return
-        val ids = updates.map { it.chunkId }.distinct()
-        val snapshotsById = HashMap<Long, ChunkProgressSnapshot>(ids.size)
-        for (slice in ids.chunked(SNAPSHOT_BATCH_QUERY_SIZE)) {
-            for (snapshot in chunkProgressSnapshots(slice)) {
-                snapshotsById[snapshot.id] = snapshot
-            }
-        }
-        var deltaDone = 0
-        var wroteCacheEntry = false
-        for (update in updates) {
-            val previous = snapshotsById[update.chunkId] ?: continue
-            if (update.status == ChunkStatus.COMPLETED) {
-                updateChunkEdited(update.chunkId, update.translatedText, updatedAt)
-            } else {
-                updateChunkPartialEdit(update.chunkId, update.status, update.translatedText, updatedAt)
-            }
-            if (previous.jobId == jobId) {
-                val wasCompleted = previous.status == ChunkStatus.COMPLETED
-                val isCompleted = update.status == ChunkStatus.COMPLETED
-                if (!wasCompleted && isCompleted) {
-                    deltaDone += 1
-                } else if (wasCompleted && !isCompleted) {
-                    deltaDone -= 1
-                }
-            }
-            if (update.status == ChunkStatus.COMPLETED &&
-                upsertChunkCacheIfEligible(this, cacheContext, previous.sourceText, update.translatedText, updatedAt)
-            ) {
-                wroteCacheEntry = true
-            }
-        }
-        applyJobProgressDelta(
-            jobId = jobId,
-            deltaDone = deltaDone,
-            deltaInputTokens = 0L,
-            deltaOutputTokens = 0L,
-            updatedAt = updatedAt,
-        )
-        if (wroteCacheEntry) {
-            pruneCache(now = updatedAt)
-        }
-    }
+        precedingContextByChunkId: Map<Long, String?> = emptyMap(),
+    ) = applyBulkChunkUpdatesAndSyncJobImpl(
+        dao = this,
+        jobId = jobId,
+        updates = updates,
+        updatedAt = updatedAt,
+        cacheContext = cacheContext,
+        precedingContextByChunkId = precedingContextByChunkId,
+    )
 
     @Query(
         """
@@ -861,7 +804,7 @@ interface TranslationDao {
     @Query("SELECT COUNT(*) FROM TranslationChunk WHERE jobId = :jobId AND status = 'COMPLETED'")
     suspend fun countCompletedChunks(jobId: Long): Int
 
-    @Query("SELECT id, status, blockCount, attemptCount FROM TranslationChunk WHERE jobId = :jobId")
+    @Query("SELECT id, status, blockCount, attemptCount, chunkIndex, spineIndex FROM TranslationChunk WHERE jobId = :jobId")
     suspend fun batchChunkMetaForJob(jobId: Long): List<BatchChunkMeta>
 
     @Query("SELECT * FROM TranslationChunk WHERE jobId = :jobId ORDER BY chunkIndex ASC")
@@ -898,4 +841,141 @@ interface TranslationDao {
             "FROM TranslationJob ORDER BY updatedAt DESC",
     )
     fun observeBookTranslationSummaries(): Flow<List<BookTranslationSummary>>
+}
+
+private suspend fun TranslationDao.applyBatchResultsWindowAndSyncJobImpl(
+    jobId: Long,
+    completed: List<BatchChunkCompletion>,
+    failed: List<BatchChunkFailure>,
+    updatedAt: Long,
+    cacheContext: TranslationCacheContext?,
+    pruneCacheOnCommit: Boolean,
+    precedingContextByChunkId: Map<Long, String?>,
+) {
+    if (failed.isEmpty() && completed.isEmpty()) return
+
+    val distinctIds = LinkedHashSet<Long>(failed.size + completed.size)
+    for (item in failed) distinctIds.add(item.chunkId)
+    for (item in completed) distinctIds.add(item.chunkId)
+
+    val snapshotsById = loadChunkProgressSnapshots(this, distinctIds)
+    val failedDeltaDone = applyBatchWindowFailures(this, jobId, failed, snapshotsById)
+    val completionDelta = applyBatchWindowCompletions(
+        dao = this,
+        jobId = jobId,
+        completed = completed,
+        updatedAt = updatedAt,
+        cacheContext = cacheContext,
+        snapshotsById = snapshotsById,
+        precedingContextByChunkId = precedingContextByChunkId,
+    )
+
+    applyJobProgressDelta(
+        jobId = jobId,
+        deltaDone = failedDeltaDone + completionDelta.deltaDone,
+        deltaInputTokens = completionDelta.deltaInputTokens,
+        deltaOutputTokens = completionDelta.deltaOutputTokens,
+        updatedAt = updatedAt,
+    )
+    if (completionDelta.wroteCacheEntry && pruneCacheOnCommit) {
+        pruneCache(now = completionDelta.latestCacheWriteAt)
+    }
+}
+
+private suspend fun saveEditedChunkAndSyncJobImpl(
+    dao: TranslationDao,
+    chunkId: Long,
+    translatedText: String?,
+    updatedAt: Long,
+    markCompleted: Boolean,
+    cacheContext: TranslationCacheContext?,
+    precedingContext: String?,
+) {
+    val previous = dao.chunkProgressSnapshot(chunkId) ?: return
+    val deltaDone = if (markCompleted) {
+        dao.updateChunkEdited(chunkId, translatedText, updatedAt)
+        if (previous.status == ChunkStatus.COMPLETED) 0 else 1
+    } else {
+        val nextStatus = if (previous.status == ChunkStatus.COMPLETED) {
+            ChunkStatus.PENDING
+        } else {
+            previous.status
+        }
+        dao.updateChunkPartialEdit(chunkId, nextStatus, translatedText, updatedAt)
+        if (previous.status == ChunkStatus.COMPLETED) -1 else 0
+    }
+    dao.applyJobProgressDelta(
+        jobId = previous.jobId,
+        deltaDone = deltaDone,
+        deltaInputTokens = 0L,
+        deltaOutputTokens = 0L,
+        updatedAt = updatedAt,
+    )
+    if (markCompleted &&
+        upsertChunkCacheIfEligible(
+            dao = dao,
+            cacheContext = cacheContext,
+            sourceText = previous.sourceText,
+            translatedText = translatedText,
+            updatedAt = updatedAt,
+            precedingContext = precedingContext,
+        ) &&
+        TranslationCacheEvictionCadence.shouldPruneAfterSingleWrite()
+    ) {
+        dao.pruneCache(now = updatedAt)
+    }
+}
+
+private suspend fun applyBulkChunkUpdatesAndSyncJobImpl(
+    dao: TranslationDao,
+    jobId: Long,
+    updates: List<BulkChunkUpdate>,
+    updatedAt: Long,
+    cacheContext: TranslationCacheContext?,
+    precedingContextByChunkId: Map<Long, String?>,
+) {
+    if (updates.isEmpty()) return
+    val ids = updates.mapTo(LinkedHashSet(updates.size)) { it.chunkId }
+    val snapshotsById = loadChunkProgressSnapshots(dao, ids)
+    var deltaDone = 0
+    var wroteCacheEntry = false
+    for (update in updates) {
+        val previous = snapshotsById[update.chunkId] ?: continue
+        if (update.status == ChunkStatus.COMPLETED) {
+            dao.updateChunkEdited(update.chunkId, update.translatedText, updatedAt)
+        } else {
+            dao.updateChunkPartialEdit(update.chunkId, update.status, update.translatedText, updatedAt)
+        }
+        if (previous.jobId == jobId) {
+            val wasCompleted = previous.status == ChunkStatus.COMPLETED
+            val isCompleted = update.status == ChunkStatus.COMPLETED
+            if (!wasCompleted && isCompleted) {
+                deltaDone += 1
+            } else if (wasCompleted && !isCompleted) {
+                deltaDone -= 1
+            }
+        }
+        if (update.status == ChunkStatus.COMPLETED &&
+            upsertChunkCacheIfEligible(
+                dao = dao,
+                cacheContext = cacheContext,
+                sourceText = previous.sourceText,
+                translatedText = update.translatedText,
+                updatedAt = updatedAt,
+                precedingContext = precedingContextByChunkId[update.chunkId],
+            )
+        ) {
+            wroteCacheEntry = true
+        }
+    }
+    dao.applyJobProgressDelta(
+        jobId = jobId,
+        deltaDone = deltaDone,
+        deltaInputTokens = 0L,
+        deltaOutputTokens = 0L,
+        updatedAt = updatedAt,
+    )
+    if (wroteCacheEntry) {
+        dao.pruneCache(now = updatedAt)
+    }
 }

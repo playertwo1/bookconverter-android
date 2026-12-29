@@ -24,6 +24,7 @@ fun fallbackModel(provider: Provider): String = when (provider) {
     Provider.ANTHROPIC -> "claude-3-5-haiku-20241022"
     Provider.GEMINI -> "gemini-1.5-flash"
     Provider.OPENROUTER -> "deepseek/deepseek-chat"
+    Provider.LOCAL -> "llama3.2"
 }
 
 /**
