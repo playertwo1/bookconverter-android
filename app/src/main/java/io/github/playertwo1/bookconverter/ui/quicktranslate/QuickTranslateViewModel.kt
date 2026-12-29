@@ -24,7 +24,6 @@ import io.github.playertwo1.bookconverter.data.PdfExporter
 import io.github.playertwo1.bookconverter.data.ProviderSettings
 import io.github.playertwo1.bookconverter.data.Series
 import io.github.playertwo1.bookconverter.data.asUploadGateway
-import io.github.playertwo1.bookconverter.data.label
 import io.github.playertwo1.bookconverter.data.shortLabel
 import io.github.playertwo1.bookconverter.ui.translate.Models
 import io.github.playertwo1.bookconverter.ui.translate.ProviderModelLoader

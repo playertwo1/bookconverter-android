@@ -26,6 +26,7 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.Icon
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Snackbar
@@ -62,7 +63,6 @@ import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import io.github.playertwo1.bookconverter.core.provider.Provider
-import io.github.playertwo1.bookconverter.data.label
 import io.github.playertwo1.bookconverter.data.privacyUrl
 import io.github.playertwo1.bookconverter.data.shortLabel
 import io.github.playertwo1.bookconverter.ui.components.AdaptiveControlsDefaults
@@ -75,6 +75,8 @@ import io.github.playertwo1.bookconverter.ui.components.AdaptiveTwoColumnRow
 import io.github.playertwo1.bookconverter.ui.count
 import io.github.playertwo1.bookconverter.ui.theme.BookconverterTheme
 import io.github.playertwo1.bookconverter.ui.theme.DestructiveConfirmDialog
+import io.github.playertwo1.bookconverter.ui.theme.EditorialIcons
+import io.github.playertwo1.bookconverter.ui.theme.EditorialTopBar
 import io.github.playertwo1.bookconverter.ui.theme.PrimaryButton
 import io.github.playertwo1.bookconverter.ui.theme.bookconverterTextFieldColors
 import kotlinx.coroutines.launch
@@ -633,11 +635,13 @@ internal fun QuickTranslateContent(
                                         fontSize = 13.sp,
                                     )
                                 }
-                                Text(
-                                    "›",
-                                    color = BookconverterTheme.colors.textSecondary,
-                                    fontSize = 17.sp,
-                                    modifier = Modifier.clearAndSetSemantics {},
+                                Icon(
+                                    imageVector = EditorialIcons.ChevronRight,
+                                    contentDescription = null,
+                                    tint = BookconverterTheme.colors.textSecondary,
+                                    modifier = Modifier
+                                        .size(18.dp)
+                                        .clearAndSetSemantics {},
                                 )
                             }
                         }
@@ -922,34 +926,11 @@ private fun QuickTranslateFeedbackHeader(
             .fillMaxWidth()
             .padding(horizontal = 24.dp),
     ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(top = 8.dp, bottom = 12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Box(
-                Modifier
-                    .size(48.dp)
-                    .clickable(role = Role.Button, onClickLabel = "Voltar", onClick = onBack)
-                    .semantics { contentDescription = "Voltar" },
-                contentAlignment = Alignment.Center,
-            ) {
-                Text(
-                    "‹",
-                    fontSize = 28.sp,
-                    color = BookconverterTheme.colors.textPrimary,
-                    modifier = Modifier.clearAndSetSemantics {},
-                )
-            }
-            Spacer(Modifier.width(8.dp))
-            Text(
-                "Traduzir texto",
-                fontSize = 17.sp,
-                color = BookconverterTheme.colors.textPrimary,
-                fontWeight = FontWeight.SemiBold,
-            )
-        }
+        EditorialTopBar(
+            title = "Traduzir texto",
+            onBack = onBack,
+            modifier = Modifier.padding(top = 8.dp, bottom = 12.dp),
+        )
 
         errorMessage?.let { errorMsg ->
             M3Surface(
@@ -977,7 +958,12 @@ private fun QuickTranslateFeedbackHeader(
                             .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
                             .semantics { contentDescription = "Fechar mensagem" },
                     ) {
-                        Text("✕", color = BookconverterTheme.colors.danger, fontSize = 14.sp)
+                        Icon(
+                            imageVector = EditorialIcons.Close,
+                            contentDescription = null,
+                            tint = BookconverterTheme.colors.danger,
+                            modifier = Modifier.size(18.dp),
+                        )
                     }
                 }
             }
@@ -1009,7 +995,12 @@ private fun QuickTranslateFeedbackHeader(
                             .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
                             .semantics { contentDescription = "Fechar mensagem" },
                     ) {
-                        Text("✕", color = BookconverterTheme.colors.positive, fontSize = 14.sp)
+                        Icon(
+                            imageVector = EditorialIcons.Close,
+                            contentDescription = null,
+                            tint = BookconverterTheme.colors.positive,
+                            modifier = Modifier.size(18.dp),
+                        )
                     }
                 }
             }

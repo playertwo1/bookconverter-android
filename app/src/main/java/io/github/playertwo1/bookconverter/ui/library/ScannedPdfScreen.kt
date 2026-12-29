@@ -12,7 +12,6 @@ import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -54,9 +53,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
@@ -71,6 +68,7 @@ import io.github.playertwo1.bookconverter.ui.theme.BookconverterColors
 import io.github.playertwo1.bookconverter.ui.theme.BookconverterTheme
 import io.github.playertwo1.bookconverter.ui.theme.DestructiveConfirmDialog
 import io.github.playertwo1.bookconverter.ui.theme.EditorialErrorBanner
+import io.github.playertwo1.bookconverter.ui.theme.EditorialTopBar
 import io.github.playertwo1.bookconverter.ui.theme.PrimaryButton
 import io.github.playertwo1.bookconverter.ui.theme.bookconverterTextFieldColors
 import io.github.playertwo1.bookconverter.ui.theme.rememberReducedMotionEnabled
@@ -122,7 +120,7 @@ fun ScannedPdfScreen(
                     .padding(horizontal = BookconverterTheme.spacing.xl)
                     .testTag("scanned_pdf_pinned_header"),
             ) {
-                TopBar(title = "PDF escaneado → PDF editável", onBack = handleBack)
+                EditorialTopBar(title = "PDF escaneado → PDF editável", onBack = handleBack)
                 ScannedStepIndicator(step = uiState.step)
                 Spacer(Modifier.height(BookconverterTheme.spacing.xs))
 
@@ -1053,28 +1051,6 @@ private fun ReviewTextFields(
 // ---------------------------------------------------------------------------
 // Peças visuais (mesmo estilo de ProvidersScreen: AMOLED Indigo, Surface + Stroke, botões de 56dp)
 // ---------------------------------------------------------------------------
-
-@Composable
-private fun TopBar(title: String, onBack: () -> Unit) {
-    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-        Box(
-            Modifier
-                .size(48.dp)
-                .clickable(role = Role.Button, onClickLabel = "Voltar", onClick = onBack)
-                .semantics { contentDescription = "Voltar" },
-            contentAlignment = Alignment.Center,
-        ) {
-            Text("‹", fontSize = 28.sp, color = BookconverterTheme.colors.textPrimary)
-        }
-        Text(
-            title,
-            fontSize = 17.sp,
-            color = BookconverterTheme.colors.textPrimary,
-            fontWeight = FontWeight.SemiBold,
-            modifier = Modifier.weight(1f),
-        )
-    }
-}
 
 @Composable
 private fun ScannedCard(modifier: Modifier = Modifier, content: @Composable () -> Unit) {

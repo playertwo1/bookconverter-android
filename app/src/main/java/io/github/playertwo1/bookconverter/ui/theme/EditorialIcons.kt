@@ -335,6 +335,23 @@ object EditorialIcons {
 
     val AutoAwesome: ImageVector by lazy { Sparkle }
 
+    val Close: ImageVector by lazy {
+        strokeIcon("EditorialClose") {
+            moveTo(6f, 6f)
+            lineTo(18f, 18f)
+            moveTo(18f, 6f)
+            lineTo(6f, 18f)
+        }
+    }
+
+    val Check: ImageVector by lazy {
+        strokeIcon("EditorialCheck", strokeWidth = 2f) {
+            moveTo(5f, 12.5f)
+            lineTo(9.5f, 17f)
+            lineTo(19f, 7.5f)
+        }
+    }
+
     private fun strokeIcon(
         name: String,
         strokeWidth: Float = 1.8f,

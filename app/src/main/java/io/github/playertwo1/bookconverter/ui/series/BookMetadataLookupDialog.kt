@@ -25,6 +25,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
@@ -66,6 +67,7 @@ import io.github.playertwo1.bookconverter.ui.components.AdaptiveInsetContainer
 import io.github.playertwo1.bookconverter.ui.components.AdaptiveSelectablePill
 import io.github.playertwo1.bookconverter.ui.components.AdaptiveSelectablePillGroup
 import io.github.playertwo1.bookconverter.ui.theme.BookconverterTheme
+import io.github.playertwo1.bookconverter.ui.theme.EditorialIcons
 import io.github.playertwo1.bookconverter.ui.theme.Serif
 import io.github.playertwo1.bookconverter.ui.theme.bookconverterCheckboxColors
 import io.github.playertwo1.bookconverter.ui.theme.bookconverterTextFieldColors
@@ -219,7 +221,12 @@ private fun LookupSearchStep(
                         .semantics { contentDescription = "Fechar busca" },
                     contentAlignment = Alignment.Center,
                 ) {
-                    Text("‹", fontSize = 28.sp, color = BookconverterTheme.colors.textPrimary)
+                    Icon(
+                        imageVector = EditorialIcons.ArrowBack,
+                        contentDescription = null,
+                        tint = BookconverterTheme.colors.textPrimary,
+                        modifier = Modifier.size(22.dp),
+                    )
                 }
                 Spacer(Modifier.width(4.dp))
                 Column(Modifier.weight(1f)) {
@@ -675,7 +682,12 @@ private fun LookupReviewStep(
                             .semantics { contentDescription = "Voltar aos resultados" },
                         contentAlignment = Alignment.Center,
                     ) {
-                        Text("‹", fontSize = 28.sp, color = BookconverterTheme.colors.textPrimary)
+                        Icon(
+                            imageVector = EditorialIcons.ArrowBack,
+                            contentDescription = null,
+                            tint = BookconverterTheme.colors.textPrimary,
+                            modifier = Modifier.size(22.dp),
+                        )
                     }
                     Spacer(Modifier.width(4.dp))
                     Column(Modifier.weight(1f)) {

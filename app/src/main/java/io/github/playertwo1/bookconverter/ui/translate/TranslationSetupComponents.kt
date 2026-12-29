@@ -48,7 +48,6 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
-import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
@@ -60,7 +59,6 @@ import androidx.core.content.ContextCompat
 import io.github.playertwo1.bookconverter.core.provider.EFFORT_LEVELS
 import io.github.playertwo1.bookconverter.core.provider.Provider
 import io.github.playertwo1.bookconverter.data.SeriesSummary
-import io.github.playertwo1.bookconverter.data.label
 import io.github.playertwo1.bookconverter.data.privacyUrl
 import io.github.playertwo1.bookconverter.data.shortLabel
 import io.github.playertwo1.bookconverter.ui.components.AdaptiveControlsDefaults
@@ -69,6 +67,7 @@ import io.github.playertwo1.bookconverter.ui.components.AdaptiveOutlinedButton
 import io.github.playertwo1.bookconverter.ui.components.AdaptiveSwitchRow
 import io.github.playertwo1.bookconverter.ui.count
 import io.github.playertwo1.bookconverter.ui.theme.BookconverterTheme
+import io.github.playertwo1.bookconverter.ui.theme.EditorialTopBar
 import io.github.playertwo1.bookconverter.ui.theme.PrimaryButton
 import io.github.playertwo1.bookconverter.ui.theme.rememberReducedMotionEnabled
 import androidx.compose.material3.Surface as M3Surface
@@ -891,42 +890,12 @@ internal fun TranslationSetupTopBar(
     onBack: () -> Unit,
     backEnabled: Boolean = true,
 ) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 24.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Box(
-            Modifier
-                .size(48.dp)
-                .clickable(
-                    enabled = backEnabled,
-                    role = Role.Button,
-                    onClickLabel = "Voltar",
-                    onClick = onBack,
-                )
-                .semantics { contentDescription = "Voltar" },
-            contentAlignment = Alignment.Center,
-        ) {
-            Text(
-                "‹",
-                fontSize = 28.sp,
-                color = if (backEnabled) {
-                    BookconverterTheme.colors.textPrimary
-                } else {
-                    BookconverterTheme.colors.textTertiary
-                },
-                modifier = Modifier.clearAndSetSemantics {},
-            )
-        }
-        Text(
-            title,
-            fontSize = 17.sp,
-            color = BookconverterTheme.colors.textPrimary,
-            fontWeight = FontWeight.SemiBold,
-        )
-    }
+    EditorialTopBar(
+        title = title,
+        onBack = onBack,
+        backEnabled = backEnabled,
+        modifier = Modifier.padding(horizontal = BookconverterTheme.spacing.xl),
+    )
 }
 
 @OptIn(ExperimentalLayoutApi::class)

@@ -1,11 +1,13 @@
 package io.github.playertwo1.bookconverter.ui.theme
 
 import androidx.compose.animation.Crossfade
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -40,11 +42,15 @@ import androidx.compose.runtime.produceState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -474,4 +480,86 @@ fun EditorialErrorBanner(
             }
         }
     }
+}
+
+/**
+ * Shared editorial sub-screen top bar with a 48 dp back touch target, vector arrow,
+ * and consistent editorial title typography.
+ */
+@Composable
+fun EditorialTopBar(
+    title: String,
+    onBack: () -> Unit,
+    modifier: Modifier = Modifier,
+    backEnabled: Boolean = true,
+    trailingContent: (@Composable () -> Unit)? = null,
+) {
+    val colors = BookconverterTheme.colors
+    val spacing = BookconverterTheme.spacing
+    Row(
+        modifier = modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(
+            modifier = Modifier
+                .size(spacing.touchTarget)
+                .clickable(
+                    enabled = backEnabled,
+                    role = Role.Button,
+                    onClickLabel = "Voltar",
+                    onClick = onBack,
+                )
+                .semantics { contentDescription = "Voltar" },
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                imageVector = EditorialIcons.ArrowBack,
+                contentDescription = null,
+                tint = if (backEnabled) colors.textPrimary else colors.textTertiary,
+                modifier = Modifier
+                    .size(22.dp)
+                    .clearAndSetSemantics {},
+            )
+        }
+        Spacer(Modifier.width(spacing.xs))
+        Text(
+            text = title,
+            style = BookconverterTheme.typography.editorialTitle,
+            color = colors.textPrimary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier
+                .weight(1f)
+                .semantics { heading() },
+        )
+        trailingContent?.invoke()
+    }
+}
+
+/**
+ * Smoothly rotating disclosure chevron that respects the system reduced-motion preference.
+ */
+@Composable
+fun EditorialExpandableChevron(
+    expanded: Boolean,
+    modifier: Modifier = Modifier,
+    tint: Color = BookconverterTheme.colors.textSecondary,
+    size: Dp = 20.dp,
+) {
+    val motion = BookconverterTheme.motion
+    val reducedMotion = rememberReducedMotionEnabled()
+    val rotation by animateFloatAsState(
+        targetValue = if (expanded) 180f else 0f,
+        animationSpec = tween(motion.durationOrZero(motion.expansionMs, reducedMotion)),
+        label = "editorial-expandable-chevron",
+    )
+    Icon(
+        imageVector = EditorialIcons.ChevronDown,
+        contentDescription = null,
+        tint = tint,
+        modifier = modifier
+            .size(size)
+            .rotate(rotation)
+            .clearAndSetSemantics {},
+    )
 }

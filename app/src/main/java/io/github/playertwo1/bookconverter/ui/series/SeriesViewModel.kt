@@ -44,7 +44,6 @@ import io.github.playertwo1.bookconverter.data.SeriesSummary
 import io.github.playertwo1.bookconverter.data.applyMetadataToBook
 import io.github.playertwo1.bookconverter.data.applyMetadataToSeries
 import io.github.playertwo1.bookconverter.data.buildNewGlossaryEntries
-import io.github.playertwo1.bookconverter.data.label
 import io.github.playertwo1.bookconverter.data.unlinkMetadata
 import io.github.playertwo1.bookconverter.ui.runSuspendCatching
 import kotlinx.coroutines.CancellationException

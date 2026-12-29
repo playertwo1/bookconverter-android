@@ -139,7 +139,7 @@ class QuickTranslateViewModelTest {
         loadSeriesContext = { emptyList<io.github.playertwo1.bookconverter.core.translate.GlossaryTerm>() to null },
         withTempPdf = { text, title, block ->
             PdfExporter.withTempPdf(
-                exportsDir = File(System.getProperty("java.io.tmpdir")),
+                exportsDir = File(System.getProperty("java.io.tmpdir").orEmpty()),
                 text = text,
                 title = title,
                 writer = { content, out, _ -> out.write(content.toByteArray()) },

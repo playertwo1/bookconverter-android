@@ -86,7 +86,7 @@ class PdfConversionUiAndFilenameTest {
         )
         assertTrue(
             "Compact top bar must render compact back icon or glyph",
-            src.contains("EditorialIcons.ArrowBack") || src.contains("Text(\"‹\""),
+            src.contains("EditorialTopBar(") || src.contains("EditorialIcons.ArrowBack") || src.contains("Text(\"‹\""),
         )
 
         val beforeLazyColumn = src.substringBefore("LazyColumn(")

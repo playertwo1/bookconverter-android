@@ -300,16 +300,6 @@ fun ProviderSettings.keyCount(p: Provider): Int = if (p == Provider.CHATGPT) {
     keys(p).size
 }
 
-/** Shown in the UI and in the consent dialog. */
-val Provider.label get() = when (this) {
-    Provider.OPENAI -> "OpenAI (chave de API)"
-    Provider.CHATGPT -> "ChatGPT (seu plano)"
-    Provider.ANTHROPIC -> "Anthropic / Claude"
-    Provider.GEMINI -> "Google Gemini"
-    Provider.OPENROUTER -> "OpenRouter / Genérico"
-    Provider.LOCAL -> "Local / Ollama"
-}
-
 val Provider.shortLabel get() = when (this) {
     Provider.OPENAI -> "OpenAI"
     Provider.CHATGPT -> "ChatGPT"
