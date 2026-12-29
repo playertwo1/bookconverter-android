@@ -381,15 +381,55 @@ class GoogleDriveApi(
         )
     }
 
+    fun findUploadedFileByRevision(
+        accessToken: String,
+        folderId: String?,
+        revisionKey: String,
+    ): DriveUploadedFile? {
+        val trimmedKey = revisionKey.trim().takeIf { it.isNotEmpty() } ?: return null
+        val escapedKey = trimmedKey.replace("'", "\\'")
+        val baseQuery = "appProperties has { key='$REVISION_KEY_PROPERTY' and value='$escapedKey' } and trashed=false"
+        val q = if (!folderId.isNullOrBlank() && folderId != "root") {
+            val escapedFolder = folderId.replace("'", "\\'")
+            "$baseQuery and '$escapedFolder' in parents"
+        } else {
+            baseQuery
+        }
+        val base = baseUrl.trimEnd('/')
+        val url = "$base/drive/v3/files".toHttpUrl().newBuilder()
+            .addQueryParameter("q", q)
+            .addQueryParameter("fields", "files(id, name, webViewLink)")
+            .addQueryParameter("orderBy", "createdTime desc")
+            .addQueryParameter("pageSize", "1")
+            .build()
+        val req = Request.Builder()
+            .url(url)
+            .header("Authorization", "Bearer $accessToken")
+            .get()
+            .build()
+        val res = executeJson(http, req, classifyError = ::classifyApiError)
+        val files = res.arrayOrNull("files").orEmpty()
+        return files.firstNotNullOfOrNull { elem ->
+            val o = elem.asJsonObjectOrNull() ?: return@firstNotNullOfOrNull null
+            val id = o.stringOrNull("id") ?: return@firstNotNullOfOrNull null
+            DriveUploadedFile(
+                id = id,
+                name = o.stringOrNull("name").orEmpty(),
+                webViewLink = o.stringOrNull("webViewLink"),
+            )
+        }
+    }
+
     fun uploadFile(
         accessToken: String,
         folderId: String?,
         fileName: String,
         mimeType: String,
         bytes: ByteArray,
+        revisionKey: String? = null,
     ): DriveUploadedFile {
         val mediaType = mimeType.toMediaTypeOrNull() ?: "application/octet-stream".toMediaType()
-        return uploadMultipart(accessToken, folderId, fileName, bytes.toRequestBody(mediaType))
+        return uploadMultipart(accessToken, folderId, fileName, bytes.toRequestBody(mediaType), revisionKey)
     }
 
     fun uploadFile(
@@ -398,19 +438,30 @@ class GoogleDriveApi(
         fileName: String,
         mimeType: String,
         file: File,
+        revisionKey: String? = null,
     ): DriveUploadedFile {
         val mediaType = mimeType.toMediaTypeOrNull() ?: "application/octet-stream".toMediaType()
         return if (file.length() > MULTIPART_UPLOAD_LIMIT_BYTES) {
-            uploadResumable(accessToken, folderId, fileName, mediaType, file)
+            uploadResumable(accessToken, folderId, fileName, mediaType, file, revisionKey)
         } else {
-            uploadMultipart(accessToken, folderId, fileName, file.asRequestBody(mediaType))
+            uploadMultipart(accessToken, folderId, fileName, file.asRequestBody(mediaType), revisionKey)
         }
     }
 
-    private fun buildUploadMetadata(fileName: String, folderId: String?): JsonObject = buildJsonObject {
+    private fun buildUploadMetadata(
+        fileName: String,
+        folderId: String?,
+        revisionKey: String? = null,
+    ): JsonObject = buildJsonObject {
         put("name", fileName)
         if (!folderId.isNullOrBlank()) {
             putJsonArray("parents") { add(folderId) }
+        }
+        val trimmedKey = revisionKey?.trim()?.takeIf { it.isNotEmpty() }
+        if (trimmedKey != null) {
+            putJsonObject("appProperties") {
+                put(REVISION_KEY_PROPERTY, trimmedKey)
+            }
         }
     }
 
@@ -419,8 +470,9 @@ class GoogleDriveApi(
         folderId: String?,
         fileName: String,
         fileBody: RequestBody,
+        revisionKey: String? = null,
     ): DriveUploadedFile {
-        val metadata = buildUploadMetadata(fileName, folderId)
+        val metadata = buildUploadMetadata(fileName, folderId, revisionKey)
         val metadataBody = metadata.toString().toRequestBody(JSON_TYPE)
 
         val multipart = MultipartBody.Builder()
@@ -450,8 +502,9 @@ class GoogleDriveApi(
         fileName: String,
         mediaType: okhttp3.MediaType,
         file: File,
+        revisionKey: String? = null,
     ): DriveUploadedFile {
-        val metadata = buildUploadMetadata(fileName, folderId)
+        val metadata = buildUploadMetadata(fileName, folderId, revisionKey)
         val metadataBody = metadata.toString().toRequestBody(JSON_TYPE)
 
         val base = baseUrl.trimEnd('/')
@@ -489,14 +542,26 @@ class GoogleDriveApi(
         webViewLink = res.stringOrNull("webViewLink"),
     )
 
-    private fun classifyApiError(status: Int, body: String): ErrorKind = if (status == 401) ErrorKind.SIGNED_OUT else classify(status, body)
+    private fun classifyApiError(status: Int, body: String): ErrorKind = when {
+        status == 401 -> ErrorKind.SIGNED_OUT
+        status == 403 -> if (DRIVE_QUOTA_ERROR.containsMatchIn(body)) ErrorKind.RATE_LIMIT else ErrorKind.SIGNED_OUT
+        status == 404 -> ErrorKind.OTHER
+        status == 429 -> ErrorKind.RATE_LIMIT
+        status >= 500 -> ErrorKind.SERVER
+        else -> classify(status, body)
+    }
 
     companion object {
         const val SCOPE_DRIVE_FILE = GoogleDriveAuth.SCOPE_DRIVE_FILE
         const val DEFAULT_APP_FOLDER_NAME = "BookConverter"
         const val APP_FOLDER_MARKER_KEY = "bookconverterAppFolder"
         const val APP_FOLDER_MARKER_VALUE = "v1"
+        const val REVISION_KEY_PROPERTY = "bookconverterRevisionKey"
         private const val FOLDER_MIME_TYPE = "application/vnd.google-apps.folder"
         const val MULTIPART_UPLOAD_LIMIT_BYTES = 5L * 1024L * 1024L
+        private val DRIVE_QUOTA_ERROR = Regex(
+            """rateLimitExceeded|userRateLimitExceeded|quotaExceeded|dailyLimitExceeded|sharingRateLimitExceeded""",
+            RegexOption.IGNORE_CASE,
+        )
     }
 }

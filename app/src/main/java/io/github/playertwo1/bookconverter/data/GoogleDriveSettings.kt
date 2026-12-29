@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.SharedPreferences
 import io.github.playertwo1.bookconverter.core.provider.DriveAccountInfo
 import io.github.playertwo1.bookconverter.core.provider.DriveFolder
+import io.github.playertwo1.bookconverter.core.provider.DriveFolderMetadata
 import io.github.playertwo1.bookconverter.core.provider.DriveUploadedFile
 import io.github.playertwo1.bookconverter.core.provider.ErrorKind
 import io.github.playertwo1.bookconverter.core.provider.GoogleDriveApi
@@ -117,6 +118,9 @@ class GoogleDriveSettings internal constructor(
     val hasClientSecret: Boolean
         get() = !prefs.getString(KEY_CLIENT_SECRET, null).isNullOrBlank()
 
+    val hasLegacyCredentials: Boolean
+        get() = tokens != null || hasClientSecret || clientId.isNotBlank()
+
     var clientSecret: String
         get() = cipher.decrypt(KEY_CLIENT_SECRET) ?: prefs.getString(KEY_CLIENT_SECRET, "") ?: ""
         set(v) {
@@ -178,7 +182,24 @@ class GoogleDriveSettings internal constructor(
         authMode = DriveAuthMode.NONE
     }
 
+    fun clearLegacyCredentials() {
+        tokens = null
+        prefs.edit()
+            .remove(KEY_CLIENT_ID)
+            .remove(KEY_CLIENT_SECRET)
+            .apply()
+    }
+
+    fun invalidateNativeAccessToken() {
+        nativeAccessToken = null
+    }
+
+    suspend fun authorizeNative(): NativeDriveAuthResult = withContext(Dispatchers.IO) {
+        nativeAuthClient?.authorize() ?: NativeDriveAuthResult.Failed("Autorização nativa indisponível.")
+    }
+
     suspend fun connectNativeAccount(accessToken: String): NativeDriveConnection = withContext(Dispatchers.IO) {
+        val previousEmail = accountEmail
         val account = api.getAboutUser(accessToken)
         val cachedFolderId = getAccountFolderId(account.email)
         val folder = api.ensureAppFolder(
@@ -186,6 +207,9 @@ class GoogleDriveSettings internal constructor(
             cachedFolderId = cachedFolderId,
             name = GoogleDriveApi.DEFAULT_APP_FOLDER_NAME,
         )
+        if (previousEmail != null && !previousEmail.equals(account.email, ignoreCase = true)) {
+            autoUploadOnComplete = false
+        }
         nativeAccessToken = accessToken
         nativeAccountEmail = account.email
         nativeDisplayName = account.displayName
@@ -193,6 +217,40 @@ class GoogleDriveSettings internal constructor(
         setAccountFolder(account.email, folder.id, folder.name)
         setFolder(folder.id, folder.name)
         NativeDriveConnection(account = account, folder = folder)
+    }
+
+    suspend fun getFolderMetadata(folderId: String): DriveFolderMetadata? = withContext(Dispatchers.IO) {
+        val token = validAccessToken() ?: throw ProviderError(401, "Google Drive não conectado", ErrorKind.SIGNED_OUT)
+        api.getFolderMetadata(token, folderId)
+    }
+
+    suspend fun recreateAppFolder(): DriveFolder = withContext(Dispatchers.IO) {
+        val token = validAccessToken() ?: throw ProviderError(401, "Google Drive não conectado", ErrorKind.SIGNED_OUT)
+        val email = accountEmail ?: throw ProviderError(401, "Conta Google Drive não identificada", ErrorKind.SIGNED_OUT)
+        val folder = api.ensureAppFolder(
+            accessToken = token,
+            cachedFolderId = null,
+            name = GoogleDriveApi.DEFAULT_APP_FOLDER_NAME,
+        )
+        setAccountFolder(email, folder.id, folder.name)
+        setFolder(folder.id, folder.name)
+        folder
+    }
+
+    suspend fun findUploadedFileByRevision(folderId: String?, revisionKey: String): DriveUploadedFile? = withContext(Dispatchers.IO) {
+        val token = validAccessToken() ?: throw ProviderError(401, "Google Drive não conectado", ErrorKind.SIGNED_OUT)
+        api.findUploadedFileByRevision(token, folderId, revisionKey)
+    }
+
+    suspend fun uploadToFolder(
+        folderId: String?,
+        fileName: String,
+        mimeType: String,
+        file: File,
+        revisionKey: String? = null,
+    ): DriveUploadedFile = withContext(Dispatchers.IO) {
+        val token = validAccessToken() ?: throw ProviderError(401, "Google Drive não conectado", ErrorKind.SIGNED_OUT)
+        api.uploadFile(token, folderId, fileName, mimeType, file, revisionKey)
     }
 
     suspend fun validAccessToken(): String? = withContext(Dispatchers.IO) {

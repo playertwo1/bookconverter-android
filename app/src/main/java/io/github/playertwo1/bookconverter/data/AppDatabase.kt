@@ -93,14 +93,16 @@ interface BookDao {
         GlossaryEntry::class,
         SeriesMemoryEntry::class,
         TranslationCacheEntry::class,
+        DriveUploadTask::class,
     ],
-    version = 12,
+    version = 13,
     exportSchema = true,
 )
 abstract class AppDatabase : RoomDatabase() {
     abstract fun books(): BookDao
     abstract fun translations(): TranslationDao
     abstract fun series(): SeriesDao
+    abstract fun driveUploads(): DriveUploadDao
 
     companion object {
         const val NAME = "bookconverter.db"
@@ -313,6 +315,39 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_12_13 = object : Migration(12, 13) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `DriveUploadTask` (
+                        `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        `jobId` INTEGER NOT NULL,
+                        `bookId` INTEGER NOT NULL,
+                        `bookTitle` TEXT NOT NULL,
+                        `fileName` TEXT NOT NULL,
+                        `outputRevisionKey` TEXT NOT NULL,
+                        `accountEmail` TEXT NOT NULL,
+                        `targetFolderId` TEXT NOT NULL,
+                        `targetFolderName` TEXT NOT NULL,
+                        `remoteFileId` TEXT,
+                        `status` TEXT NOT NULL,
+                        `attemptCount` INTEGER NOT NULL,
+                        `lastError` TEXT,
+                        `createdAt` INTEGER NOT NULL,
+                        `updatedAt` INTEGER NOT NULL,
+                        FOREIGN KEY(`jobId`) REFERENCES `TranslationJob`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE
+                    )
+                    """.trimIndent(),
+                )
+                db.execSQL(
+                    "CREATE UNIQUE INDEX IF NOT EXISTS `index_DriveUploadTask_accountEmail_jobId_outputRevisionKey` " +
+                        "ON `DriveUploadTask` (`accountEmail`, `jobId`, `outputRevisionKey`)",
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_DriveUploadTask_jobId` ON `DriveUploadTask` (`jobId`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_DriveUploadTask_status` ON `DriveUploadTask` (`status`)")
+            }
+        }
+
         @Volatile
         private var instance: AppDatabase? = null
 
@@ -330,6 +365,7 @@ abstract class AppDatabase : RoomDatabase() {
                     MIGRATION_9_10,
                     MIGRATION_10_11,
                     MIGRATION_11_12,
+                    MIGRATION_12_13,
                 )
                 .build()
                 .also { instance = it }

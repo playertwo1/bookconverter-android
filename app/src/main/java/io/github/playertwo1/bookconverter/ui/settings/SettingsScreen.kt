@@ -167,6 +167,8 @@ fun SettingsScreen(
                 state = state,
                 onConnect = vm::connectGoogleDriveNative,
                 onSendTestFile = vm::sendDriveTestFile,
+                onRetryPendingUploads = vm::retryPendingDriveUploads,
+                onRecreateFolder = vm::recreateDriveFolder,
                 onRequestDisconnect = { showDisconnectDriveDialog = true },
                 onAutoUploadChange = vm::setDriveAutoUpload,
             )
@@ -515,6 +517,8 @@ private fun GoogleDriveSettingsCard(
     state: SettingsUiState,
     onConnect: () -> Unit,
     onSendTestFile: () -> Unit,
+    onRetryPendingUploads: () -> Unit,
+    onRecreateFolder: () -> Unit,
     onRequestDisconnect: () -> Unit,
     onAutoUploadChange: (Boolean) -> Unit,
 ) {
@@ -539,6 +543,14 @@ private fun GoogleDriveSettingsCard(
             fontSize = 13.sp,
             modifier = Modifier.padding(top = 4.dp, bottom = 16.dp),
         )
+
+        if (state.hasLegacyDriveCredentials) {
+            StatusBanner(
+                text = "Credenciais antigas do Google Drive detectadas. Conecte com sua conta Google para migrar e limpar os tokens antigos.",
+                color = BookconverterTheme.colors.accent,
+            )
+            Spacer(Modifier.height(12.dp))
+        }
 
         if (!state.isDriveConnected) {
             if (state.isDriveLoading) {
@@ -699,6 +711,59 @@ private fun GoogleDriveSettingsCard(
                             Text("Desconectar", fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
                         }
                     },
+                )
+            }
+        }
+
+        if (state.driveNeedsReconnectCount > 0) {
+            Spacer(Modifier.height(12.dp))
+            StatusBanner(
+                text = "Reconectar para enviar (${state.driveNeedsReconnectCount} envio(s) aguardando autorização).",
+                color = BookconverterTheme.colors.danger,
+            )
+            Spacer(Modifier.height(8.dp))
+            PrimaryButton(
+                onClick = onConnect,
+                enabled = !state.isDriveLoading,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text("Reconectar", fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+            }
+        }
+
+        if (state.driveFolderInaccessibleCount > 0) {
+            Spacer(Modifier.height(12.dp))
+            StatusBanner(
+                text = "Pasta inacessível no Google Drive (${state.driveFolderInaccessibleCount} envio(s) bloqueado(s)).",
+                color = BookconverterTheme.colors.danger,
+            )
+            Spacer(Modifier.height(8.dp))
+            PrimaryButton(
+                onClick = onRecreateFolder,
+                enabled = !state.isDriveLoading,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text("Recriar pasta BookConverter", fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+            }
+        }
+
+        val totalQueuedUploads = state.drivePendingUploadsCount + state.driveFailedUploadsCount
+        if (totalQueuedUploads > 0) {
+            Spacer(Modifier.height(12.dp))
+            StatusBanner(
+                text = "Envios pendentes: $totalQueuedUploads arquivo(s) na fila do Google Drive.",
+                color = BookconverterTheme.colors.accent,
+            )
+            Spacer(Modifier.height(8.dp))
+            PrimaryButton(
+                onClick = onRetryPendingUploads,
+                enabled = !state.isDriveUploadingPending && !state.isDriveLoading,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text(
+                    if (state.isDriveUploadingPending) "Reagendando envios..." else "Enviar pendentes agora",
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.SemiBold,
                 )
             }
         }

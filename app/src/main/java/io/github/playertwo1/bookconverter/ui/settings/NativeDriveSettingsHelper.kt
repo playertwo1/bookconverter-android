@@ -4,6 +4,7 @@ import android.app.PendingIntent
 import android.content.Intent
 import io.github.playertwo1.bookconverter.core.provider.ErrorKind
 import io.github.playertwo1.bookconverter.core.provider.ProviderError
+import io.github.playertwo1.bookconverter.data.DriveUploadStatus
 import io.github.playertwo1.bookconverter.data.NativeDriveAuthResult
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
@@ -18,8 +19,40 @@ import kotlinx.coroutines.withContext
 internal class NativeDriveSettingsHelper(
     private val driveStore: DriveSettingsGateway,
     private val driveNativeAuth: DriveNativeAuthGateway,
+    private val driveUploadQueue: DriveUploadQueueGateway = NoOpDriveUploadQueueGateway,
     private val ioDispatcher: CoroutineDispatcher,
 ) {
+    fun observePendingUploads(
+        scope: CoroutineScope,
+        uiState: MutableStateFlow<SettingsUiState>,
+    ) {
+        scope.launch {
+            withContext(ioDispatcher) {
+                driveUploadQueue.reconcilePendingUploads()
+            }
+        }
+        scope.launch {
+            driveUploadQueue.observePendingTasks().collect { tasks ->
+                val activeEmail = uiState.value.driveEmail.takeIf { it.isNotBlank() && it != "Conectado" }
+                val relevant = if (activeEmail != null) {
+                    tasks.filter { it.accountEmail.equals(activeEmail, ignoreCase = true) }
+                } else {
+                    tasks
+                }
+                uiState.update {
+                    it.copy(
+                        drivePendingUploadsCount = relevant.count { t ->
+                            t.status == DriveUploadStatus.PENDING || t.status == DriveUploadStatus.UPLOADING
+                        },
+                        driveNeedsReconnectCount = relevant.count { t -> t.status == DriveUploadStatus.NEEDS_RECONNECT },
+                        driveFolderInaccessibleCount = relevant.count { t -> t.status == DriveUploadStatus.FOLDER_INACCESSIBLE },
+                        driveFailedUploadsCount = relevant.count { t -> t.status == DriveUploadStatus.FAILED_RETRYABLE },
+                    )
+                }
+            }
+        }
+    }
+
     @Suppress("TooGenericExceptionCaught")
     fun startConnect(
         scope: CoroutineScope,
@@ -108,16 +141,39 @@ internal class NativeDriveSettingsHelper(
         uiState: MutableStateFlow<SettingsUiState>,
     ) {
         try {
+            val previousEmail = driveStore.accountEmail
+            val hadLegacy = driveStore.hasLegacyCredentials
             val connection = withContext(ioDispatcher) {
                 driveStore.connectNativeAccount(accessToken)
+            }
+            val switchedAccount = previousEmail != null &&
+                !previousEmail.equals(connection.account.email, ignoreCase = true)
+            if (hadLegacy) {
+                withContext(ioDispatcher) {
+                    driveStore.clearLegacyCredentials()
+                }
+            }
+            withContext(ioDispatcher) {
+                driveUploadQueue.requeueAndSchedulePending()
+            }
+            val statusMessage = when {
+                hadLegacy ->
+                    "Google Drive conectado! Credenciais antigas removidas; se desejar, revogue o acesso antigo nas configurações da sua conta Google."
+                switchedAccount ->
+                    "Conta alterada para ${connection.account.email}. Envio automático pausado até confirmação."
+                else -> "Google Drive conectado com sucesso!"
             }
             uiState.update {
                 it.copy(
                     isDriveConnected = true,
                     driveEmail = connection.account.email,
                     driveFolderName = connection.folder.name,
+                    driveAutoUpload = if (switchedAccount) false else it.driveAutoUpload,
+                    hasLegacyDriveCredentials = if (hadLegacy) false else it.hasLegacyDriveCredentials,
+                    hasDriveClientSecret = if (hadLegacy) false else it.hasDriveClientSecret,
+                    driveClientId = if (hadLegacy) "" else it.driveClientId,
                     isDriveLoading = false,
-                    driveStatusMessage = "Google Drive conectado com sucesso!",
+                    driveStatusMessage = statusMessage,
                     driveErrorMessage = null,
                 )
             }
@@ -181,6 +237,112 @@ internal class NativeDriveSettingsHelper(
                 }
             } finally {
                 uiState.update { it.copy(isDriveTestingUpload = false) }
+            }
+        }
+    }
+
+    fun disconnect(
+        scope: CoroutineScope,
+        uiState: MutableStateFlow<SettingsUiState>,
+        onBeforeDisconnect: () -> Unit,
+    ): Job = scope.launch {
+        onBeforeDisconnect()
+        withContext(ioDispatcher) {
+            driveUploadQueue.disconnectAndCancelPending()
+            driveStore.clearAuth()
+        }
+        uiState.update {
+            it.copy(
+                isDriveConnected = false,
+                driveEmail = "",
+                driveStatusMessage = "Google Drive desconectado.",
+                driveErrorMessage = null,
+                showFolderDialog = false,
+                isFoldersLoading = false,
+            )
+        }
+    }
+
+    @Suppress("TooGenericExceptionCaught")
+    fun retryPendingUploads(
+        scope: CoroutineScope,
+        uiState: MutableStateFlow<SettingsUiState>,
+    ) {
+        if (uiState.value.isDriveUploadingPending) return
+        uiState.update {
+            it.copy(
+                isDriveUploadingPending = true,
+                driveStatusMessage = null,
+                driveErrorMessage = null,
+            )
+        }
+        scope.launch {
+            try {
+                withContext(ioDispatcher) {
+                    driveUploadQueue.requeueAndSchedulePending()
+                }
+                uiState.update {
+                    it.copy(
+                        driveStatusMessage = "Envios pendentes reagendados para o Google Drive.",
+                        driveErrorMessage = null,
+                    )
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                uiState.update {
+                    it.copy(
+                        driveErrorMessage = "Falha ao reagendar envios: ${e.message ?: e.javaClass.simpleName}",
+                    )
+                }
+            } finally {
+                uiState.update { it.copy(isDriveUploadingPending = false) }
+            }
+        }
+    }
+
+    @Suppress("TooGenericExceptionCaught")
+    fun recreateFolder(
+        scope: CoroutineScope,
+        uiState: MutableStateFlow<SettingsUiState>,
+    ) {
+        if (uiState.value.isDriveLoading) return
+        uiState.update {
+            it.copy(
+                isDriveLoading = true,
+                driveStatusMessage = null,
+                driveErrorMessage = null,
+            )
+        }
+        scope.launch {
+            try {
+                val folder = withContext(ioDispatcher) {
+                    driveUploadQueue.recreateFolderAndResume()
+                }
+                uiState.update {
+                    it.copy(
+                        driveFolderName = folder.name,
+                        driveStatusMessage = "Pasta ${folder.name} recriada e envios retomados.",
+                        driveErrorMessage = null,
+                    )
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: ProviderError) {
+                val message = if (e.kind == ErrorKind.SIGNED_OUT) {
+                    "Sessão expirada. Toque em Reconectar para recriar a pasta."
+                } else {
+                    e.userMessage
+                }
+                uiState.update { it.copy(driveErrorMessage = message) }
+            } catch (e: Exception) {
+                uiState.update {
+                    it.copy(
+                        driveErrorMessage = "Falha ao recriar pasta: ${e.message ?: e.javaClass.simpleName}",
+                    )
+                }
+            } finally {
+                uiState.update { it.copy(isDriveLoading = false) }
             }
         }
     }

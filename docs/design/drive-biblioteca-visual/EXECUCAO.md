@@ -67,8 +67,8 @@
 | Fatia | Estado | Commit | Auditoria Subagente | Validação |
 |---|---|---|---|---|
 | Baseline | Concluído | (incluído em D6) | — | `BookDeleter.kt` (symlink Windows `toRealPath`), `ResponsiveLayoutContractTest.kt` (`\r\n`), `.gitattributes` LF — `PASS` |
-| D6 — Autorização nativa Google Drive | Concluído (código + JVM); validação S25/Cloud `BLOCKED` (aguarda cliente OAuth Android com SHA-1 no Google Cloud) | Em commit | `antigravity` (`agy-fael`, `gemini-4-hydrogen`): reprovou 1 achado (`Authorized.toString()`), corrigido e revalidado | `spotlessCheck` `PASS`, `detekt` `PASS`, `GoogleDriveClientTest` (26/26) `PASS`, `GoogleDriveSettingsNativeTest` `PASS`, `SettingsDriveNativeTest` `PASS`, `BookDeleterTest` `PASS`, `ResponsiveLayoutContractTest` `PASS` |
-| D7 — Continuidade e fila de envios | Pendente | — | Pendente | `NOT_RUN` |
+| D6 — Autorização nativa Google Drive | Concluído (código + JVM); validação S25/Cloud `BLOCKED` (aguarda cliente OAuth Android com SHA-1 no Google Cloud) | `cf07f84` | `antigravity` (`agy-fael`, `gemini-4-hydrogen`): reprovou 1 achado (`Authorized.toString()`), corrigido e revalidado | `spotlessCheck` `PASS`, `detekt` `PASS`, `GoogleDriveClientTest` (26/26) `PASS`, `GoogleDriveSettingsNativeTest` `PASS`, `SettingsDriveNativeTest` `PASS`, `BookDeleterTest` `PASS`, `ResponsiveLayoutContractTest` `PASS` |
+| D7 — Continuidade e fila de envios | Concluído (código + JVM + Room v13); validação em aparelho/Cloud `BLOCKED` | Em commit | `antigravity_agyshiny` (`gemini-4-hydrogen`): **`APROVADO`** sem bloqueadores | `spotlessCheck` `PASS`, `detekt` `PASS`, `GoogleDriveClientTest` (29/29) `PASS`, `DriveUploadCoordinatorTest` `PASS`, `BookDeleterTest` `PASS`, `ResponsiveLayoutContractTest` `PASS` |
 | D8 — Identificação automática local | Pendente | — | Pendente | `NOT_RUN` |
 | D12 — Sistema visual editorial | Pendente | — | Pendente | `NOT_RUN` |
 | D9 — Biblioteca por autores e séries | Pendente | — | Pendente | `NOT_RUN` |

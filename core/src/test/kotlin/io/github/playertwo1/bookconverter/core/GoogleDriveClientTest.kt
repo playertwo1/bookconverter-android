@@ -613,4 +613,69 @@ class GoogleDriveClientTest {
         assertEquals(DriveFolder("created_1", "BookConverter"), folder)
         assertEquals(2, server.requestCount)
     }
+
+    @Test
+    fun uploadFileIncludesRevisionKeyInAppProperties() {
+        json(200, """{"id":"file_rev_1","name":"Duna-pt-BR.epub","webViewLink":"https://drive.google.com/file/d/file_rev_1/view"}""")
+
+        val uploaded = api.uploadFile(
+            accessToken = "token_rev",
+            folderId = "folder_bc",
+            fileName = "Duna-pt-BR.epub",
+            mimeType = "application/epub+zip",
+            bytes = "epub-bytes".toByteArray(Charsets.UTF_8),
+            revisionKey = "rev_abc_123",
+        )
+
+        assertEquals("file_rev_1", uploaded.id)
+        val req = server.takeRequest()
+        val body = req.body.readUtf8()
+        assertTrue(body.contains(""""appProperties":{"bookconverterRevisionKey":"rev_abc_123"}"""))
+    }
+
+    @Test
+    fun findUploadedFileByRevisionQueriesByRevisionKeyAndFolder() {
+        json(200, """{"files":[{"id":"existing_1","name":"Duna-pt-BR.epub","webViewLink":"https://drive.google.com/file/d/existing_1/view"}]}""")
+
+        val found = api.findUploadedFileByRevision(
+            accessToken = "token_find_rev",
+            folderId = "folder_bc",
+            revisionKey = "rev_abc_123",
+        )
+
+        assertEquals(
+            DriveUploadedFile("existing_1", "Duna-pt-BR.epub", "https://drive.google.com/file/d/existing_1/view"),
+            found,
+        )
+        val req = server.takeRequest()
+        val url = req.requestUrl!!
+        val q = url.queryParameter("q").orEmpty()
+        assertTrue(q.contains("appProperties has { key='bookconverterRevisionKey' and value='rev_abc_123' }"))
+        assertTrue(q.contains("trashed=false"))
+        assertTrue(q.contains("'folder_bc' in parents"))
+
+        json(200, """{"files":[]}""")
+        assertNull(api.findUploadedFileByRevision("token_find_rev", "folder_bc", "rev_missing"))
+    }
+
+    @Test
+    fun classifyApiErrorDistinguishes401Quota403Permission403404And429And5xx() {
+        json(401, """{"error":{"code":401,"message":"Invalid Credentials"}}""")
+        assertEquals(ErrorKind.SIGNED_OUT, kindOf { api.listFolders("t") })
+
+        json(403, """{"error":{"errors":[{"reason":"userRateLimitExceeded"}]}}""")
+        assertEquals(ErrorKind.RATE_LIMIT, kindOf { api.listFolders("t") })
+
+        json(403, """{"error":{"errors":[{"reason":"insufficientPermissions"}]}}""")
+        assertEquals(ErrorKind.SIGNED_OUT, kindOf { api.listFolders("t") })
+
+        json(404, """{"error":{"code":404,"message":"File not found"}}""")
+        assertEquals(ErrorKind.OTHER, kindOf { api.listFolders("t") })
+
+        json(429, """{"error":{"code":429,"message":"Too many requests"}}""")
+        assertEquals(ErrorKind.RATE_LIMIT, kindOf { api.listFolders("t") })
+
+        json(503, """{"error":{"code":503,"message":"Backend Error"}}""")
+        assertEquals(ErrorKind.SERVER, kindOf { api.listFolders("t") })
+    }
 }
