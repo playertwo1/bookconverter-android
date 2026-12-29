@@ -80,6 +80,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import io.github.playertwo1.bookconverter.core.metadata.EnrichmentStatus
 import io.github.playertwo1.bookconverter.core.metadata.parsePendingReview
+import io.github.playertwo1.bookconverter.data.Book
 import io.github.playertwo1.bookconverter.data.BookAuthor
 import io.github.playertwo1.bookconverter.data.MetadataEnrichmentMode
 import io.github.playertwo1.bookconverter.ui.components.AdaptiveControlsDefaults
@@ -1128,7 +1129,7 @@ private fun EditorialBookRow(
 
         if (!selectionMode) {
             BookRowOverflowMenu(
-                bookTitle = book.title,
+                book = book,
                 deleting = deleting,
                 actions = actions,
                 expanded = menuExpanded,
@@ -1436,7 +1437,7 @@ private fun SeriesVolumeRow(
         }
         if (!selectionMode) {
             BookRowOverflowMenu(
-                bookTitle = book.title,
+                book = book,
                 deleting = deleting,
                 actions = actions,
                 expanded = menuExpanded,
@@ -1454,7 +1455,7 @@ private fun SeriesVolumeRow(
 
 @Composable
 private fun BookRowOverflowMenu(
-    bookTitle: String,
+    book: Book,
     deleting: Boolean,
     actions: BookRowActions,
     expanded: Boolean,
@@ -1475,7 +1476,7 @@ private fun BookRowOverflowMenu(
             enabled = !deleting,
             modifier = Modifier
                 .defaultMinSize(minWidth = spacing.touchTarget, minHeight = spacing.touchTarget)
-                .semantics { contentDescription = "Ações para $bookTitle" },
+                .semantics { contentDescription = "Ações para ${book.title}" },
         ) {
             Icon(
                 imageVector = EditorialIcons.MoreVert,
@@ -1527,6 +1528,7 @@ private fun BookRowOverflowMenu(
                     )
                 },
                 enabled = !deleting,
+                modifier = Modifier.semantics { contentDescription = "Excluir livro ${book.title}" },
                 onClick = {
                     onDismiss()
                     onRequestDelete()

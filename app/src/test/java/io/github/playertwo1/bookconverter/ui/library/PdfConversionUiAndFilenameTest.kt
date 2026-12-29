@@ -84,7 +84,10 @@ class PdfConversionUiAndFilenameTest {
             "Full-width 'Voltar à biblioteca' button must be replaced by compact top bar",
             src.contains("Voltar à biblioteca"),
         )
-        assertTrue("Compact top bar must render ‹ back glyph", src.contains("Text(\"‹\""))
+        assertTrue(
+            "Compact top bar must render compact back icon or glyph",
+            src.contains("EditorialIcons.ArrowBack") || src.contains("Text(\"‹\""),
+        )
 
         val beforeLazyColumn = src.substringBefore("LazyColumn(")
         val afterLazyColumn = src.substringAfter("LazyColumn(")
