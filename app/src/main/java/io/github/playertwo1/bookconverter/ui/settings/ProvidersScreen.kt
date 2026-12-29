@@ -199,30 +199,44 @@ fun ProvidersScreen(onBack: () -> Unit) {
         }
     }
 
-    val removalProvider = providerNameToRemoveKey?.let { name ->
+    val removalRow = providerNameToRemoveKey?.let { name ->
         Provider.entries.firstOrNull { it.name == name }
-    }?.takeIf { p -> rows.any { it.provider == p && it.hasStoredKey } }
-    val showRemoveLocalDialog = removalProvider == null &&
+    }?.let { p -> rows.firstOrNull { it.provider == p && it.hasStoredKey } }
+    val showRemoveLocalDialog = removalRow == null &&
         confirmRemoveLocalConfig &&
         rows.any { it.provider == Provider.LOCAL && it.hasKey }
-    if (removalProvider != null || showRemoveLocalDialog) {
-        val targetProvider = removalProvider
+    if (removalRow != null || showRemoveLocalDialog) {
+        val targetProvider = removalRow?.provider
+        val multiple = (removalRow?.keyCount ?: 0) > 1
         DestructiveConfirmDialog(
-            title = if (targetProvider != null) "Remover chave de API?" else "Remover servidor local?",
-            message = if (targetProvider != null) {
-                "Deseja remover a chave de API salva para ${targetProvider.label}?"
-            } else {
-                "Deseja remover a URL e as credenciais salvas para ${Provider.LOCAL.label}?"
+            title = when {
+                targetProvider == null -> "Remover servidor local?"
+                multiple -> "Remover chaves de API?"
+                else -> "Remover chave de API?"
+            },
+            message = when {
+                targetProvider == null ->
+                    "Deseja remover a URL e as credenciais salvas para ${Provider.LOCAL.label}?"
+                multiple ->
+                    "Deseja remover todas as ${removalRow.keyCount} chaves de API salvas para ${targetProvider.label}?"
+                else ->
+                    "Deseja remover a chave de API salva para ${targetProvider.label}?"
             },
             secondaryMessage = when {
                 targetProvider == Provider.LOCAL ->
                     "O servidor local continuará configurado, mas as requisições passarão a ser enviadas sem cabeçalho Authorization."
+                targetProvider != null && multiple ->
+                    "As traduções com ${targetProvider.label} ficarão indisponíveis até que você salve novas chaves."
                 targetProvider != null ->
                     "As traduções com ${targetProvider.label} ficarão indisponíveis até que você salve uma nova chave."
                 else ->
                     "Você poderá configurar novamente a URL do Ollama ou LM Studio quando quiser."
             },
-            confirmLabel = if (targetProvider != null) "Remover chave" else "Remover servidor",
+            confirmLabel = when {
+                targetProvider == null -> "Remover servidor"
+                multiple -> "Remover chaves"
+                else -> "Remover chave"
+            },
             onConfirm = {
                 if (targetProvider != null) {
                     providerNameToRemoveKey = null
@@ -470,28 +484,39 @@ internal fun ChatGptFields(
 }
 
 @Composable
-private fun statusLine(row: ProviderRow): Pair<String, Color> = when {
-    row.signingIn -> "Aguardando o login no navegador…" to BookconverterTheme.colors.textSecondary
+private fun statusLine(row: ProviderRow): Pair<String, Color> {
+    val text = providerStatusLineText(row)
+    val isFailed = (row.provider == Provider.CHATGPT && row.check is Check.Failed) ||
+        (row.provider != Provider.CHATGPT && row.hasKey && row.check is Check.Failed)
+    val color = if (isFailed && !row.signingIn) BookconverterTheme.colors.danger else BookconverterTheme.colors.textSecondary
+    return text to color
+}
+
+internal fun providerStatusLineText(row: ProviderRow): String = when {
+    row.signingIn -> "Aguardando o login no navegador…"
     // A failed sign-in leaves no session; its message must win over the plain "não conectado".
-    row.provider == Provider.CHATGPT && row.check is Check.Failed -> (row.check as Check.Failed).message to BookconverterTheme.colors.danger
-    row.provider == Provider.CHATGPT && !row.hasKey -> "Não conectado · entrar com a conta" to BookconverterTheme.colors.textSecondary
+    row.provider == Provider.CHATGPT && row.check is Check.Failed -> row.check.message
+    row.provider == Provider.CHATGPT && !row.hasKey -> "Não conectado · entrar com a conta"
     row.provider == Provider.CHATGPT ->
         "Conectado como ${row.account}" +
-            ((row.check as? Check.Ok)?.let { " · ${count(it.models)} modelos" } ?: "") to BookconverterTheme.colors.textSecondary
-    !row.hasKey && row.provider == Provider.LOCAL -> "Não configurado" to BookconverterTheme.colors.textSecondary
-    !row.hasKey -> "Sem chave" to BookconverterTheme.colors.textSecondary
+            ((row.check as? Check.Ok)?.let { " · ${count(it.models)} modelos" } ?: "")
+    !row.hasKey && row.provider == Provider.LOCAL -> "Não configurado"
+    !row.hasKey -> "Sem chave"
     else -> when (val c = row.check) {
-        Check.Idle -> {
-            val idleLabel = if (row.provider == Provider.LOCAL) {
-                "Servidor salvo · verificar conexão"
-            } else {
-                "Chave salva · verificar conexão"
-            }
-            idleLabel to BookconverterTheme.colors.textSecondary
+        Check.Idle -> when {
+            row.provider == Provider.LOCAL && row.keyCount > 1 ->
+                "Servidor salvo · ${row.keyCount} chaves · verificar conexão"
+            row.provider == Provider.LOCAL -> "Servidor salvo · verificar conexão"
+            row.keyCount > 1 -> "${row.keyCount} chaves salvas · verificar conexão"
+            else -> "Chave salva · verificar conexão"
         }
-        Check.Running -> "Verificando…" to BookconverterTheme.colors.textSecondary
-        is Check.Ok -> "Conectado · ${count(c.models)} modelos" to BookconverterTheme.colors.textSecondary
-        is Check.Failed -> c.message to BookconverterTheme.colors.danger
+        Check.Running -> "Verificando…"
+        is Check.Ok -> if (row.keyCount > 1) {
+            "Conectado · ${row.keyCount} chaves · ${count(c.models)} modelos"
+        } else {
+            "Conectado · ${count(c.models)} modelos"
+        }
+        is Check.Failed -> c.message
     }
 }
 
@@ -560,15 +585,29 @@ internal fun ProviderFields(
         },
         label = if (isLocal) "Chave de API (opcional)" else "Chave de API",
         placeholder = when {
+            row.keyCount > 1 -> "${row.keyCount} chaves salvas — deixe em branco para manter"
             row.hasStoredKey -> "Salva — deixe em branco para manter"
             isLocal -> "Opcional — deixe em branco se não precisar"
-            else -> "Cole sua chave"
+            else -> "Cole uma ou mais chaves (vírgula ou quebra de linha)"
         },
         isError = validationError?.target == ProviderFieldErrorTarget.API_KEY,
         imeAction = ImeAction.Next,
         keyboardActions = KeyboardActions(
             onNext = { focusManager.moveFocus(FocusDirection.Down) },
         ),
+        singleLine = false,
+        maxLines = 4,
+        supportingText = {
+            Text(
+                if (isLocal) {
+                    "Opcional. Se o servidor exigir autenticação, informe uma ou mais chaves separadas por vírgula ou quebra de linha."
+                } else {
+                    "Separe várias chaves por vírgula ou quebra de linha para rotação automática em caso de limite ou erro."
+                },
+                color = BookconverterTheme.colors.textTertiary,
+                fontSize = 12.sp,
+            )
+        },
     )
     Spacer(Modifier.height(8.dp))
     OutlinedTextField(
@@ -675,7 +714,7 @@ internal fun ProviderFields(
                 .padding(top = 4.dp)
                 .defaultMinSize(minHeight = AdaptiveControlsDefaults.MinTouchTargetHeight),
             colors = ButtonDefaults.textButtonColors(contentColor = BookconverterTheme.colors.danger),
-        ) { Text("Remover chave", fontSize = 15.sp) }
+        ) { Text(if (row.keyCount > 1) "Remover chaves (${row.keyCount})" else "Remover chave", fontSize = 15.sp) }
     }
     if (isLocal && row.hasKey) {
         TextButton(

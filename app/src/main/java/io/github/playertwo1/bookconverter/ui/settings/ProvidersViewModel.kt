@@ -17,6 +17,8 @@ import io.github.playertwo1.bookconverter.core.provider.ProviderClient
 import io.github.playertwo1.bookconverter.core.provider.ProviderError
 import io.github.playertwo1.bookconverter.data.ProviderSettings
 import io.github.playertwo1.bookconverter.data.ProviderTuning
+import io.github.playertwo1.bookconverter.data.keyCount
+import io.github.playertwo1.bookconverter.data.parseApiKeys
 import io.github.playertwo1.bookconverter.data.resetTuning
 import io.github.playertwo1.bookconverter.data.setTuning
 import io.github.playertwo1.bookconverter.data.tuning
@@ -47,6 +49,7 @@ sealed interface Check {
 data class ProviderRow(
     val provider: Provider,
     val hasKey: Boolean,
+    val keyCount: Int = 0,
     val baseUrl: String?,
     val check: Check,
     /** CHATGPT only: the signed-in account's email. */
@@ -147,6 +150,7 @@ internal fun validateProviderTuning(
 internal interface ProvidersSettingsGateway {
     fun hasKey(p: Provider): Boolean
     fun hasStoredApiKey(p: Provider): Boolean = hasKey(p)
+    fun keyCount(p: Provider): Int = if (hasKey(p)) 1 else 0
     fun baseUrl(p: Provider): String?
     fun setBaseUrl(p: Provider, url: String?): Boolean
     fun setKey(p: Provider, key: String?)
@@ -228,9 +232,11 @@ internal class ProvidersController(
 
     private fun readRow(p: Provider, check: Check? = null, signingIn: Boolean = false): ProviderRow {
         val tuning = settings.tuning(p).clamped()
+        val hasKey = settings.hasKey(p)
         return ProviderRow(
             provider = p,
-            hasKey = settings.hasKey(p),
+            hasKey = hasKey,
+            keyCount = if (hasKey) settings.keyCount(p) else 0,
             baseUrl = settings.baseUrl(p),
             check = check ?: settings.verifiedModels(p)?.let { Check.Ok(it) } ?: Check.Idle,
             account = if (p == Provider.CHATGPT) settings.chatGptTokens()?.let { it.email ?: "conta conectada" } else null,
@@ -275,6 +281,25 @@ internal class ProvidersController(
         _saveConfirmations.update { if (p in it) it - p else it }
     }
 
+    private fun validateApiKeyInput(
+        p: Provider,
+        key: String,
+        parsedKeys: List<String>,
+        currentRow: ProviderRow?,
+    ): String? = when {
+        key.isNotBlank() && parsedKeys.isEmpty() -> recordValidationError(
+            p = p,
+            target = ProviderFieldErrorTarget.API_KEY,
+            message = "Informe ao menos uma chave de API válida.",
+        )
+        p != Provider.LOCAL && currentRow != null && !currentRow.hasKey && parsedKeys.isEmpty() -> recordValidationError(
+            p = p,
+            target = ProviderFieldErrorTarget.API_KEY,
+            message = "Informe uma chave de API para salvar.",
+        )
+        else -> null
+    }
+
     /**
      * Blank [key] keeps the saved key when the provider already has one (so the user can change only the URL or tuning),
      * and returns a validation error when no key is saved yet.
@@ -289,14 +314,8 @@ internal class ProvidersController(
         updateBaseUrl: Boolean = true,
     ): String? {
         val currentRow = _rows.value.firstOrNull { it.provider == p }
-        val requiresApiKey = p != Provider.LOCAL && currentRow != null && !currentRow.hasKey
-        if (requiresApiKey && key.isBlank()) {
-            return recordValidationError(
-                p = p,
-                target = ProviderFieldErrorTarget.API_KEY,
-                message = "Informe uma chave de API para salvar.",
-            )
-        }
+        val parsedKeys = parseApiKeys(key)
+        validateApiKeyInput(p, key, parsedKeys, currentRow)?.let { return it }
         val baseUrlValidationError = validateBaseUrlForSave(p, baseUrl, updateBaseUrl)
         if (baseUrlValidationError != null) {
             return recordValidationError(
@@ -321,7 +340,7 @@ internal class ProvidersController(
         scope.launch {
             val updated = withContext(ioDispatcher) {
                 if (updateBaseUrl) settings.setBaseUrl(p, baseUrl)
-                if (key.isNotBlank()) settings.setKey(p, key)
+                if (parsedKeys.isNotEmpty()) settings.setKey(p, key)
                 if (validatedTuning != null) settings.setTuning(p, validatedTuning)
                 readRow(p)
             }
@@ -566,6 +585,7 @@ class ProvidersViewModel(private val app: Application) : AndroidViewModel(app) {
         settings = object : ProvidersSettingsGateway {
             override fun hasKey(p: Provider): Boolean = settings.hasKey(p)
             override fun hasStoredApiKey(p: Provider): Boolean = settings.hasStoredApiKey(p)
+            override fun keyCount(p: Provider): Int = settings.keyCount(p)
             override fun baseUrl(p: Provider): String? = settings.baseUrl(p)
             override fun setBaseUrl(p: Provider, url: String?): Boolean = settings.setBaseUrl(p, url)
             override fun setKey(p: Provider, key: String?) = settings.setKey(p, key)
