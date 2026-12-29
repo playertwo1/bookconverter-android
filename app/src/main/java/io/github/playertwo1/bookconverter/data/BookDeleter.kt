@@ -22,21 +22,16 @@ sealed interface BookDeleteResult {
 
 object BookDeleter {
 
-    /**
-     * Deletes [privatePath] only if its canonical path is strictly inside [booksDir].
-     * Returns `true` if the file was deleted or was already absent; `false` if the path
-     * falls outside [booksDir] or could not be deleted.
-     */
-    internal fun deletePrivateBookFile(privatePath: String, booksDir: File): Boolean {
-        if (privatePath.isBlank()) return false
-        val canonicalBooksDir = booksDir.canonicalFile.toPath().let { path ->
+    private fun deleteFileStrictlyInsideDir(filePath: String, rootDir: File): Boolean {
+        if (filePath.isBlank()) return false
+        val canonicalRootDir = rootDir.canonicalFile.toPath().let { path ->
             if (Files.exists(path)) path.toRealPath() else path
         }
-        val rawTarget = File(privatePath)
+        val rawTarget = File(filePath)
         val rawPath = rawTarget.toPath()
         if (Files.isSymbolicLink(rawPath)) {
             val resolvedLink = runCatching { rawPath.toRealPath() }.getOrNull() ?: return false
-            if (!resolvedLink.startsWith(canonicalBooksDir) || resolvedLink == canonicalBooksDir) {
+            if (!resolvedLink.startsWith(canonicalRootDir) || resolvedLink == canonicalRootDir) {
                 return false
             }
         }
@@ -46,17 +41,35 @@ object BookDeleter {
         } else {
             canonicalTarget.toPath()
         }
-        if (!targetPath.startsWith(canonicalBooksDir) || targetPath == canonicalBooksDir) {
+        if (!targetPath.startsWith(canonicalRootDir) || targetPath == canonicalRootDir) {
             return false
         }
         return !canonicalTarget.exists() || canonicalTarget.delete()
     }
 
     /**
+     * Deletes [privatePath] only if its canonical path is strictly inside [booksDir].
+     * Returns `true` if the file was deleted or was already absent; `false` if the path
+     * falls outside [booksDir] or could not be deleted.
+     */
+    internal fun deletePrivateBookFile(privatePath: String, booksDir: File): Boolean = deleteFileStrictlyInsideDir(privatePath, booksDir)
+
+    /**
+     * Deletes [coverPath] only if its canonical path is strictly inside [coversDir].
+     * Returns `true` if [coverPath] is null/blank or if the file was deleted/absent; `false` if
+     * the path falls outside [coversDir] or could not be deleted.
+     */
+    internal fun deletePrivateCoverFile(coverPath: String?, coversDir: File): Boolean {
+        if (coverPath.isNullOrBlank()) return true
+        return deleteFileStrictlyInsideDir(coverPath, coversDir)
+    }
+
+    /**
      * Cancels any active/queued translations for [bookId], quiesces background translation
      * executors via [QueueManager.withQuiescedWorkers], deletes the [Book] row (cascading
-     * `TranslationJob` and `TranslationChunk` via foreign keys), removes its private EPUB
-     * file inside `filesDir/books`, and resumes any remaining runnable jobs for other books.
+     * `TranslationJob`, `TranslationChunk`, and `BookAuthor` via foreign keys), removes its private
+     * EPUB file inside `filesDir/books` and cover inside `filesDir/covers`, and resumes any
+     * remaining runnable jobs for other books.
      */
     suspend fun deleteBook(context: Context, bookId: Long): BookDeleteResult = withContext(Dispatchers.IO) {
         val app = context.applicationContext
@@ -64,6 +77,7 @@ object BookDeleter {
         val bookDao = db.books()
         val translationDao = db.translations()
         val booksDir = File(app.filesDir, "books")
+        val coversDir = File(app.filesDir, "covers")
 
         deleteBookInternal(
             bookId = bookId,
@@ -72,10 +86,12 @@ object BookDeleter {
             findBook = { id -> bookDao.byId(id) },
             deleteBookRow = { id -> bookDao.deleteById(id) },
             deleteFile = { path -> deletePrivateBookFile(path, booksDir) },
+            deleteCover = { path -> deletePrivateCoverFile(path, coversDir) },
             resumeRemainingQueue = { QueueManager.resumeIfPending(app) },
         )
     }
 
+    @Suppress("LongParameterList")
     internal suspend fun deleteBookInternal(
         bookId: Long,
         cancelActiveJobs: suspend (bookId: Long, now: Long) -> Int,
@@ -84,6 +100,7 @@ object BookDeleter {
         deleteBookRow: suspend (bookId: Long) -> Int,
         deleteFile: (privatePath: String) -> Boolean,
         resumeRemainingQueue: suspend () -> Unit,
+        deleteCover: (coverPath: String?) -> Boolean = { true },
         nowProvider: () -> Long = { System.currentTimeMillis() },
     ): BookDeleteResult {
         // Mark any active/queued jobs for this book CANCELLED before quiescing so an active
@@ -100,6 +117,7 @@ object BookDeleter {
                     return@withQuiescedWorkers BookDeleteResult.NotFound
                 }
                 val fileDeleted = deleteFile(book.privatePath)
+                deleteCover(book.coverPath)
                 BookDeleteResult.Deleted(
                     bookId = book.id,
                     bookTitle = book.title,

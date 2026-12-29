@@ -40,6 +40,13 @@ data class Book(
     val metadataSourcesJson: String? = null,
     val charactersJson: String? = null,
     val locationsJson: String? = null,
+    val coverPath: String? = null,
+    val coverSource: String? = null,
+    val enrichmentStatus: String = "LOCAL_ONLY",
+    val metadataRevision: Int = 1,
+    val fieldSourcesJson: String? = null,
+    val pendingReviewJson: String? = null,
+    val titleIsProvisional: Boolean = false,
 )
 
 @Dao
@@ -94,8 +101,9 @@ interface BookDao {
         SeriesMemoryEntry::class,
         TranslationCacheEntry::class,
         DriveUploadTask::class,
+        BookAuthor::class,
     ],
-    version = 13,
+    version = 14,
     exportSchema = true,
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -103,6 +111,7 @@ abstract class AppDatabase : RoomDatabase() {
     abstract fun translations(): TranslationDao
     abstract fun series(): SeriesDao
     abstract fun driveUploads(): DriveUploadDao
+    abstract fun bookAuthors(): BookAuthorDao
 
     companion object {
         const val NAME = "bookconverter.db"
@@ -348,6 +357,46 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_13_14 = object : Migration(13, 14) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `BookAuthor` (
+                        `bookId` INTEGER NOT NULL,
+                        `authorOrder` INTEGER NOT NULL,
+                        `displayName` TEXT NOT NULL,
+                        `normalizedName` TEXT NOT NULL,
+                        PRIMARY KEY(`bookId`, `authorOrder`),
+                        FOREIGN KEY(`bookId`) REFERENCES `Book`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE
+                    )
+                    """.trimIndent(),
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_BookAuthor_normalizedName` ON `BookAuthor` (`normalizedName`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_BookAuthor_bookId` ON `BookAuthor` (`bookId`)")
+
+                db.execSQL("ALTER TABLE `Book` ADD COLUMN `coverPath` TEXT DEFAULT NULL")
+                db.execSQL("ALTER TABLE `Book` ADD COLUMN `coverSource` TEXT DEFAULT NULL")
+                db.execSQL("ALTER TABLE `Book` ADD COLUMN `enrichmentStatus` TEXT NOT NULL DEFAULT 'LOCAL_ONLY'")
+                db.execSQL("ALTER TABLE `Book` ADD COLUMN `metadataRevision` INTEGER NOT NULL DEFAULT 1")
+                db.execSQL("ALTER TABLE `Book` ADD COLUMN `fieldSourcesJson` TEXT DEFAULT NULL")
+                db.execSQL("ALTER TABLE `Book` ADD COLUMN `pendingReviewJson` TEXT DEFAULT NULL")
+                db.execSQL("ALTER TABLE `Book` ADD COLUMN `titleIsProvisional` INTEGER NOT NULL DEFAULT 0")
+
+                db.query("SELECT `id`, `author` FROM `Book` WHERE `author` IS NOT NULL AND TRIM(`author`) != ''").use { cursor ->
+                    while (cursor.moveToNext()) {
+                        val bookId = cursor.getLong(0)
+                        val rawAuthor = cursor.getString(1)?.trim().orEmpty()
+                        if (rawAuthor.isNotEmpty()) {
+                            db.execSQL(
+                                "INSERT OR IGNORE INTO `BookAuthor` (`bookId`, `authorOrder`, `displayName`, `normalizedName`) VALUES (?, 0, ?, ?)",
+                                arrayOf<Any>(bookId, rawAuthor, normalizeAuthorName(rawAuthor)),
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
         @Volatile
         private var instance: AppDatabase? = null
 
@@ -366,6 +415,7 @@ abstract class AppDatabase : RoomDatabase() {
                     MIGRATION_10_11,
                     MIGRATION_11_12,
                     MIGRATION_12_13,
+                    MIGRATION_13_14,
                 )
                 .build()
                 .also { instance = it }

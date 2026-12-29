@@ -500,6 +500,7 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
     private val db = AppDatabase.get(app)
     private val dao = db.books()
     private val seriesDao = db.series()
+    private val bookAuthorDao = db.bookAuthors()
     private val providerSettings = ProviderSettings(app)
 
     private val _hasConfiguredProvider = MutableStateFlow(true)
@@ -646,7 +647,15 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
         val name = resolveDisplayName(uri)
         val stream = resolver.openInputStream(uri) ?: error("não consegui abrir o arquivo")
         stream.use {
-            importEpub(it, name, File(app.filesDir, "books"), dao, seriesDao = seriesDao)
+            importEpub(
+                input = it,
+                sourceName = name,
+                booksDir = File(app.filesDir, "books"),
+                dao = dao,
+                seriesDao = seriesDao,
+                bookAuthorDao = bookAuthorDao,
+                coversDir = File(app.filesDir, "covers"),
+            )
         }
     }
 

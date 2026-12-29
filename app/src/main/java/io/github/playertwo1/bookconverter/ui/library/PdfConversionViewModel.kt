@@ -793,11 +793,13 @@ class PdfConversionViewModel(app: Application) : AndroidViewModel(app) {
                     withContext(Dispatchers.IO) {
                         file.inputStream().buffered().use { input ->
                             importEpub(
-                                input,
-                                exportFileName,
-                                File(getApplication<Application>().filesDir, "books"),
-                                database.books(),
+                                input = input,
+                                sourceName = exportFileName,
+                                booksDir = File(getApplication<Application>().filesDir, "books"),
+                                dao = database.books(),
                                 seriesDao = database.series(),
+                                bookAuthorDao = database.bookAuthors(),
+                                coversDir = File(getApplication<Application>().filesDir, "covers"),
                             ).book.id
                         }
                     }
