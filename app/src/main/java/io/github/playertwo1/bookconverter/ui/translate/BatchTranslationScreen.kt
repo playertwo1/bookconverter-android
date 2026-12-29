@@ -30,6 +30,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -70,6 +71,7 @@ import io.github.playertwo1.bookconverter.ui.count
 import io.github.playertwo1.bookconverter.ui.languageLabel
 import io.github.playertwo1.bookconverter.ui.sizeLabel
 import io.github.playertwo1.bookconverter.ui.theme.BookconverterTheme
+import io.github.playertwo1.bookconverter.ui.theme.EditorialIcons
 import io.github.playertwo1.bookconverter.ui.theme.PrimaryButton
 import io.github.playertwo1.bookconverter.ui.theme.WarningBanner
 import io.github.playertwo1.bookconverter.ui.theme.bookconverterTextFieldColors
@@ -166,22 +168,21 @@ fun BatchTranslationScreen(
                         .semantics { contentDescription = "Voltar" },
                     contentAlignment = Alignment.Center,
                 ) {
-                    Text(
-                        "‹",
-                        fontSize = 28.sp,
-                        color = if (state.starting) {
+                    Icon(
+                        imageVector = EditorialIcons.ArrowBack,
+                        contentDescription = null,
+                        tint = if (state.starting) {
                             BookconverterTheme.colors.textTertiary
                         } else {
                             BookconverterTheme.colors.textPrimary
                         },
-                        modifier = Modifier.clearAndSetSemantics {},
+                        modifier = Modifier.size(22.dp).clearAndSetSemantics {},
                     )
                 }
                 Text(
                     "Tradução em lote",
-                    fontSize = 17.sp,
+                    style = BookconverterTheme.typography.editorialTitle,
                     color = BookconverterTheme.colors.textPrimary,
-                    fontWeight = FontWeight.SemiBold,
                 )
             }
 

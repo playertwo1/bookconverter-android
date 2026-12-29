@@ -1,5 +1,7 @@
 package io.github.playertwo1.bookconverter.ui.activity
 
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -26,8 +28,8 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
@@ -42,11 +44,13 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -61,10 +65,16 @@ import io.github.playertwo1.bookconverter.ui.components.JobStatusBadge
 import io.github.playertwo1.bookconverter.ui.count
 import io.github.playertwo1.bookconverter.ui.theme.BookconverterTheme
 import io.github.playertwo1.bookconverter.ui.theme.DangerButton
+import io.github.playertwo1.bookconverter.ui.theme.EditorialEmptyState
+import io.github.playertwo1.bookconverter.ui.theme.EditorialErrorBanner
+import io.github.playertwo1.bookconverter.ui.theme.EditorialIcons
+import io.github.playertwo1.bookconverter.ui.theme.EditorialSectionHeader
+import io.github.playertwo1.bookconverter.ui.theme.EditorialStatusPill
+import io.github.playertwo1.bookconverter.ui.theme.EditorialTone
 import io.github.playertwo1.bookconverter.ui.theme.PrimaryButton
-import io.github.playertwo1.bookconverter.ui.theme.Serif
 import io.github.playertwo1.bookconverter.ui.theme.WarningBanner
 import io.github.playertwo1.bookconverter.ui.theme.bookconverterTextFieldColors
+import io.github.playertwo1.bookconverter.ui.theme.rememberReducedMotionEnabled
 import io.github.playertwo1.bookconverter.worker.TranslationWorker
 import androidx.compose.material3.Surface as M3Surface
 
@@ -89,8 +99,19 @@ fun ActivityScreen(
             contentPadding = PaddingValues(start = 24.dp, end = 24.dp, top = 24.dp, bottom = 96.dp),
         ) {
             item {
-                Text("Atividade", style = MaterialTheme.typography.displaySmall, color = BookconverterTheme.colors.textPrimary)
-                Spacer(Modifier.height(20.dp))
+                Text(
+                    text = "Atividade",
+                    style = BookconverterTheme.typography.editorialDisplay,
+                    color = BookconverterTheme.colors.textPrimary,
+                    modifier = Modifier.semantics { heading() },
+                )
+                Spacer(Modifier.height(BookconverterTheme.spacing.xxs))
+                Text(
+                    text = "Acompanhe as conversões, traduções e processamentos em andamento.",
+                    style = BookconverterTheme.typography.authorText,
+                    color = BookconverterTheme.colors.textSecondary,
+                )
+                Spacer(Modifier.height(BookconverterTheme.spacing.lg))
             }
 
             uiState.feedback?.let { banner ->
@@ -254,13 +275,12 @@ private fun ActivityFeedbackBannerCard(
 
 @Composable
 private fun SectionHeader(title: String) {
-    Text(
-        text = title,
-        color = BookconverterTheme.colors.textPrimary,
-        fontFamily = Serif,
-        fontWeight = FontWeight.Bold,
-        fontSize = 20.sp,
-        modifier = Modifier.padding(top = 12.dp, bottom = 12.dp),
+    EditorialSectionHeader(
+        title = title,
+        modifier = Modifier.padding(
+            top = BookconverterTheme.spacing.sm,
+            bottom = BookconverterTheme.spacing.sm,
+        ),
     )
 }
 
@@ -279,36 +299,55 @@ private fun ActiveJobCard(
     val percent = if (job.blockTotal > 0) (job.blockDone * 100 / job.blockTotal) else 0
     val progress = if (job.blockTotal > 0) job.blockDone.toFloat() / job.blockTotal.toFloat() else 0f
     val totalTokens = job.inputTokens + job.outputTokens
+    val motion = BookconverterTheme.motion
+    val reducedMotion = rememberReducedMotionEnabled()
+    val animatedProgress by animateFloatAsState(
+        targetValue = progress.coerceIn(0f, 1f),
+        animationSpec = tween(durationMillis = motion.durationOrZero(motion.stateChangeMs, reducedMotion)),
+        label = "activity-job-progress",
+    )
+    val phaseAnnouncement = when (job.status) {
+        JobStatus.RUNNING -> "Tradução em andamento"
+        JobStatus.WAITING_BATCH -> "Aguardando lote na nuvem"
+        JobStatus.WAITING_NETWORK -> "Aguardando conexão com a internet"
+        JobStatus.WAITING_RATE_LIMIT -> "Aguardando limite de requisições"
+        JobStatus.PAUSED -> "Tradução pausada"
+        JobStatus.PAUSED_BUDGET -> "Tradução pausada pelo teto de tokens"
+        else -> ""
+    }
 
     M3Surface(
         modifier = Modifier.fillMaxWidth(),
         color = BookconverterTheme.colors.surface,
-        shape = RoundedCornerShape(16.dp),
+        shape = RoundedCornerShape(BookconverterTheme.radii.card),
         border = BorderStroke(1.dp, BookconverterTheme.colors.stroke),
     ) {
-        Column(Modifier.padding(16.dp)) {
+        Column(Modifier.padding(BookconverterTheme.spacing.md)) {
             // Header: Title, author & Status Badge
             Row(
                 Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.Top,
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
-                Column(Modifier.weight(1f).padding(end = 8.dp)) {
+                Column(Modifier.weight(1f).padding(end = BookconverterTheme.spacing.xs)) {
                     Text(
                         text = job.bookTitle,
                         color = BookconverterTheme.colors.textPrimary,
-                        fontSize = 17.sp,
-                        fontWeight = FontWeight.SemiBold,
+                        style = BookconverterTheme.typography.bookTitle,
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
                     )
                     job.bookAuthor?.takeIf { it.isNotBlank() }?.let { author ->
-                        Text(author, color = BookconverterTheme.colors.textSecondary, fontSize = 13.sp)
+                        Text(
+                            text = author,
+                            color = BookconverterTheme.colors.textSecondary,
+                            style = BookconverterTheme.typography.authorText,
+                        )
                     }
                     Text(
                         "${job.provider} · ${job.modelId}",
                         color = BookconverterTheme.colors.textTertiary,
-                        fontSize = 12.sp,
+                        style = BookconverterTheme.typography.metadataText,
                         modifier = Modifier.padding(top = 2.dp),
                     )
                 }
@@ -319,15 +358,32 @@ private fun ActiveJobCard(
                     if (job.executionMode == "BATCH") {
                         BatchPill()
                     }
-                    JobStatusBadge(status = job.status)
+                    Box(
+                        modifier = Modifier.semantics {
+                            liveRegion = LiveRegionMode.Polite
+                            if (phaseAnnouncement.isNotEmpty()) {
+                                contentDescription = phaseAnnouncement
+                            }
+                        },
+                    ) {
+                        JobStatusBadge(status = job.status)
+                    }
                 }
             }
 
-            Spacer(Modifier.height(16.dp))
+            Spacer(Modifier.height(BookconverterTheme.spacing.md))
+
+            Text(
+                text = "$percent%",
+                color = BookconverterTheme.colors.accentText,
+                style = BookconverterTheme.typography.tabularNumber.copy(fontSize = 20.sp, lineHeight = 24.sp),
+            )
+
+            Spacer(Modifier.height(BookconverterTheme.spacing.xs))
 
             // Progress bar
             LinearProgressIndicator(
-                progress = { progress.coerceIn(0f, 1f) },
+                progress = { animatedProgress },
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(8.dp)
@@ -336,7 +392,7 @@ private fun ActiveJobCard(
                 trackColor = BookconverterTheme.colors.field,
             )
 
-            Spacer(Modifier.height(8.dp))
+            Spacer(Modifier.height(BookconverterTheme.spacing.xs))
 
             // Progress text: Blocks and Tokens
             Row(
@@ -345,10 +401,9 @@ private fun ActiveJobCard(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
-                    "${count(job.blockDone)} / ${count(job.blockTotal)} blocos · $percent%",
+                    "${count(job.blockDone)} / ${count(job.blockTotal)} blocos",
                     color = BookconverterTheme.colors.textPrimary,
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.Medium,
+                    style = BookconverterTheme.typography.tabularNumber,
                 )
                 val budget = job.tokenBudget
                 val tokenText = if (budget != null) {
@@ -356,7 +411,11 @@ private fun ActiveJobCard(
                 } else {
                     "${count(totalTokens)} tokens"
                 }
-                Text(tokenText, color = BookconverterTheme.colors.textSecondary, fontSize = 12.sp)
+                Text(
+                    tokenText,
+                    color = BookconverterTheme.colors.textSecondary,
+                    style = BookconverterTheme.typography.metadataText,
+                )
             }
 
             // Alert banner if waiting or paused budget
@@ -427,18 +486,24 @@ private fun ActiveJobCard(
                         Button(
                             onClick = onPause,
                             modifier = Modifier.weight(1f).defaultMinSize(minHeight = AdaptiveControlsDefaults.MinTouchTargetHeight),
-                            shape = RoundedCornerShape(12.dp),
+                            shape = RoundedCornerShape(BookconverterTheme.radii.control),
                             colors = ButtonDefaults.buttonColors(
                                 containerColor = BookconverterTheme.colors.field,
                                 contentColor = BookconverterTheme.colors.textPrimary,
                             ),
                         ) {
+                            Icon(
+                                imageVector = EditorialIcons.Pause,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp),
+                            )
+                            Spacer(Modifier.width(6.dp))
                             Text("Pausar", fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
                         }
                         OutlinedButton(
                             onClick = onCancel,
                             modifier = Modifier.weight(1f).defaultMinSize(minHeight = AdaptiveControlsDefaults.MinTouchTargetHeight),
-                            shape = RoundedCornerShape(12.dp),
+                            shape = RoundedCornerShape(BookconverterTheme.radii.control),
                             border = BorderStroke(1.dp, BookconverterTheme.colors.danger),
                             colors = ButtonDefaults.outlinedButtonColors(contentColor = BookconverterTheme.colors.danger),
                         ) {
@@ -455,6 +520,12 @@ private fun ActiveJobCard(
                             onClick = { onResume(false) },
                             modifier = Modifier.weight(1f),
                         ) {
+                            Icon(
+                                imageVector = EditorialIcons.Play,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp),
+                            )
+                            Spacer(Modifier.width(6.dp))
                             Text("Retomar", fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
                         }
                         OutlinedButton(
@@ -684,12 +755,8 @@ private fun HistoryJobCard(
                         )
                     }
                     job.failureReason?.takeIf { it.isNotBlank() }?.let { reason ->
-                        Text(
-                            "Motivo: $reason",
-                            color = BookconverterTheme.colors.danger,
-                            fontSize = 12.sp,
-                            modifier = Modifier.padding(top = 6.dp),
-                        )
+                        Spacer(Modifier.height(BookconverterTheme.spacing.xs))
+                        EditorialErrorBanner(message = "Motivo: $reason")
                     }
                 }
                 else -> {
@@ -780,20 +847,11 @@ private fun HistoryJobCard(
 
 @Composable
 private fun BatchPill() {
-    Box(
-        Modifier
-            .clip(RoundedCornerShape(50))
-            .background(BookconverterTheme.colors.accentSoft)
-            .padding(horizontal = 8.dp, vertical = 2.dp),
-        contentAlignment = Alignment.Center,
-    ) {
-        Text(
-            text = "Batch",
-            color = BookconverterTheme.colors.accentText,
-            fontSize = 11.sp,
-            fontWeight = FontWeight.SemiBold,
-        )
-    }
+    EditorialStatusPill(
+        label = "Batch",
+        tone = EditorialTone.Accent,
+        icon = EditorialIcons.CloudDone,
+    )
 }
 
 @Composable
@@ -823,44 +881,14 @@ private fun AlertBanner(
 private fun EmptyActivityView(
     onOpenLibrary: () -> Unit,
 ) {
-    Column(
-        Modifier
-            .fillMaxWidth()
-            .padding(top = 72.dp, bottom = 48.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-    ) {
-        Box(
-            Modifier
-                .size(64.dp)
-                .clip(CircleShape)
-                .background(BookconverterTheme.colors.field),
-            contentAlignment = Alignment.Center,
-        ) {
-            Box(Modifier.size(16.dp).clip(CircleShape).background(BookconverterTheme.colors.accent))
-        }
-        Spacer(Modifier.height(20.dp))
-        Text(
-            "Nenhuma tradução ativa",
-            color = BookconverterTheme.colors.textPrimary,
-            fontSize = 17.sp,
-            fontWeight = FontWeight.SemiBold,
-        )
-        Spacer(Modifier.height(8.dp))
-        Text(
-            "Inicie a tradução de um livro na Biblioteca para acompanhar a fila, progresso e histórico aqui.",
-            color = BookconverterTheme.colors.textSecondary,
-            fontSize = 13.sp,
-            textAlign = TextAlign.Center,
-            modifier = Modifier.padding(horizontal = 32.dp),
-        )
-        Spacer(Modifier.height(24.dp))
-        PrimaryButton(
-            onClick = onOpenLibrary,
-            minHeight = AdaptiveControlsDefaults.MinTouchTargetHeight,
-        ) {
-            Text("Ir para Biblioteca", fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
-        }
-    }
+    EditorialEmptyState(
+        icon = EditorialIcons.ActivityBolt,
+        title = "Nenhuma tradução ativa",
+        description = "Inicie a tradução de um livro na Biblioteca para acompanhar a fila, progresso e histórico aqui.",
+        actionLabel = "Ir para Biblioteca",
+        onAction = onOpenLibrary,
+        modifier = Modifier.padding(top = BookconverterTheme.spacing.xl),
+    )
 }
 
 @OptIn(ExperimentalLayoutApi::class)

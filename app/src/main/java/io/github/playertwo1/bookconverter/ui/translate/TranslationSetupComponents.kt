@@ -1,5 +1,12 @@
 package io.github.playertwo1.bookconverter.ui.translate
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -53,7 +60,7 @@ import io.github.playertwo1.bookconverter.ui.components.AdaptiveSwitchRow
 import io.github.playertwo1.bookconverter.ui.count
 import io.github.playertwo1.bookconverter.ui.theme.BookconverterTheme
 import io.github.playertwo1.bookconverter.ui.theme.PrimaryButton
-import io.github.playertwo1.bookconverter.ui.theme.Serif
+import io.github.playertwo1.bookconverter.ui.theme.rememberReducedMotionEnabled
 import androidx.compose.material3.Surface as M3Surface
 
 @Composable
@@ -61,10 +68,11 @@ internal fun TranslationSectionTitle(text: String) {
     Text(
         text,
         color = BookconverterTheme.colors.textPrimary,
-        fontFamily = Serif,
-        fontWeight = FontWeight.Bold,
-        fontSize = 24.sp,
-        modifier = Modifier.padding(top = 24.dp, bottom = 12.dp),
+        style = BookconverterTheme.typography.editorialTitle,
+        modifier = Modifier.padding(
+            top = BookconverterTheme.spacing.xl,
+            bottom = BookconverterTheme.spacing.sm,
+        ),
     )
 }
 
@@ -85,11 +93,18 @@ internal fun TranslationChoiceChip(
     unavailable: Boolean = false,
 ) {
     val isInteractive = enabled && !unavailable
+    val motion = BookconverterTheme.motion
+    val reducedMotion = rememberReducedMotionEnabled()
+    val containerColor = androidx.compose.animation.animateColorAsState(
+        targetValue = if (selected) BookconverterTheme.colors.accentSoft else BookconverterTheme.colors.field,
+        animationSpec = tween(durationMillis = motion.durationOrZero(motion.fastFeedbackMs, reducedMotion)),
+        label = "translation-choice-chip-bg",
+    ).value
     Box(
         modifier
-            .defaultMinSize(minHeight = 48.dp)
-            .clip(RoundedCornerShape(50))
-            .background(if (selected) BookconverterTheme.colors.accentSoft else BookconverterTheme.colors.field)
+            .defaultMinSize(minHeight = BookconverterTheme.spacing.touchTarget)
+            .clip(BookconverterTheme.radii.pill)
+            .background(containerColor)
             .selectable(selected = selected, enabled = isInteractive, role = Role.RadioButton, onClick = onClick)
             .padding(vertical = 6.dp, horizontal = 14.dp),
         contentAlignment = Alignment.Center,
@@ -751,14 +766,23 @@ internal fun CollapsibleTranslationOptionsSection(
                 )
             }
 
-            if (expanded) {
-                HorizontalDivider(color = BookconverterTheme.colors.stroke)
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 12.dp),
-                    content = content,
-                )
+            val motion = BookconverterTheme.motion
+            val reducedMotion = rememberReducedMotionEnabled()
+            val expansionDuration = motion.durationOrZero(motion.expansionMs, reducedMotion)
+            AnimatedVisibility(
+                visible = expanded,
+                enter = expandVertically(tween(expansionDuration)) + fadeIn(tween(expansionDuration)),
+                exit = shrinkVertically(tween(expansionDuration)) + fadeOut(tween(expansionDuration)),
+            ) {
+                Column {
+                    HorizontalDivider(color = BookconverterTheme.colors.stroke)
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                        content = content,
+                    )
+                }
             }
         }
     }

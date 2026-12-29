@@ -36,6 +36,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -88,6 +89,7 @@ import io.github.playertwo1.bookconverter.ui.components.AdaptiveSwitchRow
 import io.github.playertwo1.bookconverter.ui.count
 import io.github.playertwo1.bookconverter.ui.series.BookMetadataLookupDialog
 import io.github.playertwo1.bookconverter.ui.theme.BookconverterTheme
+import io.github.playertwo1.bookconverter.ui.theme.EditorialIcons
 import io.github.playertwo1.bookconverter.ui.theme.PrimaryButton
 import io.github.playertwo1.bookconverter.ui.theme.bookconverterTextFieldColors
 import androidx.compose.material3.Surface as M3Surface
@@ -159,18 +161,17 @@ fun NewTranslationScreen(
                         .semantics { contentDescription = "Voltar" },
                     contentAlignment = Alignment.Center,
                 ) {
-                    Text(
-                        "‹",
-                        fontSize = 28.sp,
-                        color = BookconverterTheme.colors.textPrimary,
-                        modifier = Modifier.clearAndSetSemantics {},
+                    Icon(
+                        imageVector = EditorialIcons.ArrowBack,
+                        contentDescription = null,
+                        tint = BookconverterTheme.colors.textPrimary,
+                        modifier = Modifier.size(22.dp).clearAndSetSemantics {},
                     )
                 }
                 Text(
                     "Nova tradução",
-                    fontSize = 17.sp,
+                    style = BookconverterTheme.typography.editorialTitle,
                     color = BookconverterTheme.colors.textPrimary,
-                    fontWeight = FontWeight.SemiBold,
                 )
             }
 

@@ -264,8 +264,7 @@ internal fun QuickTranslateContent(
                         Text(
                             "Texto original",
                             color = BookconverterTheme.colors.textSecondary,
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.SemiBold,
+                            style = BookconverterTheme.typography.sectionHeading,
                         )
                         Row {
                             TextButton(
@@ -316,14 +315,14 @@ internal fun QuickTranslateContent(
                     }
 
                     // Seletor de Provedor, Modelo e Série
-                    Spacer(Modifier.height(16.dp))
+                    Spacer(Modifier.height(BookconverterTheme.spacing.md))
                     M3Surface(
-                        shape = RoundedCornerShape(16.dp),
+                        shape = RoundedCornerShape(BookconverterTheme.radii.card),
                         color = BookconverterTheme.colors.surface,
                         border = BorderStroke(1.dp, BookconverterTheme.colors.stroke),
                         modifier = Modifier.fillMaxWidth(),
                     ) {
-                        Column(Modifier.padding(16.dp)) {
+                        Column(Modifier.padding(BookconverterTheme.spacing.md)) {
                             var providerMenuExpanded by remember { mutableStateOf(false) }
                             val canSelectProvider = state.canEditSourceInputs && state.availableProviders.isNotEmpty()
                             val providerExpanded = providerMenuExpanded && canSelectProvider

@@ -3,6 +3,7 @@ package io.github.playertwo1.bookconverter.ui
 import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.Crossfade
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.core.updateTransition
@@ -268,62 +269,70 @@ fun AppScaffold(
                             )
                         }
                     } else {
-                        saveableStateHolder.SaveableStateProvider("main-tabs") {
-                            Box(Modifier.fillMaxSize()) {
-                                when (tab) {
-                                    Tab.Biblioteca -> LibraryScreen(
-                                        onOpenBook = { openBookId = it },
-                                        onBatchTranslate = { ids -> translateBookIds = ids },
-                                        onReviewExport = { reviewJobId = it },
-                                        onOpenActivity = {
-                                            openBookId = null
-                                            tab = Tab.Atividade
-                                        },
-                                        onOpenQuickTranslate = { showQuickTranslate = true },
-                                        onConvertPdf = { showPdfConversion = true },
-                                        onOpenScannedPdf = {
-                                            pendingScannedPdfUri = null
-                                            showScannedPdf = true
-                                        },
-                                        onOpenProviders = { showProviders = true },
-                                        restoreBannerMessage = restoreBannerMessage,
-                                        onDismissRestoreBanner = { restoreBannerMessage = null },
-                                        externalMessage = libraryStatusMessage,
-                                        onConsumeExternalMessage = { libraryStatusMessage = null },
-                                    )
-                                    Tab.Series -> SeriesScreen(
-                                        onOpenSeries = { openSeriesId = it },
-                                    )
-                                    Tab.Atividade -> ActivityScreen(
-                                        onReviewExport = { reviewJobId = it },
-                                        onOpenProviders = { showProviders = true },
-                                        onOpenLibrary = { tab = Tab.Biblioteca },
-                                        onStartNewTranslation = { translateBookId = it },
-                                    )
-                                    Tab.Ajustes -> SettingsScreen(
-                                        onOpenProviders = { showProviders = true },
-                                        onRestoreCompleted = { message ->
-                                            openBookId = null
-                                            translateBookId = null
-                                            translateBookIds = emptyList()
-                                            reviewJobId = null
-                                            openSeriesId = null
-                                            showProviders = false
-                                            showQuickTranslate = false
-                                            showPdfConversion = false
-                                            showScannedPdf = false
-                                            pendingScannedPdfUri = null
-                                            tab = Tab.Biblioteca
-                                            onRestoreCompleted(message)
-                                        },
-                                    )
+                        Box(Modifier.fillMaxSize()) {
+                            Crossfade(
+                                targetState = tab,
+                                animationSpec = tween(
+                                    durationMillis = motion.durationOrZero(motion.stateChangeMs, reducedMotion),
+                                ),
+                                label = "main-tab-crossfade",
+                            ) { currentTab ->
+                                saveableStateHolder.SaveableStateProvider("tab-${currentTab.name}") {
+                                    when (currentTab) {
+                                        Tab.Biblioteca -> LibraryScreen(
+                                            onOpenBook = { openBookId = it },
+                                            onBatchTranslate = { ids -> translateBookIds = ids },
+                                            onReviewExport = { reviewJobId = it },
+                                            onOpenActivity = {
+                                                openBookId = null
+                                                tab = Tab.Atividade
+                                            },
+                                            onOpenQuickTranslate = { showQuickTranslate = true },
+                                            onConvertPdf = { showPdfConversion = true },
+                                            onOpenScannedPdf = {
+                                                pendingScannedPdfUri = null
+                                                showScannedPdf = true
+                                            },
+                                            onOpenProviders = { showProviders = true },
+                                            restoreBannerMessage = restoreBannerMessage,
+                                            onDismissRestoreBanner = { restoreBannerMessage = null },
+                                            externalMessage = libraryStatusMessage,
+                                            onConsumeExternalMessage = { libraryStatusMessage = null },
+                                        )
+                                        Tab.Series -> SeriesScreen(
+                                            onOpenSeries = { openSeriesId = it },
+                                        )
+                                        Tab.Atividade -> ActivityScreen(
+                                            onReviewExport = { reviewJobId = it },
+                                            onOpenProviders = { showProviders = true },
+                                            onOpenLibrary = { tab = Tab.Biblioteca },
+                                            onStartNewTranslation = { translateBookId = it },
+                                        )
+                                        Tab.Ajustes -> SettingsScreen(
+                                            onOpenProviders = { showProviders = true },
+                                            onRestoreCompleted = { message ->
+                                                openBookId = null
+                                                translateBookId = null
+                                                translateBookIds = emptyList()
+                                                reviewJobId = null
+                                                openSeriesId = null
+                                                showProviders = false
+                                                showQuickTranslate = false
+                                                showPdfConversion = false
+                                                showScannedPdf = false
+                                                pendingScannedPdfUri = null
+                                                tab = Tab.Biblioteca
+                                                onRestoreCompleted(message)
+                                            },
+                                        )
+                                    }
                                 }
-                                FloatingNav(
-                                    selected = tab,
-                                    onSelect = { tab = it },
-                                    modifier = Modifier.align(Alignment.BottomCenter),
-                                )
                             }
+                            FloatingNav(
+                                selected = tab,
+                                onSelect = { tab = it },
+                                modifier = Modifier.align(Alignment.BottomCenter),
+                            )
                         }
                     }
                 }
