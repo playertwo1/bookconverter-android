@@ -4,12 +4,12 @@
 
 **Traduza livros inteiros do inglês para o português brasileiro diretamente no Android — com contexto literário automático, memória de série, revisão bilíngue e exportação em EPUB, DOCX ou PDF.**
 
-[![Release](https://img.shields.io/badge/release-v1.6.0-6366F1?style=for-the-badge&logo=android&logoColor=white)](https://github.com/playertwo1/bookconverter-android/releases/latest)
+[![Release](https://img.shields.io/badge/release-v2.1.0-6366F1?style=for-the-badge&logo=android&logoColor=white)](https://github.com/playertwo1/bookconverter-android/releases/latest)
 [![Android](https://img.shields.io/badge/Android-14%2B%20(API%2034)-35B77B?style=for-the-badge&logo=android&logoColor=white)](#instalacao)
 [![Kotlin](https://img.shields.io/badge/Kotlin-Jetpack%20Compose-7F52FF?style=for-the-badge&logo=kotlin&logoColor=white)](#arquitetura)
 [![Arquitetura](https://img.shields.io/badge/ABIs-arm64--v8a%20%7C%20x86__64-1E293B?style=for-the-badge)](#desenvolvimento)
 
-[⬇️ Baixar APK v1.6.0](https://github.com/playertwo1/bookconverter-android/releases/latest) · [✨ Novidades](#novidades-da-v160) · [📸 Telas](#-tour-visual) · [📊 Fluxos e Arquitetura](#-como-funciona) · [💡 Exemplos](#-exemplos-práticos) · [🛠️ Desenvolvimento](#-desenvolvimento)
+[⬇️ Baixar APK v2.1.0](https://github.com/playertwo1/bookconverter-android/releases/latest) · [✨ Novidades](#novidades-da-v210) · [📸 Telas](#-tour-visual) · [📊 Fluxos e Arquitetura](#-como-funciona) · [💡 Exemplos](#-exemplos-práticos) · [🛠️ Desenvolvimento](#-desenvolvimento)
 
 <br/>
 
@@ -20,6 +20,14 @@
 </div>
 
 ---
+
+## Novidades da v2.1.0
+
+- EPUB bilíngue lado a lado, com a tradução à direita ou à esquerda do original.
+- Navegação entre livro e série nos dois sentidos, e vínculo de um livro a uma série existente.
+- Revisão das informações do livro direto na tela dele.
+
+[Baixe o APK assinado v2.1.0](https://github.com/playertwo1/bookconverter-android/releases/tag/v2.1.0) para Android 14 ou mais recente. Detalhes em [docs/releases/v2.1.0.md](docs/releases/v2.1.0.md).
 
 ## Novidades da v1.6.0
 
