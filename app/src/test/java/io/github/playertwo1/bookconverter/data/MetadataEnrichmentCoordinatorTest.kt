@@ -9,9 +9,13 @@ import io.github.playertwo1.bookconverter.core.metadata.FieldProposal
 import io.github.playertwo1.bookconverter.core.metadata.FieldProvenance
 import io.github.playertwo1.bookconverter.core.metadata.MetadataField
 import io.github.playertwo1.bookconverter.core.metadata.MetadataSource
+import io.github.playertwo1.bookconverter.core.metadata.PendingMetadataReview
+import io.github.playertwo1.bookconverter.core.metadata.PendingReviewDiff
 import io.github.playertwo1.bookconverter.core.metadata.SourceSearchResult
 import io.github.playertwo1.bookconverter.core.metadata.parseFieldProvenance
+import io.github.playertwo1.bookconverter.core.metadata.parseMetadataSources
 import io.github.playertwo1.bookconverter.core.metadata.parsePendingReview
+import io.github.playertwo1.bookconverter.core.metadata.serializePendingReview
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.async
@@ -511,5 +515,122 @@ class MetadataEnrichmentCoordinatorTest {
         assertEquals(FieldProvenance.MANUAL_PROTECTED, provenance[MetadataField.TITLE]?.provenance)
         assertEquals(FieldProvenance.MANUAL_PROTECTED, provenance[MetadataField.SUMMARY]?.provenance)
         assertFalse(edited.titleIsProvisional)
+    }
+
+    @Test
+    fun `applyPendingReview applies selected fields, records provenance, resolves series, and sets ENRICHED`() = runBlocking {
+        val review = PendingMetadataReview(
+            revision = 1,
+            reason = "ISBN divergente nas fontes.",
+            sources = listOf(MetadataSource.OPEN_LIBRARY, MetadataSource.WIKIDATA),
+            diffs = listOf(
+                PendingReviewDiff(MetadataField.PUBLISHER, null, "Arqueiro", MetadataSource.OPEN_LIBRARY),
+                PendingReviewDiff(MetadataField.ISBN, null, "978-85-99296-49-3", MetadataSource.OPEN_LIBRARY),
+                PendingReviewDiff(MetadataField.SUMMARY, null, "A história de Kvothe.", MetadataSource.WIKIDATA),
+                PendingReviewDiff(MetadataField.SERIES_NAME, null, "A Crônica do Matador do Rei", MetadataSource.WIKIDATA),
+                PendingReviewDiff(MetadataField.SERIES_POSITION, null, "#1", MetadataSource.WIKIDATA),
+            ),
+        )
+        val initial = sampleBook(1L, title = "O Nome do Vento", author = "Patrick Rothfuss", isbn = null).copy(
+            enrichmentStatus = EnrichmentStatus.NEEDS_REVIEW.storageValue,
+            pendingReviewJson = serializePendingReview(review),
+            metadataRevision = 1,
+        )
+        val dao = FakeBookDao().apply { rows[1L] = initial }
+        val seriesDao = FakeSeriesDao()
+        val settings = MetadataEnrichmentSettings(InMemorySharedPreferences())
+        val coordinator = MetadataEnrichmentCoordinator(
+            bookDao = dao,
+            seriesDao = seriesDao,
+            settings = settings,
+            searchFn = { confirmedResponse() },
+        )
+
+        val updated = coordinator.applyPendingReview(
+            bookId = 1L,
+            selectedFields = setOf(
+                MetadataField.PUBLISHER,
+                MetadataField.ISBN,
+                MetadataField.SERIES_NAME,
+                MetadataField.SERIES_POSITION,
+            ),
+        )
+
+        assertEquals("Arqueiro", updated?.publisher)
+        assertEquals("9788599296493", updated?.isbn)
+        assertNull(updated?.summary)
+        assertEquals("1", updated?.seriesPosition)
+        assertTrue(updated?.seriesId != null)
+        assertEquals(1, seriesDao.rows.size)
+        assertEquals("A Crônica do Matador do Rei", seriesDao.rows.values.single().name)
+        assertEquals(EnrichmentStatus.ENRICHED.storageValue, updated?.enrichmentStatus)
+        assertNull(updated?.pendingReviewJson)
+        assertEquals(2, updated?.metadataRevision)
+
+        val provenance = parseFieldProvenance(updated?.fieldSourcesJson)
+        assertEquals(FieldProvenance.MANUAL_PROTECTED, provenance[MetadataField.PUBLISHER]?.provenance)
+        assertEquals(MetadataSource.OPEN_LIBRARY, provenance[MetadataField.PUBLISHER]?.source)
+        assertEquals(FieldProvenance.MANUAL_PROTECTED, provenance[MetadataField.SERIES_NAME]?.provenance)
+        assertEquals(MetadataSource.WIKIDATA, provenance[MetadataField.SERIES_NAME]?.source)
+        assertNull(provenance[MetadataField.SUMMARY])
+
+        val sources = parseMetadataSources(updated?.metadataSourcesJson)
+        assertEquals(MetadataSource.OPEN_LIBRARY, sources[MetadataField.ISBN])
+        assertEquals(MetadataSource.WIKIDATA, sources[MetadataField.SERIES_POSITION])
+    }
+
+    @Test
+    fun `applyPendingReview rejects empty selection, stale revision, and dismissed review`() = runBlocking {
+        val staleReview = PendingMetadataReview(
+            revision = 1,
+            reason = "Divergência",
+            sources = listOf(MetadataSource.OPEN_LIBRARY),
+            diffs = listOf(PendingReviewDiff(MetadataField.PUBLISHER, null, "Arqueiro", MetadataSource.OPEN_LIBRARY)),
+        )
+        val dismissedReview = staleReview.copy(revision = 2, dismissed = true)
+        val dao = FakeBookDao().apply {
+            rows[1L] = sampleBook(1L).copy(
+                metadataRevision = 2,
+                enrichmentStatus = EnrichmentStatus.NEEDS_REVIEW.storageValue,
+                pendingReviewJson = serializePendingReview(staleReview),
+            )
+            rows[2L] = sampleBook(2L).copy(
+                metadataRevision = 2,
+                enrichmentStatus = EnrichmentStatus.NEEDS_REVIEW.storageValue,
+                pendingReviewJson = serializePendingReview(dismissedReview),
+            )
+        }
+        val coordinator = MetadataEnrichmentCoordinator(
+            bookDao = dao,
+            seriesDao = null,
+            settings = MetadataEnrichmentSettings(InMemorySharedPreferences()),
+            searchFn = { confirmedResponse() },
+        )
+
+        assertNull(coordinator.applyPendingReview(1L, emptySet()))
+        assertNull(coordinator.applyPendingReview(1L, setOf(MetadataField.PUBLISHER)))
+        assertNull(coordinator.applyPendingReview(2L, setOf(MetadataField.PUBLISHER)))
+    }
+
+    @Test
+    fun `dismissPendingReview clears FAILED and WAITING_NETWORK books to LOCAL_ONLY`() = runBlocking {
+        val dao = FakeBookDao().apply {
+            rows[1L] = sampleBook(1L).copy(enrichmentStatus = EnrichmentStatus.FAILED.storageValue)
+            rows[2L] = sampleBook(2L).copy(enrichmentStatus = EnrichmentStatus.WAITING_NETWORK.storageValue)
+        }
+        val coordinator = MetadataEnrichmentCoordinator(
+            bookDao = dao,
+            seriesDao = null,
+            settings = MetadataEnrichmentSettings(InMemorySharedPreferences()),
+            searchFn = { confirmedResponse() },
+        )
+
+        val dismissedFailed = coordinator.dismissPendingReview(1L)
+        val dismissedWaiting = coordinator.dismissPendingReview(2L)
+
+        assertEquals(EnrichmentStatus.LOCAL_ONLY.storageValue, dismissedFailed?.enrichmentStatus)
+        assertNull(dismissedFailed?.pendingReviewJson)
+        assertEquals(EnrichmentStatus.LOCAL_ONLY.storageValue, dismissedWaiting?.enrichmentStatus)
+        assertNull(dismissedWaiting?.pendingReviewJson)
     }
 }

@@ -2,9 +2,16 @@ package io.github.playertwo1.bookconverter.ui.verify
 
 import io.github.playertwo1.bookconverter.core.epub.EpubException
 import io.github.playertwo1.bookconverter.core.epub.Verification
+import io.github.playertwo1.bookconverter.core.metadata.EnrichmentStatus
+import io.github.playertwo1.bookconverter.core.metadata.MetadataField
+import io.github.playertwo1.bookconverter.core.metadata.MetadataSource
+import io.github.playertwo1.bookconverter.core.metadata.PendingMetadataReview
+import io.github.playertwo1.bookconverter.core.metadata.PendingReviewDiff
+import io.github.playertwo1.bookconverter.core.metadata.serializePendingReview
 import io.github.playertwo1.bookconverter.core.provider.Provider
 import io.github.playertwo1.bookconverter.data.Book
 import io.github.playertwo1.bookconverter.data.BookDeleteResult
+import io.github.playertwo1.bookconverter.data.EnrichmentOutcome
 import io.github.playertwo1.bookconverter.data.JobStatus
 import io.github.playertwo1.bookconverter.data.TranslationJob
 import kotlinx.coroutines.CompletableDeferred
@@ -305,6 +312,126 @@ class VerificationViewModelTest {
             assertFalse(deletedCalled)
             assertEquals(1, finishedCalls)
             assertEquals("Falha ao excluir livro: Permissão negada", runner.deleteError.value)
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun readyStateParsesActivePendingReviewAndIgnoresDismissedOrStaleReview() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        val activeReview = PendingMetadataReview(
+            revision = 1,
+            reason = "ISBN não confirmado",
+            sources = listOf(MetadataSource.OPEN_LIBRARY),
+            diffs = listOf(PendingReviewDiff(MetadataField.PUBLISHER, null, "Arqueiro", MetadataSource.OPEN_LIBRARY)),
+        )
+        val initialBook = sampleBook().copy(
+            enrichmentStatus = EnrichmentStatus.NEEDS_REVIEW.storageValue,
+            pendingReviewJson = serializePendingReview(activeReview),
+            metadataRevision = 1,
+        )
+        val bookFlow = MutableStateFlow<Book?>(initialBook)
+
+        try {
+            val runner = VerificationRunner(
+                scope = scope,
+                ioDispatcher = Dispatchers.Unconfined,
+                bookFlow = bookFlow,
+                verifyAction = { VerifyState.Ready(book = initialBook, v = sampleVerification()) },
+            )
+            runner.verify()
+            val ready = runner.state.value as VerifyState.Ready
+            assertEquals(EnrichmentStatus.NEEDS_REVIEW, ready.enrichmentStatus)
+            assertEquals("ISBN não confirmado", ready.pendingReview?.reason)
+            assertEquals(1, ready.pendingReview?.diffs?.size)
+
+            bookFlow.value = initialBook.copy(
+                pendingReviewJson = serializePendingReview(activeReview.copy(dismissed = true)),
+                enrichmentStatus = EnrichmentStatus.LOCAL_ONLY.storageValue,
+            )
+            val afterDismiss = runner.state.value as VerifyState.Ready
+            assertEquals(EnrichmentStatus.LOCAL_ONLY, afterDismiss.enrichmentStatus)
+            assertNull(afterDismiss.pendingReview)
+
+            bookFlow.value = initialBook.copy(
+                metadataRevision = 2,
+                pendingReviewJson = serializePendingReview(activeReview),
+            )
+            val afterStale = runner.state.value as VerifyState.Ready
+            assertNull(afterStale.pendingReview)
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun applyDismissAndRetryUpdateBusyStateAndReadyBook() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        val review = PendingMetadataReview(
+            revision = 1,
+            reason = "Divergência",
+            sources = listOf(MetadataSource.OPEN_LIBRARY),
+            diffs = listOf(PendingReviewDiff(MetadataField.PUBLISHER, null, "Arqueiro", MetadataSource.OPEN_LIBRARY)),
+        )
+        val initialBook = sampleBook().copy(
+            enrichmentStatus = EnrichmentStatus.NEEDS_REVIEW.storageValue,
+            pendingReviewJson = serializePendingReview(review),
+        )
+        val applyGate = CompletableDeferred<Book?>()
+        var capturedFields: Set<MetadataField>? = null
+
+        try {
+            val runner = VerificationRunner(
+                scope = scope,
+                ioDispatcher = Dispatchers.Unconfined,
+                verifyAction = { VerifyState.Ready(book = initialBook, v = sampleVerification()) },
+                applyPendingReviewAction = { fields ->
+                    capturedFields = fields
+                    applyGate.await()
+                },
+                dismissPendingReviewAction = {
+                    initialBook.copy(
+                        enrichmentStatus = EnrichmentStatus.LOCAL_ONLY.storageValue,
+                        pendingReviewJson = null,
+                    )
+                },
+                retryEnrichmentAction = {
+                    EnrichmentOutcome.Failed(
+                        book = initialBook.copy(enrichmentStatus = EnrichmentStatus.FAILED.storageValue),
+                        message = "Sem conexão",
+                    )
+                },
+            )
+            runner.verify()
+
+            runner.applyPendingReview(setOf(MetadataField.PUBLISHER))
+            assertTrue(runner.enrichmentBusy.value)
+            assertEquals(setOf(MetadataField.PUBLISHER), capturedFields)
+
+            applyGate.complete(
+                initialBook.copy(
+                    publisher = "Arqueiro",
+                    enrichmentStatus = EnrichmentStatus.ENRICHED.storageValue,
+                    pendingReviewJson = null,
+                    metadataRevision = 2,
+                ),
+            )
+            assertFalse(runner.enrichmentBusy.value)
+            val appliedReady = runner.state.value as VerifyState.Ready
+            assertEquals("Arqueiro", appliedReady.book.publisher)
+            assertEquals(EnrichmentStatus.ENRICHED, appliedReady.enrichmentStatus)
+            assertNull(appliedReady.pendingReview)
+
+            runner.retryEnrichment()
+            assertFalse(runner.enrichmentBusy.value)
+            assertEquals("Sem conexão", runner.enrichmentError.value)
+            assertEquals(EnrichmentStatus.FAILED, (runner.state.value as VerifyState.Ready).enrichmentStatus)
+
+            runner.dismissPendingReview()
+            assertFalse(runner.enrichmentBusy.value)
+            assertNull(runner.enrichmentError.value)
+            assertEquals(EnrichmentStatus.LOCAL_ONLY, (runner.state.value as VerifyState.Ready).enrichmentStatus)
         } finally {
             scope.cancel()
         }

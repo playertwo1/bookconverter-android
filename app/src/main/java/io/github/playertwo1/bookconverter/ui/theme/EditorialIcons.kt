@@ -234,6 +234,14 @@ object EditorialIcons {
         }
     }
 
+    val ChevronLeft: ImageVector by lazy {
+        strokeIcon("EditorialChevronLeft") {
+            moveTo(15f, 6f)
+            lineTo(9f, 12f)
+            lineTo(15f, 18f)
+        }
+    }
+
     val ChevronRight: ImageVector by lazy {
         strokeIcon("EditorialChevronRight") {
             moveTo(9f, 6f)
