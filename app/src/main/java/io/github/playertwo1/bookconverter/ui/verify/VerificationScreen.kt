@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -55,8 +56,11 @@ import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -65,7 +69,6 @@ import io.github.playertwo1.bookconverter.core.epub.Verification
 import io.github.playertwo1.bookconverter.core.metadata.EnrichmentStatus
 import io.github.playertwo1.bookconverter.core.metadata.MetadataField
 import io.github.playertwo1.bookconverter.core.metadata.PendingMetadataReview
-import io.github.playertwo1.bookconverter.core.metadata.parsePendingReview
 import io.github.playertwo1.bookconverter.data.Book
 import io.github.playertwo1.bookconverter.data.BookCoverManager
 import io.github.playertwo1.bookconverter.data.JobStatus
@@ -115,8 +118,8 @@ fun VerificationScreen(
     val allSeries by vm.allSeries.collectAsStateWithLifecycle()
     val deleting by vm.deleting.collectAsStateWithLifecycle()
     val deleteError by vm.deleteError.collectAsStateWithLifecycle()
-    val isReviewBusy by vm.isReviewBusy.collectAsStateWithLifecycle()
-    val reviewMessage by vm.reviewMessage.collectAsStateWithLifecycle()
+    val enrichmentBusy by vm.enrichmentBusy.collectAsStateWithLifecycle()
+    val enrichmentError by vm.enrichmentError.collectAsStateWithLifecycle()
 
     val spacing = BookconverterTheme.spacing
     val colors = BookconverterTheme.colors
@@ -169,10 +172,12 @@ fun VerificationScreen(
                     allSeries = allSeries,
                     jobs = s.jobs,
                     authors = s.authors,
+                    enrichmentStatus = s.enrichmentStatus,
+                    pendingReview = s.pendingReview,
+                    enrichmentBusy = enrichmentBusy,
+                    enrichmentError = enrichmentError,
                     deleting = deleting,
                     deleteError = deleteError,
-                    isReviewBusy = isReviewBusy,
-                    reviewMessage = reviewMessage,
                     onBack = onBack,
                     onStartTranslation = onStartTranslation,
                     onReviewExport = onReviewExport,
@@ -183,7 +188,6 @@ fun VerificationScreen(
                     onApplyPendingReview = vm::applyPendingReview,
                     onDismissPendingReview = vm::dismissPendingReview,
                     onRetryEnrichment = vm::retryEnrichment,
-                    onDismissReviewMessage = vm::clearReviewMessage,
                     onDeleteBook = { onFinished ->
                         vm.deleteBook(onDeleted = onBookDeleted, onFinished = onFinished)
                     },
@@ -296,7 +300,7 @@ private fun DetailTopBar(
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun ReadyContent(
     book: Book,
@@ -305,10 +309,12 @@ private fun ReadyContent(
     allSeries: List<Series>,
     jobs: List<TranslationJob>,
     authors: List<String>,
+    enrichmentStatus: EnrichmentStatus,
+    pendingReview: PendingMetadataReview?,
+    enrichmentBusy: Boolean,
+    enrichmentError: String?,
     deleting: Boolean,
     deleteError: String?,
-    isReviewBusy: Boolean,
-    reviewMessage: String?,
     onBack: () -> Unit,
     onStartTranslation: (Long) -> Unit,
     onReviewExport: (Long) -> Unit,
@@ -319,7 +325,6 @@ private fun ReadyContent(
     onApplyPendingReview: (Set<MetadataField>) -> Unit,
     onDismissPendingReview: () -> Unit,
     onRetryEnrichment: () -> Unit,
-    onDismissReviewMessage: () -> Unit,
     onDeleteBook: (onFinished: () -> Unit) -> Unit,
 ) {
     val colors = BookconverterTheme.colors
@@ -464,56 +469,24 @@ private fun ReadyContent(
         }
     }
 
-    EditorialDivider(modifier = Modifier.padding(vertical = spacing.md))
-
-    if (reviewMessage != null) {
-        M3Surface(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(bottom = spacing.sm),
-            color = colors.accentSoft,
-            shape = RoundedCornerShape(BookconverterTheme.radii.card),
-            border = BorderStroke(1.dp, colors.accent.copy(alpha = 0.35f)),
-        ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(start = spacing.md, top = spacing.xs, end = spacing.xs, bottom = spacing.xs),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    text = reviewMessage,
-                    style = typography.metadataText,
-                    color = colors.accentText,
-                    modifier = Modifier.weight(1f),
-                )
-                TextButton(
-                    onClick = onDismissReviewMessage,
-                    modifier = Modifier.defaultMinSize(minHeight = spacing.touchTarget),
-                ) {
-                    Text("OK", color = colors.accentText)
-                }
-            }
-        }
-    }
-
-    val enrichmentStatus = EnrichmentStatus.fromStorage(book.enrichmentStatus)
-    val pendingReview = remember(book.pendingReviewJson) { parsePendingReview(book.pendingReviewJson) }
-    if (enrichmentStatus == EnrichmentStatus.NEEDS_REVIEW ||
+    val showMetadataReviewCard = enrichmentStatus == EnrichmentStatus.NEEDS_REVIEW ||
         enrichmentStatus == EnrichmentStatus.FAILED ||
         enrichmentStatus == EnrichmentStatus.WAITING_NETWORK
-    ) {
-        BookMetadataReviewCard(
-            book = book,
-            status = enrichmentStatus,
+    if (showMetadataReviewCard) {
+        Spacer(Modifier.height(spacing.md))
+        MetadataReviewCard(
+            bookId = book.id,
+            enrichmentStatus = enrichmentStatus,
             pendingReview = pendingReview,
-            busy = isReviewBusy,
+            busy = enrichmentBusy,
+            errorMessage = enrichmentError,
             onApplySelected = onApplyPendingReview,
-            onDismissReview = onDismissPendingReview,
+            onDismiss = onDismissPendingReview,
             onRetry = onRetryEnrichment,
-            modifier = Modifier.padding(bottom = spacing.md),
         )
     }
+
+    EditorialDivider(modifier = Modifier.padding(vertical = spacing.md))
 
     // Synopsis section
     EditorialSectionHeader(
@@ -1122,170 +1095,245 @@ private fun BookTranslationJobCard(
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun BookMetadataReviewCard(
-    book: Book,
-    status: EnrichmentStatus,
+private fun MetadataReviewCard(
+    bookId: Long,
+    enrichmentStatus: EnrichmentStatus,
     pendingReview: PendingMetadataReview?,
     busy: Boolean,
+    errorMessage: String?,
     onApplySelected: (Set<MetadataField>) -> Unit,
-    onDismissReview: () -> Unit,
+    onDismiss: () -> Unit,
     onRetry: () -> Unit,
-    modifier: Modifier = Modifier,
 ) {
     val colors = BookconverterTheme.colors
     val spacing = BookconverterTheme.spacing
     val typography = BookconverterTheme.typography
     val diffs = pendingReview?.diffs.orEmpty()
-    var selectedFields by remember(book.id, book.pendingReviewJson) {
+    var selectedFields by remember(bookId, pendingReview?.revision, diffs) {
         mutableStateOf(diffs.map { it.field }.toSet())
     }
 
+    val borderColor = when (enrichmentStatus) {
+        EnrichmentStatus.FAILED -> colors.danger.copy(alpha = 0.45f)
+        else -> colors.warning.copy(alpha = 0.45f)
+    }
+    val iconTint = when (enrichmentStatus) {
+        EnrichmentStatus.FAILED -> colors.danger
+        else -> colors.warning
+    }
+    val headerIcon = when (enrichmentStatus) {
+        EnrichmentStatus.WAITING_NETWORK -> EditorialIcons.Clock
+        else -> EditorialIcons.WarningCircle
+    }
+    val titleText = when (enrichmentStatus) {
+        EnrichmentStatus.NEEDS_REVIEW -> "Revisar metadados"
+        EnrichmentStatus.FAILED -> "Falha ao buscar metadados"
+        EnrichmentStatus.WAITING_NETWORK -> "Aguardando rede"
+        else -> "Revisar metadados"
+    }
+    val subtitleText = when (enrichmentStatus) {
+        EnrichmentStatus.NEEDS_REVIEW -> pendingReview?.reason?.takeIf { it.isNotBlank() }
+            ?: "Encontramos sugestões online. Selecione os campos que deseja aplicar."
+        EnrichmentStatus.FAILED ->
+            "Não foi possível concluir a busca online de metadados. Você pode tentar novamente ou ignorar."
+        EnrichmentStatus.WAITING_NETWORK ->
+            "Sem conexão no momento. Você pode tentar agora ou ignorar esta sugestão."
+        else -> ""
+    }
+
     M3Surface(
-        modifier = modifier.fillMaxWidth(),
+        modifier = Modifier.fillMaxWidth(),
         color = colors.surface,
         shape = RoundedCornerShape(BookconverterTheme.radii.card),
-        border = BorderStroke(1.dp, colors.accent.copy(alpha = 0.4f)),
+        border = BorderStroke(1.dp, borderColor),
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(spacing.md),
-            verticalArrangement = Arrangement.spacedBy(spacing.xs),
+            verticalArrangement = Arrangement.spacedBy(spacing.sm),
         ) {
-            val title = when (status) {
-                EnrichmentStatus.NEEDS_REVIEW -> "Revisar metadados sugeridos"
-                EnrichmentStatus.WAITING_NETWORK -> "Metadados aguardando rede"
-                EnrichmentStatus.FAILED -> "Falha ao buscar metadados"
-                else -> "Metadados"
-            }
-            Text(
-                text = title,
-                style = typography.sectionHeading,
-                color = colors.textPrimary,
-                modifier = Modifier.semantics { heading() },
-            )
-            when (status) {
-                EnrichmentStatus.NEEDS_REVIEW -> {
-                    pendingReview?.reason?.takeIf { it.isNotBlank() }?.let { reason ->
+            Row(
+                verticalAlignment = Alignment.Top,
+                horizontalArrangement = Arrangement.spacedBy(spacing.xs),
+            ) {
+                Icon(
+                    imageVector = headerIcon,
+                    contentDescription = null,
+                    tint = iconTint,
+                    modifier = Modifier
+                        .padding(top = 2.dp)
+                        .size(20.dp),
+                )
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(spacing.xxs),
+                ) {
+                    Text(
+                        text = titleText,
+                        style = typography.sectionHeading,
+                        color = colors.textPrimary,
+                        modifier = Modifier.semantics { heading() },
+                    )
+                    if (subtitleText.isNotBlank()) {
                         Text(
-                            text = reason,
+                            text = subtitleText,
                             style = typography.metadataText,
                             color = colors.textSecondary,
                         )
                     }
-                    if (diffs.isEmpty()) {
-                        Text(
-                            text = "Nenhuma diferença pendente para aplicar.",
-                            style = typography.metadataText,
-                            color = colors.textSecondary,
-                        )
-                    } else {
-                        diffs.forEach { diff ->
-                            val field = diff.field
-                            val checked = field in selectedFields
-                            val sourceName = diff.source.displayName
-                            AdaptiveCheckboxRow(
-                                checked = checked,
-                                onCheckedChange = { isChecked ->
-                                    selectedFields = if (isChecked) {
-                                        selectedFields + field
-                                    } else {
-                                        selectedFields - field
-                                    }
-                                },
-                                enabled = !busy,
-                                modifier = Modifier.fillMaxWidth(),
+                }
+            }
+
+            if (enrichmentStatus == EnrichmentStatus.NEEDS_REVIEW && diffs.isNotEmpty()) {
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    EditorialDivider()
+                    diffs.forEachIndexed { index, diff ->
+                        val checked = diff.field in selectedFields
+                        val currentLabel = diff.localValue?.trim()?.takeIf { it.isNotEmpty() } ?: "—"
+                        val comparisonText = buildAnnotatedString {
+                            withStyle(SpanStyle(color = colors.textSecondary)) {
+                                append("Atual: ")
+                            }
+                            withStyle(SpanStyle(color = colors.textTertiary)) {
+                                append(currentLabel)
+                                append(" → ")
+                            }
+                            withStyle(SpanStyle(color = colors.textSecondary)) {
+                                append("Sugestão: ")
+                            }
+                            withStyle(SpanStyle(color = colors.textPrimary, fontWeight = FontWeight.Medium)) {
+                                append(diff.proposedValue)
+                            }
+                        }
+                        AdaptiveCheckboxRow(
+                            checked = checked,
+                            onCheckedChange = { isChecked ->
+                                selectedFields = if (isChecked) {
+                                    selectedFields + diff.field
+                                } else {
+                                    selectedFields - diff.field
+                                }
+                            },
+                            enabled = !busy,
+                            modifier = Modifier.fillMaxWidth(),
+                            contentPadding = PaddingValues(vertical = spacing.xs),
+                            spacing = spacing.xs,
+                        ) {
+                            Column(
+                                modifier = Modifier.weight(1f),
+                                verticalArrangement = Arrangement.spacedBy(2.dp),
                             ) {
-                                Column(Modifier.weight(1f)) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
                                     Text(
-                                        text = "${field.labelPtBr} · $sourceName",
-                                        style = typography.captionText,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = colors.accentText,
-                                    )
-                                    if (!diff.localValue.isNullOrBlank()) {
-                                        Text(
-                                            text = "Atual: ${diff.localValue}",
-                                            style = typography.captionText,
-                                            color = colors.textTertiary,
-                                            maxLines = 2,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
-                                    }
-                                    Text(
-                                        text = "Sugerido: ${diff.proposedValue}",
-                                        style = typography.metadataText,
+                                        text = diff.field.labelPtBr,
+                                        style = typography.authorText,
                                         color = colors.textPrimary,
-                                        maxLines = 3,
-                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .padding(end = spacing.xs),
+                                    )
+                                    Text(
+                                        text = diff.source.displayName,
+                                        style = typography.captionText,
+                                        color = colors.textTertiary,
                                     )
                                 }
-                            }
-                        }
-                    }
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(spacing.xs),
-                        verticalArrangement = Arrangement.spacedBy(spacing.xs),
-                    ) {
-                        if (diffs.isNotEmpty()) {
-                            PrimaryButton(
-                                onClick = { onApplySelected(selectedFields) },
-                                enabled = !busy && selectedFields.isNotEmpty(),
-                            ) {
-                                Text(if (busy) "Aplicando…" else "Aplicar selecionados")
-                            }
-                        }
-                        TextButton(
-                            onClick = onDismissReview,
-                            enabled = !busy,
-                            modifier = Modifier.defaultMinSize(minHeight = spacing.touchTarget),
-                        ) {
-                            Text("Ignorar", color = colors.textSecondary)
-                        }
-                    }
-                }
-                EnrichmentStatus.FAILED,
-                EnrichmentStatus.WAITING_NETWORK,
-                -> {
-                    Text(
-                        text = if (status == EnrichmentStatus.WAITING_NETWORK) {
-                            "A busca online foi adiada por falta de conexão. Você pode tentar agora ou ignorar."
-                        } else {
-                            "Não foi possível completar os metadados online automaticamente."
-                        },
-                        style = typography.metadataText,
-                        color = colors.textSecondary,
-                    )
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(spacing.xs),
-                        verticalArrangement = Arrangement.spacedBy(spacing.xs),
-                    ) {
-                        AdaptiveOutlinedButton(
-                            onClick = onRetry,
-                            enabled = !busy,
-                        ) {
-                            if (busy) {
-                                CircularProgressIndicator(
-                                    modifier = Modifier.size(16.dp),
-                                    strokeWidth = 2.dp,
-                                    color = colors.accent,
+                                Text(
+                                    text = comparisonText,
+                                    style = typography.metadataText,
+                                    maxLines = 3,
+                                    overflow = TextOverflow.Ellipsis,
                                 )
-                                Spacer(Modifier.size(spacing.xs))
-                                Text("Buscando…")
-                            } else {
-                                Text(if (status == EnrichmentStatus.WAITING_NETWORK) "Tentar agora" else "Tentar novamente")
                             }
                         }
-                        TextButton(
-                            onClick = onDismissReview,
-                            enabled = !busy,
-                            modifier = Modifier.defaultMinSize(minHeight = spacing.touchTarget),
-                        ) {
-                            Text("Ignorar", color = colors.textSecondary)
+                        if (index < diffs.lastIndex) {
+                            EditorialDivider()
                         }
                     }
+                    EditorialDivider()
                 }
-                else -> Unit
+            }
+
+            if (!errorMessage.isNullOrBlank()) {
+                Text(
+                    text = errorMessage,
+                    style = typography.metadataText,
+                    color = colors.danger,
+                )
+            }
+
+            if (enrichmentStatus == EnrichmentStatus.NEEDS_REVIEW && diffs.isNotEmpty()) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(spacing.xs),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    PrimaryButton(
+                        onClick = { onApplySelected(selectedFields) },
+                        enabled = !busy && selectedFields.isNotEmpty(),
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        if (busy) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(16.dp),
+                                strokeWidth = 2.dp,
+                                color = colors.onAccent,
+                            )
+                            Spacer(Modifier.width(spacing.xs))
+                            Text("Aplicando…")
+                        } else {
+                            Text("Aplicar selecionados")
+                        }
+                    }
+                    TextButton(
+                        onClick = onDismiss,
+                        enabled = !busy,
+                        modifier = Modifier.defaultMinSize(minHeight = spacing.touchTarget),
+                        colors = ButtonDefaults.textButtonColors(contentColor = colors.textSecondary),
+                    ) {
+                        Text("Ignorar")
+                    }
+                }
+            } else {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(spacing.xs),
+                    verticalArrangement = Arrangement.spacedBy(spacing.xs),
+                ) {
+                    val retryLabel = if (enrichmentStatus == EnrichmentStatus.WAITING_NETWORK) {
+                        "Tentar agora"
+                    } else {
+                        "Tentar de novo"
+                    }
+                    AdaptiveOutlinedButton(
+                        onClick = onRetry,
+                        enabled = !busy,
+                    ) {
+                        if (busy) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(16.dp),
+                                strokeWidth = 2.dp,
+                                color = colors.accent,
+                            )
+                            Spacer(Modifier.width(spacing.xs))
+                            Text("Tentando…")
+                        } else {
+                            Text(retryLabel)
+                        }
+                    }
+                    TextButton(
+                        onClick = onDismiss,
+                        enabled = !busy,
+                        modifier = Modifier.defaultMinSize(minHeight = spacing.touchTarget),
+                        colors = ButtonDefaults.textButtonColors(contentColor = colors.textSecondary),
+                    ) {
+                        Text("Ignorar")
+                    }
+                }
             }
         }
     }

@@ -6,7 +6,10 @@ import androidx.lifecycle.viewModelScope
 import io.github.playertwo1.bookconverter.core.epub.Epub
 import io.github.playertwo1.bookconverter.core.epub.EpubException
 import io.github.playertwo1.bookconverter.core.epub.Verification
+import io.github.playertwo1.bookconverter.core.metadata.EnrichmentStatus
 import io.github.playertwo1.bookconverter.core.metadata.MetadataField
+import io.github.playertwo1.bookconverter.core.metadata.PendingMetadataReview
+import io.github.playertwo1.bookconverter.core.metadata.parsePendingReview
 import io.github.playertwo1.bookconverter.data.AppDatabase
 import io.github.playertwo1.bookconverter.data.Book
 import io.github.playertwo1.bookconverter.data.BookAuthor
@@ -17,7 +20,6 @@ import io.github.playertwo1.bookconverter.data.Series
 import io.github.playertwo1.bookconverter.data.TranslationJob
 import io.github.playertwo1.bookconverter.data.matchExistingSeriesForAuthor
 import io.github.playertwo1.bookconverter.ui.components.formatBookDeletedMessage
-import io.github.playertwo1.bookconverter.ui.runSuspendCatching
 import io.github.playertwo1.bookconverter.worker.QueueManager
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
@@ -36,6 +38,12 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 
+internal fun parseActivePendingReview(book: Book): PendingMetadataReview? {
+    val review = parsePendingReview(book.pendingReviewJson) ?: return null
+    if (review.dismissed || review.revision != book.metadataRevision) return null
+    return review
+}
+
 sealed interface VerifyState {
     data object Loading : VerifyState
     data class Ready(
@@ -44,6 +52,8 @@ sealed interface VerifyState {
         val series: Series? = null,
         val jobs: List<TranslationJob> = emptyList(),
         val authors: List<String> = emptyList(),
+        val enrichmentStatus: EnrichmentStatus = EnrichmentStatus.fromStorage(book.enrichmentStatus),
+        val pendingReview: PendingMetadataReview? = parseActivePendingReview(book),
     ) : VerifyState
     data class Failed(val message: String) : VerifyState
 }
@@ -58,6 +68,9 @@ internal class VerificationRunner(
     private val verifyAction: suspend () -> VerifyState,
     private val deleteAction: suspend () -> BookDeleteResult = { BookDeleteResult.NotFound },
     private val linkToSeriesAction: suspend (Long) -> Series? = { null },
+    private val applyPendingReviewAction: suspend (Set<MetadataField>) -> Book? = { null },
+    private val dismissPendingReviewAction: suspend () -> Book? = { null },
+    private val retryEnrichmentAction: suspend () -> EnrichmentOutcome = { EnrichmentOutcome.Skipped("Indisponível") },
 ) {
     private val _state = MutableStateFlow<VerifyState>(VerifyState.Loading)
     val state: StateFlow<VerifyState> = _state.asStateFlow()
@@ -75,6 +88,12 @@ internal class VerificationRunner(
 
     private val _deleteError = MutableStateFlow<String?>(null)
     val deleteError: StateFlow<String?> = _deleteError.asStateFlow()
+
+    private val _enrichmentBusy = MutableStateFlow(false)
+    val enrichmentBusy: StateFlow<Boolean> = _enrichmentBusy.asStateFlow()
+
+    private val _enrichmentError = MutableStateFlow<String?>(null)
+    val enrichmentError: StateFlow<String?> = _enrichmentError.asStateFlow()
 
     private var verifyJob: Job? = null
 
@@ -105,7 +124,12 @@ internal class VerificationRunner(
                 latestBookState.value = latestBook to resolvedSeries
                 _state.update { current ->
                     if (current is VerifyState.Ready) {
-                        current.copy(book = latestBook, series = resolvedSeries)
+                        current.copy(
+                            book = latestBook,
+                            series = resolvedSeries,
+                            enrichmentStatus = EnrichmentStatus.fromStorage(latestBook.enrichmentStatus),
+                            pendingReview = parseActivePendingReview(latestBook),
+                        )
                     } else {
                         current
                     }
@@ -131,11 +155,14 @@ internal class VerificationRunner(
             }
             _state.value = if (result is VerifyState.Ready) {
                 val latest = latestBookState.value
+                val effectiveBook = latest?.first ?: result.book
                 result.copy(
-                    book = latest?.first ?: result.book,
+                    book = effectiveBook,
                     series = if (latest != null) latest.second else result.series,
                     jobs = _jobs.value,
                     authors = result.authors.ifEmpty { latestAuthorsState.value },
+                    enrichmentStatus = EnrichmentStatus.fromStorage(effectiveBook.enrichmentStatus),
+                    pendingReview = parseActivePendingReview(effectiveBook),
                 )
             } else {
                 result
@@ -161,6 +188,96 @@ internal class VerificationRunner(
                     book = current.book.copy(seriesId = linked.id),
                     series = linked,
                 )
+            }
+        }
+    }
+
+    fun applyPendingReview(selectedFields: Set<MetadataField>) {
+        if (_enrichmentBusy.value || selectedFields.isEmpty()) return
+        scope.launch {
+            _enrichmentBusy.value = true
+            _enrichmentError.value = null
+            try {
+                val updated = withContext(ioDispatcher) { applyPendingReviewAction(selectedFields) }
+                if (updated != null) {
+                    applyUpdatedBookToState(updated)
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (e: Exception) {
+                _enrichmentError.value = "Falha ao aplicar metadados: " + (e.message ?: e.javaClass.simpleName)
+            } finally {
+                _enrichmentBusy.value = false
+            }
+        }
+    }
+
+    fun dismissPendingReview() {
+        if (_enrichmentBusy.value) return
+        scope.launch {
+            _enrichmentBusy.value = true
+            _enrichmentError.value = null
+            try {
+                val updated = withContext(ioDispatcher) { dismissPendingReviewAction() }
+                if (updated != null) {
+                    applyUpdatedBookToState(updated)
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (e: Exception) {
+                _enrichmentError.value = "Falha ao descartar sugestão: " + (e.message ?: e.javaClass.simpleName)
+            } finally {
+                _enrichmentBusy.value = false
+            }
+        }
+    }
+
+    fun retryEnrichment() {
+        if (_enrichmentBusy.value) return
+        scope.launch {
+            _enrichmentBusy.value = true
+            _enrichmentError.value = null
+            try {
+                val outcome = withContext(ioDispatcher) { retryEnrichmentAction() }
+                val updatedBook = when (outcome) {
+                    is EnrichmentOutcome.Applied -> outcome.book
+                    is EnrichmentOutcome.NeedsReview -> outcome.book
+                    is EnrichmentOutcome.NotFound -> outcome.book
+                    is EnrichmentOutcome.WaitingNetwork -> outcome.book
+                    is EnrichmentOutcome.Failed -> {
+                        _enrichmentError.value = outcome.message
+                        outcome.book
+                    }
+                    is EnrichmentOutcome.Skipped -> null
+                }
+                if (updatedBook != null) {
+                    applyUpdatedBookToState(updatedBook)
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (e: Exception) {
+                _enrichmentError.value = "Falha ao buscar metadados: " + (e.message ?: e.javaClass.simpleName)
+            } finally {
+                _enrichmentBusy.value = false
+            }
+        }
+    }
+
+    private suspend fun applyUpdatedBookToState(updatedBook: Book) {
+        val resolvedSeries = updatedBook.seriesId?.let { sid ->
+            withContext(ioDispatcher) { seriesResolver(sid) }
+        }
+        latestBookState.value = updatedBook to resolvedSeries
+        _state.update { current ->
+            if (current is VerifyState.Ready) {
+                current.copy(
+                    book = updatedBook,
+                    series = resolvedSeries,
+                    enrichmentStatus = EnrichmentStatus.fromStorage(updatedBook.enrichmentStatus),
+                    pendingReview = parseActivePendingReview(updatedBook),
+                )
+            } else {
+                current
             }
         }
     }
@@ -217,6 +334,19 @@ class VerificationViewModel(app: Application, private val bookId: Long) : Androi
             dao.setSeries(bookId, series.id)
             series
         },
+        applyPendingReviewAction = { selectedFields ->
+            MetadataEnrichmentCoordinator.get(app).applyPendingReview(bookId, selectedFields)
+        },
+        dismissPendingReviewAction = {
+            MetadataEnrichmentCoordinator.cancelBookEnrichment(app, bookId)
+            MetadataEnrichmentCoordinator.get(app).dismissPendingReview(bookId)
+        },
+        retryEnrichmentAction = {
+            MetadataEnrichmentCoordinator.get(app).enrichBook(
+                bookId = bookId,
+                forceManualRetry = true,
+            )
+        },
     )
     val state: StateFlow<VerifyState> = runner.state
     val jobs: StateFlow<List<TranslationJob>> = runner.jobs
@@ -224,96 +354,8 @@ class VerificationViewModel(app: Application, private val bookId: Long) : Androi
     val deleteError: StateFlow<String?> = runner.deleteError
     val allSeries: StateFlow<List<Series>> = seriesDao.observeAll()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
-
-    private val _isReviewBusy = MutableStateFlow(false)
-    val isReviewBusy: StateFlow<Boolean> = _isReviewBusy.asStateFlow()
-
-    private val _reviewMessage = MutableStateFlow<String?>(null)
-    val reviewMessage: StateFlow<String?> = _reviewMessage.asStateFlow()
-
-    fun clearReviewMessage() {
-        _reviewMessage.value = null
-    }
-
-    fun applyPendingReview(selectedFields: Set<MetadataField>) {
-        if (_isReviewBusy.value || selectedFields.isEmpty()) return
-        viewModelScope.launch {
-            _isReviewBusy.value = true
-            _reviewMessage.value = null
-            try {
-                runSuspendCatching {
-                    withContext(Dispatchers.IO) {
-                        MetadataEnrichmentCoordinator.get(getApplication()).applyPendingReview(
-                            bookId = bookId,
-                            selectedFields = selectedFields,
-                        )
-                    }
-                }.onSuccess { applied ->
-                    _reviewMessage.value = if (applied != null) {
-                        "Metadados atualizados."
-                    } else {
-                        "Não há sugestões pendentes para aplicar."
-                    }
-                }.onFailure { err ->
-                    _reviewMessage.value = "Falha ao aplicar metadados: ${err.message ?: err.javaClass.simpleName}"
-                }
-            } finally {
-                _isReviewBusy.value = false
-            }
-        }
-    }
-
-    fun dismissPendingReview() {
-        if (_isReviewBusy.value) return
-        viewModelScope.launch {
-            _isReviewBusy.value = true
-            _reviewMessage.value = null
-            try {
-                runSuspendCatching {
-                    withContext(Dispatchers.IO) {
-                        MetadataEnrichmentCoordinator.get(getApplication()).dismissPendingReview(bookId)
-                    }
-                }.onSuccess {
-                    _reviewMessage.value = "Sugestões de metadados ignoradas."
-                }.onFailure { err ->
-                    _reviewMessage.value = "Falha ao ignorar sugestões: ${err.message ?: err.javaClass.simpleName}"
-                }
-            } finally {
-                _isReviewBusy.value = false
-            }
-        }
-    }
-
-    fun retryEnrichment() {
-        if (_isReviewBusy.value) return
-        viewModelScope.launch {
-            _isReviewBusy.value = true
-            _reviewMessage.value = null
-            try {
-                runSuspendCatching {
-                    withContext(Dispatchers.IO) {
-                        MetadataEnrichmentCoordinator.get(getApplication()).enrichBook(
-                            bookId = bookId,
-                            forceManualRetry = true,
-                        )
-                    }
-                }.onSuccess { outcome ->
-                    _reviewMessage.value = when (outcome) {
-                        is EnrichmentOutcome.Applied -> "Metadados atualizados automaticamente."
-                        is EnrichmentOutcome.NeedsReview -> "Sugestões prontas para revisão abaixo."
-                        is EnrichmentOutcome.NotFound -> "Nenhuma informação encontrada nas fontes online."
-                        is EnrichmentOutcome.WaitingNetwork -> "Sem conexão no momento. Tente novamente quando estiver online."
-                        is EnrichmentOutcome.Failed -> outcome.message
-                        is EnrichmentOutcome.Skipped -> null
-                    }
-                }.onFailure { err ->
-                    _reviewMessage.value = "Falha ao buscar metadados: ${err.message ?: err.javaClass.simpleName}"
-                }
-            } finally {
-                _isReviewBusy.value = false
-            }
-        }
-    }
+    val enrichmentBusy: StateFlow<Boolean> = runner.enrichmentBusy
+    val enrichmentError: StateFlow<String?> = runner.enrichmentError
 
     init {
         verify()
@@ -333,6 +375,18 @@ class VerificationViewModel(app: Application, private val bookId: Long) : Androi
 
     fun linkBookToSeries(seriesId: Long) {
         runner.linkBookToSeries(seriesId)
+    }
+
+    fun applyPendingReview(selectedFields: Set<MetadataField>) {
+        runner.applyPendingReview(selectedFields)
+    }
+
+    fun dismissPendingReview() {
+        runner.dismissPendingReview()
+    }
+
+    fun retryEnrichment() {
+        runner.retryEnrichment()
     }
 
     fun createSeriesForBook(name: String, author: String?) {

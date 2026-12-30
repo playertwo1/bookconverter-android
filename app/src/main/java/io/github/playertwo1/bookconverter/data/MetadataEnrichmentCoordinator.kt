@@ -21,13 +21,19 @@ import io.github.playertwo1.bookconverter.core.metadata.HardcoverMetadataProvide
 import io.github.playertwo1.bookconverter.core.metadata.MetadataEnrichmentPolicy
 import io.github.playertwo1.bookconverter.core.metadata.MetadataField
 import io.github.playertwo1.bookconverter.core.metadata.OpenLibraryMetadataProvider
+import io.github.playertwo1.bookconverter.core.metadata.PendingReviewDiff
 import io.github.playertwo1.bookconverter.core.metadata.SourceSearchResult
 import io.github.playertwo1.bookconverter.core.metadata.WikidataMetadataProvider
+import io.github.playertwo1.bookconverter.core.metadata.normalizeIsbn
+import io.github.playertwo1.bookconverter.core.metadata.normalizeSeriesPosition
 import io.github.playertwo1.bookconverter.core.metadata.parseFieldProvenance
+import io.github.playertwo1.bookconverter.core.metadata.parseMetadataSources
 import io.github.playertwo1.bookconverter.core.metadata.parsePendingReview
 import io.github.playertwo1.bookconverter.core.metadata.parseRetryAfterMillis
 import io.github.playertwo1.bookconverter.core.metadata.serializeFieldProvenance
+import io.github.playertwo1.bookconverter.core.metadata.serializeMetadataSources
 import io.github.playertwo1.bookconverter.core.metadata.serializePendingReview
+import io.github.playertwo1.bookconverter.core.metadata.trimToBriefSummary
 import io.github.playertwo1.bookconverter.worker.MetadataEnrichmentWorker
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
@@ -303,80 +309,143 @@ class MetadataEnrichmentCoordinator internal constructor(
         bookId: Long,
         selectedFields: Set<MetadataField>,
     ): Book? {
+        if (selectedFields.isEmpty()) return null
         val current = bookDao.byId(bookId) ?: return null
         val review = parsePendingReview(current.pendingReviewJson) ?: return null
+        if (review.dismissed || review.revision != current.metadataRevision) return null
         val chosenDiffs = review.diffs.filter { it.field in selectedFields }
-        if (chosenDiffs.isEmpty()) return dismissPendingReview(bookId)
+        if (chosenDiffs.isEmpty()) return null
 
-        val proposedAuthor = chosenDiffs.firstOrNull { it.field == MetadataField.AUTHOR }?.proposedValue?.trim()
-            ?.takeIf { it.isNotEmpty() }
-        val proposedSeriesName = chosenDiffs.firstOrNull { it.field == MetadataField.SERIES_NAME }?.proposedValue?.trim()
-            ?.takeIf { it.isNotEmpty() }
-
-        val targetSeriesId = if (proposedSeriesName != null && seriesDao != null) {
-            val matches = seriesDao.findAllByNameIgnoreCase(proposedSeriesName)
-            val authorForSeries = proposedAuthor ?: current.author
-            if (matches.isNotEmpty()) {
-                matchExistingSeriesForAuthor(
-                    matches = matches,
-                    cleanAuthor = authorForSeries,
-                    seriesDao = seriesDao,
-                    now = nowProvider(),
-                )?.id
-            } else {
-                val created = Series(
-                    name = proposedSeriesName,
-                    author = authorForSeries?.trim()?.takeIf { it.isNotEmpty() },
-                    styleNotes = "",
-                    glossaryVersion = 1,
-                    createdAt = nowProvider(),
-                    updatedAt = nowProvider(),
-                )
-                seriesDao.insertSeries(created)
-            }
-        } else {
-            current.seriesId
-        }
-
+        val diffsByField = chosenDiffs.associateBy { it.field }
+        var shouldInvalidateRemoteCover = false
         val updated = bookDao.updateMetadataIfUnchanged(current) { fresh ->
             if (fresh.metadataRevision != current.metadataRevision) return@updateMetadataIfUnchanged null
-            var next = fresh
-            val provenance = parseFieldProvenance(fresh.fieldSourcesJson).toMutableMap()
-            for (diff in chosenDiffs) {
-                val value = diff.proposedValue.trim().takeIf { it.isNotEmpty() } ?: continue
-                next = applyDiffToBook(next, diff.field, value, targetSeriesId)
-                provenance[diff.field] = FieldProvenanceEntry(
-                    provenance = FieldProvenance.EXTERNAL_CONFIRMED,
-                    source = diff.source,
-                )
-            }
-            next.copy(
-                metadataRevision = fresh.metadataRevision + 1,
-                fieldSourcesJson = serializeFieldProvenance(provenance),
-                pendingReviewJson = null,
-                enrichmentStatus = EnrichmentStatus.ENRICHED.storageValue,
+            val effectiveAuthor = diffsByField[MetadataField.AUTHOR]?.proposedValue?.trim()
+                ?.takeIf { it.isNotEmpty() } ?: fresh.author
+            val targetSeriesId = resolveSeriesIdForReview(
+                book = fresh,
+                proposedSeriesName = diffsByField[MetadataField.SERIES_NAME]?.proposedValue,
+                effectiveAuthor = effectiveAuthor,
             )
-        } ?: return null
-
+            val result = applySelectedReviewDiffs(
+                fresh = fresh,
+                diffsByField = diffsByField,
+                targetSeriesId = targetSeriesId,
+            )
+            shouldInvalidateRemoteCover = result.invalidateRemoteCover
+            result.book
+        }
+        if (updated != null && shouldInvalidateRemoteCover && coversDir != null) {
+            BookCoverManager.invalidateRemoteCover(current.coverPath, current.coverSource, coversDir)
+        }
         return updated
     }
 
-    private fun applyDiffToBook(
-        book: Book,
-        field: MetadataField,
-        value: String,
+    private data class ReviewApplyResult(
+        val book: Book,
+        val invalidateRemoteCover: Boolean,
+    )
+
+    private fun applySelectedReviewDiffs(
+        fresh: Book,
+        diffsByField: Map<MetadataField, PendingReviewDiff>,
         targetSeriesId: Long?,
-    ): Book = when (field) {
-        MetadataField.TITLE -> book.copy(title = value, titleIsProvisional = false)
-        MetadataField.AUTHOR -> book.copy(author = value)
-        MetadataField.ISBN -> book.copy(isbn = value)
-        MetadataField.PUBLISHER -> book.copy(publisher = value)
-        MetadataField.PUBLISHED_DATE -> book.copy(publishedDate = value)
-        MetadataField.LANGUAGE -> book.copy(language = value)
-        MetadataField.SUMMARY -> book.copy(summary = value)
-        MetadataField.SERIES_NAME -> book.copy(seriesId = targetSeriesId ?: book.seriesId)
-        MetadataField.SERIES_POSITION -> book.copy(seriesPosition = value)
-        MetadataField.SERIES_SUMMARY -> book
+    ): ReviewApplyResult {
+        val provenance = parseFieldProvenance(fresh.fieldSourcesJson).toMutableMap()
+        val sources = parseMetadataSources(fresh.metadataSourcesJson).toMutableMap()
+
+        fun applyValue(field: MetadataField, currentValue: String?): String? {
+            val diff = diffsByField[field] ?: return currentValue
+            val cleaned = cleanReviewFieldValue(field, diff.proposedValue) ?: return currentValue
+            sources[field] = diff.source
+            provenance[field] = FieldProvenanceEntry(
+                provenance = FieldProvenance.MANUAL_PROTECTED,
+                source = diff.source,
+            )
+            return cleaned
+        }
+
+        val newTitle = applyValue(MetadataField.TITLE, fresh.title) ?: fresh.title
+        val newAuthor = applyValue(MetadataField.AUTHOR, fresh.author)
+        val newIsbn = applyValue(MetadataField.ISBN, fresh.isbn)
+        val newPublisher = applyValue(MetadataField.PUBLISHER, fresh.publisher)
+        val newPublishedDate = applyValue(MetadataField.PUBLISHED_DATE, fresh.publishedDate)
+        val newLanguage = applyValue(MetadataField.LANGUAGE, fresh.language)
+        val newSummary = applyValue(MetadataField.SUMMARY, fresh.summary)
+        val newSeriesPosition = if (targetSeriesId != null) {
+            applyValue(MetadataField.SERIES_POSITION, fresh.seriesPosition)
+        } else {
+            fresh.seriesPosition
+        }
+        val seriesDiff = diffsByField[MetadataField.SERIES_NAME]
+        if (seriesDiff != null && targetSeriesId != null) {
+            sources[MetadataField.SERIES_NAME] = seriesDiff.source
+            provenance[MetadataField.SERIES_NAME] = FieldProvenanceEntry(
+                provenance = FieldProvenance.MANUAL_PROTECTED,
+                source = seriesDiff.source,
+            )
+        }
+        val isbnChanged = MetadataField.ISBN in diffsByField &&
+            newIsbn != fresh.isbn &&
+            fresh.coverSource != BookCoverManager.COVER_SOURCE_LOCAL
+        val updatedBook = fresh.copy(
+            title = newTitle,
+            author = newAuthor,
+            isbn = newIsbn,
+            publisher = newPublisher,
+            publishedDate = newPublishedDate,
+            language = newLanguage,
+            summary = newSummary,
+            seriesId = targetSeriesId,
+            seriesPosition = newSeriesPosition,
+            coverPath = if (isbnChanged) null else fresh.coverPath,
+            coverSource = if (isbnChanged) null else fresh.coverSource,
+            metadataSourcesJson = serializeMetadataSources(sources),
+            fieldSourcesJson = serializeFieldProvenance(provenance),
+            metadataRevision = fresh.metadataRevision + 1,
+            pendingReviewJson = null,
+            enrichmentStatus = EnrichmentStatus.ENRICHED.storageValue,
+            titleIsProvisional = if (MetadataField.TITLE in diffsByField && newTitle != fresh.title) {
+                false
+            } else {
+                fresh.titleIsProvisional
+            },
+        )
+        return ReviewApplyResult(book = updatedBook, invalidateRemoteCover = isbnChanged)
+    }
+
+    private fun cleanReviewFieldValue(field: MetadataField, raw: String): String? = when (field) {
+        MetadataField.ISBN -> normalizeIsbn(raw) ?: raw.trim()
+        MetadataField.SERIES_POSITION -> normalizeSeriesPosition(raw) ?: raw.trim()
+        MetadataField.SUMMARY, MetadataField.SERIES_SUMMARY -> trimToBriefSummary(raw, maxChars = 400) ?: raw.trim()
+        else -> raw.trim()
+    }.takeIf { it.isNotEmpty() }
+
+    private suspend fun resolveSeriesIdForReview(
+        book: Book,
+        proposedSeriesName: String?,
+        effectiveAuthor: String?,
+    ): Long? {
+        val cleanName = proposedSeriesName?.trim()?.takeIf { it.isNotEmpty() } ?: return book.seriesId
+        val dao = seriesDao ?: return book.seriesId
+        val matches = dao.findAllByNameIgnoreCase(cleanName)
+        if (matches.isNotEmpty()) {
+            return matchExistingSeriesForAuthor(
+                matches = matches,
+                cleanAuthor = effectiveAuthor,
+                seriesDao = dao,
+                now = nowProvider(),
+            )?.id ?: book.seriesId
+        }
+        val created = Series(
+            name = cleanName,
+            author = effectiveAuthor?.trim()?.takeIf { it.isNotEmpty() },
+            styleNotes = "",
+            glossaryVersion = 1,
+            createdAt = nowProvider(),
+            updatedAt = nowProvider(),
+        )
+        return dao.insertSeries(created)
     }
 
     suspend fun dismissPendingReview(bookId: Long): Book? {

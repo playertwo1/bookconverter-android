@@ -6,6 +6,7 @@ import android.provider.OpenableColumns
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import io.github.playertwo1.bookconverter.core.epub.EpubException
+import io.github.playertwo1.bookconverter.core.metadata.EnrichmentStatus
 import io.github.playertwo1.bookconverter.core.provider.Provider
 import io.github.playertwo1.bookconverter.data.AppDatabase
 import io.github.playertwo1.bookconverter.data.Book
@@ -504,6 +505,61 @@ internal class LibraryImportController<T>(
     }
 }
 
+internal fun enrichmentAttentionPriority(status: EnrichmentStatus): Int = when (status) {
+    EnrichmentStatus.NEEDS_REVIEW -> 0
+    EnrichmentStatus.FAILED -> 1
+    EnrichmentStatus.WAITING_NETWORK -> 2
+    else -> Int.MAX_VALUE
+}
+
+internal fun selectEnrichmentAttentionItems(items: List<LibraryBookItem>): List<LibraryBookItem> = items
+    .filter { item ->
+        val status = EnrichmentStatus.fromStorage(item.book.enrichmentStatus)
+        status == EnrichmentStatus.NEEDS_REVIEW ||
+            status == EnrichmentStatus.FAILED ||
+            status == EnrichmentStatus.WAITING_NETWORK
+    }
+    .sortedWith(
+        compareBy<LibraryBookItem> {
+            enrichmentAttentionPriority(EnrichmentStatus.fromStorage(it.book.enrichmentStatus))
+        }
+            .thenByDescending { it.book.importedAt }
+            .thenBy { it.book.id },
+    )
+
+internal class EnrichmentRetryTracker(
+    private val scope: CoroutineScope,
+    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+    private val retryAction: suspend (Long) -> Unit,
+) {
+    private val _retryingBookIds = MutableStateFlow<Set<Long>>(emptySet())
+    val retryingBookIds: StateFlow<Set<Long>> = _retryingBookIds.asStateFlow()
+
+    fun retry(bookId: Long) {
+        var added = false
+        _retryingBookIds.update { current ->
+            if (bookId in current) {
+                current
+            } else {
+                added = true
+                current + bookId
+            }
+        }
+        if (!added) return
+        scope.launch(ioDispatcher) {
+            try {
+                retryAction(bookId)
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Exception) {
+                // Coordinator updates the book status to FAILED when enrichment fails.
+            } finally {
+                _retryingBookIds.update { it - bookId }
+            }
+        }
+    }
+}
+
 class LibraryViewModel(app: Application) : AndroidViewModel(app) {
     private val db = AppDatabase.get(app)
     private val dao = db.books()
@@ -511,9 +567,6 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
     private val bookAuthorDao = db.bookAuthors()
     private val providerSettings = ProviderSettings(app)
     private val enrichmentSettings = MetadataEnrichmentSettings(app)
-
-    private val _retryingBookIds = MutableStateFlow<Set<Long>>(emptySet())
-    val retryingBookIds: StateFlow<Set<Long>> = _retryingBookIds.asStateFlow()
 
     val enrichmentMode: StateFlow<MetadataEnrichmentMode> = enrichmentSettings.modeFlow
 
@@ -764,24 +817,26 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    private val enrichmentRetryTracker = EnrichmentRetryTracker(
+        scope = viewModelScope,
+        retryAction = { bookId ->
+            MetadataEnrichmentCoordinator.get(getApplication()).enrichBook(
+                bookId = bookId,
+                forceManualRetry = true,
+            )
+        },
+    )
+    val retryingBookIds: StateFlow<Set<Long>> = enrichmentRetryTracker.retryingBookIds
+
     fun retryBookEnrichment(bookId: Long) {
-        if (bookId in _retryingBookIds.value) return
-        _retryingBookIds.update { it + bookId }
-        viewModelScope.launch(Dispatchers.IO) {
-            try {
-                MetadataEnrichmentCoordinator.get(getApplication()).enrichBook(
-                    bookId = bookId,
-                    forceManualRetry = true,
-                )
-            } finally {
-                _retryingBookIds.update { it - bookId }
-            }
-        }
+        enrichmentRetryTracker.retry(bookId)
     }
 
     fun dismissBookEnrichmentReview(bookId: Long) {
         viewModelScope.launch(Dispatchers.IO) {
-            MetadataEnrichmentCoordinator.get(getApplication()).dismissPendingReview(bookId)
+            val app = getApplication<Application>()
+            MetadataEnrichmentCoordinator.cancelBookEnrichment(app, bookId)
+            MetadataEnrichmentCoordinator.get(app).dismissPendingReview(bookId)
         }
     }
 
