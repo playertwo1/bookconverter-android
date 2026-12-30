@@ -5,11 +5,15 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.SemanticsNodeInteraction
 import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertHeightIsAtLeast
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsFocused
+import androidx.compose.ui.test.assertIsNotFocused
 import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.assertWidthIsAtLeast
 import androidx.compose.ui.test.junit4.createComposeRule
@@ -17,6 +21,8 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import io.github.playertwo1.bookconverter.core.provider.Provider
@@ -40,6 +46,18 @@ class ProvidersScreenSemanticsTest {
     private fun hasStateDescription(expected: String): SemanticsMatcher = SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, expected)
 
     private fun hasPoliteLiveRegion(): SemanticsMatcher = SemanticsMatcher.expectValue(SemanticsProperties.LiveRegion, LiveRegionMode.Polite)
+
+    private fun isHeading(): SemanticsMatcher = SemanticsMatcher.keyIsDefined(SemanticsProperties.Heading)
+
+    private fun hasImeAction(action: ImeAction): SemanticsMatcher = SemanticsMatcher.expectValue(SemanticsProperties.ImeAction, action)
+
+    private fun SemanticsNodeInteraction.renderedText(): String {
+        val results = mutableListOf<TextLayoutResult>()
+        val action = fetchSemanticsNode().config[SemanticsActions.GetTextLayoutResult]
+        action.action?.invoke(results)
+        assertTrue("Expected TextLayoutResult for node", results.isNotEmpty())
+        return results.first().layoutInput.text.text
+    }
 
     @Test
     fun secretTextField_togglesVisibilityWithAccessibleLabelsAnd48dpTarget() {
@@ -246,5 +264,90 @@ class ProvidersScreenSemanticsTest {
             .assert(hasPoliteLiveRegion())
         composeRule.onNodeWithText("Anthropic").performClick()
         assertEquals(1, toggled)
+    }
+
+    @Test
+    fun providersScreen_rendersEditorialTopBarWithHeadingSemanticsAnd48dpBackButton() {
+        var backClicks = 0
+        composeRule.setContent {
+            BookconverterTheme(themeMode = AppThemeMode.AMOLED) {
+                ProvidersScreen(onBack = { backClicks += 1 })
+            }
+        }
+
+        composeRule.onNodeWithText("Provedores de IA")
+            .assertIsDisplayed()
+            .assert(isHeading())
+
+        composeRule.onNodeWithContentDescription("Voltar")
+            .assertIsDisplayed()
+            .assert(hasRole(Role.Button))
+            .assertWidthIsAtLeast(48.dp)
+            .assertHeightIsAtLeast(48.dp)
+            .performClick()
+
+        assertEquals(1, backClicks)
+    }
+
+    @Test
+    fun secretTextField_multilinePreservesNewlinesWhenMaskedAndRestoresOnToggle() {
+        var value by mutableStateOf("sk-one\nsk-two\nsk-three")
+        composeRule.setContent {
+            BookconverterTheme(themeMode = AppThemeMode.AMOLED) {
+                SecretTextField(
+                    value = value,
+                    onValueChange = { value = it },
+                    label = "Chave de API",
+                    placeholder = "Cole uma ou mais chaves",
+                    singleLine = false,
+                    maxLines = 4,
+                )
+            }
+        }
+
+        val field = composeRule.onNodeWithText("Chave de API")
+        assertEquals("••••••\n••••••\n••••••••", field.renderedText())
+
+        composeRule.onNodeWithContentDescription("Mostrar").performClick()
+        assertEquals("sk-one\nsk-two\nsk-three", field.renderedText())
+
+        composeRule.onNodeWithContentDescription("Ocultar").performClick()
+        assertEquals("••••••\n••••••\n••••••••", field.renderedText())
+    }
+
+    @Test
+    fun providerFields_apiKeyFieldUsesDefaultImeActionKeepsFocusOnNewlineAndShowsLiveCount() {
+        composeRule.setContent {
+            BookconverterTheme(themeMode = AppThemeMode.AMOLED) {
+                ProviderFields(
+                    row = ProviderRow(Provider.OPENAI, hasKey = false, baseUrl = null, check = Check.Idle, loaded = true),
+                    validationError = null,
+                    saveConfirmation = null,
+                    onSave = { _, _, _, _, _, _ -> null },
+                    onResetTuning = {},
+                    onClearFeedback = {},
+                    onVerify = {},
+                    onRequestRemoveKey = {},
+                )
+            }
+        }
+
+        val apiKeyField = composeRule.onNodeWithText("Chave de API")
+        val urlField = composeRule.onNodeWithText("URL base (opcional)")
+
+        apiKeyField
+            .assertIsDisplayed()
+            .assert(hasImeAction(ImeAction.Default))
+            .performClick()
+            .assertIsFocused()
+
+        apiKeyField.performTextInput("sk-one\nsk-two\nsk-three")
+        composeRule.waitForIdle()
+
+        apiKeyField.assertIsFocused()
+        urlField.assertIsNotFocused()
+        assertEquals("••••••\n••••••\n••••••••", apiKeyField.renderedText())
+        composeRule.onNodeWithText("3 chaves prontas para salvar", substring = true)
+            .assertIsDisplayed()
     }
 }

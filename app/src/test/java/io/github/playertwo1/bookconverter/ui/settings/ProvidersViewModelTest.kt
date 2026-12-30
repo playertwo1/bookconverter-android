@@ -637,4 +637,42 @@ class ProvidersViewModelTest {
         assertTrue(providerStatusLineText(singleOk).startsWith("Conectado · 12 modelos"))
         assertTrue(providerStatusLineText(multiOk).startsWith("Conectado · 3 chaves · 12 modelos"))
     }
+
+    @Test
+    fun apiKeySupportingTextShowsLiveParsedKeyCount() {
+        assertEquals(
+            "Separe várias chaves por vírgula ou quebra de linha para rotação automática em caso de limite ou erro.",
+            apiKeySupportingText(rawKey = "", isLocal = false),
+        )
+        assertEquals(
+            "Opcional. Se o servidor exigir autenticação, informe uma ou mais chaves separadas por vírgula ou quebra de linha.",
+            apiKeySupportingText(rawKey = " \n , ", isLocal = true),
+        )
+        assertEquals(
+            "1 chave pronta para salvar · Separe várias chaves por vírgula ou quebra de linha",
+            apiKeySupportingText(rawKey = "sk-only", isLocal = false),
+        )
+        assertEquals(
+            "3 chaves prontas para salvar · Separe várias chaves por vírgula ou quebra de linha",
+            apiKeySupportingText(rawKey = "sk-1\nsk-2\nsk-1\nsk-3", isLocal = false),
+        )
+        assertEquals(
+            "2 chaves prontas para salvar · Opcional · Separe várias chaves por vírgula ou quebra de linha",
+            apiKeySupportingText(rawKey = "tok-1, tok-2", isLocal = true),
+        )
+    }
+
+    @Test
+    fun providersScreenUsesEditorialTopBarForHeadingSemantics() {
+        val candidates = listOf(
+            File("src/main/java/io/github/playertwo1/bookconverter/ui/settings/ProvidersScreen.kt"),
+            File("app/src/main/java/io/github/playertwo1/bookconverter/ui/settings/ProvidersScreen.kt"),
+        )
+        val providersSrc = (candidates.firstOrNull { it.isFile } ?: error("ProvidersScreen.kt not found")).readText()
+
+        assertTrue(
+            "ProvidersScreen must use EditorialTopBar for heading semantics and 48 dp back target",
+            providersSrc.contains("EditorialTopBar("),
+        )
+    }
 }

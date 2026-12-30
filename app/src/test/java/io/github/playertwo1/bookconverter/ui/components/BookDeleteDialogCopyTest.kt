@@ -104,6 +104,9 @@ class BookDeleteDialogCopyTest {
         assertTrue("VerificationScreen must use DeleteBookConfirmDialog", verifySrc.contains("DeleteBookConfirmDialog("))
 
         val scaffoldSrc = resolveSource("io/github/playertwo1/bookconverter/ui/AppScaffold.kt")
-        assertTrue("AppScaffold must wire onBookDeleted and clear openBookId", scaffoldSrc.contains("onBookDeleted = { message ->") && scaffoldSrc.contains("openBookId = null"))
+        assertTrue(
+            "AppScaffold must wire onBookDeleted and clear detailBackStack",
+            scaffoldSrc.contains("onBookDeleted = { message ->") && scaffoldSrc.contains("detailBackStack = emptyList()"),
+        )
     }
 }

@@ -6,6 +6,7 @@ import io.github.playertwo1.bookconverter.core.provider.Provider
 import io.github.playertwo1.bookconverter.data.Book
 import io.github.playertwo1.bookconverter.data.BookDeleteResult
 import io.github.playertwo1.bookconverter.data.JobStatus
+import io.github.playertwo1.bookconverter.data.Series
 import io.github.playertwo1.bookconverter.data.TranslationJob
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -305,6 +306,46 @@ class VerificationViewModelTest {
             assertFalse(deletedCalled)
             assertEquals(1, finishedCalls)
             assertEquals("Falha ao excluir livro: Permissão negada", runner.deleteError.value)
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun linkBookToSeriesUpdatesReadyStateWithLinkedSeries() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        val book = sampleBook()
+        val targetSeries = Series(
+            id = 42L,
+            name = "Os Relatos da Guerra das Tempestades",
+            author = "Brandon Sanderson",
+            styleNotes = "",
+            glossaryVersion = 1,
+            createdAt = 100L,
+            updatedAt = 100L,
+        )
+        var linkedSeriesId: Long? = null
+
+        try {
+            val runner = VerificationRunner(
+                scope = scope,
+                ioDispatcher = Dispatchers.Unconfined,
+                verifyAction = { VerifyState.Ready(book = book, v = sampleVerification(), series = null) },
+                linkToSeriesAction = { seriesId ->
+                    linkedSeriesId = seriesId
+                    targetSeries
+                },
+            )
+
+            runner.verify()
+            waitUntil { runner.state.value is VerifyState.Ready }
+            assertNull((runner.state.value as VerifyState.Ready).series)
+
+            runner.linkBookToSeries(42L)
+            val updated = runner.state.value as VerifyState.Ready
+            assertEquals(42L, linkedSeriesId)
+            assertEquals(42L, updated.book.seriesId)
+            assertEquals(targetSeries, updated.series)
         } finally {
             scope.cancel()
         }
