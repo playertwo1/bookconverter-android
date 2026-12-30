@@ -85,6 +85,17 @@ class DriveUploadWorkerNotificationTest {
     }
 
     @Test
+    fun buildsNotificationWhenAutomaticRetriesAreExhausted() {
+        val report = DriveProcessReport(
+            outcome = DriveProcessOutcome.DONE,
+            retriesExhausted = listOf(outcome(4L, "Fundação", DriveUploadStatus.FAILED_RETRYABLE, "Sem internet")),
+        )
+        val content = DriveUploadWorker.buildFailureNotificationContent(report)
+        assertEquals("Envio ao Google Drive interrompido", content?.title)
+        assertTrue(content?.text?.contains("Fundação") == true)
+    }
+
+    @Test
     fun collapsesMultipleFailuresIntoSingleSummaryNotification() {
         val report = DriveProcessReport(
             outcome = DriveProcessOutcome.DONE,

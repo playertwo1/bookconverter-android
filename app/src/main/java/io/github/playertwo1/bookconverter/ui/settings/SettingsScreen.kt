@@ -713,7 +713,6 @@ private fun GoogleDriveSettingsCard(
         EditorialTone.Danger -> BookconverterTheme.colors.danger
         else -> BookconverterTheme.colors.textSecondary
     }
-    val affectedBooksSummary = formatAffectedBooksSummary(state.driveAffectedBookTitles)
     val hasAnyDriveQueueItems = state.driveNeedsReconnectCount > 0 ||
         state.driveFolderInaccessibleCount > 0 ||
         state.drivePermanentFailuresCount > 0 ||
@@ -970,7 +969,7 @@ private fun GoogleDriveSettingsCard(
 
         if (state.driveNeedsReconnectCount > 0) {
             Spacer(Modifier.height(12.dp))
-            val suffix = affectedBooksSummary.takeIf { it.isNotBlank() }?.let { " ($it)" } ?: ""
+            val suffix = formatAffectedBooksSummary(state.driveReconnectBookTitles).takeIf { it.isNotBlank() }?.let { " ($it)" } ?: ""
             StatusBanner(
                 text = "Reconectar para enviar: ${state.driveNeedsReconnectCount} envio(s) aguardando autorização$suffix.",
                 color = BookconverterTheme.colors.danger,
@@ -991,7 +990,7 @@ private fun GoogleDriveSettingsCard(
 
         if (state.driveFolderInaccessibleCount > 0) {
             Spacer(Modifier.height(12.dp))
-            val suffix = affectedBooksSummary.takeIf { it.isNotBlank() }?.let { " ($it)" } ?: ""
+            val suffix = formatAffectedBooksSummary(state.driveFolderInaccessibleBookTitles).takeIf { it.isNotBlank() }?.let { " ($it)" } ?: ""
             StatusBanner(
                 text = "Pasta inacessível no Google Drive: ${state.driveFolderInaccessibleCount} envio(s) bloqueado(s)$suffix.",
                 color = BookconverterTheme.colors.danger,
@@ -1008,7 +1007,7 @@ private fun GoogleDriveSettingsCard(
 
         if (state.drivePermanentFailuresCount > 0) {
             Spacer(Modifier.height(12.dp))
-            val suffix = affectedBooksSummary.takeIf { it.isNotBlank() }?.let { ": $it" } ?: ""
+            val suffix = formatAffectedBooksSummary(state.drivePermanentFailureBookTitles).takeIf { it.isNotBlank() }?.let { ": $it" } ?: ""
             StatusBanner(
                 text = "Falha permanente em ${state.drivePermanentFailuresCount} envio(s)$suffix. Abra Atividade para ver o motivo ou dispensar.",
                 color = BookconverterTheme.colors.danger,

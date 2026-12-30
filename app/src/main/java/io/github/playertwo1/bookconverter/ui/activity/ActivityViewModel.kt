@@ -7,6 +7,7 @@ import io.github.playertwo1.bookconverter.data.AppDatabase
 import io.github.playertwo1.bookconverter.data.DriveUploadCoordinator
 import io.github.playertwo1.bookconverter.data.DriveUploadStatus
 import io.github.playertwo1.bookconverter.data.DriveUploadTask
+import io.github.playertwo1.bookconverter.data.GoogleDriveSettings
 import io.github.playertwo1.bookconverter.data.JobStatus
 import io.github.playertwo1.bookconverter.data.JobStatusBucket
 import io.github.playertwo1.bookconverter.data.JobWithBook
@@ -39,6 +40,8 @@ data class DriveUploadItemUi(
     val status: String,
     val lastError: String?,
     val updatedAt: Long,
+    /** Set when the task belongs to an account other than the connected one, so it cannot progress. */
+    val requiredAccountEmail: String? = null,
 )
 
 data class ActivityUiState(
@@ -75,7 +78,7 @@ fun partitionActivityJobs(jobs: List<JobWithBook>): ActivityUiState {
     )
 }
 
-internal fun DriveUploadTask.toDriveUploadItemUi(): DriveUploadItemUi = DriveUploadItemUi(
+internal fun DriveUploadTask.toDriveUploadItemUi(connectedAccountEmail: String?): DriveUploadItemUi = DriveUploadItemUi(
     id = id,
     jobId = jobId,
     bookId = bookId,
@@ -85,7 +88,10 @@ internal fun DriveUploadTask.toDriveUploadItemUi(): DriveUploadItemUi = DriveUpl
     status = status,
     lastError = lastError,
     updatedAt = updatedAt,
+    requiredAccountEmail = accountEmail.takeIf { it != connectedAccountEmail },
 )
+
+private const val DRIVE_ITEM_CHANGED_MESSAGE = "O envio já começou ou não está mais na fila."
 
 internal interface ActivityQueueActions {
     suspend fun pauseJob(jobId: Long)
@@ -94,8 +100,8 @@ internal interface ActivityQueueActions {
     fun retryJobNow()
     suspend fun cancelJob(jobId: Long)
     suspend fun deleteJob(jobId: Long)
-    suspend fun retryDriveUpload(taskId: Long) = Unit
-    suspend fun dismissDriveUpload(taskId: Long) = Unit
+    suspend fun retryDriveUpload(taskId: Long): Boolean = false
+    suspend fun dismissDriveUpload(taskId: Long): Boolean = false
     suspend fun recreateDriveFolder() = Unit
 }
 
@@ -103,6 +109,7 @@ internal class ActivityStateController(
     jobsFlow: Flow<List<JobWithBook>>,
     driveUploadsFlow: Flow<List<DriveUploadTask>> = flowOf(emptyList()),
     completedDriveUploadsFlow: Flow<List<DriveUploadTask>> = flowOf(emptyList()),
+    private val connectedDriveAccount: () -> String? = { null },
     private val actions: ActivityQueueActions,
     private val scope: CoroutineScope,
     started: SharingStarted = SharingStarted.WhileSubscribed(5000),
@@ -115,7 +122,8 @@ internal class ActivityStateController(
         completedDriveUploadsFlow,
         feedbackFlow,
     ) { jobs, driveTasks, completedTasks, feedback ->
-        val uploadItems = driveTasks.map { it.toDriveUploadItemUi() }
+        val connectedAccount = connectedDriveAccount()
+        val uploadItems = driveTasks.map { it.toDriveUploadItemUi(connectedAccount) }
         val completedFolders = buildMap {
             for (task in completedTasks) {
                 putIfAbsent(task.jobId, task.targetFolderName)
@@ -212,7 +220,7 @@ internal class ActivityStateController(
             successMessage = "Envio reagendado para o Google Drive.",
             errorPrefix = "Não foi possível reagendar o envio:",
         ) {
-            actions.retryDriveUpload(taskId)
+            check(actions.retryDriveUpload(taskId)) { DRIVE_ITEM_CHANGED_MESSAGE }
         }
     }
 
@@ -221,7 +229,7 @@ internal class ActivityStateController(
             successMessage = "Item removido da fila do Google Drive.",
             errorPrefix = "Não foi possível dispensar o envio:",
         ) {
-            actions.dismissDriveUpload(taskId)
+            check(actions.dismissDriveUpload(taskId)) { DRIVE_ITEM_CHANGED_MESSAGE }
         }
     }
 
@@ -260,13 +268,15 @@ class ActivityViewModel(app: Application) : AndroidViewModel(app) {
     private val db = AppDatabase.get(app)
     private val dao = db.translations()
     private val driveUploadsDao = db.driveUploads()
-    private val driveUploadCoordinator = DriveUploadCoordinator(app, db)
+    private val driveSettings = GoogleDriveSettings(app)
+    private val driveUploadCoordinator = DriveUploadCoordinator(app, db, driveSettings)
     private val controller = ActivityStateController(
         jobsFlow = dao.observeAllJobsWithBook(),
         driveUploadsFlow = driveUploadsDao.observePendingTasks(),
         completedDriveUploadsFlow = driveUploadsDao.observeAll().map { tasks ->
             tasks.filter { it.status == DriveUploadStatus.COMPLETED }
         },
+        connectedDriveAccount = { driveSettings.accountEmail.takeIf { driveSettings.isConnected } },
         actions = object : ActivityQueueActions {
             override suspend fun pauseJob(jobId: Long) {
                 QueueManager.pauseJob(getApplication(), jobId)
@@ -292,13 +302,9 @@ class ActivityViewModel(app: Application) : AndroidViewModel(app) {
                 QueueManager.deleteJob(getApplication(), jobId)
             }
 
-            override suspend fun retryDriveUpload(taskId: Long) {
-                driveUploadCoordinator.retryTask(taskId)
-            }
+            override suspend fun retryDriveUpload(taskId: Long): Boolean = driveUploadCoordinator.retryTask(taskId)
 
-            override suspend fun dismissDriveUpload(taskId: Long) {
-                driveUploadCoordinator.dismissTask(taskId)
-            }
+            override suspend fun dismissDriveUpload(taskId: Long): Boolean = driveUploadCoordinator.dismissTask(taskId)
 
             override suspend fun recreateDriveFolder() {
                 driveUploadCoordinator.recreateFolderAndResume()

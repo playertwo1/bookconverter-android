@@ -307,7 +307,9 @@ class SettingsDriveNativeTest {
             val state = controller.uiState.value
             assertEquals(1, state.driveNeedsReconnectCount)
             assertEquals(1, state.drivePermanentFailuresCount)
-            assertEquals(listOf("Duna", "O Problema dos Três Corpos"), state.driveAffectedBookTitles)
+            assertEquals(listOf("Duna"), state.driveReconnectBookTitles)
+            assertEquals(listOf("O Problema dos Três Corpos"), state.drivePermanentFailureBookTitles)
+            assertTrue(state.driveFolderInaccessibleBookTitles.isEmpty())
         } finally {
             scope.cancel()
         }

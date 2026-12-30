@@ -100,6 +100,10 @@ class DriveUploadWorker(
         private const val NOTIFICATION_REQUEST_CODE = 4002
         private const val TAG = "DriveUploadWorker"
 
+        fun clearAttentionNotification(context: Context) {
+            NotificationManagerCompat.from(context.applicationContext).cancel(NOTIFICATION_ID)
+        }
+
         internal fun canPostNotifications(context: Context): Boolean {
             val permissionGranted = ContextCompat.checkSelfPermission(
                 context,
@@ -121,6 +125,10 @@ class DriveUploadWorker(
                     DriveUploadStatus.FOLDER_INACCESSIBLE -> DriveNotificationContent(
                         title = "Pasta do Google Drive inacessível",
                         text = "Recrie a pasta BookConverter para enviar \"${item.bookTitle}\".",
+                    )
+                    DriveUploadStatus.FAILED_RETRYABLE -> DriveNotificationContent(
+                        title = "Envio ao Google Drive interrompido",
+                        text = "\"${item.bookTitle}\" não foi enviado após várias tentativas. Toque para tentar de novo em Atividade.",
                     )
                     else -> {
                         val reason = item.lastError?.takeIf { it.isNotBlank() }

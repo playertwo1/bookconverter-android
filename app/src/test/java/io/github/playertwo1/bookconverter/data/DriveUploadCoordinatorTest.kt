@@ -74,9 +74,15 @@ class DriveUploadCoordinatorTest {
 
         override suspend fun pendingForAccount(accountEmail: String): List<DriveUploadTask> = rows.filter { it.accountEmail == accountEmail && it.status == DriveUploadStatus.PENDING }
 
-        override suspend fun activeTasks(): List<DriveUploadTask> = rows.filter { it.status == DriveUploadStatus.PENDING || it.status == DriveUploadStatus.UPLOADING }
-
         override suspend fun byId(id: Long): DriveUploadTask? = rows.firstOrNull { it.id == id }
+
+        override suspend fun claimForUpload(id: Long, updatedAt: Long): Int {
+            val idx = rows.indexOfFirst { it.id == id && it.status == DriveUploadStatus.PENDING }
+            if (idx < 0) return 0
+            rows[idx] = rows[idx].copy(status = DriveUploadStatus.UPLOADING, updatedAt = updatedAt)
+            emit()
+            return 1
+        }
 
         override suspend fun markStatus(
             id: Long,
@@ -85,7 +91,7 @@ class DriveUploadCoordinatorTest {
             lastError: String?,
             updatedAt: Long,
         ): Int {
-            val idx = rows.indexOfFirst { it.id == id }
+            val idx = rows.indexOfFirst { it.id == id && it.status != DriveUploadStatus.CANCELLED }
             if (idx < 0) return 0
             rows[idx] = rows[idx].copy(
                 status = status,
@@ -98,7 +104,7 @@ class DriveUploadCoordinatorTest {
         }
 
         override suspend fun markCompleted(id: Long, remoteFileId: String?, updatedAt: Long): Int {
-            val idx = rows.indexOfFirst { it.id == id }
+            val idx = rows.indexOfFirst { it.id == id && it.status != DriveUploadStatus.CANCELLED }
             if (idx < 0) return 0
             rows[idx] = rows[idx].copy(
                 status = DriveUploadStatus.COMPLETED,
@@ -360,6 +366,7 @@ class DriveUploadCoordinatorTest {
         chunks: List<TranslationChunk> = listOf(sampleCompletedChunk()),
         scheduleWorker: (Boolean) -> Unit = {},
         cancelWorker: () -> Unit = {},
+        clearAttentionNotification: () -> Unit = {},
         now: () -> Long = { 5000L },
     ): DriveUploadCoordinator = DriveUploadCoordinator(
         driveUploads = driveDao,
@@ -370,6 +377,7 @@ class DriveUploadCoordinatorTest {
         exportsDir = tmp.newFolder("exports-${System.nanoTime()}"),
         scheduleWorker = scheduleWorker,
         cancelWorker = cancelWorker,
+        clearAttentionNotification = clearAttentionNotification,
         now = now,
     )
 
@@ -704,6 +712,113 @@ class DriveUploadCoordinatorTest {
         assertTrue(coordinator.dismissTask(taskId))
         assertEquals(DriveUploadStatus.CANCELLED, driveDao.byId(taskId)?.status)
         assertTrue(driveDao.observePendingTasks().first().isEmpty())
+    }
+
+    private fun queuedTask(
+        jobId: Long,
+        accountEmail: String = "user@gmail.com",
+        status: String = DriveUploadStatus.PENDING,
+        attemptCount: Int = 0,
+    ) = DriveUploadTask(
+        jobId = jobId,
+        bookId = 1L,
+        bookTitle = "Livro $jobId",
+        fileName = "livro-$jobId.epub",
+        outputRevisionKey = "rev-$jobId",
+        accountEmail = accountEmail,
+        targetFolderId = "fold-1",
+        targetFolderName = "BookConverter",
+        status = status,
+        attemptCount = attemptCount,
+        createdAt = 1000L,
+        updatedAt = 1000L,
+    )
+
+    @Test
+    fun taskDismissedWhileWorkerIsBusyIsNeverUploaded() = runBlocking {
+        val driveDao = InMemoryDriveUploadDao()
+        val firstId = driveDao.insertOrIgnore(queuedTask(jobId = 10L))
+        val secondId = driveDao.insertOrIgnore(queuedTask(jobId = 11L))
+        val backend = FakeBackend()
+        val coordinator = newCoordinator(driveDao = driveDao, backend = backend)
+        val lookedUp = mutableListOf<String>()
+        backend.findByRevisionBlock = { _, _, revisionKey ->
+            lookedUp += revisionKey
+            if (revisionKey == "rev-10") assertTrue(coordinator.dismissTask(secondId))
+            DriveUploadedFile("remote-$revisionKey", "x.epub", null)
+        }
+
+        val report = coordinator.processPendingUploadsWithReport()
+
+        assertEquals(listOf("rev-10"), lookedUp)
+        assertEquals(DriveUploadStatus.COMPLETED, driveDao.byId(firstId)?.status)
+        assertEquals(DriveUploadStatus.CANCELLED, driveDao.byId(secondId)?.status)
+        assertEquals(listOf(firstId), report.completed.map { it.taskId })
+    }
+
+    @Test
+    fun retryFailsWithoutRequeuingWhenAccountIsDisconnectedOrDifferent() = runBlocking {
+        val driveDao = InMemoryDriveUploadDao()
+        val taskId = driveDao.insertOrIgnore(
+            queuedTask(jobId = 10L, accountEmail = "outra@example.com", status = DriveUploadStatus.FAILED_RETRYABLE),
+        )
+        val backend = FakeBackend()
+        var scheduleCalls = 0
+        val coordinator = newCoordinator(driveDao = driveDao, backend = backend, scheduleWorker = { scheduleCalls++ })
+
+        val otherAccount = runCatching { coordinator.retryTask(taskId) }.exceptionOrNull()
+        assertTrue(otherAccount?.message.orEmpty().contains("outra@example.com"))
+
+        backend.clearAuth()
+        val disconnected = runCatching { coordinator.retryTask(taskId) }.exceptionOrNull()
+        assertTrue(disconnected?.message.orEmpty().contains("desconectado"))
+
+        assertEquals(DriveUploadStatus.FAILED_RETRYABLE, driveDao.byId(taskId)?.status)
+        assertEquals(0, scheduleCalls)
+    }
+
+    @Test
+    fun exhaustedRetriesNeedAttentionButEarlierAttemptsDoNot() = runBlocking {
+        val driveDao = InMemoryDriveUploadDao()
+        driveDao.insertOrIgnore(queuedTask(jobId = 10L, attemptCount = DriveUploadCoordinator.MAX_RETRY_ATTEMPTS - 2))
+        val backend = FakeBackend()
+        backend.ensureTokenBlock = { DriveTokenResult.RetryableError("Sem internet") }
+        val coordinator = newCoordinator(driveDao = driveDao, backend = backend)
+
+        val early = coordinator.processPendingUploadsWithReport()
+        assertEquals(DriveProcessOutcome.RETRY, early.outcome)
+        assertTrue(early.attentionItems.isEmpty())
+
+        val last = coordinator.processPendingUploadsWithReport()
+        assertEquals(DriveProcessOutcome.DONE, last.outcome)
+        assertEquals(listOf("Livro 10"), last.attentionItems.map { it.bookTitle })
+        assertEquals(DriveUploadStatus.FAILED_RETRYABLE, last.attentionItems.single().status)
+    }
+
+    @Test
+    fun resolvingTheQueueFromTheAppClearsTheAttentionNotification() = runBlocking {
+        val driveDao = InMemoryDriveUploadDao()
+        val retryId = driveDao.insertOrIgnore(queuedTask(jobId = 10L, status = DriveUploadStatus.FAILED_RETRYABLE))
+        val dismissId = driveDao.insertOrIgnore(queuedTask(jobId = 11L, status = DriveUploadStatus.FAILED_PERMANENT))
+        var cleared = 0
+        val coordinator = newCoordinator(
+            driveDao = driveDao,
+            backend = FakeBackend(),
+            clearAttentionNotification = { cleared++ },
+        )
+
+        assertTrue(coordinator.retryTask(retryId))
+        assertEquals(1, cleared)
+        assertTrue(coordinator.dismissTask(dismissId))
+        assertEquals(2, cleared)
+        assertFalse(coordinator.dismissTask(dismissId))
+        assertEquals(2, cleared)
+        coordinator.requeueAndSchedulePending()
+        assertEquals(3, cleared)
+        coordinator.recreateFolderAndResume()
+        assertEquals(4, cleared)
+        coordinator.disconnectAndCancelPending()
+        assertEquals(5, cleared)
     }
 
     private class InMemoryPrefs : SharedPreferences {

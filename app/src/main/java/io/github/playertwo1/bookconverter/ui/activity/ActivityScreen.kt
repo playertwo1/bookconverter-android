@@ -104,6 +104,8 @@ fun ActivityScreen(
     var pendingActionType by rememberSaveable { mutableStateOf<String?>(null) }
     var pendingBookTitle by rememberSaveable { mutableStateOf<String?>(null) }
     var budgetDialogJobId by rememberSaveable { mutableStateOf<Long?>(null) }
+    var dismissUploadId by rememberSaveable { mutableStateOf<Long?>(null) }
+    var dismissUploadTitle by rememberSaveable { mutableStateOf("") }
 
     LaunchedEffect(uiState.feedback) {
         val banner = uiState.feedback ?: return@LaunchedEffect
@@ -150,7 +152,8 @@ fun ActivityScreen(
                             DriveUploadsSectionHeader(
                                 count = uiState.driveUploads.size,
                                 hasBlockingOrPermanentError = uiState.driveUploads.any {
-                                    it.status == DriveUploadStatus.NEEDS_RECONNECT ||
+                                    it.requiredAccountEmail != null ||
+                                        it.status == DriveUploadStatus.NEEDS_RECONNECT ||
                                         it.status == DriveUploadStatus.FOLDER_INACCESSIBLE ||
                                         it.status == DriveUploadStatus.FAILED_PERMANENT
                                 },
@@ -162,7 +165,10 @@ fun ActivityScreen(
                                 onRetry = { vm.retryDriveUpload(upload.id) },
                                 onReconnect = onOpenSettings,
                                 onRecreateFolder = vm::recreateDriveFolder,
-                                onDismiss = { vm.dismissDriveUpload(upload.id) },
+                                onDismiss = {
+                                    dismissUploadId = upload.id
+                                    dismissUploadTitle = upload.bookTitle
+                                },
                             )
                             Spacer(Modifier.height(12.dp))
                         }
@@ -268,6 +274,17 @@ fun ActivityScreen(
                 budgetDialogJobId = null
             },
             onDismiss = { budgetDialogJobId = null },
+        )
+    }
+
+    dismissUploadId?.let { uploadId ->
+        DismissDriveUploadDialog(
+            bookTitle = dismissUploadTitle,
+            onConfirm = {
+                vm.dismissDriveUpload(uploadId)
+                dismissUploadId = null
+            },
+            onDismiss = { dismissUploadId = null },
         )
     }
 
@@ -420,7 +437,9 @@ private fun DriveUploadCard(
     onRecreateFolder: () -> Unit,
     onDismiss: () -> Unit,
 ) {
-    val (pillLabel, pillTone, pillIcon) = when (item.status) {
+    // A task from another account only moves again once that account is connected.
+    val displayStatus = if (item.requiredAccountEmail != null) DriveUploadStatus.NEEDS_RECONNECT else item.status
+    val (pillLabel, pillTone, pillIcon) = when (displayStatus) {
         DriveUploadStatus.PENDING -> Triple("Na fila", EditorialTone.Neutral, EditorialIcons.Clock)
         DriveUploadStatus.UPLOADING -> Triple("Enviando", EditorialTone.Accent, EditorialIcons.CloudUpload)
         DriveUploadStatus.NEEDS_RECONNECT -> Triple("Reconectar necessário", EditorialTone.Danger, EditorialIcons.WarningCircle)
@@ -429,7 +448,9 @@ private fun DriveUploadCard(
         DriveUploadStatus.FAILED_PERMANENT -> Triple("Falha permanente", EditorialTone.Danger, EditorialIcons.WarningCircle)
         else -> Triple("Pendente", EditorialTone.Neutral, EditorialIcons.Clock)
     }
-    val detailMessage = item.lastError?.takeIf { it.isNotBlank() } ?: when (item.status) {
+    val detailMessage = item.requiredAccountEmail?.let {
+        "Este envio é da conta $it. Conecte essa conta em Ajustes para retomar."
+    } ?: item.lastError?.takeIf { it.isNotBlank() } ?: when (item.status) {
         DriveUploadStatus.PENDING -> "Aguardando envio para ${item.targetFolderName} no Google Drive."
         DriveUploadStatus.UPLOADING -> "Enviando ${item.fileName} para ${item.targetFolderName}..."
         DriveUploadStatus.NEEDS_RECONNECT -> "Sessão do Google Drive expirada. Reconecte para retomar o envio."
@@ -478,7 +499,7 @@ private fun DriveUploadCard(
                 style = BookconverterTheme.typography.authorText,
             )
 
-            when (item.status) {
+            when (displayStatus) {
                 DriveUploadStatus.NEEDS_RECONNECT -> {
                     Spacer(Modifier.height(BookconverterTheme.spacing.md))
                     Row(
@@ -1399,6 +1420,42 @@ private fun IncreaseBudgetDialog(
             }
         }
     }
+}
+
+@Composable
+private fun DismissDriveUploadDialog(
+    bookTitle: String,
+    onConfirm: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = BookconverterTheme.colors.surface,
+        titleContentColor = BookconverterTheme.colors.textPrimary,
+        textContentColor = BookconverterTheme.colors.textSecondary,
+        title = { Text("Dispensar envio?") },
+        text = {
+            Text(
+                "\"$bookTitle\" sairá da fila e esta versão não será enviada automaticamente ao Google Drive. " +
+                    "O livro e a tradução continuam no aparelho.",
+                fontSize = 14.sp,
+                color = BookconverterTheme.colors.textPrimary,
+            )
+        },
+        confirmButton = {
+            DangerButton(onClick = onConfirm) {
+                Text("Dispensar")
+            }
+        },
+        dismissButton = {
+            TextButton(
+                onClick = onDismiss,
+                modifier = Modifier.defaultMinSize(minHeight = 48.dp),
+            ) {
+                Text("Voltar", color = BookconverterTheme.colors.textSecondary)
+            }
+        },
+    )
 }
 
 @Composable

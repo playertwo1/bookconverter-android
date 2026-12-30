@@ -26,6 +26,7 @@ class ActivityStateControllerTest {
     private class FakeQueueActions : ActivityQueueActions {
         val calls = mutableListOf<String>()
         var failureToThrow: Throwable? = null
+        var driveMutationApplied = true
 
         private fun maybeThrow() {
             failureToThrow?.let { throw it }
@@ -61,14 +62,16 @@ class ActivityStateControllerTest {
             maybeThrow()
         }
 
-        override suspend fun retryDriveUpload(taskId: Long) {
+        override suspend fun retryDriveUpload(taskId: Long): Boolean {
             calls += "retryDrive:$taskId"
             maybeThrow()
+            return driveMutationApplied
         }
 
-        override suspend fun dismissDriveUpload(taskId: Long) {
+        override suspend fun dismissDriveUpload(taskId: Long): Boolean {
             calls += "dismissDrive:$taskId"
             maybeThrow()
+            return driveMutationApplied
         }
 
         override suspend fun recreateDriveFolder() {
@@ -300,6 +303,57 @@ class ActivityStateControllerTest {
                 listOf("retryDrive:42", "dismissDrive:42", "recreateDriveFolder"),
                 actions.calls,
             )
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun driveMutationsReportWhenNothingChangedAndFlagUploadsFromAnotherAccount() = runBlocking {
+        val actions = FakeQueueActions().apply { driveMutationApplied = false }
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        val driveUploads = MutableStateFlow(
+            listOf(
+                DriveUploadTask(
+                    id = 42L,
+                    jobId = 10L,
+                    bookId = 100L,
+                    bookTitle = "Duna",
+                    fileName = "duna.epub",
+                    outputRevisionKey = "rev-1",
+                    accountEmail = "user@gmail.com",
+                    targetFolderId = "fold-1",
+                    targetFolderName = "BookConverter",
+                    createdAt = 1000L,
+                    updatedAt = 2000L,
+                ),
+            ),
+        )
+        var connectedAccount = "user@gmail.com"
+        val controller = ActivityStateController(
+            jobsFlow = MutableStateFlow(emptyList()),
+            driveUploadsFlow = driveUploads,
+            connectedDriveAccount = { connectedAccount },
+            actions = actions,
+            scope = scope,
+            started = SharingStarted.Eagerly,
+        )
+        try {
+            assertNull(controller.uiState.value.driveUploads.single().requiredAccountEmail)
+
+            controller.retryDriveUpload(42L)
+            yield()
+            assertEquals(true, controller.uiState.value.feedback?.isError)
+            controller.dismissFeedback()
+
+            controller.dismissDriveUpload(42L)
+            yield()
+            assertEquals(true, controller.uiState.value.feedback?.isError)
+
+            connectedAccount = "outra@example.com"
+            driveUploads.value = driveUploads.value.map { it.copy(updatedAt = 3000L) }
+            yield()
+            assertEquals("user@gmail.com", controller.uiState.value.driveUploads.single().requiredAccountEmail)
         } finally {
             scope.cancel()
         }
