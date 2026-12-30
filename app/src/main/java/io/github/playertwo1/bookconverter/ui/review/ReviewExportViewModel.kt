@@ -2436,14 +2436,6 @@ class ReviewExportViewModel(private val app: Application) : AndroidViewModel(app
         updateBilingualStyle { it.copy(placement = placement) }
     }
 
-    fun setBilingualColumnGapPercent(gapPercent: Int) {
-        val clamped = gapPercent.coerceIn(
-            BilingualStyleConfig.MIN_COLUMN_GAP_PERCENT,
-            BilingualStyleConfig.MAX_COLUMN_GAP_PERCENT,
-        )
-        updateBilingualStyle { it.copy(columnGapPercent = clamped) }
-    }
-
     fun setBilingualPreset(preset: BilingualStylePreset) {
         updateBilingualStyle { it.copy(preset = preset) }
     }
@@ -2458,6 +2450,11 @@ class ReviewExportViewModel(private val app: Application) : AndroidViewModel(app
 
     fun setBilingualCustomCss(customCss: String) {
         updateBilingualStyle { it.copy(customCss = customCss) }
+    }
+
+    fun setBilingualColumnGapPercent(columnGapPercent: Int) {
+        val clamped = BilingualStyleConfig.clampColumnGapPercent(columnGapPercent)
+        updateBilingualStyle { it.copy(columnGapPercent = clamped) }
     }
 
     fun resetBilingualStyle() {

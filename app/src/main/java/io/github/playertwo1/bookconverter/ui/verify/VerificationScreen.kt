@@ -22,6 +22,8 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -49,6 +51,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
@@ -109,9 +112,9 @@ fun VerificationScreen(
     val app = LocalContext.current.applicationContext as Application
     val vm: VerificationViewModel = viewModel(key = "verify-$bookId") { VerificationViewModel(app, bookId) }
     val state by vm.state.collectAsStateWithLifecycle()
+    val allSeries by vm.allSeries.collectAsStateWithLifecycle()
     val deleting by vm.deleting.collectAsStateWithLifecycle()
     val deleteError by vm.deleteError.collectAsStateWithLifecycle()
-    val allSeries by vm.allSeries.collectAsStateWithLifecycle()
     val isReviewBusy by vm.isReviewBusy.collectAsStateWithLifecycle()
     val reviewMessage by vm.reviewMessage.collectAsStateWithLifecycle()
 
@@ -175,7 +178,7 @@ fun VerificationScreen(
                     onReviewExport = onReviewExport,
                     onOpenActivity = onOpenActivity,
                     onOpenSeries = onOpenSeries,
-                    onLinkSeries = vm::linkBookToSeries,
+                    onLinkToSeries = vm::linkBookToSeries,
                     onCreateSeries = vm::createSeriesForBook,
                     onApplyPendingReview = vm::applyPendingReview,
                     onDismissPendingReview = vm::dismissPendingReview,
@@ -311,7 +314,7 @@ private fun ReadyContent(
     onReviewExport: (Long) -> Unit,
     onOpenActivity: () -> Unit,
     onOpenSeries: (Long) -> Unit,
-    onLinkSeries: (Long) -> Unit,
+    onLinkToSeries: (Long) -> Unit,
     onCreateSeries: (String, String?) -> Unit,
     onApplyPendingReview: (Set<MetadataField>) -> Unit,
     onDismissPendingReview: () -> Unit,
@@ -400,7 +403,7 @@ private fun ReadyContent(
         )
     }
     if (series != null) {
-        Spacer(Modifier.height(spacing.xs))
+        Spacer(Modifier.height(spacing.md))
         val seriesLine = buildString {
             append(series.name)
             val pos = book.seriesPosition?.trim()?.takeIf { it.isNotEmpty() }
@@ -410,10 +413,8 @@ private fun ReadyContent(
             }
         }
         M3Surface(
-            color = colors.accentSoft,
-            shape = BookconverterTheme.radii.pill,
-            border = BorderStroke(1.dp, colors.accent.copy(alpha = 0.25f)),
             modifier = Modifier
+                .fillMaxWidth()
                 .defaultMinSize(minHeight = spacing.touchTarget)
                 .clip(BookconverterTheme.radii.pill)
                 .clickable(
@@ -421,32 +422,43 @@ private fun ReadyContent(
                     onClickLabel = "Abrir série ${series.name}",
                     onClick = { onOpenSeries(series.id) },
                 )
-                .semantics(mergeDescendants = true) {},
+                .semantics(mergeDescendants = true) {
+                    contentDescription = "Abrir série $seriesLine"
+                },
+            color = colors.accentSoft,
+            shape = BookconverterTheme.radii.pill,
+            border = BorderStroke(1.dp, colors.accent.copy(alpha = 0.25f)),
         ) {
             Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = spacing.md, vertical = spacing.xs),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(spacing.xs),
-                modifier = Modifier.padding(horizontal = spacing.sm, vertical = spacing.xs),
             ) {
                 Icon(
                     imageVector = EditorialIcons.SeriesLayers,
                     contentDescription = null,
                     tint = colors.accentText,
-                    modifier = Modifier.size(16.dp),
+                    modifier = Modifier
+                        .size(20.dp)
+                        .clearAndSetSemantics {},
                 )
                 Text(
                     text = seriesLine,
-                    style = typography.metadataText,
-                    fontWeight = FontWeight.Medium,
+                    style = typography.authorText,
                     color = colors.accentText,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
                 )
                 Icon(
                     imageVector = EditorialIcons.ChevronRight,
                     contentDescription = null,
                     tint = colors.accentText,
-                    modifier = Modifier.size(16.dp),
+                    modifier = Modifier
+                        .size(20.dp)
+                        .clearAndSetSemantics {},
                 )
             }
         }
@@ -746,103 +758,18 @@ private fun ReadyContent(
     }
 
     if (showLinkSeriesSheet) {
-        ModalBottomSheet(
-            onDismissRequest = { showLinkSeriesSheet = false },
-            containerColor = colors.surface,
-            contentColor = colors.textPrimary,
-        ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = spacing.md)
-                    .padding(bottom = spacing.lg),
-                verticalArrangement = Arrangement.spacedBy(spacing.xs),
-            ) {
-                Text(
-                    text = "Vincular a uma série",
-                    style = typography.editorialTitle,
-                    color = colors.textPrimary,
-                    modifier = Modifier.semantics { heading() },
-                )
-                if (allSeries.isEmpty()) {
-                    Text(
-                        text = "Nenhuma série cadastrada ainda.",
-                        style = typography.metadataText,
-                        color = colors.textSecondary,
-                    )
-                } else {
-                    allSeries.forEach { candidate ->
-                        M3Surface(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .defaultMinSize(minHeight = spacing.touchTarget)
-                                .clip(RoundedCornerShape(BookconverterTheme.radii.control))
-                                .clickable(
-                                    role = Role.Button,
-                                    onClickLabel = "Vincular à série ${candidate.name}",
-                                ) {
-                                    showLinkSeriesSheet = false
-                                    onLinkSeries(candidate.id)
-                                },
-                            color = colors.field,
-                            shape = RoundedCornerShape(BookconverterTheme.radii.control),
-                            border = BorderStroke(1.dp, colors.stroke),
-                        ) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = spacing.sm, vertical = spacing.sm),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(spacing.sm),
-                            ) {
-                                Icon(
-                                    imageVector = EditorialIcons.SeriesLayers,
-                                    contentDescription = null,
-                                    tint = colors.accentText,
-                                    modifier = Modifier.size(18.dp),
-                                )
-                                Column(Modifier.weight(1f)) {
-                                    Text(
-                                        text = candidate.name,
-                                        style = typography.authorText,
-                                        fontWeight = FontWeight.Medium,
-                                        color = colors.textPrimary,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                    candidate.author?.takeIf { it.isNotBlank() }?.let { authorName ->
-                                        Text(
-                                            text = authorName,
-                                            style = typography.captionText,
-                                            color = colors.textSecondary,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
-                                    }
-                                }
-                                Icon(
-                                    imageVector = EditorialIcons.ChevronRight,
-                                    contentDescription = null,
-                                    tint = colors.textSecondary,
-                                    modifier = Modifier.size(18.dp),
-                                )
-                            }
-                        }
-                    }
-                }
-                Spacer(Modifier.height(spacing.xs))
-                EditorialActionPillButton(
-                    label = "Criar nova série",
-                    icon = EditorialIcons.Add,
-                    isPrimary = true,
-                    onClick = {
-                        showLinkSeriesSheet = false
-                        showCreateSeriesDialog = true
-                    },
-                    modifier = Modifier.fillMaxWidth(),
-                )
-            }
-        }
+        LinkBookToSeriesSheet(
+            existingSeries = allSeries,
+            onSelectSeries = { seriesId ->
+                showLinkSeriesSheet = false
+                onLinkToSeries(seriesId)
+            },
+            onCreateNewSeries = {
+                showLinkSeriesSheet = false
+                showCreateSeriesDialog = true
+            },
+            onDismiss = { showLinkSeriesSheet = false },
+        )
     }
 
     if (showCreateSeriesDialog) {
@@ -908,6 +835,118 @@ private fun DetailTranslationStatusPill(jobs: List<TranslationJob>) {
     }
 
     EditorialStatusPill(label = label, tone = tone, icon = icon)
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun LinkBookToSeriesSheet(
+    existingSeries: List<Series>,
+    onSelectSeries: (Long) -> Unit,
+    onCreateNewSeries: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val colors = BookconverterTheme.colors
+    val spacing = BookconverterTheme.spacing
+    val typography = BookconverterTheme.typography
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        containerColor = colors.surface,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = spacing.xl)
+                .padding(bottom = spacing.xl),
+        ) {
+            Text(
+                text = "Vincular a uma série",
+                style = typography.sectionHeading,
+                color = colors.textPrimary,
+                modifier = Modifier.semantics { heading() },
+            )
+            Spacer(Modifier.height(spacing.xxs))
+            Text(
+                text = if (existingSeries.isNotEmpty()) {
+                    "Escolha uma série existente ou crie uma nova para este livro."
+                } else {
+                    "Nenhuma série cadastrada ainda. Crie uma nova série para organizar volumes e glossário."
+                },
+                style = typography.metadataText,
+                color = colors.textSecondary,
+            )
+            if (existingSeries.isNotEmpty()) {
+                Spacer(Modifier.height(spacing.sm))
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f, fill = false),
+                ) {
+                    items(existingSeries, key = { it.id }) { item ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .defaultMinSize(minHeight = spacing.touchTarget)
+                                .clip(RoundedCornerShape(BookconverterTheme.radii.control))
+                                .clickable(
+                                    role = Role.Button,
+                                    onClickLabel = "Vincular à série ${item.name}",
+                                    onClick = { onSelectSeries(item.id) },
+                                )
+                                .padding(horizontal = spacing.xs, vertical = spacing.xs),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(spacing.sm),
+                        ) {
+                            Icon(
+                                imageVector = EditorialIcons.SeriesLayers,
+                                contentDescription = null,
+                                tint = colors.accentText,
+                                modifier = Modifier
+                                    .size(20.dp)
+                                    .clearAndSetSemantics {},
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = item.name,
+                                    style = typography.sectionHeading,
+                                    color = colors.textPrimary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                item.author?.trim()?.takeIf { it.isNotEmpty() }?.let { author ->
+                                    Text(
+                                        text = author,
+                                        style = typography.metadataText,
+                                        color = colors.textSecondary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                            }
+                            Icon(
+                                imageVector = EditorialIcons.ChevronRight,
+                                contentDescription = null,
+                                tint = colors.textSecondary,
+                                modifier = Modifier
+                                    .size(18.dp)
+                                    .clearAndSetSemantics {},
+                            )
+                        }
+                    }
+                }
+                EditorialDivider(modifier = Modifier.padding(vertical = spacing.sm))
+            } else {
+                Spacer(Modifier.height(spacing.md))
+            }
+            EditorialActionPillButton(
+                label = "Criar nova série",
+                icon = EditorialIcons.Add,
+                isPrimary = existingSeries.isEmpty(),
+                onClick = onCreateNewSeries,
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
+    }
 }
 
 @Composable

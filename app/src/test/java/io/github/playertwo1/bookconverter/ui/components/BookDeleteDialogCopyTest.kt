@@ -105,9 +105,8 @@ class BookDeleteDialogCopyTest {
 
         val scaffoldSrc = resolveSource("io/github/playertwo1/bookconverter/ui/AppScaffold.kt")
         assertTrue(
-            "AppScaffold must wire onBookDeleted and remove deleted book from detailStack",
-            scaffoldSrc.contains("onBookDeleted = { message ->") &&
-                scaffoldSrc.contains("detailStack = detailStack.filterNot"),
+            "AppScaffold must wire onBookDeleted and clear detailBackStack",
+            scaffoldSrc.contains("onBookDeleted = { message ->") && scaffoldSrc.contains("detailBackStack = emptyList()"),
         )
     }
 }

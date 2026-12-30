@@ -333,6 +333,7 @@ class ReviewExportScreenTest {
                     onSelectOriginalColor = { style = style.copy(originalColorHex = it) },
                     onSelectTranslatedColor = { style = style.copy(translatedColorHex = it) },
                     onCustomCssChange = { style = style.copy(customCss = it) },
+                    onSelectColumnGapPercent = { style = style.copy(columnGapPercent = it) },
                     onReset = { style = BilingualStyleConfig() },
                 )
             }
@@ -348,6 +349,42 @@ class ReviewExportScreenTest {
             .assert(radioRole)
             .assertIsSelectable()
             .assertIsSelected()
+        composeRule.onNodeWithText("Espaço entre colunas").assertDoesNotExist()
+
+        composeRule.onNodeWithText("À direita do original")
+            .assertHeightIsAtLeast(minHeight)
+            .assert(radioRole)
+            .assertIsSelectable()
+            .assertIsNotSelected()
+            .performClick()
+        composeRule.onNodeWithText("À direita do original").assertIsSelected()
+        assertEquals(BilingualPlacement.RIGHT, style.placement)
+
+        // Column gap selector appears for side-by-side modes and enforces 48dp radio pills.
+        composeRule.onNodeWithText("Espaço entre colunas").assertIsDisplayed()
+        composeRule.onNodeWithText("4%")
+            .assertHeightIsAtLeast(minHeight)
+            .assert(radioRole)
+            .assertIsSelectable()
+            .assertIsSelected()
+        composeRule.onNodeWithText("8%")
+            .assertHeightIsAtLeast(minHeight)
+            .assert(radioRole)
+            .assertIsSelectable()
+            .assertIsNotSelected()
+            .performClick()
+        composeRule.onNodeWithText("8%").assertIsSelected()
+        assertEquals(8, style.columnGapPercent)
+
+        composeRule.onNodeWithText("À esquerda do original")
+            .assertHeightIsAtLeast(minHeight)
+            .assert(radioRole)
+            .assertIsSelectable()
+            .assertIsNotSelected()
+            .performClick()
+        composeRule.onNodeWithText("À esquerda do original").assertIsSelected()
+        assertEquals(BilingualPlacement.LEFT, style.placement)
+
         composeRule.onNodeWithText("Acima do original")
             .assertHeightIsAtLeast(minHeight)
             .assert(radioRole)
@@ -356,6 +393,7 @@ class ReviewExportScreenTest {
             .performClick()
         composeRule.onNodeWithText("Acima do original").assertIsSelected()
         composeRule.onNodeWithText("Abaixo do original").assertIsNotSelected()
+        composeRule.onNodeWithText("Espaço entre colunas").assertDoesNotExist()
         assertEquals(BilingualPlacement.ABOVE, style.placement)
 
         // Preset group exposes Role.RadioButton, selectable state, and 48dp height.

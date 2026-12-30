@@ -197,11 +197,11 @@ fun ReviewExportScreen(
         onOpenProviders = onOpenProviders,
         onSetExportMode = vm::setExportMode,
         onSetBilingualPlacement = vm::setBilingualPlacement,
-        onSetBilingualColumnGapPercent = vm::setBilingualColumnGapPercent,
         onSetBilingualPreset = vm::setBilingualPreset,
         onSetBilingualOriginalColor = vm::setBilingualOriginalColor,
         onSetBilingualTranslatedColor = vm::setBilingualTranslatedColor,
         onSetBilingualCustomCss = vm::setBilingualCustomCss,
+        onSetBilingualColumnGapPercent = vm::setBilingualColumnGapPercent,
         onResetBilingualStyle = vm::resetBilingualStyle,
         onSaveEpub = {
             createDocumentLauncher.launch(
@@ -277,11 +277,11 @@ internal fun ReviewExportContent(
     onOpenProviders: () -> Unit = onOpenSettings,
     onSetExportMode: (EpubExportMode) -> Unit = {},
     onSetBilingualPlacement: (BilingualPlacement) -> Unit = {},
-    onSetBilingualColumnGapPercent: (Int) -> Unit = {},
     onSetBilingualPreset: (BilingualStylePreset) -> Unit = {},
     onSetBilingualOriginalColor: (String?) -> Unit = {},
     onSetBilingualTranslatedColor: (String?) -> Unit = {},
     onSetBilingualCustomCss: (String) -> Unit = {},
+    onSetBilingualColumnGapPercent: (Int) -> Unit = {},
     onResetBilingualStyle: () -> Unit = {},
     onSaveEpub: () -> Unit = {},
     onShareEpub: () -> Unit = {},
@@ -737,11 +737,11 @@ internal fun ReviewExportContent(
                 style = uiState.bilingualStyle,
                 enabled = exportActionsEnabled,
                 onSelectPlacement = onSetBilingualPlacement,
-                onSelectColumnGapPercent = onSetBilingualColumnGapPercent,
                 onSelectPreset = onSetBilingualPreset,
                 onSelectOriginalColor = onSetBilingualOriginalColor,
                 onSelectTranslatedColor = onSetBilingualTranslatedColor,
                 onCustomCssChange = onSetBilingualCustomCss,
+                onSelectColumnGapPercent = onSetBilingualColumnGapPercent,
                 onReset = onResetBilingualStyle,
                 onDismiss = { showBilingualStyleDialog = false },
             )
@@ -1201,7 +1201,9 @@ private fun ReviewTopBar(
                 Box(
                     modifier = Modifier
                         .clip(RoundedCornerShape(8.dp))
-                        .background(if (isComplete) BookconverterTheme.colors.positiveSoft else BookconverterTheme.colors.accentSoft)
+                        .background(
+                            if (isComplete) BookconverterTheme.colors.positiveSoft else BookconverterTheme.colors.accentSoft,
+                        )
                         .padding(horizontal = 8.dp, vertical = 4.dp)
                         .testTag("review_top_bar_progress"),
                 ) {

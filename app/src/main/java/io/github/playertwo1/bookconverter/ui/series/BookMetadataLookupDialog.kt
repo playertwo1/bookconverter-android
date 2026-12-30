@@ -207,8 +207,8 @@ private fun LookupSearchStep(
             EditorialTopBar(
                 title = "Buscar informações do livro",
                 subtitle = "Consulta Open Library, Wikidata e Hardcover (se configurado).",
-                backContentDescription = "Fechar busca",
                 onBack = onClose,
+                backContentDescription = "Fechar busca",
             )
         }
 
@@ -640,8 +640,8 @@ private fun LookupReviewStep(
                 EditorialTopBar(
                     title = "Revisar informações",
                     subtitle = "Fontes: $attr. Marque o que deseja aplicar.",
-                    backContentDescription = "Voltar aos resultados",
                     onBack = onBackToResults,
+                    backContentDescription = "Voltar aos resultados",
                 )
             }
 

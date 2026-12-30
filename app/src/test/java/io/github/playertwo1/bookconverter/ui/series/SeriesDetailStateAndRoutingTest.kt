@@ -67,34 +67,42 @@ class SeriesDetailStateAndRoutingTest {
     }
 
     @Test
-    fun appScaffoldHoistsDetailStackOutsideBottomTabsAndClearsOnRestore() {
+    fun appScaffoldHoistsOpenSeriesIdOutsideBottomTabsAndClearsOnRestore() {
         val src = resolveSource("io/github/playertwo1/bookconverter/ui/AppScaffold.kt")
 
         assertTrue(
-            "AppScaffold must hoist detailStack with rememberSaveable",
-            src.contains("var detailStack by rememberSaveable(stateSaver = DetailStackSaver)"),
+            "AppScaffold must hoist detailBackStack with rememberSaveable",
+            src.contains("var detailBackStack by rememberSaveable(stateSaver = DetailBackStackSaver)"),
         )
         assertFalse(
             "AppScaffold must not register an unconditional BackHandler for SeriesDetailRoute",
-            src.contains("BackHandler { openSeriesId = null }"),
+            src.substringAfter("is DetailDestination.Series -> {")
+                .substringBefore("is DetailDestination.Book -> {")
+                .contains("BackHandler"),
         )
 
-        val detailBranch = src.substringAfter("when (currentDetail) {").substringBefore("null -> {")
         assertTrue(
-            "AppScaffold must render SeriesDetailRoute outside the bottom-tab branch",
-            detailBranch.contains("is DetailEntry.Series -> {") && detailBranch.contains("SeriesDetailRoute("),
+            "AppScaffold must render SeriesDetailRoute inside DetailDestination.Series branch",
+            src.contains("is DetailDestination.Series -> {") && src.contains("SeriesDetailRoute("),
         )
 
         val tabBranch = src.substringAfter("null -> {")
         assertTrue(
-            "Tab.Series must pass onOpenSeries to SeriesScreen",
-            tabBranch.contains("Tab.Series -> SeriesScreen(") && tabBranch.contains("onOpenSeries = { pushDetail(DetailEntry.Series(it)) }"),
+            "Tab.Series must pass onOpenSeries and onOpenBook to SeriesScreen",
+            tabBranch.contains("Tab.Series -> SeriesScreen(") &&
+                tabBranch.contains("onOpenSeries = { pushDetail(DetailDestination.Series(it)) }") &&
+                tabBranch.contains("onOpenBook = { pushDetail(DetailDestination.Book(it)) }"),
+        )
+        assertTrue(
+            "Tab.Biblioteca must pass onOpenSeries to LibraryScreen",
+            tabBranch.contains("Tab.Biblioteca -> LibraryScreen(") &&
+                tabBranch.contains("onOpenSeries = { pushDetail(DetailDestination.Series(it)) }"),
         )
 
         val restoreBlock = tabBranch.substringAfter("onRestoreCompleted = { message ->").substringBefore("onRestoreCompleted(message)")
         assertTrue(
-            "onRestoreCompleted must clear detailStack",
-            restoreBlock.contains("clearDetails()"),
+            "onRestoreCompleted must clear detailBackStack",
+            restoreBlock.contains("detailBackStack = emptyList()"),
         )
     }
 
@@ -123,10 +131,12 @@ class SeriesDetailStateAndRoutingTest {
             src.contains("var glossaryQuery by rememberSaveable(series.id) { mutableStateOf(\"\") }"),
         )
         assertTrue(
-            "SeriesDetailScreen must guard both BackHandler and EditorialTopBar onBack via handleBack",
+            "SeriesDetailScreen must guard both BackHandler and top Back button via handleBack",
             src.contains("BackHandler(onBack = handleBack)") &&
-                src.contains("EditorialTopBar(") &&
-                src.contains("onBack = handleBack"),
+                (
+                    src.contains("EditorialTopBar(") &&
+                        src.substringAfter("private fun SeriesDetailScreen(").contains("onBack = handleBack")
+                    ),
         )
 
         val dialogsSrc = resolveSource("io/github/playertwo1/bookconverter/ui/series/SeriesDialogs.kt")
@@ -212,10 +222,15 @@ class SeriesDetailStateAndRoutingTest {
         val detailHeader = src
             .substringAfter("// Pinned Header, Section Tabs, and Persistent Error Banner")
             .substringBefore("LazyColumn(")
+        val editorialSrc = resolveSource("io/github/playertwo1/bookconverter/ui/theme/EditorialComponents.kt")
+        val editorialTopBar = editorialSrc
+            .substringAfter("fun EditorialTopBar(")
+            .substringBefore("fun EditorialExpandableChevron(")
         assertTrue(
-            "SeriesDetailScreen pinned top bar must reuse EditorialTopBar",
+            "SeriesDetailScreen pinned header must use EditorialTopBar with clearAndSetSemantics {} on back icon",
             detailHeader.contains("EditorialTopBar(") &&
-                detailHeader.contains("onBack = handleBack"),
+                editorialTopBar.contains("EditorialIcons.ArrowBack") &&
+                editorialTopBar.contains(".clearAndSetSemantics {}"),
         )
         assertTrue("SeriesDetailScreen must include pinned 3-tab switcher", detailHeader.contains("SeriesDetailTab.entries.forEach"))
         assertTrue("SeriesDetailScreen must render pinned persistent error banner", detailHeader.contains("SeriesPinnedErrorBanner("))

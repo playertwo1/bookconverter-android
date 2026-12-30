@@ -484,7 +484,7 @@ fun EditorialErrorBanner(
 
 /**
  * Shared editorial sub-screen top bar with a 48 dp back touch target, vector arrow,
- * and consistent editorial title typography.
+ * consistent editorial title typography, and optional subtitle and trailing action slot.
  */
 @Composable
 fun EditorialTopBar(
@@ -492,8 +492,8 @@ fun EditorialTopBar(
     onBack: () -> Unit,
     modifier: Modifier = Modifier,
     subtitle: String? = null,
-    backContentDescription: String = "Voltar",
     backEnabled: Boolean = true,
+    backContentDescription: String = "Voltar",
     trailingContent: (@Composable () -> Unit)? = null,
 ) {
     val colors = BookconverterTheme.colors
@@ -543,7 +543,10 @@ fun EditorialTopBar(
                 )
             }
         }
-        trailingContent?.invoke()
+        if (trailingContent != null) {
+            Spacer(Modifier.width(spacing.xs))
+            trailingContent()
+        }
     }
 }
 

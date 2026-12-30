@@ -725,6 +725,7 @@ class Epub private constructor(
                                 when (bilingualStyle.placement) {
                                     BilingualPlacement.BELOW,
                                     BilingualPlacement.RIGHT,
+                                    BilingualPlacement.LEFT,
                                     -> {
                                         appendOriginal()
                                         el.appendElement("br")
@@ -733,9 +734,7 @@ class Epub private constructor(
                                         applyBilingualLang(span, isEpub2)
                                         setHtmlOrPlainText(span, replacement)
                                     }
-                                    BilingualPlacement.ABOVE,
-                                    BilingualPlacement.LEFT,
-                                    -> {
+                                    BilingualPlacement.ABOVE -> {
                                         val span = el.appendElement("span")
                                             .attr("class", BILINGUAL_CLASS)
                                         applyBilingualLang(span, isEpub2)
@@ -776,31 +775,7 @@ class Epub private constructor(
                 val siblingsByOriginal = pendingBilingualSiblings
                 val affectedParents = affectedSiblingParents
                 if (siblingsByOriginal != null && affectedParents != null) {
-                    val placement = bilingualStyle.placement
-                    for (parent in affectedParents) {
-                        val originalChildren = ArrayList(parent.childNodes())
-                        for (idx in originalChildren.lastIndex downTo 0) {
-                            originalChildren[idx].remove()
-                        }
-                        for (child in originalChildren) {
-                            val sibling = if (child is Element) siblingsByOriginal[child] else null
-                            if (sibling != null && placement.isSideBySide) {
-                                parent.appendChild(
-                                    wrapSideBySideTable(
-                                        original = child as Element,
-                                        translated = sibling,
-                                        translationOnLeft = placement == BilingualPlacement.LEFT,
-                                    ),
-                                )
-                            } else if (placement == BilingualPlacement.ABOVE) {
-                                if (sibling != null) parent.appendChild(sibling)
-                                parent.appendChild(child)
-                            } else {
-                                parent.appendChild(child)
-                                if (sibling != null) parent.appendChild(sibling)
-                            }
-                        }
-                    }
+                    applyBilingualSiblings(affectedParents, siblingsByOriginal, bilingualStyle.placement)
                 }
             }
             blockCountsBySpine[i] = blockIdx
@@ -900,30 +875,6 @@ class Epub private constructor(
         internal const val BILINGUAL_COL_CLASS = "bc-bilingual-col"
         internal const val BILINGUAL_GAP_CLASS = "bc-bilingual-gap"
         internal const val BILINGUAL_LANG = "pt-BR"
-
-        private fun wrapSideBySideTable(
-            original: Element,
-            translated: Element,
-            translationOnLeft: Boolean,
-        ): Element {
-            val table = Element(TABLE_TAG, "").attr("class", BILINGUAL_TABLE_CLASS)
-            val row = Element(TR_TAG, "")
-            val leftCell = Element(TD_TAG, "").attr("class", BILINGUAL_COL_CLASS)
-            val gapCell = Element(TD_TAG, "").attr("class", BILINGUAL_GAP_CLASS)
-            val rightCell = Element(TD_TAG, "").attr("class", BILINGUAL_COL_CLASS)
-            if (translationOnLeft) {
-                leftCell.appendChild(translated)
-                rightCell.appendChild(original)
-            } else {
-                leftCell.appendChild(original)
-                rightCell.appendChild(translated)
-            }
-            row.appendChild(leftCell)
-            row.appendChild(gapCell)
-            row.appendChild(rightCell)
-            table.appendChild(row)
-            return table
-        }
         const val METADATA_SPINE_INDEX = -2
         const val TOC_SPINE_INDEX = -1
         private val FONT_OBFUSCATION = setOf("http://www.idpf.org/2008/embedding", "http://ns.adobe.com/pdf/enc#RC")
@@ -2023,6 +1974,65 @@ class Epub private constructor(
                 }
             }
             return null
+        }
+
+        private fun applyBilingualSiblings(
+            affectedParents: LinkedHashSet<Element>,
+            siblingsByOriginal: IdentityHashMap<Node, Element>,
+            placement: BilingualPlacement,
+        ) {
+            for (parent in affectedParents) {
+                val originalChildren = ArrayList(parent.childNodes())
+                for (idx in originalChildren.lastIndex downTo 0) {
+                    originalChildren[idx].remove()
+                }
+                for (child in originalChildren) {
+                    val sibling = if (child is Element) siblingsByOriginal[child] else null
+                    if (sibling == null) {
+                        parent.appendChild(child)
+                        continue
+                    }
+                    when (placement) {
+                        BilingualPlacement.ABOVE -> {
+                            parent.appendChild(sibling)
+                            parent.appendChild(child)
+                        }
+                        BilingualPlacement.BELOW -> {
+                            parent.appendChild(child)
+                            parent.appendChild(sibling)
+                        }
+                        BilingualPlacement.RIGHT,
+                        BilingualPlacement.LEFT,
+                        -> {
+                            parent.appendChild(createSideBySideTable(child as Element, sibling, placement))
+                        }
+                    }
+                }
+            }
+        }
+
+        private fun createSideBySideTable(
+            original: Element,
+            translated: Element,
+            placement: BilingualPlacement,
+        ): Element {
+            val table = Element(TABLE_TAG, "").attr("class", BILINGUAL_TABLE_CLASS)
+            val row = Element(TR_TAG, "")
+            val leftCell = Element(TD_TAG, "").attr("class", BILINGUAL_COL_CLASS)
+            val gapCell = Element(TD_TAG, "").attr("class", BILINGUAL_GAP_CLASS)
+            val rightCell = Element(TD_TAG, "").attr("class", BILINGUAL_COL_CLASS)
+            if (placement == BilingualPlacement.LEFT) {
+                leftCell.appendChild(translated)
+                rightCell.appendChild(original)
+            } else {
+                leftCell.appendChild(original)
+                rightCell.appendChild(translated)
+            }
+            row.appendChild(leftCell)
+            row.appendChild(gapCell)
+            row.appendChild(rightCell)
+            table.appendChild(row)
+            return table
         }
 
         private fun applyBilingualLang(el: Element, isEpub2: Boolean) {

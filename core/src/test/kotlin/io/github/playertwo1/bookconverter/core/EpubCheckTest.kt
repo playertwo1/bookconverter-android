@@ -393,17 +393,18 @@ class EpubCheckTest {
                 placement = BilingualPlacement.ABOVE,
                 preset = BilingualStylePreset.MINIMAL,
             ),
-            "right-side-by-side" to BilingualStyleConfig(
+            "right-classic-gap-6" to BilingualStyleConfig(
                 placement = BilingualPlacement.RIGHT,
                 preset = BilingualStylePreset.CLASSIC_BORDER,
-                columnGapPercent = 6,
-            ),
-            "left-side-by-side-italic" to BilingualStyleConfig(
-                placement = BilingualPlacement.LEFT,
-                preset = BilingualStylePreset.ITALIC_SUBTLE,
                 originalColorHex = "#1F2937",
                 translatedColorHex = "#1D4ED8",
-                columnGapPercent = 4,
+                columnGapPercent = 6,
+            ),
+            "left-card-gap-8" to BilingualStyleConfig(
+                placement = BilingualPlacement.LEFT,
+                preset = BilingualStylePreset.INDENTED_CARD,
+                customCss = "font-style: italic;",
+                columnGapPercent = 8,
             ),
         )
 

@@ -82,49 +82,6 @@ enum class Tab(val label: String) {
     Ajustes("Ajustes"),
 }
 
-sealed interface DetailEntry {
-    data class Book(val bookId: Long) : DetailEntry
-    data class Series(val seriesId: Long) : DetailEntry
-}
-
-internal const val MAX_DETAIL_STACK_DEPTH = 12
-
-internal fun pushDetailEntry(
-    stack: List<DetailEntry>,
-    entry: DetailEntry,
-    maxDepth: Int = MAX_DETAIL_STACK_DEPTH,
-): List<DetailEntry> {
-    if (stack.lastOrNull() == entry) return stack
-    val existingIdx = stack.indexOf(entry)
-    if (existingIdx >= 0) {
-        return stack.subList(0, existingIdx + 1).toList()
-    }
-    val next = stack + entry
-    return if (next.size > maxDepth) next.drop(next.size - maxDepth) else next
-}
-
-internal fun popDetailEntry(stack: List<DetailEntry>): List<DetailEntry> = if (stack.isEmpty()) stack else stack.dropLast(1)
-
-private val DetailStackSaver = listSaver<List<DetailEntry>, String>(
-    save = { list ->
-        list.map { entry ->
-            when (entry) {
-                is DetailEntry.Book -> "B:${entry.bookId}"
-                is DetailEntry.Series -> "S:${entry.seriesId}"
-            }
-        }
-    },
-    restore = { raw ->
-        raw.mapNotNull { token ->
-            when {
-                token.startsWith("B:") -> token.removePrefix("B:").toLongOrNull()?.let(DetailEntry::Book)
-                token.startsWith("S:") -> token.removePrefix("S:").toLongOrNull()?.let(DetailEntry::Series)
-                else -> null
-            }
-        }
-    },
-)
-
 @Composable
 fun AppScaffold(
     initialRestoreMessage: String? = null,
@@ -134,8 +91,8 @@ fun AppScaffold(
 ) {
     val screenStores: ScreenStoreRegistry = viewModel()
     var tab by rememberSaveable { mutableStateOf(Tab.Biblioteca) }
-    var detailStack by rememberSaveable(stateSaver = DetailStackSaver) {
-        mutableStateOf<List<DetailEntry>>(emptyList())
+    var detailBackStack by rememberSaveable(stateSaver = DetailBackStackSaver) {
+        mutableStateOf<List<DetailDestination>>(emptyList())
     }
     var translateBookId by rememberSaveable { mutableStateOf<Long?>(null) }
     var translateBookIds by rememberSaveable(
@@ -153,19 +110,16 @@ fun AppScaffold(
     var restoreBannerMessage by rememberSaveable { mutableStateOf(initialRestoreMessage) }
     var libraryStatusMessage by rememberSaveable { mutableStateOf<String?>(null) }
 
-    val pushDetail: (DetailEntry) -> Unit = { entry ->
-        detailStack = pushDetailEntry(detailStack, entry)
+    val pushDetail: (DetailDestination) -> Unit = { destination ->
+        detailBackStack = pushDetailDestination(detailBackStack, destination)
     }
     val popDetail: () -> Unit = {
-        detailStack = popDetailEntry(detailStack)
-    }
-    val clearDetails: () -> Unit = {
-        detailStack = emptyList()
+        detailBackStack = popDetailDestination(detailBackStack)
     }
 
     LaunchedEffect(requestedTab) {
         if (requestedTab != null) {
-            clearDetails()
+            detailBackStack = emptyList()
             translateBookId = null
             translateBookIds = emptyList()
             reviewJobId = null
@@ -178,26 +132,24 @@ fun AppScaffold(
         }
     }
 
-    val topDetail = detailStack.lastOrNull()
-    val detailTransition = updateTransition(targetState = topDetail, label = "library-detail-transition")
+    val currentDetail = detailBackStack.lastOrNull()
+    val detailTransition = updateTransition(targetState = currentDetail, label = "detail-navigation-transition")
     val activeStoreKeys = remember(
-        detailStack,
+        detailBackStack,
         detailTransition.currentState,
         detailTransition.targetState,
         translateBookId,
         translateBookIds,
         reviewJobId,
     ) {
-        buildSet {
-            detailStack.forEach { entry ->
-                if (entry is DetailEntry.Book) add(ScreenStoreKeys.verify(entry.bookId))
-            }
-            (detailTransition.currentState as? DetailEntry.Book)?.let { add(ScreenStoreKeys.verify(it.bookId)) }
-            (detailTransition.targetState as? DetailEntry.Book)?.let { add(ScreenStoreKeys.verify(it.bookId)) }
-            translateBookId?.let { add(ScreenStoreKeys.translate(it)) }
-            translateBookIds.takeIf { it.isNotEmpty() }?.let { add(ScreenStoreKeys.batchTranslate(it)) }
-            reviewJobId?.let { add(ScreenStoreKeys.review(it)) }
-        }
+        activeDetailStoreKeys(
+            detailBackStack = detailBackStack,
+            transitionCurrent = detailTransition.currentState,
+            transitionTarget = detailTransition.targetState,
+            translateBookId = translateBookId,
+            translateBookIds = translateBookIds,
+            reviewJobId = reviewJobId,
+        )
     }
     SideEffect {
         screenStores.syncActiveKeys(activeStoreKeys)
@@ -215,7 +167,7 @@ fun AppScaffold(
                     onBack = { showPdfConversion = false },
                     onOpenBook = { id ->
                         showPdfConversion = false
-                        pushDetail(DetailEntry.Book(id))
+                        pushDetail(DetailDestination.Book(id))
                     },
                     onOpenScannedPdf = { uri ->
                         showPdfConversion = false
@@ -256,7 +208,7 @@ fun AppScaffold(
                         onBack = { reviewJobId = null },
                         onOpenSettings = {
                             reviewJobId = null
-                            clearDetails()
+                            detailBackStack = emptyList()
                             tab = Tab.Ajustes
                         },
                         onOpenProviders = { showProviders = true },
@@ -273,12 +225,12 @@ fun AppScaffold(
                         onOpenProviders = { showProviders = true },
                         onStarted = {
                             translateBookIds = emptyList()
-                            clearDetails()
+                            detailBackStack = emptyList()
                             tab = Tab.Atividade
                         },
                         onOpenActivity = {
                             translateBookIds = emptyList()
-                            clearDetails()
+                            detailBackStack = emptyList()
                             tab = Tab.Atividade
                         },
                     )
@@ -295,7 +247,7 @@ fun AppScaffold(
                         onOpenProviders = { showProviders = true },
                         onStarted = {
                             translateBookId = null
-                            clearDetails()
+                            detailBackStack = emptyList()
                             tab = Tab.Atividade
                         },
                     )
@@ -314,38 +266,36 @@ fun AppScaffold(
                                 .togetherWith(slideOutHorizontally(tween(navMs)) { it / 12 } + fadeOut(tween(navMs)))
                         }
                     },
-                ) { currentDetail ->
-                    when (currentDetail) {
-                        is DetailEntry.Series -> {
+                ) { destination ->
+                    when (destination) {
+                        is DetailDestination.Series -> {
                             SeriesDetailRoute(
-                                seriesId = currentDetail.seriesId,
+                                seriesId = destination.seriesId,
                                 onBack = popDetail,
-                                onOpenBook = { bookId -> pushDetail(DetailEntry.Book(bookId)) },
+                                onOpenBook = { pushDetail(DetailDestination.Book(it)) },
                             )
                         }
-                        is DetailEntry.Book -> {
-                            val bookId = currentDetail.bookId
+                        is DetailDestination.Book -> {
+                            // Back from translation returns here, since the detail stack is kept.
                             BackHandler(onBack = popDetail)
                             CompositionLocalProvider(
-                                LocalViewModelStoreOwner provides screenStores.ownerFor(ScreenStoreKeys.verify(bookId)),
+                                LocalViewModelStoreOwner provides screenStores.ownerFor(
+                                    ScreenStoreKeys.verify(destination.bookId),
+                                ),
                             ) {
                                 VerificationScreen(
-                                    bookId = bookId,
+                                    destination.bookId,
                                     onBack = popDetail,
                                     onStartTranslation = { translateBookId = it },
                                     onReviewExport = { reviewJobId = it },
-                                    onOpenSeries = { seriesId -> pushDetail(DetailEntry.Series(seriesId)) },
                                     onOpenActivity = {
-                                        clearDetails()
+                                        detailBackStack = emptyList()
                                         tab = Tab.Atividade
                                     },
+                                    onOpenSeries = { pushDetail(DetailDestination.Series(it)) },
                                     onBookDeleted = { message ->
-                                        detailStack = detailStack.filterNot {
-                                            it is DetailEntry.Book && it.bookId == bookId
-                                        }
-                                        if (detailStack.isEmpty()) {
-                                            tab = Tab.Biblioteca
-                                        }
+                                        detailBackStack = emptyList()
+                                        tab = Tab.Biblioteca
                                         libraryStatusMessage = message
                                     },
                                 )
@@ -363,12 +313,12 @@ fun AppScaffold(
                                     saveableStateHolder.SaveableStateProvider("tab-${currentTab.name}") {
                                         when (currentTab) {
                                             Tab.Biblioteca -> LibraryScreen(
-                                                onOpenBook = { pushDetail(DetailEntry.Book(it)) },
-                                                onOpenSeries = { pushDetail(DetailEntry.Series(it)) },
+                                                onOpenBook = { pushDetail(DetailDestination.Book(it)) },
+                                                onOpenSeries = { pushDetail(DetailDestination.Series(it)) },
                                                 onBatchTranslate = { ids -> translateBookIds = ids },
                                                 onReviewExport = { reviewJobId = it },
                                                 onOpenActivity = {
-                                                    clearDetails()
+                                                    detailBackStack = emptyList()
                                                     tab = Tab.Atividade
                                                 },
                                                 onOpenQuickTranslate = { showQuickTranslate = true },
@@ -384,8 +334,8 @@ fun AppScaffold(
                                                 onConsumeExternalMessage = { libraryStatusMessage = null },
                                             )
                                             Tab.Series -> SeriesScreen(
-                                                onOpenSeries = { pushDetail(DetailEntry.Series(it)) },
-                                                onOpenBook = { pushDetail(DetailEntry.Book(it)) },
+                                                onOpenSeries = { pushDetail(DetailDestination.Series(it)) },
+                                                onOpenBook = { pushDetail(DetailDestination.Book(it)) },
                                             )
                                             Tab.Atividade -> ActivityScreen(
                                                 onReviewExport = { reviewJobId = it },
@@ -398,7 +348,7 @@ fun AppScaffold(
                                                 onOpenProviders = { showProviders = true },
                                                 onOpenActivity = { tab = Tab.Atividade },
                                                 onRestoreCompleted = { message ->
-                                                    clearDetails()
+                                                    detailBackStack = emptyList()
                                                     translateBookId = null
                                                     translateBookIds = emptyList()
                                                     reviewJobId = null

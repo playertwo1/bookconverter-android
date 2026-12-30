@@ -606,6 +606,31 @@ private fun configuredProviderStatusText(row: ProviderRow): String = when (val c
     is Check.Failed -> c.message
 }
 
+internal fun apiKeySupportingText(
+    rawKey: String,
+    isLocal: Boolean,
+): String {
+    val parsedKeyCount = parseApiKeys(rawKey).size
+    if (parsedKeyCount == 0) {
+        return if (isLocal) {
+            "Opcional. Se o servidor exigir autenticação, informe uma ou mais chaves separadas por vírgula ou quebra de linha."
+        } else {
+            "Separe várias chaves por vírgula ou quebra de linha para rotação automática em caso de limite ou erro."
+        }
+    }
+    val countLabel = if (parsedKeyCount == 1) {
+        "1 chave pronta para salvar"
+    } else {
+        "$parsedKeyCount chaves prontas para salvar"
+    }
+    val separatorHint = if (isLocal) {
+        "Opcional · Separe várias chaves por vírgula ou quebra de linha"
+    } else {
+        "Separe várias chaves por vírgula ou quebra de linha"
+    }
+    return "$countLabel · $separatorHint"
+}
+
 @Composable
 internal fun ProviderFields(
     row: ProviderRow,
@@ -667,7 +692,6 @@ internal fun ProviderFields(
     }
 
     Spacer(Modifier.height(16.dp))
-    val detectedKeyCount = remember(key) { parseApiKeys(key).size }
     SecretTextField(
         value = key,
         onValueChange = {
@@ -687,20 +711,9 @@ internal fun ProviderFields(
         singleLine = false,
         maxLines = 4,
         supportingText = {
-            val baseHint = if (isLocal) {
-                "Opcional. Se o servidor exigir autenticação, informe uma ou mais chaves separadas por vírgula ou quebra de linha."
-            } else {
-                "Separe várias chaves por vírgula ou quebra de linha para rotação automática em caso de limite ou erro."
-            }
-            val liveCountHint = when {
-                key.isBlank() -> null
-                detectedKeyCount == 1 -> "1 chave detectada."
-                detectedKeyCount > 1 -> "${count(detectedKeyCount)} chaves detectadas."
-                else -> null
-            }
             Text(
-                text = if (liveCountHint != null) "$liveCountHint $baseHint" else baseHint,
-                color = if (liveCountHint != null) BookconverterTheme.colors.accentText else BookconverterTheme.colors.textTertiary,
+                apiKeySupportingText(rawKey = key, isLocal = isLocal),
+                color = BookconverterTheme.colors.textTertiary,
                 fontSize = 12.sp,
             )
         },

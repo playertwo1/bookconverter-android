@@ -2070,79 +2070,151 @@ class EpubExporterTest {
         )
     }
 
-    @Test
-    fun sideBySideBilingualPlacementRendersTablesWithGapCssAndInlineFallback() {
-        val original = tmp.newFile("sbs_orig.epub")
-        createSyntheticEpub(original, ByteArray(16) { 1 }, "body { color: black; }")
-        val withExtras = tmp.newFile("sbs_extras.epub")
-        repackEpub(original, withExtras) { entries ->
-            entries["OEBPS/text/c1.xhtml"] = (
-                """<html xmlns="http://www.w3.org/1999/xhtml"><head><link rel="stylesheet" href="../styles/style.css"/></head>""" +
-                    """<body><h1 id="ch1">Chapter One</h1><p id="p1">First paragraph.</p><ul><li>List item</li></ul></body></html>"""
-                ).toByteArray()
+    private fun createSideBySideFixture(prefix: String): Pair<File, Map<String, String>> {
+        val originalFile = tmp.newFile("${prefix}_orig.epub")
+        createSyntheticEpub(originalFile, byteArrayOf(1, 2, 3), "p { color: black; }")
+        val sourceFile = tmp.newFile("${prefix}_src.epub")
+        repackEpub(originalFile, sourceFile) { entries ->
+            entries["OEBPS/text/c1.xhtml"] = """
+                <html xmlns="http://www.w3.org/1999/xhtml"><head><title>C1</title></head><body>
+                <h1 id="ch1">Chapter One</h1>
+                <p id="p1">It was a dark night.</p>
+                <ul><li>First item</li></ul>
+                <table><tr><td>Cell one</td></tr></table>
+                </body></html>
+            """.trimIndent().toByteArray()
         }
         val translations = mapOf(
             "0:0" to "Capítulo Um",
-            "0:1" to "Primeiro parágrafo.",
-            "0:2" to "Item da lista",
+            "0:1" to "Era uma noite escura.",
+            "0:2" to "Primeiro item",
+            "0:3" to "Célula um",
         )
+        return sourceFile to translations
+    }
 
-        val rightOut = File(tmp.root, "sbs_right.epub")
-        val rightStyle = BilingualStyleConfig(
-            placement = BilingualPlacement.RIGHT,
-            columnGapPercent = 6,
-        )
+    @Test
+    fun bilingualSideBySideRightRendersTablesAnchorsGapCssAndInlineFallback() {
+        val (sourceFile, translations) = createSideBySideFixture("bilingual_sbs_r")
+        val rightOut = tmp.newFile("bilingual_sbs_right.epub")
         val rightReport = EpubExporter.exportPtBr(
-            originalFile = withExtras,
+            originalFile = sourceFile,
             outputFile = rightOut,
             translatedByBlockId = translations,
             mode = EpubExportMode.BILINGUAL,
-            bilingualStyle = rightStyle,
+            bilingualStyle = BilingualStyleConfig(
+                placement = BilingualPlacement.RIGHT,
+                preset = BilingualStylePreset.CLASSIC_BORDER,
+                originalColorHex = "#1F2937",
+                translatedColorHex = "#1D4ED8",
+                columnGapPercent = 6,
+            ),
         )
-        assertTrue("RIGHT export should be valid: ${rightReport.issues}", rightReport.valid)
+        assertTrue(rightReport.issues.toString(), rightReport.valid)
 
-        val rightCss = BilingualStyleCss.buildCss(rightStyle)
-        assertTrue(rightCss.contains("table.bc-bilingual-table"))
-        assertTrue(rightCss.contains("table-layout: fixed"))
-        assertTrue(rightCss.contains("width: 47%"))
-        assertTrue(rightCss.contains("width: 6%"))
-        assertTrue(rightCss.contains("margin-top: 0; margin-bottom: 0;"))
+        Epub.open(rightOut).use { exported ->
+            val raw = exported.readEntry("OEBPS/text/c1.xhtml")!!.decodeToString()
+            assertFalse("Must not use obsolete valign attribute", raw.contains("valign="))
+            val doc = Jsoup.parse(raw, "", Parser.xmlParser())
 
-        val rightXhtml = java.util.zip.ZipFile(rightOut).use { zip ->
-            zip.getInputStream(zip.getEntry("OEBPS/text/c1.xhtml")).readBytes().toString(Charsets.UTF_8)
+            val tables = doc.select("table.bc-bilingual-table")
+            assertEquals("Expected two side-by-side tables (h1 and p)", 2, tables.size)
+
+            val h1Cells = tables[0].select("tr > td")
+            assertEquals(3, h1Cells.size)
+            assertTrue(h1Cells[0].hasClass("bc-bilingual-col"))
+            assertTrue(h1Cells[1].hasClass("bc-bilingual-gap"))
+            assertTrue(h1Cells[1].text().isBlank())
+            assertTrue(h1Cells[2].hasClass("bc-bilingual-col"))
+
+            val origH1 = h1Cells[0].selectFirst("h1")!!
+            assertEquals("ch1", origH1.id())
+            assertEquals("Chapter One", origH1.text())
+            assertTrue(origH1.hasClass("bc-bilingual-orig"))
+            assertEquals("Capítulo Um", h1Cells[2].selectFirst("p.bc-bilingual-trans")!!.text())
+
+            val pCells = tables[1].select("tr > td")
+            assertEquals("p1", pCells[0].selectFirst("p")!!.id())
+            assertEquals("It was a dark night.", pCells[0].selectFirst("p")!!.text())
+            assertEquals("Era uma noite escura.", pCells[2].selectFirst("p.bc-bilingual-trans")!!.text())
+
+            // Inline bilingual tags (li, td) must fall back to <br> + <span class="bc-bilingual-trans"> without nested tables.
+            val li = doc.selectFirst("li")!!
+            assertTrue("li must not contain nested bilingual table", li.select("table.bc-bilingual-table").isEmpty())
+            assertNotNull(li.selectFirst("br"))
+            assertEquals("Primeiro item", li.selectFirst("span.bc-bilingual-trans")!!.text())
+
+            val sourceTd = doc.select("table:not(.bc-bilingual-table) td").first()!!
+            assertTrue("td must not contain nested bilingual table", sourceTd.select("table.bc-bilingual-table").isEmpty())
+            assertNotNull(sourceTd.selectFirst("br"))
+            assertEquals("Célula um", sourceTd.selectFirst("span.bc-bilingual-trans")!!.text())
+
+            val css = doc.selectFirst("head style[type=text/css]")!!.text()
+            assertTrue(css.contains("p.bc-bilingual-trans { margin-top: 0; margin-bottom: 0;"))
+            assertTrue(css.contains(".bc-bilingual-table { width: 100%; table-layout: fixed;"))
+            assertTrue(css.contains(".bc-bilingual-col { width: 47%; vertical-align: top;"))
+            assertTrue(css.contains(".bc-bilingual-gap { width: 6%;"))
         }
-        val rightDoc = Jsoup.parse(rightXhtml, "", Parser.xmlParser())
-        val tables = rightDoc.select("table.bc-bilingual-table")
-        assertEquals(2, tables.size)
-        val firstCells = tables[0].select("td")
-        assertEquals(3, firstCells.size)
-        assertEquals("ch1", firstCells[0].selectFirst("h1")?.id())
-        assertEquals("", firstCells[1].text())
-        assertEquals("Capítulo Um", firstCells[2].selectFirst("p.bc-bilingual-trans")?.text())
-        // Inline tag <li> must remain inline with <br> instead of nested table
-        val li = rightDoc.selectFirst("li")!!
-        assertEquals(0, li.select("table").size)
-        assertEquals(1, li.select("br").size)
+    }
 
-        val leftOut = File(tmp.root, "sbs_left.epub")
-        val leftStyle = BilingualStyleConfig(
-            placement = BilingualPlacement.LEFT,
-            columnGapPercent = 8,
-        )
+    @Test
+    fun bilingualSideBySideLeftPlacesTranslationInLeftColumn() {
+        val (sourceFile, translations) = createSideBySideFixture("bilingual_sbs_l")
+        val leftOut = tmp.newFile("bilingual_sbs_left.epub")
         val leftReport = EpubExporter.exportPtBr(
-            originalFile = withExtras,
+            originalFile = sourceFile,
             outputFile = leftOut,
             translatedByBlockId = translations,
             mode = EpubExportMode.BILINGUAL,
-            bilingualStyle = leftStyle,
+            bilingualStyle = BilingualStyleConfig(
+                placement = BilingualPlacement.LEFT,
+                preset = BilingualStylePreset.MINIMAL,
+                columnGapPercent = 4,
+            ),
         )
-        assertTrue("LEFT export should be valid: ${leftReport.issues}", leftReport.valid)
-        val leftXhtml = java.util.zip.ZipFile(leftOut).use { zip ->
-            zip.getInputStream(zip.getEntry("OEBPS/text/c1.xhtml")).readBytes().toString(Charsets.UTF_8)
+        assertTrue(leftReport.issues.toString(), leftReport.valid)
+
+        Epub.open(leftOut).use { exported ->
+            val doc = Jsoup.parse(exported.readEntry("OEBPS/text/c1.xhtml")!!.decodeToString(), "", Parser.xmlParser())
+            val tables = doc.select("table.bc-bilingual-table")
+            assertEquals(2, tables.size)
+
+            val h1Cells = tables[0].select("tr > td")
+            assertEquals("Capítulo Um", h1Cells[0].selectFirst("p.bc-bilingual-trans")!!.text())
+            assertTrue(h1Cells[1].hasClass("bc-bilingual-gap"))
+            val origH1 = h1Cells[2].selectFirst("h1")!!
+            assertEquals("ch1", origH1.id())
+            assertEquals("Chapter One", origH1.text())
+
+            val css = doc.selectFirst("head style[type=text/css]")!!.text()
+            assertTrue(css.contains(".bc-bilingual-col { width: 48%; vertical-align: top;"))
+            assertTrue(css.contains(".bc-bilingual-gap { width: 4%;"))
         }
-        val leftDoc = Jsoup.parse(leftXhtml, "", Parser.xmlParser())
-        val leftCells = leftDoc.select("table.bc-bilingual-table")[1].select("td")
-        assertEquals("Primeiro parágrafo.", leftCells[0].selectFirst("p.bc-bilingual-trans")?.text())
-        assertEquals("p1", leftCells[2].selectFirst("p")?.id())
+    }
+
+    @Test
+    fun bilingualColumnGapPercentClampsAndFormatsWidthsInCss() {
+        val belowCss = BilingualStyleCss.buildCss(
+            BilingualStyleConfig(placement = BilingualPlacement.BELOW, columnGapPercent = 8),
+        )
+        assertFalse("BELOW placement must not emit table CSS", belowCss.contains(".bc-bilingual-table"))
+
+        val lowClamped = BilingualStyleCss.buildCss(
+            BilingualStyleConfig(placement = BilingualPlacement.RIGHT, columnGapPercent = -10),
+        )
+        assertTrue(lowClamped.contains(".bc-bilingual-col { width: 50%;"))
+        assertTrue(lowClamped.contains(".bc-bilingual-gap { width: 0%;"))
+
+        val highClamped = BilingualStyleCss.buildCss(
+            BilingualStyleConfig(placement = BilingualPlacement.LEFT, columnGapPercent = 99),
+        )
+        assertTrue(highClamped.contains(".bc-bilingual-col { width: 40%;"))
+        assertTrue(highClamped.contains(".bc-bilingual-gap { width: 20%;"))
+
+        val oddGap = BilingualStyleCss.buildCss(
+            BilingualStyleConfig(placement = BilingualPlacement.RIGHT, columnGapPercent = 5),
+        )
+        assertTrue(oddGap.contains(".bc-bilingual-col { width: 47.5%;"))
+        assertTrue(oddGap.contains(".bc-bilingual-gap { width: 5%;"))
     }
 }
