@@ -67,6 +67,7 @@ import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
@@ -106,7 +107,9 @@ import io.github.playertwo1.bookconverter.ui.theme.DangerButton
 import io.github.playertwo1.bookconverter.ui.theme.DestructiveConfirmDialog
 import io.github.playertwo1.bookconverter.ui.theme.EditorialBookCover
 import io.github.playertwo1.bookconverter.ui.theme.EditorialDivider
+import io.github.playertwo1.bookconverter.ui.theme.EditorialEmptyState
 import io.github.playertwo1.bookconverter.ui.theme.EditorialIcons
+import io.github.playertwo1.bookconverter.ui.theme.EditorialTopBar
 import io.github.playertwo1.bookconverter.ui.theme.PrimaryButton
 import io.github.playertwo1.bookconverter.ui.theme.Serif
 import io.github.playertwo1.bookconverter.ui.theme.bookconverterTextFieldColors
@@ -413,15 +416,17 @@ private fun SeriesListScreen(
             item {
                 Text(
                     text = "Séries",
-                    style = MaterialTheme.typography.displaySmall,
+                    style = BookconverterTheme.typography.editorialDisplay,
                     color = BookconverterTheme.colors.textPrimary,
+                    modifier = Modifier.semantics { heading() },
                 )
+                Spacer(Modifier.height(BookconverterTheme.spacing.xxs))
                 Text(
                     text = "Organize sagas, notas de estilo e glossários compartilhados.",
+                    style = BookconverterTheme.typography.authorText,
                     color = BookconverterTheme.colors.textSecondary,
-                    fontSize = 13.sp,
-                    modifier = Modifier.padding(top = 4.dp, bottom = 20.dp),
                 )
+                Spacer(Modifier.height(BookconverterTheme.spacing.lg))
             }
 
             item {
@@ -446,11 +451,11 @@ private fun SeriesListScreen(
                 item {
                     Text(
                         text = "Suas Séries",
+                        style = BookconverterTheme.typography.editorialTitle,
                         color = BookconverterTheme.colors.textPrimary,
-                        fontFamily = Serif,
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 20.sp,
-                        modifier = Modifier.padding(bottom = 12.dp),
+                        modifier = Modifier
+                            .padding(bottom = 12.dp)
+                            .semantics { heading() },
                     )
                 }
                 items(seriesList, key = { it.series.id }) { summary ->
@@ -466,33 +471,11 @@ private fun SeriesListScreen(
                 }
             } else {
                 item {
-                    M3Surface(
-                        modifier = Modifier.fillMaxWidth(),
-                        color = BookconverterTheme.colors.surface,
-                        shape = RoundedCornerShape(16.dp),
-                        border = BorderStroke(1.dp, BookconverterTheme.colors.stroke),
-                    ) {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(24.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                        ) {
-                            Text(
-                                text = "Nenhuma série cadastrada",
-                                color = BookconverterTheme.colors.textPrimary,
-                                fontWeight = FontWeight.SemiBold,
-                                fontSize = 16.sp,
-                            )
-                            Spacer(Modifier.height(8.dp))
-                            Text(
-                                text = "Crie uma série para manter a consistência de termos e estilo entre múltiplos livros da mesma saga.",
-                                color = BookconverterTheme.colors.textSecondary,
-                                fontSize = 13.sp,
-                                lineHeight = 18.sp,
-                            )
-                        }
-                    }
+                    EditorialEmptyState(
+                        icon = EditorialIcons.SeriesLayers,
+                        title = "Nenhuma série cadastrada",
+                        description = "Crie uma série para manter a consistência de termos e estilo entre múltiplos livros da mesma saga.",
+                    )
                 }
             }
 
@@ -501,15 +484,14 @@ private fun SeriesListScreen(
                     Spacer(Modifier.height(20.dp))
                     Text(
                         text = "Livros sem série",
+                        style = BookconverterTheme.typography.editorialTitle,
                         color = BookconverterTheme.colors.textPrimary,
-                        fontFamily = Serif,
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 20.sp,
+                        modifier = Modifier.semantics { heading() },
                     )
                     Text(
                         text = "Crie uma série aproveitando título e autor do livro.",
+                        style = BookconverterTheme.typography.metadataText,
                         color = BookconverterTheme.colors.textSecondary,
-                        fontSize = 12.sp,
                         modifier = Modifier.padding(top = 2.dp, bottom = 12.dp),
                     )
                 }
@@ -884,70 +866,26 @@ private fun SeriesDetailScreen(
                         .fillMaxWidth()
                         .padding(start = 24.dp, end = 24.dp, top = 12.dp, bottom = 8.dp),
                 ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(bottom = 12.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(48.dp)
-                                .clip(CircleShape)
-                                .background(BookconverterTheme.colors.surface)
-                                .border(1.dp, BookconverterTheme.colors.stroke, CircleShape)
-                                .clickable(role = Role.Button, onClickLabel = "Voltar", onClick = handleBack)
-                                .semantics { contentDescription = "Voltar" },
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Icon(
-                                imageVector = EditorialIcons.ArrowBack,
-                                contentDescription = null,
-                                tint = BookconverterTheme.colors.textPrimary,
-                                modifier = Modifier
-                                    .size(22.dp)
-                                    .clearAndSetSemantics {},
-                            )
-                        }
-                        Spacer(Modifier.width(10.dp))
-                        Column(
-                            modifier = Modifier.weight(1f),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                        ) {
-                            Text("Série", color = BookconverterTheme.colors.textSecondary, fontSize = 11.sp)
-                            Text(
-                                text = series.name,
-                                fontFamily = Serif,
-                                color = BookconverterTheme.colors.textPrimary,
-                                fontSize = 18.sp,
-                                fontWeight = FontWeight.Bold,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                textAlign = TextAlign.Center,
-                            )
-                            if (!series.author.isNullOrBlank()) {
-                                Text(
-                                    text = series.author,
-                                    color = BookconverterTheme.colors.textSecondary,
-                                    fontSize = 12.sp,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    textAlign = TextAlign.Center,
-                                )
+                    EditorialTopBar(
+                        title = series.name,
+                        subtitle = series.author?.takeIf { it.isNotBlank() },
+                        onBack = handleBack,
+                        modifier = Modifier.padding(bottom = BookconverterTheme.spacing.sm),
+                        trailingContent = {
+                            OutlinedButton(
+                                onClick = { showRenameDialog = true },
+                                border = BorderStroke(1.dp, BookconverterTheme.colors.stroke),
+                                shape = RoundedCornerShape(999.dp),
+                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 4.dp),
+                                colors = ButtonDefaults.outlinedButtonColors(
+                                    contentColor = BookconverterTheme.colors.textPrimary,
+                                ),
+                                modifier = Modifier.defaultMinSize(minHeight = 48.dp),
+                            ) {
+                                Text("Editar", fontSize = 12.sp, fontWeight = FontWeight.Medium)
                             }
-                        }
-                        Spacer(Modifier.width(10.dp))
-                        OutlinedButton(
-                            onClick = { showRenameDialog = true },
-                            border = BorderStroke(1.dp, BookconverterTheme.colors.stroke),
-                            shape = RoundedCornerShape(999.dp),
-                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 4.dp),
-                            colors = ButtonDefaults.outlinedButtonColors(contentColor = BookconverterTheme.colors.textPrimary),
-                            modifier = Modifier.defaultMinSize(minHeight = 48.dp),
-                        ) {
-                            Text("Editar", fontSize = 12.sp, fontWeight = FontWeight.Medium)
-                        }
-                    }
+                        },
+                    )
 
                     AdaptiveSelectablePillGroup(
                         modifier = Modifier
