@@ -10,14 +10,19 @@ import io.github.playertwo1.bookconverter.core.provider.PendingGoogleSignIn
 import io.github.playertwo1.bookconverter.core.provider.ProviderError
 import io.github.playertwo1.bookconverter.core.update.UpdateCheckResult
 import io.github.playertwo1.bookconverter.data.BackupSummary
+import io.github.playertwo1.bookconverter.data.DriveUploadStatus
+import io.github.playertwo1.bookconverter.data.DriveUploadTask
 import io.github.playertwo1.bookconverter.data.NativeDriveAuthResult
 import io.github.playertwo1.bookconverter.data.NativeDriveConnection
 import io.github.playertwo1.bookconverter.data.RestoreResult
+import io.github.playertwo1.bookconverter.ui.theme.EditorialTone
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -91,6 +96,7 @@ class SettingsDriveNativeTest {
         scope: CoroutineScope,
         driveStore: FakeStore = FakeStore(),
         nativeAuth: FakeNativeAuth = FakeNativeAuth(),
+        driveUploadQueue: DriveUploadQueueGateway = NoOpDriveUploadQueueGateway,
     ): SettingsController = SettingsController(
         scope = scope,
         appVersion = "1.8.0",
@@ -116,6 +122,7 @@ class SettingsDriveNativeTest {
         },
         openExternalBrowser = {},
         driveNativeAuth = nativeAuth,
+        driveUploadQueue = driveUploadQueue,
         ioDispatcher = Dispatchers.IO,
         mainDispatcher = Dispatchers.Unconfined,
     )
@@ -234,5 +241,109 @@ class SettingsDriveNativeTest {
         } finally {
             scope.cancel()
         }
+    }
+
+    @Test
+    fun observePendingUploadsExposesPermanentFailuresAndAffectedBookTitles() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        try {
+            val tasksFlow = MutableStateFlow(
+                listOf(
+                    DriveUploadTask(
+                        id = 1L,
+                        jobId = 10L,
+                        bookId = 100L,
+                        bookTitle = "Duna",
+                        fileName = "duna.epub",
+                        outputRevisionKey = "rev-1",
+                        accountEmail = "native@example.com",
+                        targetFolderId = "fold-bc",
+                        targetFolderName = "BookConverter",
+                        status = DriveUploadStatus.NEEDS_RECONNECT,
+                        lastError = "Reconectar para enviar",
+                        createdAt = 1000L,
+                        updatedAt = 2000L,
+                    ),
+                    DriveUploadTask(
+                        id = 2L,
+                        jobId = 11L,
+                        bookId = 101L,
+                        bookTitle = "O Problema dos Três Corpos",
+                        fileName = "tres-corpos.epub",
+                        outputRevisionKey = "rev-2",
+                        accountEmail = "native@example.com",
+                        targetFolderId = "fold-bc",
+                        targetFolderName = "BookConverter",
+                        status = DriveUploadStatus.FAILED_PERMANENT,
+                        lastError = "Arquivo original do livro não encontrado no aparelho.",
+                        createdAt = 1001L,
+                        updatedAt = 2001L,
+                    ),
+                ),
+            )
+            val queueGateway = object : DriveUploadQueueGateway {
+                override fun observePendingTasks(): Flow<List<DriveUploadTask>> = tasksFlow
+                override suspend fun reconcilePendingUploads() = Unit
+                override suspend fun requeueAndSchedulePending() = Unit
+                override suspend fun recreateFolderAndResume(): DriveFolder = DriveFolder("fold-bc", "BookConverter")
+                override suspend fun disconnectAndCancelPending() = Unit
+            }
+            val driveStore = FakeStore(
+                isConnected = true,
+                accountEmail = "native@example.com",
+                selectedFolderId = "fold-bc",
+                selectedFolderName = "BookConverter",
+            )
+            val controller = createController(
+                scope = scope,
+                driveStore = driveStore,
+                driveUploadQueue = queueGateway,
+            )
+            waitUntil {
+                controller.uiState.value.driveNeedsReconnectCount == 1 &&
+                    controller.uiState.value.drivePermanentFailuresCount == 1
+            }
+
+            val state = controller.uiState.value
+            assertEquals(1, state.driveNeedsReconnectCount)
+            assertEquals(1, state.drivePermanentFailuresCount)
+            assertEquals(listOf("Duna", "O Problema dos Três Corpos"), state.driveAffectedBookTitles)
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun resolveDriveHealthBadgeNeverShowsConnectedWhileBlockedOrPermanentlyFailed() {
+        val healthy = resolveDriveHealthBadge(SettingsUiState(isDriveConnected = true))
+        assertTrue(healthy.isHealthy)
+        assertEquals("Conectado", healthy.label)
+        assertEquals(EditorialTone.Positive, healthy.tone)
+
+        val needsReconnect = resolveDriveHealthBadge(
+            SettingsUiState(isDriveConnected = true, driveNeedsReconnectCount = 1),
+        )
+        assertFalse(needsReconnect.isHealthy)
+        assertEquals("Atenção", needsReconnect.label)
+        assertEquals(EditorialTone.Danger, needsReconnect.tone)
+
+        val folderInaccessible = resolveDriveHealthBadge(
+            SettingsUiState(isDriveConnected = true, driveFolderInaccessibleCount = 2),
+        )
+        assertFalse(folderInaccessible.isHealthy)
+        assertEquals("Atenção", folderInaccessible.label)
+        assertEquals(EditorialTone.Danger, folderInaccessible.tone)
+
+        val permanentFailure = resolveDriveHealthBadge(
+            SettingsUiState(isDriveConnected = true, drivePermanentFailuresCount = 1),
+        )
+        assertFalse(permanentFailure.isHealthy)
+        assertEquals("Atenção", permanentFailure.label)
+        assertEquals(EditorialTone.Danger, permanentFailure.tone)
+
+        assertEquals(
+            "Duna, Fundação e mais 1",
+            formatAffectedBooksSummary(listOf("Duna", "Fundação", "Neuromancer")),
+        )
     }
 }

@@ -83,6 +83,8 @@ data class SettingsUiState(
     val driveNeedsReconnectCount: Int = 0,
     val driveFolderInaccessibleCount: Int = 0,
     val driveFailedUploadsCount: Int = 0,
+    val drivePermanentFailuresCount: Int = 0,
+    val driveAffectedBookTitles: List<String> = emptyList(),
     val isDriveUploadingPending: Boolean = false,
     val isDriveLoading: Boolean = false,
     val isDriveTestingUpload: Boolean = false,

@@ -11,6 +11,7 @@ import io.github.playertwo1.bookconverter.core.provider.GoogleDriveTokens
 import io.github.playertwo1.bookconverter.core.provider.ProviderError
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
@@ -66,6 +67,7 @@ class DriveUploadCoordinatorTest {
                     DriveUploadStatus.NEEDS_RECONNECT,
                     DriveUploadStatus.FOLDER_INACCESSIBLE,
                     DriveUploadStatus.FAILED_RETRYABLE,
+                    DriveUploadStatus.FAILED_PERMANENT,
                 )
             }
         }
@@ -128,6 +130,7 @@ class DriveUploadCoordinatorTest {
                 DriveUploadStatus.NEEDS_RECONNECT,
                 DriveUploadStatus.FOLDER_INACCESSIBLE,
                 DriveUploadStatus.FAILED_RETRYABLE,
+                DriveUploadStatus.FAILED_PERMANENT,
             )
             for (i in rows.indices) {
                 if (rows[i].accountEmail == accountEmail && rows[i].status in cancellable) {
@@ -137,6 +140,43 @@ class DriveUploadCoordinatorTest {
             }
             if (count > 0) emit()
             return count
+        }
+
+        override suspend fun requeueTask(id: Long, updatedAt: Long): Int {
+            val requeueable = setOf(
+                DriveUploadStatus.FAILED_RETRYABLE,
+                DriveUploadStatus.FAILED_PERMANENT,
+                DriveUploadStatus.NEEDS_RECONNECT,
+                DriveUploadStatus.FOLDER_INACCESSIBLE,
+            )
+            val idx = rows.indexOfFirst { it.id == id && it.status in requeueable }
+            if (idx < 0) return 0
+            rows[idx] = rows[idx].copy(
+                status = DriveUploadStatus.PENDING,
+                attemptCount = 0,
+                lastError = null,
+                updatedAt = updatedAt,
+            )
+            emit()
+            return 1
+        }
+
+        override suspend fun dismissTask(id: Long, updatedAt: Long): Int {
+            val dismissible = setOf(
+                DriveUploadStatus.PENDING,
+                DriveUploadStatus.NEEDS_RECONNECT,
+                DriveUploadStatus.FOLDER_INACCESSIBLE,
+                DriveUploadStatus.FAILED_RETRYABLE,
+                DriveUploadStatus.FAILED_PERMANENT,
+            )
+            val idx = rows.indexOfFirst { it.id == id && it.status in dismissible }
+            if (idx < 0) return 0
+            rows[idx] = rows[idx].copy(
+                status = DriveUploadStatus.CANCELLED,
+                updatedAt = updatedAt,
+            )
+            emit()
+            return 1
         }
 
         override suspend fun updateFolderForAccount(
@@ -617,6 +657,53 @@ class DriveUploadCoordinatorTest {
         coordinator.reconcilePendingUploads()
         assertEquals(DriveUploadStatus.PENDING, driveDao.rows[0].status)
         assertTrue(scheduled)
+    }
+
+    @Test
+    fun permanentFailureRemainsObservedInQueueAndCanBeRetriedOrDismissed() = runBlocking {
+        val driveDao = InMemoryDriveUploadDao()
+        val missingFile = File(tmp.root, "missing.epub")
+        val missingBook = sampleBook(missingFile).copy(
+            title = "O Problema dos Três Corpos",
+            author = "Cixin Liu",
+            privatePath = missingFile.absolutePath,
+        )
+        val job = sampleCompletedJob()
+        var scheduleCalls = 0
+        val coordinator = newCoordinator(
+            driveDao = driveDao,
+            backend = FakeBackend(),
+            book = missingBook,
+            job = job,
+            scheduleWorker = { scheduleCalls++ },
+            now = { 5000L },
+        )
+
+        coordinator.enqueueUploadForCompletedJob(10L)
+        val report = coordinator.processPendingUploadsWithReport()
+        assertEquals(DriveProcessOutcome.DONE, report.outcome)
+        assertEquals(1, report.failedPermanent.size)
+        assertEquals("O Problema dos Três Corpos", report.failedPermanent.first().bookTitle)
+        assertEquals(
+            "Arquivo original do livro não encontrado no aparelho.",
+            report.failedPermanent.first().lastError,
+        )
+
+        val observed = driveDao.observePendingTasks().first()
+        assertEquals(1, observed.size)
+        assertEquals(DriveUploadStatus.FAILED_PERMANENT, observed.first().status)
+        assertEquals("O Problema dos Três Corpos", observed.first().bookTitle)
+
+        val taskId = observed.first().id
+        val previousSchedules = scheduleCalls
+        assertTrue(coordinator.retryTask(taskId))
+        assertEquals(previousSchedules + 1, scheduleCalls)
+        assertEquals(DriveUploadStatus.PENDING, driveDao.byId(taskId)?.status)
+        assertNull(driveDao.byId(taskId)?.lastError)
+
+        assertTrue(coordinator.dismissTask(taskId))
+        assertEquals(DriveUploadStatus.CANCELLED, driveDao.byId(taskId)?.status)
+        assertTrue(driveDao.observePendingTasks().first().isEmpty())
     }
 
     private class InMemoryPrefs : SharedPreferences {

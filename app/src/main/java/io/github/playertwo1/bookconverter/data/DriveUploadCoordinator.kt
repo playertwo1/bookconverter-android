@@ -124,6 +124,25 @@ internal enum class DriveProcessOutcome {
     RETRY,
 }
 
+internal data class DriveTaskRunOutcome(
+    val taskId: Long,
+    val bookTitle: String,
+    val fileName: String,
+    val status: String,
+    val lastError: String?,
+)
+
+internal data class DriveProcessReport(
+    val outcome: DriveProcessOutcome,
+    val completed: List<DriveTaskRunOutcome> = emptyList(),
+    val needsReconnect: List<DriveTaskRunOutcome> = emptyList(),
+    val folderInaccessible: List<DriveTaskRunOutcome> = emptyList(),
+    val failedPermanent: List<DriveTaskRunOutcome> = emptyList(),
+) {
+    val attentionItems: List<DriveTaskRunOutcome>
+        get() = needsReconnect + folderInaccessible + failedPermanent
+}
+
 class DriveUploadCoordinator internal constructor(
     private val driveUploads: DriveUploadDao,
     private val findBook: suspend (Long) -> Book?,
@@ -181,22 +200,48 @@ class DriveUploadCoordinator internal constructor(
         return insertedId > 0L
     }
 
-    internal suspend fun processPendingUploads(): DriveProcessOutcome {
-        if (!backend.isConnected) return DriveProcessOutcome.DONE
-        val accountEmail = backend.accountEmail ?: return DriveProcessOutcome.DONE
+    internal suspend fun processPendingUploads(): DriveProcessOutcome = processPendingUploadsWithReport().outcome
+
+    internal suspend fun processPendingUploadsWithReport(): DriveProcessReport {
+        if (!backend.isConnected) return DriveProcessReport(DriveProcessOutcome.DONE)
+        val accountEmail = backend.accountEmail ?: return DriveProcessReport(DriveProcessOutcome.DONE)
         // The worker is unique, so an UPLOADING row here was left by a run that was killed or stopped.
         driveUploads.resetStaleUploading(now())
         val tasks = driveUploads.pendingForAccount(accountEmail)
-        if (tasks.isEmpty()) return DriveProcessOutcome.DONE
+        if (tasks.isEmpty()) return DriveProcessReport(DriveProcessOutcome.DONE)
 
         var shouldRetry = false
+        val completed = mutableListOf<DriveTaskRunOutcome>()
+        val needsReconnect = mutableListOf<DriveTaskRunOutcome>()
+        val folderInaccessible = mutableListOf<DriveTaskRunOutcome>()
+        val failedPermanent = mutableListOf<DriveTaskRunOutcome>()
         for (task in tasks) {
             val outcome = processSingleTask(task)
             if (outcome == DriveProcessOutcome.RETRY) {
                 shouldRetry = true
             }
+            val updated = driveUploads.byId(task.id) ?: continue
+            val item = DriveTaskRunOutcome(
+                taskId = updated.id,
+                bookTitle = updated.bookTitle,
+                fileName = updated.fileName,
+                status = updated.status,
+                lastError = updated.lastError,
+            )
+            when (updated.status) {
+                DriveUploadStatus.COMPLETED -> completed += item
+                DriveUploadStatus.NEEDS_RECONNECT -> needsReconnect += item
+                DriveUploadStatus.FOLDER_INACCESSIBLE -> folderInaccessible += item
+                DriveUploadStatus.FAILED_PERMANENT -> failedPermanent += item
+            }
         }
-        return if (shouldRetry) DriveProcessOutcome.RETRY else DriveProcessOutcome.DONE
+        return DriveProcessReport(
+            outcome = if (shouldRetry) DriveProcessOutcome.RETRY else DriveProcessOutcome.DONE,
+            completed = completed,
+            needsReconnect = needsReconnect,
+            folderInaccessible = folderInaccessible,
+            failedPermanent = failedPermanent,
+        )
     }
 
     @Suppress("TooGenericExceptionCaught")
@@ -429,6 +474,16 @@ class DriveUploadCoordinator internal constructor(
         }
         return folder
     }
+
+    suspend fun retryTask(taskId: Long): Boolean {
+        val updated = driveUploads.requeueTask(taskId, now()) > 0
+        if (updated) {
+            scheduleWorker(true)
+        }
+        return updated
+    }
+
+    suspend fun dismissTask(taskId: Long): Boolean = driveUploads.dismissTask(taskId, now()) > 0
 
     suspend fun disconnectAndCancelPending() {
         val email = backend.accountEmail
