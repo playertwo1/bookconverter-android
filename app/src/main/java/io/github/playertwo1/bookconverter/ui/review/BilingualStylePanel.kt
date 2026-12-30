@@ -56,7 +56,6 @@ import io.github.playertwo1.bookconverter.ui.components.AdaptiveControlsDefaults
 import io.github.playertwo1.bookconverter.ui.components.AdaptiveFormDialog
 import io.github.playertwo1.bookconverter.ui.components.AdaptiveOutlinedButton
 import io.github.playertwo1.bookconverter.ui.components.AdaptiveSelectablePill
-import io.github.playertwo1.bookconverter.ui.components.AdaptiveTwoColumnRow
 import io.github.playertwo1.bookconverter.ui.theme.BookconverterTheme
 import io.github.playertwo1.bookconverter.ui.theme.DarkBookconverterColors
 import io.github.playertwo1.bookconverter.ui.theme.LightBookconverterColors
@@ -87,6 +86,8 @@ internal val ORIGINAL_COLOR_SWATCHES = listOf(
     ColorSwatchOption("#1E3A8A", "Azul escuro"),
     ColorSwatchOption("#78350F", "Sépia"),
 )
+
+internal val COLUMN_GAP_OPTIONS = listOf(0, 2, 4, 6, 8, 10)
 
 private const val WCAG_AA_NORMAL_TEXT_CONTRAST = 4.5
 
@@ -235,6 +236,8 @@ internal fun BilingualStylePreset.displayLabel(): String = when (this) {
 internal fun BilingualPlacement.displayLabel(): String = when (this) {
     BilingualPlacement.BELOW -> "Abaixo do original"
     BilingualPlacement.ABOVE -> "Acima do original"
+    BilingualPlacement.RIGHT -> "À direita do original"
+    BilingualPlacement.LEFT -> "À esquerda do original"
 }
 
 internal fun BilingualStyleConfig.summaryLabel(): String {
@@ -242,6 +245,9 @@ internal fun BilingualStyleConfig.summaryLabel(): String {
         preset.displayLabel(),
         placement.displayLabel(),
     )
+    if (placement.isSideBySide) {
+        parts += "Espaço ${BilingualStyleConfig.clampColumnGapPercent(columnGapPercent)}%"
+    }
     val translatedHex = BilingualStyleCss.sanitizeHexColor(translatedColorHex)
     val originalHex = BilingualStyleCss.sanitizeHexColor(originalColorHex)
     if (translatedHex != null || originalHex != null) {
@@ -314,6 +320,7 @@ internal fun BilingualStyleDialog(
     onSelectOriginalColor: (String?) -> Unit,
     onSelectTranslatedColor: (String?) -> Unit,
     onCustomCssChange: (String) -> Unit,
+    onSelectColumnGapPercent: (Int) -> Unit = {},
     onReset: () -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -340,6 +347,7 @@ internal fun BilingualStyleDialog(
             onSelectOriginalColor = onSelectOriginalColor,
             onSelectTranslatedColor = onSelectTranslatedColor,
             onCustomCssChange = onCustomCssChange,
+            onSelectColumnGapPercent = onSelectColumnGapPercent,
             onReset = onReset,
         )
     }
@@ -355,6 +363,7 @@ internal fun BilingualStylePanel(
     onSelectOriginalColor: (String?) -> Unit,
     onSelectTranslatedColor: (String?) -> Unit,
     onCustomCssChange: (String) -> Unit,
+    onSelectColumnGapPercent: (Int) -> Unit = {},
     onReset: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -412,37 +421,36 @@ internal fun BilingualStylePanel(
             color = BookconverterTheme.colors.textSecondary,
         )
         Spacer(Modifier.height(6.dp))
-        AdaptiveTwoColumnRow(
-            modifier = Modifier.selectableGroup(),
-            first = { itemModifier ->
+        FlowRow(
+            modifier = Modifier
+                .fillMaxWidth()
+                .selectableGroup(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            BilingualPlacement.entries.forEach { placement ->
                 AdaptiveSelectablePill(
-                    label = "Abaixo do original",
-                    selected = style.placement == BilingualPlacement.BELOW,
-                    onClick = { onSelectPlacement(BilingualPlacement.BELOW) },
+                    label = placement.displayLabel(),
+                    selected = style.placement == placement,
+                    onClick = { onSelectPlacement(placement) },
                     enabled = enabled,
-                    modifier = itemModifier,
                     shape = RoundedCornerShape(8.dp),
                     unselectedContainerColor = BookconverterTheme.colors.surface,
                     fontSize = 13.sp,
                     selectedTextColor = BookconverterTheme.colors.textPrimary,
                     contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
                 )
-            },
-            second = { itemModifier ->
-                AdaptiveSelectablePill(
-                    label = "Acima do original",
-                    selected = style.placement == BilingualPlacement.ABOVE,
-                    onClick = { onSelectPlacement(BilingualPlacement.ABOVE) },
-                    enabled = enabled,
-                    modifier = itemModifier,
-                    shape = RoundedCornerShape(8.dp),
-                    unselectedContainerColor = BookconverterTheme.colors.surface,
-                    fontSize = 13.sp,
-                    selectedTextColor = BookconverterTheme.colors.textPrimary,
-                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
-                )
-            },
-        )
+            }
+        }
+
+        if (style.placement.isSideBySide) {
+            Spacer(Modifier.height(10.dp))
+            BilingualColumnGapSection(
+                selectedGapPercent = style.columnGapPercent,
+                enabled = enabled,
+                onSelectGapPercent = onSelectColumnGapPercent,
+            )
+        }
 
         Spacer(Modifier.height(10.dp))
 
@@ -569,6 +577,49 @@ internal fun BilingualStylePanel(
                     text = cssWarning,
                     fontSize = 11.sp,
                     color = BookconverterTheme.colors.warning,
+                )
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun BilingualColumnGapSection(
+    selectedGapPercent: Int,
+    enabled: Boolean,
+    onSelectGapPercent: (Int) -> Unit,
+) {
+    val normalized = BilingualStyleConfig.clampColumnGapPercent(selectedGapPercent)
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("bilingual_column_gap_section"),
+    ) {
+        Text(
+            text = "Espaço entre colunas",
+            fontSize = 12.sp,
+            color = BookconverterTheme.colors.textSecondary,
+        )
+        Spacer(Modifier.height(6.dp))
+        FlowRow(
+            modifier = Modifier
+                .fillMaxWidth()
+                .selectableGroup(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            COLUMN_GAP_OPTIONS.forEach { gap ->
+                AdaptiveSelectablePill(
+                    label = "$gap%",
+                    selected = normalized == gap,
+                    onClick = { onSelectGapPercent(gap) },
+                    enabled = enabled,
+                    shape = RoundedCornerShape(8.dp),
+                    unselectedContainerColor = BookconverterTheme.colors.surface,
+                    fontSize = 13.sp,
+                    selectedTextColor = BookconverterTheme.colors.textPrimary,
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
                 )
             }
         }
@@ -739,6 +790,34 @@ private fun BilingualLivePreview(style: BilingualStyleConfig) {
             BilingualPlacement.ABOVE -> {
                 translatedParagraph()
                 originalParagraph()
+            }
+            BilingualPlacement.RIGHT,
+            BilingualPlacement.LEFT,
+            -> {
+                val gap = BilingualStyleConfig.clampColumnGapPercent(style.columnGapPercent)
+                val colWeight = (100 - gap) / 2f
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.Top,
+                ) {
+                    Box(modifier = Modifier.weight(colWeight)) {
+                        if (style.placement == BilingualPlacement.LEFT) {
+                            translatedParagraph()
+                        } else {
+                            originalParagraph()
+                        }
+                    }
+                    if (gap > 0) {
+                        Spacer(modifier = Modifier.weight(gap.toFloat()))
+                    }
+                    Box(modifier = Modifier.weight(colWeight)) {
+                        if (style.placement == BilingualPlacement.LEFT) {
+                            originalParagraph()
+                        } else {
+                            translatedParagraph()
+                        }
+                    }
+                }
             }
         }
     }

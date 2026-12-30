@@ -16,6 +16,12 @@ enum class EpubExportMode {
 enum class BilingualPlacement {
     BELOW,
     ABOVE,
+    RIGHT,
+    LEFT,
+    ;
+
+    val isSideBySide: Boolean
+        get() = this == LEFT || this == RIGHT
 }
 
 /** Curated visual style presets for translated blocks in bilingual EPUBs. */
@@ -36,7 +42,16 @@ data class BilingualStyleConfig(
     val originalColorHex: String? = null,
     val translatedColorHex: String? = null,
     val customCss: String = "",
-)
+    val columnGapPercent: Int = DEFAULT_COLUMN_GAP_PERCENT,
+) {
+    companion object {
+        const val DEFAULT_COLUMN_GAP_PERCENT = 4
+        const val MIN_COLUMN_GAP_PERCENT = 0
+        const val MAX_COLUMN_GAP_PERCENT = 20
+
+        fun clampColumnGapPercent(value: Int): Int = value.coerceIn(MIN_COLUMN_GAP_PERCENT, MAX_COLUMN_GAP_PERCENT)
+    }
+}
 
 /**
  * Builds and sanitizes CSS rules for bilingual EPUB exports.
@@ -137,6 +152,9 @@ object BilingualStyleCss {
         val (marginTop, marginBottom) = when (config.placement) {
             BilingualPlacement.BELOW -> "0.25em" to "0.85em"
             BilingualPlacement.ABOVE -> "0.85em" to "0.25em"
+            BilingualPlacement.RIGHT,
+            BilingualPlacement.LEFT,
+            -> "0" to "0"
         }
 
         val transDecls = mutableListOf<String>()
@@ -183,7 +201,24 @@ object BilingualStyleCss {
         }
         rules += ".${Epub.BILINGUAL_CLASS} { ${transDecls.joinToString(" ")} }"
         rules += "p.${Epub.BILINGUAL_CLASS} { ${blockDecls.joinToString(" ")} }"
+        if (config.placement.isSideBySide) {
+            val gap = BilingualStyleConfig.clampColumnGapPercent(config.columnGapPercent)
+            val colWidth = formatColumnWidthPercent(gap)
+            rules += ".${Epub.BILINGUAL_TABLE_CLASS} { width: 100%; table-layout: fixed; border-collapse: collapse; margin-top: 0.4em; margin-bottom: 0.85em; }"
+            rules += ".${Epub.BILINGUAL_COL_CLASS} { width: $colWidth; vertical-align: top; padding: 0; }"
+            rules += ".${Epub.BILINGUAL_COL_CLASS} > * { margin-top: 0; margin-bottom: 0; }"
+            rules += ".${Epub.BILINGUAL_GAP_CLASS} { width: $gap%; padding: 0; }"
+        }
         return rules.joinToString(" ")
+    }
+
+    private fun formatColumnWidthPercent(gapPercent: Int): String {
+        val remaining = 100 - gapPercent
+        return if (remaining % 2 == 0) {
+            "${remaining / 2}%"
+        } else {
+            "${remaining / 2}.5%"
+        }
     }
 }
 
