@@ -71,30 +71,38 @@ class SeriesDetailStateAndRoutingTest {
         val src = resolveSource("io/github/playertwo1/bookconverter/ui/AppScaffold.kt")
 
         assertTrue(
-            "AppScaffold must hoist openSeriesId with rememberSaveable",
-            src.contains("var openSeriesId by rememberSaveable { mutableStateOf<Long?>(null) }"),
+            "AppScaffold must hoist detailBackStack with rememberSaveable",
+            src.contains("var detailBackStack by rememberSaveable(stateSaver = DetailBackStackSaver)"),
         )
         assertFalse(
-            "AppScaffold must not register an unconditional BackHandler for openSeriesId",
-            src.contains("BackHandler { openSeriesId = null }"),
+            "AppScaffold must not register an unconditional BackHandler for SeriesDetailRoute",
+            src.substringAfter("is DetailDestination.Series -> {")
+                .substringBefore("is DetailDestination.Book -> {")
+                .contains("BackHandler"),
         )
 
-        val beforeElse = src.substringBefore("else -> {")
         assertTrue(
-            "AppScaffold must render SeriesDetailRoute outside the bottom-tab branch",
-            beforeElse.contains("openingSeries != null -> {") && beforeElse.contains("SeriesDetailRoute("),
+            "AppScaffold must render SeriesDetailRoute inside DetailDestination.Series branch",
+            src.contains("is DetailDestination.Series -> {") && src.contains("SeriesDetailRoute("),
         )
 
-        val tabBranch = src.substringAfter("else -> {")
+        val tabBranch = src.substringAfter("null -> {")
         assertTrue(
-            "Tab.Series must pass onOpenSeries to SeriesScreen",
-            tabBranch.contains("Tab.Series -> SeriesScreen(") && tabBranch.contains("onOpenSeries = { openSeriesId = it }"),
+            "Tab.Series must pass onOpenSeries and onOpenBook to SeriesScreen",
+            tabBranch.contains("Tab.Series -> SeriesScreen(") &&
+                tabBranch.contains("onOpenSeries = { pushDetail(DetailDestination.Series(it)) }") &&
+                tabBranch.contains("onOpenBook = { pushDetail(DetailDestination.Book(it)) }"),
+        )
+        assertTrue(
+            "Tab.Biblioteca must pass onOpenSeries to LibraryScreen",
+            tabBranch.contains("Tab.Biblioteca -> LibraryScreen(") &&
+                tabBranch.contains("onOpenSeries = { pushDetail(DetailDestination.Series(it)) }"),
         )
 
         val restoreBlock = tabBranch.substringAfter("onRestoreCompleted = { message ->").substringBefore("onRestoreCompleted(message)")
         assertTrue(
-            "onRestoreCompleted must clear openSeriesId",
-            restoreBlock.contains("openSeriesId = null"),
+            "onRestoreCompleted must clear detailBackStack",
+            restoreBlock.contains("detailBackStack = emptyList()"),
         )
     }
 

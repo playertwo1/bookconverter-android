@@ -22,6 +22,8 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -29,8 +31,10 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
@@ -46,6 +50,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
@@ -94,11 +99,13 @@ fun VerificationScreen(
     onStartTranslation: (Long) -> Unit,
     onReviewExport: (Long) -> Unit = {},
     onOpenActivity: () -> Unit = {},
+    onOpenSeries: (Long) -> Unit = {},
     onBookDeleted: (String) -> Unit = {},
 ) {
     val app = LocalContext.current.applicationContext as Application
     val vm: VerificationViewModel = viewModel(key = "verify-$bookId") { VerificationViewModel(app, bookId) }
     val state by vm.state.collectAsStateWithLifecycle()
+    val allSeries by vm.allSeries.collectAsStateWithLifecycle()
     val deleting by vm.deleting.collectAsStateWithLifecycle()
     val deleteError by vm.deleteError.collectAsStateWithLifecycle()
 
@@ -150,6 +157,7 @@ fun VerificationScreen(
                     book = s.book,
                     v = s.v,
                     series = s.series,
+                    allSeries = allSeries,
                     jobs = s.jobs,
                     authors = s.authors,
                     deleting = deleting,
@@ -158,6 +166,8 @@ fun VerificationScreen(
                     onStartTranslation = onStartTranslation,
                     onReviewExport = onReviewExport,
                     onOpenActivity = onOpenActivity,
+                    onOpenSeries = onOpenSeries,
+                    onLinkToSeries = vm::linkBookToSeries,
                     onCreateSeries = vm::createSeriesForBook,
                     onDeleteBook = { onFinished ->
                         vm.deleteBook(onDeleted = onBookDeleted, onFinished = onFinished)
@@ -244,7 +254,7 @@ private fun DetailTopBar(
                     )
                     if (!hasSeries) {
                         DropdownMenuItem(
-                            text = { Text("Criar série com este livro") },
+                            text = { Text("Vincular a uma série") },
                             enabled = !deleting,
                             onClick = {
                                 menuExpanded = false
@@ -277,6 +287,7 @@ private fun ReadyContent(
     book: Book,
     v: Verification,
     series: Series?,
+    allSeries: List<Series>,
     jobs: List<TranslationJob>,
     authors: List<String>,
     deleting: Boolean,
@@ -285,6 +296,8 @@ private fun ReadyContent(
     onStartTranslation: (Long) -> Unit,
     onReviewExport: (Long) -> Unit,
     onOpenActivity: () -> Unit,
+    onOpenSeries: (Long) -> Unit,
+    onLinkToSeries: (Long) -> Unit,
     onCreateSeries: (String, String?) -> Unit,
     onDeleteBook: (onFinished: () -> Unit) -> Unit,
 ) {
@@ -293,6 +306,7 @@ private fun ReadyContent(
     val typography = BookconverterTheme.typography
     val reducedMotion = rememberReducedMotionEnabled()
 
+    var showLinkSeriesSheet by rememberSaveable(book.id) { mutableStateOf(false) }
     var showCreateSeriesDialog by rememberSaveable(book.id) { mutableStateOf(false) }
     var showDeleteBookDialog by rememberSaveable(book.id) { mutableStateOf(false) }
     var checksExpanded by rememberSaveable(book.id) { mutableStateOf(false) }
@@ -327,7 +341,7 @@ private fun ReadyContent(
         hasSeries = series != null,
         deleting = deleting,
         onStartTranslation = { onStartTranslation(book.id) },
-        onRequestCreateSeries = { showCreateSeriesDialog = true },
+        onRequestCreateSeries = { showLinkSeriesSheet = true },
         onRequestDelete = { showDeleteBookDialog = true },
         showActions = true,
     )
@@ -368,7 +382,7 @@ private fun ReadyContent(
         )
     }
     if (series != null) {
-        Spacer(Modifier.height(spacing.xxs + 2.dp))
+        Spacer(Modifier.height(spacing.md))
         val seriesLine = buildString {
             append(series.name)
             val pos = book.seriesPosition?.trim()?.takeIf { it.isNotEmpty() }
@@ -377,22 +391,55 @@ private fun ReadyContent(
                 append(pos)
             }
         }
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(spacing.xxs + 2.dp),
-            modifier = Modifier.semantics(mergeDescendants = true) {},
+        M3Surface(
+            modifier = Modifier
+                .fillMaxWidth()
+                .defaultMinSize(minHeight = spacing.touchTarget)
+                .clip(BookconverterTheme.radii.pill)
+                .clickable(
+                    role = Role.Button,
+                    onClickLabel = "Abrir série ${series.name}",
+                    onClick = { onOpenSeries(series.id) },
+                )
+                .semantics(mergeDescendants = true) {
+                    contentDescription = "Abrir série $seriesLine"
+                },
+            color = colors.accentSoft,
+            shape = BookconverterTheme.radii.pill,
+            border = BorderStroke(1.dp, colors.accent.copy(alpha = 0.25f)),
         ) {
-            Icon(
-                imageVector = EditorialIcons.SeriesLayers,
-                contentDescription = null,
-                tint = colors.textSecondary,
-                modifier = Modifier.size(16.dp),
-            )
-            Text(
-                text = seriesLine,
-                style = typography.metadataText,
-                color = colors.textSecondary,
-            )
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = spacing.md, vertical = spacing.xs),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(spacing.xs),
+            ) {
+                Icon(
+                    imageVector = EditorialIcons.SeriesLayers,
+                    contentDescription = null,
+                    tint = colors.accentText,
+                    modifier = Modifier
+                        .size(20.dp)
+                        .clearAndSetSemantics {},
+                )
+                Text(
+                    text = seriesLine,
+                    style = typography.authorText,
+                    color = colors.accentText,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                Icon(
+                    imageVector = EditorialIcons.ChevronRight,
+                    contentDescription = null,
+                    tint = colors.accentText,
+                    modifier = Modifier
+                        .size(20.dp)
+                        .clearAndSetSemantics {},
+                )
+            }
         }
     }
 
@@ -487,11 +534,11 @@ private fun ReadyContent(
     if (series == null) {
         Spacer(Modifier.height(spacing.xs))
         EditorialActionPillButton(
-            label = "Criar série com este livro",
+            label = "Vincular a uma série",
             icon = EditorialIcons.SeriesLayers,
             isPrimary = false,
             enabled = !deleting,
-            onClick = { showCreateSeriesDialog = true },
+            onClick = { showLinkSeriesSheet = true },
             modifier = Modifier.fillMaxWidth(),
         )
     }
@@ -640,6 +687,21 @@ private fun ReadyContent(
         }
     }
 
+    if (showLinkSeriesSheet) {
+        LinkBookToSeriesSheet(
+            existingSeries = allSeries,
+            onSelectSeries = { seriesId ->
+                showLinkSeriesSheet = false
+                onLinkToSeries(seriesId)
+            },
+            onCreateNewSeries = {
+                showLinkSeriesSheet = false
+                showCreateSeriesDialog = true
+            },
+            onDismiss = { showLinkSeriesSheet = false },
+        )
+    }
+
     if (showCreateSeriesDialog) {
         CreateBookSeriesDialog(
             initialName = suggestSeriesName(book.title),
@@ -703,6 +765,118 @@ private fun DetailTranslationStatusPill(jobs: List<TranslationJob>) {
     }
 
     EditorialStatusPill(label = label, tone = tone, icon = icon)
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun LinkBookToSeriesSheet(
+    existingSeries: List<Series>,
+    onSelectSeries: (Long) -> Unit,
+    onCreateNewSeries: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val colors = BookconverterTheme.colors
+    val spacing = BookconverterTheme.spacing
+    val typography = BookconverterTheme.typography
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        containerColor = colors.surface,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = spacing.xl)
+                .padding(bottom = spacing.xl),
+        ) {
+            Text(
+                text = "Vincular a uma série",
+                style = typography.sectionHeading,
+                color = colors.textPrimary,
+                modifier = Modifier.semantics { heading() },
+            )
+            Spacer(Modifier.height(spacing.xxs))
+            Text(
+                text = if (existingSeries.isNotEmpty()) {
+                    "Escolha uma série existente ou crie uma nova para este livro."
+                } else {
+                    "Nenhuma série cadastrada ainda. Crie uma nova série para organizar volumes e glossário."
+                },
+                style = typography.metadataText,
+                color = colors.textSecondary,
+            )
+            if (existingSeries.isNotEmpty()) {
+                Spacer(Modifier.height(spacing.sm))
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f, fill = false),
+                ) {
+                    items(existingSeries, key = { it.id }) { item ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .defaultMinSize(minHeight = spacing.touchTarget)
+                                .clip(RoundedCornerShape(BookconverterTheme.radii.control))
+                                .clickable(
+                                    role = Role.Button,
+                                    onClickLabel = "Vincular à série ${item.name}",
+                                    onClick = { onSelectSeries(item.id) },
+                                )
+                                .padding(horizontal = spacing.xs, vertical = spacing.xs),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(spacing.sm),
+                        ) {
+                            Icon(
+                                imageVector = EditorialIcons.SeriesLayers,
+                                contentDescription = null,
+                                tint = colors.accentText,
+                                modifier = Modifier
+                                    .size(20.dp)
+                                    .clearAndSetSemantics {},
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = item.name,
+                                    style = typography.sectionHeading,
+                                    color = colors.textPrimary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                item.author?.trim()?.takeIf { it.isNotEmpty() }?.let { author ->
+                                    Text(
+                                        text = author,
+                                        style = typography.metadataText,
+                                        color = colors.textSecondary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                            }
+                            Icon(
+                                imageVector = EditorialIcons.ChevronRight,
+                                contentDescription = null,
+                                tint = colors.textSecondary,
+                                modifier = Modifier
+                                    .size(18.dp)
+                                    .clearAndSetSemantics {},
+                            )
+                        }
+                    }
+                }
+                EditorialDivider(modifier = Modifier.padding(vertical = spacing.sm))
+            } else {
+                Spacer(Modifier.height(spacing.md))
+            }
+            EditorialActionPillButton(
+                label = "Criar nova série",
+                icon = EditorialIcons.Add,
+                isPrimary = existingSeries.isEmpty(),
+                onClick = onCreateNewSeries,
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
+    }
 }
 
 @Composable

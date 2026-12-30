@@ -22,9 +22,11 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.emptyFlow
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -51,6 +53,7 @@ internal class VerificationRunner(
     private val seriesResolver: suspend (Long) -> Series? = { null },
     private val verifyAction: suspend () -> VerifyState,
     private val deleteAction: suspend () -> BookDeleteResult = { BookDeleteResult.NotFound },
+    private val linkToSeriesAction: suspend (Long) -> Series? = { null },
 ) {
     private val _state = MutableStateFlow<VerifyState>(VerifyState.Loading)
     val state: StateFlow<VerifyState> = _state.asStateFlow()
@@ -146,6 +149,18 @@ internal class VerificationRunner(
         }
     }
 
+    fun linkBookToSeries(seriesId: Long) {
+        scope.launch {
+            val linked = withContext(ioDispatcher) { linkToSeriesAction(seriesId) } ?: return@launch
+            updateIfReady { current ->
+                current.copy(
+                    book = current.book.copy(seriesId = linked.id),
+                    series = linked,
+                )
+            }
+        }
+    }
+
     fun deleteBook(onDeleted: (String) -> Unit, onFinished: () -> Unit = {}) {
         if (_deleting.value) return
         scope.launch {
@@ -193,11 +208,18 @@ class VerificationViewModel(app: Application, private val bookId: Long) : Androi
             VerifyState.Ready(book = book, v = v, series = series, authors = authors)
         },
         deleteAction = { QueueManager.deleteBook(app, bookId) },
+        linkToSeriesAction = { seriesId ->
+            val series = seriesDao.byId(seriesId) ?: return@VerificationRunner null
+            dao.setSeries(bookId, series.id)
+            series
+        },
     )
     val state: StateFlow<VerifyState> = runner.state
     val jobs: StateFlow<List<TranslationJob>> = runner.jobs
     val deleting: StateFlow<Boolean> = runner.deleting
     val deleteError: StateFlow<String?> = runner.deleteError
+    val allSeries: StateFlow<List<Series>> = seriesDao.observeAll()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
     init {
         verify()
@@ -213,6 +235,10 @@ class VerificationViewModel(app: Application, private val bookId: Long) : Androi
 
     fun deleteBook(onDeleted: (String) -> Unit, onFinished: () -> Unit = {}) {
         runner.deleteBook(onDeleted = onDeleted, onFinished = onFinished)
+    }
+
+    fun linkBookToSeries(seriesId: Long) {
+        runner.linkBookToSeries(seriesId)
     }
 
     fun createSeriesForBook(name: String, author: String?) {
