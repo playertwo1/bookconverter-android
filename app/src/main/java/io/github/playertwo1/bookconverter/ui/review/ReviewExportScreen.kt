@@ -201,6 +201,7 @@ fun ReviewExportScreen(
         onSetBilingualOriginalColor = vm::setBilingualOriginalColor,
         onSetBilingualTranslatedColor = vm::setBilingualTranslatedColor,
         onSetBilingualCustomCss = vm::setBilingualCustomCss,
+        onSetBilingualColumnGapPercent = vm::setBilingualColumnGapPercent,
         onResetBilingualStyle = vm::resetBilingualStyle,
         onSaveEpub = {
             createDocumentLauncher.launch(
@@ -280,6 +281,7 @@ internal fun ReviewExportContent(
     onSetBilingualOriginalColor: (String?) -> Unit = {},
     onSetBilingualTranslatedColor: (String?) -> Unit = {},
     onSetBilingualCustomCss: (String) -> Unit = {},
+    onSetBilingualColumnGapPercent: (Int) -> Unit = {},
     onResetBilingualStyle: () -> Unit = {},
     onSaveEpub: () -> Unit = {},
     onShareEpub: () -> Unit = {},
@@ -739,6 +741,7 @@ internal fun ReviewExportContent(
                 onSelectOriginalColor = onSetBilingualOriginalColor,
                 onSelectTranslatedColor = onSetBilingualTranslatedColor,
                 onCustomCssChange = onSetBilingualCustomCss,
+                onSelectColumnGapPercent = onSetBilingualColumnGapPercent,
                 onReset = onResetBilingualStyle,
                 onDismiss = { showBilingualStyleDialog = false },
             )
