@@ -29,6 +29,10 @@ data class JobWithBook(
     val updatedAt: Long get() = job.updatedAt
     val executionMode: String get() = job.executionMode
     val remoteBatchId: String? get() = job.remoteBatchId
+    val costBudget: Double? get() = job.costBudget
+    val pricingCurrency: String? get() = job.pricingCurrency
+    val inputPricePerMillion: Double? get() = job.inputPricePerMillion
+    val outputPricePerMillion: Double? get() = job.outputPricePerMillion
 }
 
 data class BookTranslationSummary(
@@ -365,6 +369,12 @@ interface TranslationDao {
     @Query("UPDATE TranslationJob SET tokenBudget = :tokenBudget, updatedAt = :updatedAt WHERE id = :jobId")
     suspend fun updateJobBudget(jobId: Long, tokenBudget: Long?, updatedAt: Long)
 
+    @Query("UPDATE TranslationJob SET costBudget = :costBudget, updatedAt = :updatedAt WHERE id = :jobId")
+    suspend fun updateJobCostBudget(jobId: Long, costBudget: Double?, updatedAt: Long)
+
+    @Query("UPDATE TranslationJob SET tokenBudget = NULL, costBudget = NULL, updatedAt = :updatedAt WHERE id = :jobId")
+    suspend fun clearJobBudgets(jobId: Long, updatedAt: Long)
+
     @Query("DELETE FROM TranslationJob WHERE id = :jobId")
     suspend fun deleteJob(jobId: Long)
 
@@ -426,7 +436,7 @@ interface TranslationDao {
             resetFailedChunksToPending(jobId, updatedAt)
         }
         if (clearBudget) {
-            updateJobBudget(jobId, null, updatedAt)
+            clearJobBudgets(jobId, updatedAt)
         }
         updateJobStatus(jobId, JobStatus.QUEUED, null, updatedAt)
     }
@@ -442,6 +452,20 @@ interface TranslationDao {
             resetFailedChunksToPending(jobId, updatedAt)
         }
         updateJobBudget(jobId, newBudget, updatedAt)
+        updateJobStatus(jobId, JobStatus.QUEUED, null, updatedAt)
+    }
+
+    @Transaction
+    suspend fun resumeJobWithCostBudget(
+        jobId: Long,
+        newCostBudget: Double,
+        updatedAt: Long,
+        retryFailed: Boolean = false,
+    ) {
+        if (retryFailed || countChunksByStatus(jobId, ChunkStatus.PENDING) == 0) {
+            resetFailedChunksToPending(jobId, updatedAt)
+        }
+        updateJobCostBudget(jobId, newCostBudget, updatedAt)
         updateJobStatus(jobId, JobStatus.QUEUED, null, updatedAt)
     }
 

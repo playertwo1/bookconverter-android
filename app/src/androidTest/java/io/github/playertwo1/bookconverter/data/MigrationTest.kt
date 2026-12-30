@@ -48,6 +48,7 @@ class MigrationTest {
                 AppDatabase.MIGRATION_11_12,
                 AppDatabase.MIGRATION_12_13,
                 AppDatabase.MIGRATION_13_14,
+                AppDatabase.MIGRATION_14_15,
             )
             .build()
         runBlocking {
@@ -98,6 +99,7 @@ class MigrationTest {
                 AppDatabase.MIGRATION_11_12,
                 AppDatabase.MIGRATION_12_13,
                 AppDatabase.MIGRATION_13_14,
+                AppDatabase.MIGRATION_14_15,
             )
             .build()
 
@@ -234,6 +236,7 @@ class MigrationTest {
                 AppDatabase.MIGRATION_11_12,
                 AppDatabase.MIGRATION_12_13,
                 AppDatabase.MIGRATION_13_14,
+                AppDatabase.MIGRATION_14_15,
             )
             .build()
 
@@ -350,6 +353,7 @@ class MigrationTest {
                 AppDatabase.MIGRATION_11_12,
                 AppDatabase.MIGRATION_12_13,
                 AppDatabase.MIGRATION_13_14,
+                AppDatabase.MIGRATION_14_15,
             )
             .build()
 
@@ -414,6 +418,7 @@ class MigrationTest {
                 AppDatabase.MIGRATION_11_12,
                 AppDatabase.MIGRATION_12_13,
                 AppDatabase.MIGRATION_13_14,
+                AppDatabase.MIGRATION_14_15,
             )
             .build()
 
@@ -576,6 +581,7 @@ class MigrationTest {
                 AppDatabase.MIGRATION_11_12,
                 AppDatabase.MIGRATION_12_13,
                 AppDatabase.MIGRATION_13_14,
+                AppDatabase.MIGRATION_14_15,
             )
             .build()
 
@@ -662,6 +668,7 @@ class MigrationTest {
                 AppDatabase.MIGRATION_11_12,
                 AppDatabase.MIGRATION_12_13,
                 AppDatabase.MIGRATION_13_14,
+                AppDatabase.MIGRATION_14_15,
             )
             .build()
 
@@ -764,6 +771,7 @@ class MigrationTest {
                 AppDatabase.MIGRATION_11_12,
                 AppDatabase.MIGRATION_12_13,
                 AppDatabase.MIGRATION_13_14,
+                AppDatabase.MIGRATION_14_15,
             )
             .build()
 
@@ -843,6 +851,7 @@ class MigrationTest {
                 AppDatabase.MIGRATION_11_12,
                 AppDatabase.MIGRATION_12_13,
                 AppDatabase.MIGRATION_13_14,
+                AppDatabase.MIGRATION_14_15,
             )
             .build()
 
@@ -916,6 +925,7 @@ class MigrationTest {
                 AppDatabase.MIGRATION_11_12,
                 AppDatabase.MIGRATION_12_13,
                 AppDatabase.MIGRATION_13_14,
+                AppDatabase.MIGRATION_14_15,
             )
             .build()
 
@@ -1039,6 +1049,7 @@ class MigrationTest {
                 AppDatabase.MIGRATION_11_12,
                 AppDatabase.MIGRATION_12_13,
                 AppDatabase.MIGRATION_13_14,
+                AppDatabase.MIGRATION_14_15,
             )
             .build()
 
@@ -1107,6 +1118,7 @@ class MigrationTest {
                 AppDatabase.MIGRATION_11_12,
                 AppDatabase.MIGRATION_12_13,
                 AppDatabase.MIGRATION_13_14,
+                AppDatabase.MIGRATION_14_15,
             )
             .build()
 
@@ -1197,6 +1209,7 @@ class MigrationTest {
                 AppDatabase.MIGRATION_11_12,
                 AppDatabase.MIGRATION_12_13,
                 AppDatabase.MIGRATION_13_14,
+                AppDatabase.MIGRATION_14_15,
             )
             .build()
 
@@ -1267,6 +1280,7 @@ class MigrationTest {
                 AppDatabase.MIGRATION_11_12,
                 AppDatabase.MIGRATION_12_13,
                 AppDatabase.MIGRATION_13_14,
+                AppDatabase.MIGRATION_14_15,
             )
             .build()
 
@@ -1328,6 +1342,7 @@ class MigrationTest {
                 AppDatabase.MIGRATION_11_12,
                 AppDatabase.MIGRATION_12_13,
                 AppDatabase.MIGRATION_13_14,
+                AppDatabase.MIGRATION_14_15,
             )
             .build()
 
@@ -1393,6 +1408,7 @@ class MigrationTest {
                 AppDatabase.MIGRATION_11_12,
                 AppDatabase.MIGRATION_12_13,
                 AppDatabase.MIGRATION_13_14,
+                AppDatabase.MIGRATION_14_15,
             )
             .build()
 
@@ -1459,6 +1475,7 @@ class MigrationTest {
                 AppDatabase.MIGRATION_11_12,
                 AppDatabase.MIGRATION_12_13,
                 AppDatabase.MIGRATION_13_14,
+                AppDatabase.MIGRATION_14_15,
             )
             .build()
 
@@ -1484,6 +1501,78 @@ class MigrationTest {
             // Deleting the book cascades to BookAuthor
             db.books().deleteById(1L)
             assertTrue(db.bookAuthors().byBookId(1L).isEmpty())
+        }
+        db.close()
+    }
+
+    @Test
+    fun migration14To15PreservesJobsAndAddsPricingColumns() {
+        val dbName = "migration-test-14-15"
+        helper.createDatabase(dbName, 14).apply {
+            execSQL(
+                "INSERT INTO Book (id, title, author, language, format, sha256, privatePath, sourceName, sizeBytes, importedAt) " +
+                    "VALUES (1, 'Neuromancer', 'William Gibson', 'en', 'EPUB', 'sha_neuro_v14', '/data/neuro.epub', 'neuro.epub', 4096, 1000)",
+            )
+            execSQL(
+                "INSERT INTO TranslationJob (id, bookId, status, provider, modelId, effort, tokenBudget, blockTotal, blockDone, inputTokens, outputTokens, failureReason, createdAt, updatedAt, executionMode, useSlidingWindowContext, slidingWindowParagraphLimit) " +
+                    "VALUES (1, 1, 'PAUSED_BUDGET', 'OPENAI', 'gpt-4.1-mini', NULL, 50000, 10, 4, 20000, 30000, NULL, 1000, 2000, 'SYNC', 0, 3)",
+            )
+            close()
+        }
+
+        val migratedDb = helper.runMigrationsAndValidate(dbName, 15, true, AppDatabase.MIGRATION_14_15)
+        migratedDb.close()
+
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val db = Room.databaseBuilder(context, AppDatabase::class.java, dbName)
+            .addMigrations(
+                AppDatabase.MIGRATION_1_2,
+                AppDatabase.MIGRATION_2_3,
+                AppDatabase.MIGRATION_3_4,
+                AppDatabase.MIGRATION_4_5,
+                AppDatabase.MIGRATION_5_6,
+                AppDatabase.MIGRATION_6_7,
+                AppDatabase.MIGRATION_7_8,
+                AppDatabase.MIGRATION_8_9,
+                AppDatabase.MIGRATION_9_10,
+                AppDatabase.MIGRATION_10_11,
+                AppDatabase.MIGRATION_11_12,
+                AppDatabase.MIGRATION_12_13,
+                AppDatabase.MIGRATION_13_14,
+                AppDatabase.MIGRATION_14_15,
+            )
+            .build()
+
+        runBlocking {
+            val legacyJob = db.translations().jobById(1L)
+            assertNotNull(legacyJob)
+            assertEquals(50_000L, legacyJob?.tokenBudget)
+            assertEquals(null, legacyJob?.costBudget)
+            assertEquals(null, legacyJob?.pricingCurrency)
+            assertEquals(null, legacyJob?.inputPricePerMillion)
+            assertEquals(null, legacyJob?.outputPricePerMillion)
+
+            val pricedJobId = db.translations().insertJob(
+                TranslationJob(
+                    bookId = 1L,
+                    status = JobStatus.QUEUED,
+                    provider = Provider.OPENAI.name,
+                    modelId = "gpt-4.1-mini",
+                    costBudget = 2.50,
+                    pricingCurrency = "BRL",
+                    inputPricePerMillion = 0.40,
+                    outputPricePerMillion = 1.60,
+                    blockTotal = 5,
+                    createdAt = 3000L,
+                    updatedAt = 3000L,
+                ),
+            )
+            val persistedPricedJob = db.translations().jobById(pricedJobId)
+            assertNotNull(persistedPricedJob)
+            assertEquals(2.50, persistedPricedJob!!.costBudget!!, 1e-9)
+            assertEquals("BRL", persistedPricedJob.pricingCurrency)
+            assertEquals(0.40, persistedPricedJob.inputPricePerMillion!!, 1e-9)
+            assertEquals(1.60, persistedPricedJob.outputPricePerMillion!!, 1e-9)
         }
         db.close()
     }

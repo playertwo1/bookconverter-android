@@ -14,6 +14,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.defaultMinSize
@@ -64,6 +66,11 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import io.github.playertwo1.bookconverter.core.provider.Provider
+import io.github.playertwo1.bookconverter.core.translate.COMMON_PRICING_CURRENCIES
+import io.github.playertwo1.bookconverter.core.translate.DEFAULT_PRICING_CURRENCY
+import io.github.playertwo1.bookconverter.core.translate.formatMoney
+import io.github.playertwo1.bookconverter.core.translate.formatRateInput
+import io.github.playertwo1.bookconverter.core.translate.supportsPerModelPricing
 import io.github.playertwo1.bookconverter.data.ProviderTuning
 import io.github.playertwo1.bookconverter.data.defaultBase
 import io.github.playertwo1.bookconverter.ui.components.AdaptiveControlsDefaults
@@ -98,6 +105,8 @@ fun ProvidersScreen(onBack: () -> Unit) {
     val rows by vm.rows.collectAsStateWithLifecycle()
     val validationErrors by vm.validationErrors.collectAsStateWithLifecycle()
     val saveConfirmations by vm.saveConfirmations.collectAsStateWithLifecycle()
+    val pricingCurrency by vm.pricingCurrency.collectAsStateWithLifecycle()
+    val currencyError by vm.currencyError.collectAsStateWithLifecycle()
     // Stores the provider name only, so the open card survives recreation without holding any key.
     var expanded by rememberSaveable { mutableStateOf<String?>(null) }
     var confirmChatGptSignOut by rememberSaveable { mutableStateOf(false) }
@@ -134,6 +143,12 @@ fun ProvidersScreen(onBack: () -> Unit) {
                 )
             }
             Spacer(Modifier.height(16.dp))
+            PricingCurrencyCard(
+                currency = pricingCurrency,
+                error = currencyError,
+                onSelectCurrency = { code -> vm.setPricingCurrency(code) },
+                onClearError = vm::clearCurrencyError,
+            )
             rows.forEach { row ->
                 val p = row.provider
                 val open = expanded == p.name
@@ -160,6 +175,13 @@ fun ProvidersScreen(onBack: () -> Unit) {
                     onRequestSignOutChatGpt = { confirmChatGptSignOut = true },
                     onRequestRemoveKey = { providerNameToRemoveKey = p.name },
                     onRequestRemoveLocalConfig = { confirmRemoveLocalConfig = true },
+                    pricingCurrency = pricingCurrency,
+                    onSaveModelPricing = { modelId, inputRate, outputRate ->
+                        vm.saveModelPricing(p, modelId, inputRate, outputRate)
+                    },
+                    onRemoveModelPricing = { modelId ->
+                        vm.removeModelPricing(p, modelId)
+                    },
                 )
             }
             Card(Modifier.padding(bottom = 8.dp)) {
@@ -296,6 +318,9 @@ internal fun ProviderCard(
     onRequestSignOutChatGpt: () -> Unit,
     onRequestRemoveKey: () -> Unit,
     onRequestRemoveLocalConfig: () -> Unit = {},
+    pricingCurrency: String = DEFAULT_PRICING_CURRENCY,
+    onSaveModelPricing: (modelId: String, inputRate: String, outputRate: String) -> String? = { _, _, _ -> null },
+    onRemoveModelPricing: (modelId: String) -> Unit = {},
 ) {
     val p = row.provider
     val dotColor = providerStatusDotColor(row, BookconverterTheme.colors)
@@ -347,6 +372,15 @@ internal fun ProviderCard(
                         style = BookconverterTheme.typography.metadataText,
                     )
                 }
+                if (p.supportsPerModelPricing() && row.modelPricings.isNotEmpty()) {
+                    val priceCount = row.modelPricings.size
+                    val priceLabel = if (priceCount == 1) "1 modelo com preço" else "$priceCount modelos com preço"
+                    Text(
+                        "$priceLabel ($pricingCurrency)",
+                        color = BookconverterTheme.colors.textTertiary,
+                        style = BookconverterTheme.typography.metadataText,
+                    )
+                }
             }
             Spacer(Modifier.width(BookconverterTheme.spacing.sm))
             EditorialExpandableChevron(expanded = open)
@@ -381,6 +415,9 @@ internal fun ProviderCard(
                         onVerify = onVerify,
                         onRequestRemoveKey = onRequestRemoveKey,
                         onRequestRemoveLocalConfig = onRequestRemoveLocalConfig,
+                        pricingCurrency = pricingCurrency,
+                        onSaveModelPricing = onSaveModelPricing,
+                        onRemoveModelPricing = onRemoveModelPricing,
                     )
                 }
             }
@@ -569,6 +606,9 @@ internal fun ProviderFields(
     onVerify: () -> Unit,
     onRequestRemoveKey: () -> Unit,
     onRequestRemoveLocalConfig: () -> Unit = {},
+    pricingCurrency: String = DEFAULT_PRICING_CURRENCY,
+    onSaveModelPricing: (modelId: String, inputRate: String, outputRate: String) -> String? = { _, _, _ -> null },
+    onRemoveModelPricing: (modelId: String) -> Unit = {},
 ) {
     val p = row.provider
     val isLocal = p == Provider.LOCAL
@@ -737,6 +777,14 @@ internal fun ProviderFields(
         validationError = validationError,
         saveConfirmation = saveConfirmation,
     )
+    if (p.supportsPerModelPricing()) {
+        CollapsibleModelPricingSection(
+            row = row,
+            currency = pricingCurrency,
+            onSavePricing = onSaveModelPricing,
+            onRemovePricing = onRemoveModelPricing,
+        )
+    }
     if (row.hasStoredKey) {
         TextButton(
             onClick = onRequestRemoveKey,
@@ -994,5 +1042,298 @@ private fun Card(modifier: Modifier = Modifier, content: @Composable () -> Unit)
         border = BorderStroke(1.dp, BookconverterTheme.colors.stroke),
     ) {
         Column(Modifier.defaultMinSize(minHeight = 64.dp).padding(16.dp)) { content() }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun PricingCurrencyCard(
+    currency: String,
+    error: String?,
+    onSelectCurrency: (String) -> String?,
+    onClearError: () -> Unit,
+) {
+    var customCode by remember(currency) { mutableStateOf(currency) }
+    Card(Modifier.padding(bottom = BookconverterTheme.spacing.sm)) {
+        Text(
+            "Moeda para estimativas e tetos",
+            color = BookconverterTheme.colors.textPrimary,
+            style = BookconverterTheme.typography.sectionHeading,
+        )
+        Text(
+            "Usada nos preços por 1M de tokens que você configurar em cada provedor na nuvem. Nenhum preço é fixado no app.",
+            color = BookconverterTheme.colors.textSecondary,
+            fontSize = 13.sp,
+            modifier = Modifier.padding(top = 4.dp),
+        )
+        Spacer(Modifier.height(10.dp))
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            COMMON_PRICING_CURRENCIES.forEach { code ->
+                val selected = currency == code
+                M3Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = if (selected) BookconverterTheme.colors.accentSoft else BookconverterTheme.colors.field,
+                    border = BorderStroke(
+                        1.dp,
+                        if (selected) BookconverterTheme.colors.accent else BookconverterTheme.colors.stroke,
+                    ),
+                    modifier = Modifier
+                        .defaultMinSize(minHeight = AdaptiveControlsDefaults.MinTouchTargetHeight)
+                        .clickable(role = Role.RadioButton) {
+                            customCode = code
+                            onSelectCurrency(code)
+                        },
+                ) {
+                    Box(
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = code,
+                            color = if (selected) BookconverterTheme.colors.accentText else BookconverterTheme.colors.textPrimary,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    }
+                }
+            }
+        }
+        Spacer(Modifier.height(10.dp))
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            OutlinedTextField(
+                value = customCode,
+                onValueChange = { next ->
+                    customCode = next.filter(Char::isLetter).uppercase().take(3)
+                    onClearError()
+                },
+                label = { Text("Código ISO (3 letras)") },
+                placeholder = { Text(DEFAULT_PRICING_CURRENCY) },
+                isError = error != null,
+                singleLine = true,
+                colors = bookconverterTextFieldColors(),
+                modifier = Modifier.weight(1f),
+            )
+            AppButton(
+                label = "Aplicar",
+                secondary = true,
+                enabled = customCode.length == 3 && customCode != currency,
+            ) {
+                onSelectCurrency(customCode)
+            }
+        }
+        if (error != null) {
+            Text(
+                text = error,
+                color = BookconverterTheme.colors.danger,
+                fontSize = 12.sp,
+                modifier = Modifier
+                    .padding(top = 6.dp)
+                    .semantics { liveRegion = LiveRegionMode.Polite },
+            )
+        }
+    }
+}
+
+@Composable
+private fun CollapsibleModelPricingSection(
+    row: ProviderRow,
+    currency: String,
+    onSavePricing: (modelId: String, inputRate: String, outputRate: String) -> String?,
+    onRemovePricing: (modelId: String) -> Unit,
+) {
+    var expanded by remember(row.provider) { mutableStateOf(false) }
+    var modelIdInput by remember(row.provider) { mutableStateOf("") }
+    var inputRateInput by remember(row.provider) { mutableStateOf("") }
+    var outputRateInput by remember(row.provider) { mutableStateOf("") }
+    var pricingError by remember(row.provider) { mutableStateOf<String?>(null) }
+    var pricingSaved by remember(row.provider) { mutableStateOf<String?>(null) }
+
+    val motion = BookconverterTheme.motion
+    val reducedMotion = rememberReducedMotionEnabled()
+    val expansionDuration = motion.durationOrZero(motion.expansionMs, reducedMotion)
+
+    Spacer(Modifier.height(12.dp))
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .defaultMinSize(minHeight = AdaptiveControlsDefaults.MinTouchTargetHeight)
+            .semantics {
+                stateDescription = if (expanded) "Expandido" else "Recolhido"
+            }
+            .clickable(
+                role = Role.Button,
+                onClickLabel = if (expanded) "Recolher preços por modelo" else "Expandir preços por modelo",
+                onClick = { expanded = !expanded },
+            ),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text(
+                "Preços por modelo (por 1M tokens)",
+                color = BookconverterTheme.colors.textPrimary,
+                fontSize = 14.sp,
+                fontWeight = FontWeight.SemiBold,
+            )
+            Text(
+                if (row.modelPricings.isEmpty()) {
+                    "Opcional · sem preços configurados"
+                } else {
+                    "${row.modelPricings.size} modelo(s) configurado(s) em $currency"
+                },
+                color = BookconverterTheme.colors.textTertiary,
+                fontSize = 12.sp,
+            )
+        }
+        EditorialExpandableChevron(expanded = expanded)
+    }
+
+    AnimatedVisibility(
+        visible = expanded,
+        enter = expandVertically(tween(expansionDuration)) + fadeIn(tween(expansionDuration)),
+        exit = shrinkVertically(tween(expansionDuration)) + fadeOut(tween(expansionDuration)),
+    ) {
+        Column(Modifier.padding(top = 8.dp)) {
+            if (row.modelPricings.isNotEmpty()) {
+                row.modelPricings.forEach { (savedModel, pricing) ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                text = savedModel,
+                                color = BookconverterTheme.colors.textPrimary,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Medium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                text = "Entrada ${formatMoney(pricing.inputPerMillion, currency)} · Saída ${formatMoney(pricing.outputPerMillion, currency)} / 1M",
+                                color = BookconverterTheme.colors.textSecondary,
+                                fontSize = 12.sp,
+                            )
+                        }
+                        TextButton(
+                            onClick = {
+                                modelIdInput = savedModel
+                                inputRateInput = formatRateInput(pricing.inputPerMillion)
+                                outputRateInput = formatRateInput(pricing.outputPerMillion)
+                                pricingError = null
+                                pricingSaved = null
+                            },
+                            modifier = Modifier.defaultMinSize(minHeight = AdaptiveControlsDefaults.MinTouchTargetHeight),
+                        ) {
+                            Text("Editar", fontSize = 13.sp)
+                        }
+                        TextButton(
+                            onClick = {
+                                onRemovePricing(savedModel)
+                                pricingError = null
+                                pricingSaved = "Preço removido para $savedModel."
+                            },
+                            modifier = Modifier.defaultMinSize(minHeight = AdaptiveControlsDefaults.MinTouchTargetHeight),
+                            colors = ButtonDefaults.textButtonColors(contentColor = BookconverterTheme.colors.danger),
+                        ) {
+                            Text("Remover", fontSize = 13.sp)
+                        }
+                    }
+                }
+                Spacer(Modifier.height(8.dp))
+            }
+
+            OutlinedTextField(
+                value = modelIdInput,
+                onValueChange = {
+                    modelIdInput = it
+                    pricingError = null
+                    pricingSaved = null
+                },
+                label = { Text("Modelo (ex.: gpt-4.1-mini)") },
+                singleLine = true,
+                colors = bookconverterTextFieldColors(),
+                modifier = Modifier.fillMaxWidth(),
+            )
+            Spacer(Modifier.height(8.dp))
+            AdaptiveTwoColumnRow(
+                spacing = 8.dp,
+                first = { itemModifier ->
+                    OutlinedTextField(
+                        value = inputRateInput,
+                        onValueChange = {
+                            inputRateInput = it
+                            pricingError = null
+                            pricingSaved = null
+                        },
+                        label = { Text("Entrada ($currency/1M)") },
+                        placeholder = { Text("0.40") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        singleLine = true,
+                        colors = bookconverterTextFieldColors(),
+                        modifier = itemModifier,
+                    )
+                },
+                second = { itemModifier ->
+                    OutlinedTextField(
+                        value = outputRateInput,
+                        onValueChange = {
+                            outputRateInput = it
+                            pricingError = null
+                            pricingSaved = null
+                        },
+                        label = { Text("Saída ($currency/1M)") },
+                        placeholder = { Text("1.60") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        singleLine = true,
+                        colors = bookconverterTextFieldColors(),
+                        modifier = itemModifier,
+                    )
+                },
+            )
+            Spacer(Modifier.height(8.dp))
+            AppButton(
+                label = "Salvar preço do modelo",
+                secondary = true,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                val err = onSavePricing(modelIdInput, inputRateInput, outputRateInput)
+                if (err != null) {
+                    pricingError = err
+                    pricingSaved = null
+                } else {
+                    val savedName = modelIdInput.trim()
+                    modelIdInput = ""
+                    inputRateInput = ""
+                    outputRateInput = ""
+                    pricingError = null
+                    pricingSaved = "Preço salvo para $savedName."
+                }
+            }
+            if (pricingError != null) {
+                Text(
+                    text = pricingError.orEmpty(),
+                    color = BookconverterTheme.colors.danger,
+                    fontSize = 12.sp,
+                    modifier = Modifier.padding(top = 6.dp),
+                )
+            } else if (pricingSaved != null) {
+                Text(
+                    text = pricingSaved.orEmpty(),
+                    color = BookconverterTheme.colors.positive,
+                    fontSize = 12.sp,
+                    modifier = Modifier.padding(top = 6.dp),
+                )
+            }
+        }
     }
 }

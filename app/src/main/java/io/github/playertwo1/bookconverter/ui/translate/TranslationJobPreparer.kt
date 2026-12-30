@@ -8,6 +8,7 @@ import io.github.playertwo1.bookconverter.core.translate.DEFAULT_SLIDING_WINDOW_
 import io.github.playertwo1.bookconverter.core.translate.Glossary
 import io.github.playertwo1.bookconverter.core.translate.GlossaryTerm
 import io.github.playertwo1.bookconverter.core.translate.MAX_CHUNK_CHARS
+import io.github.playertwo1.bookconverter.core.translate.ModelPricing
 import io.github.playertwo1.bookconverter.core.translate.Prompt
 import io.github.playertwo1.bookconverter.core.translate.chunk
 import io.github.playertwo1.bookconverter.core.translate.clampSlidingWindowParagraphs
@@ -48,6 +49,9 @@ internal data class PreparedTranslationJobConfig(
     val maxChunkChars: Int = MAX_CHUNK_CHARS,
     val useSlidingWindowContext: Boolean = false,
     val slidingWindowParagraphLimit: Int = DEFAULT_SLIDING_WINDOW_PARAGRAPHS,
+    val costBudget: Double? = null,
+    val pricingCurrency: String? = null,
+    val modelPricing: ModelPricing? = null,
 )
 
 internal data class PreparedJobResult(
@@ -309,6 +313,10 @@ internal object TranslationJobPreparer {
             executionMode = if (config.useBatchMode) "BATCH" else "SYNC",
             useSlidingWindowContext = config.useSlidingWindowContext,
             slidingWindowParagraphLimit = clampedParagraphLimit,
+            costBudget = if (config.useBatchMode) null else config.costBudget,
+            pricingCurrency = config.modelPricing?.let { config.pricingCurrency },
+            inputPricePerMillion = config.modelPricing?.inputPerMillion,
+            outputPricePerMillion = config.modelPricing?.outputPerMillion,
         )
 
         val jobId = translationDao.createJobWithChunks(job, chunkEntities)

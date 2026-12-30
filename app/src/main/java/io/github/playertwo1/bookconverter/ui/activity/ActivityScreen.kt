@@ -64,6 +64,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import io.github.playertwo1.bookconverter.core.translate.DEFAULT_PRICING_CURRENCY
+import io.github.playertwo1.bookconverter.core.translate.formatMoney
+import io.github.playertwo1.bookconverter.core.translate.formatRateInput
 import io.github.playertwo1.bookconverter.data.JobStatus
 import io.github.playertwo1.bookconverter.data.JobWithBook
 import io.github.playertwo1.bookconverter.ui.components.AdaptiveControlsDefaults
@@ -233,8 +236,12 @@ fun ActivityScreen(
     if (budgetDialogJob != null) {
         IncreaseBudgetDialog(
             job = budgetDialogJob,
-            onConfirm = { newBudget ->
+            onConfirmTokenBudget = { newBudget ->
                 vm.resumeJobWithBudget(budgetDialogJob.id, newBudget)
+                budgetDialogJobId = null
+            },
+            onConfirmCostBudget = { newCostBudget, currency ->
+                vm.resumeJobWithCostBudget(budgetDialogJob.id, newCostBudget, currency)
                 budgetDialogJobId = null
             },
             onDismiss = { budgetDialogJobId = null },
@@ -365,7 +372,11 @@ private fun ActiveJobCard(
         JobStatus.WAITING_NETWORK -> "Aguardando conexão com a internet"
         JobStatus.WAITING_RATE_LIMIT -> "Aguardando limite de requisições"
         JobStatus.PAUSED -> "Tradução pausada"
-        JobStatus.PAUSED_BUDGET -> "Tradução pausada pelo teto de tokens"
+        JobStatus.PAUSED_BUDGET -> if (job.costBudget != null) {
+            "Tradução pausada pelo teto de gasto"
+        } else {
+            "Tradução pausada pelo teto de tokens"
+        }
         else -> ""
     }
 
@@ -447,7 +458,9 @@ private fun ActiveJobCard(
 
             Spacer(Modifier.height(BookconverterTheme.spacing.xs))
 
-            // Progress text: Blocks and Tokens
+            // Progress text: Blocks and Tokens / Estimated Spend
+            val liveCost = jobEstimatedSpend(job)
+            val currency = job.pricingCurrency ?: DEFAULT_PRICING_CURRENCY
             Row(
                 Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -458,14 +471,24 @@ private fun ActiveJobCard(
                     color = BookconverterTheme.colors.textPrimary,
                     style = BookconverterTheme.typography.tabularNumber,
                 )
-                val budget = job.tokenBudget
-                val tokenText = if (budget != null) {
-                    "${count(totalTokens)} / ${count(budget)} teto"
-                } else {
-                    "${count(totalTokens)} tokens"
+                val costCap = job.costBudget
+                val tokenCap = job.tokenBudget
+                val usageText = when {
+                    costCap != null && liveCost != null ->
+                        "${formatMoney(liveCost, currency)} / ${formatMoney(costCap, currency)} teto"
+                    costCap != null ->
+                        "${count(totalTokens)} tokens · teto ${formatMoney(costCap, currency)}"
+                    tokenCap != null && liveCost != null ->
+                        "${count(totalTokens)} / ${count(tokenCap)} teto · ≈ ${formatMoney(liveCost, currency)}"
+                    tokenCap != null ->
+                        "${count(totalTokens)} / ${count(tokenCap)} teto"
+                    liveCost != null ->
+                        "${count(totalTokens)} tokens · ≈ ${formatMoney(liveCost, currency)}"
+                    else ->
+                        "${count(totalTokens)} tokens"
                 }
                 Text(
-                    tokenText,
+                    usageText,
                     color = BookconverterTheme.colors.textSecondary,
                     style = BookconverterTheme.typography.metadataText,
                 )
@@ -496,13 +519,17 @@ private fun ActiveJobCard(
                 }
                 JobStatus.PAUSED_BUDGET -> {
                     Spacer(Modifier.height(12.dp))
+                    val costCap = job.costBudget
                     val budget = job.tokenBudget ?: 0L
-                    AlertBanner(
-                        message = if (isBatchBudgetBlocked(job)) {
-                            "Nada foi enviado. " + TranslationWorker.BATCH_CEILING_REASON
-                        } else {
+                    val pausedMessage = when {
+                        isBatchBudgetBlocked(job) -> "Nada foi enviado. " + TranslationWorker.BATCH_CEILING_REASON
+                        costCap != null ->
+                            "O teto de ${formatMoney(costCap, currency)} foi atingido. Seu progresso foi salvo com segurança. Você pode aumentar o teto, continuar sem limite ou cancelar."
+                        else ->
                             "O teto de ${count(budget)} tokens foi atingido. Seu progresso foi salvo com segurança. Você pode aumentar o teto, continuar sem limite ou cancelar."
-                        },
+                    }
+                    AlertBanner(
+                        message = pausedMessage,
                         isWarning = false,
                     )
                 }
@@ -817,8 +844,11 @@ private fun HistoryJobCard(
 
             when (job.status) {
                 JobStatus.COMPLETED -> {
+                    val costSuffix = jobEstimatedSpend(job)?.let { spend ->
+                        " · ≈ ${formatMoney(spend, job.pricingCurrency ?: DEFAULT_PRICING_CURRENCY)}"
+                    }.orEmpty()
                     Text(
-                        "${count(job.blockTotal)} blocos concluídos · ${count(totalTokens)} tokens",
+                        "${count(job.blockTotal)} blocos concluídos · ${count(totalTokens)} tokens$costSuffix",
                         color = BookconverterTheme.colors.textSecondary,
                         fontSize = 12.sp,
                     )
@@ -992,29 +1022,59 @@ private fun EmptyActivityView(
 @Composable
 private fun IncreaseBudgetDialog(
     job: JobWithBook,
-    onConfirm: (Long) -> Unit,
+    onConfirmTokenBudget: (Long) -> Unit,
+    onConfirmCostBudget: (Double, String) -> Unit,
     onDismiss: () -> Unit,
 ) {
+    val isMonetary = job.costBudget != null
+    val currency = job.pricingCurrency ?: DEFAULT_PRICING_CURRENCY
     val usedTokens = job.inputTokens + job.outputTokens
-    val presets = remember(usedTokens, job.tokenBudget) {
+    val usedCost = jobEstimatedSpend(job) ?: 0.0
+    val tokenPresets = remember(usedTokens, job.tokenBudget) {
         budgetIncrementPresets(usedTokens = usedTokens, currentBudget = job.tokenBudget)
     }
-    var budgetInput by rememberSaveable(job.id) {
-        mutableStateOf(presets.first().targetBudget.toString())
+    val costPresets = remember(usedCost, job.costBudget, currency) {
+        costBudgetIncrementPresets(
+            usedCost = usedCost,
+            currentBudget = job.costBudget,
+            currency = currency,
+        )
     }
-    val validation = validateNewTokenBudget(budgetInput, usedTokens)
+    var budgetInput by rememberSaveable(job.id, isMonetary) {
+        mutableStateOf(
+            if (isMonetary) {
+                formatRateInput(costPresets.first().targetBudget)
+            } else {
+                tokenPresets.first().targetBudget.toString()
+            },
+        )
+    }
+    val tokenValidation = if (!isMonetary) validateNewTokenBudget(budgetInput, usedTokens) else null
+    val costValidation = if (isMonetary) validateNewCostBudget(budgetInput, usedCost, currency) else null
+    val isValid = if (isMonetary) {
+        costValidation is CostBudgetValidationResult.Valid
+    } else {
+        tokenValidation is BudgetValidationResult.Valid
+    }
+    val errorMessage = if (isMonetary) {
+        (costValidation as? CostBudgetValidationResult.Invalid)?.message
+    } else {
+        (tokenValidation as? BudgetValidationResult.Invalid)?.message
+    }
 
     AdaptiveFormDialog(
-        title = "Aumentar teto de tokens",
+        title = if (isMonetary) "Aumentar teto de gasto" else "Aumentar teto de tokens",
         onDismissRequest = onDismiss,
         confirmButton = {
             PrimaryButton(
                 onClick = {
-                    if (validation is BudgetValidationResult.Valid) {
-                        onConfirm(validation.newBudget)
+                    if (costValidation is CostBudgetValidationResult.Valid) {
+                        onConfirmCostBudget(costValidation.newBudget, currency)
+                    } else if (tokenValidation is BudgetValidationResult.Valid) {
+                        onConfirmTokenBudget(tokenValidation.newBudget)
                     }
                 },
-                enabled = validation is BudgetValidationResult.Valid,
+                enabled = isValid,
                 minHeight = AdaptiveControlsDefaults.MinTouchTargetHeight,
             ) {
                 Text("Salvar e retomar", fontWeight = FontWeight.SemiBold)
@@ -1024,46 +1084,77 @@ private fun IncreaseBudgetDialog(
     ) {
         Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Text(
-                text = "Defina um novo teto acima de ${count(usedTokens)} tokens já usados em \"${job.bookTitle}\".",
+                text = if (isMonetary) {
+                    "Defina um novo teto acima de ${formatMoney(usedCost, currency)} já gastos em \"${job.bookTitle}\"."
+                } else {
+                    "Defina um novo teto acima de ${count(usedTokens)} tokens já usados em \"${job.bookTitle}\"."
+                },
                 fontSize = 14.sp,
                 color = BookconverterTheme.colors.textPrimary,
             )
-            job.tokenBudget?.let { current ->
-                Text(
-                    text = "Teto atual: ${count(current)} tokens",
-                    fontSize = 12.sp,
-                    color = BookconverterTheme.colors.textSecondary,
-                )
+            if (isMonetary) {
+                job.costBudget?.let { current ->
+                    Text(
+                        text = "Teto atual: ${formatMoney(current, currency)}",
+                        fontSize = 12.sp,
+                        color = BookconverterTheme.colors.textSecondary,
+                    )
+                }
+            } else {
+                job.tokenBudget?.let { current ->
+                    Text(
+                        text = "Teto atual: ${count(current)} tokens",
+                        fontSize = 12.sp,
+                        color = BookconverterTheme.colors.textSecondary,
+                    )
+                }
             }
             FlowRow(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                presets.forEach { preset ->
-                    AdaptiveOutlinedButton(
-                        onClick = { budgetInput = preset.targetBudget.toString() },
-                        minHeight = AdaptiveControlsDefaults.MinTouchTargetHeight,
-                        shape = RoundedCornerShape(12.dp),
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
-                    ) {
-                        Text(preset.label, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                if (isMonetary) {
+                    costPresets.forEach { preset ->
+                        AdaptiveOutlinedButton(
+                            onClick = { budgetInput = formatRateInput(preset.targetBudget) },
+                            minHeight = AdaptiveControlsDefaults.MinTouchTargetHeight,
+                            shape = RoundedCornerShape(12.dp),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                        ) {
+                            Text(preset.label, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                        }
+                    }
+                } else {
+                    tokenPresets.forEach { preset ->
+                        AdaptiveOutlinedButton(
+                            onClick = { budgetInput = preset.targetBudget.toString() },
+                            minHeight = AdaptiveControlsDefaults.MinTouchTargetHeight,
+                            shape = RoundedCornerShape(12.dp),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                        ) {
+                            Text(preset.label, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                        }
                     }
                 }
             }
             OutlinedTextField(
                 value = budgetInput,
-                onValueChange = { next -> budgetInput = next.filter(Char::isDigit) },
+                onValueChange = { next ->
+                    budgetInput = if (isMonetary) next else next.filter(Char::isDigit)
+                },
                 modifier = Modifier.fillMaxWidth(),
                 singleLine = true,
-                label = { Text("Novo teto de tokens") },
-                isError = validation is BudgetValidationResult.Invalid,
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                label = { Text(if (isMonetary) "Novo teto ($currency)" else "Novo teto de tokens") },
+                isError = errorMessage != null,
+                keyboardOptions = KeyboardOptions(
+                    keyboardType = if (isMonetary) KeyboardType.Decimal else KeyboardType.Number,
+                ),
                 colors = bookconverterTextFieldColors(),
             )
-            if (validation is BudgetValidationResult.Invalid) {
+            if (errorMessage != null) {
                 Text(
-                    text = validation.message,
+                    text = errorMessage,
                     color = BookconverterTheme.colors.danger,
                     fontSize = 12.sp,
                 )

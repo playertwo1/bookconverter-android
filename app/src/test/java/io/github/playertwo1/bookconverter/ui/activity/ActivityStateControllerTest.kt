@@ -44,6 +44,11 @@ class ActivityStateControllerTest {
             maybeThrow()
         }
 
+        override suspend fun resumeJobWithCostBudget(jobId: Long, newCostBudget: Double) {
+            calls += "resumeCostBudget:$jobId:$newCostBudget"
+            maybeThrow()
+        }
+
         override fun retryJobNow() {
             calls += "retryNow"
             maybeThrow()
