@@ -66,6 +66,11 @@ fun SecretTextField(
     } else {
         BookconverterTheme.colors.textTertiary
     }
+    val visualTransformation = when {
+        visible -> VisualTransformation.None
+        singleLine -> PasswordVisualTransformation()
+        else -> MultilinePasswordVisualTransformation()
+    }
 
     OutlinedTextField(
         value = value,
@@ -75,7 +80,7 @@ fun SecretTextField(
         enabled = enabled,
         isError = isError,
         supportingText = supportingText,
-        visualTransformation = if (visible) VisualTransformation.None else PasswordVisualTransformation(),
+        visualTransformation = visualTransformation,
         keyboardOptions = KeyboardOptions(
             keyboardType = KeyboardType.Password,
             autoCorrectEnabled = false,
