@@ -18,6 +18,8 @@ import io.github.playertwo1.bookconverter.core.provider.ProviderClient
 import io.github.playertwo1.bookconverter.core.provider.ProviderError
 import io.github.playertwo1.bookconverter.core.provider.RotatingProviderClient
 import io.github.playertwo1.bookconverter.core.provider.providerClient
+import io.github.playertwo1.bookconverter.core.translate.ModelPriceRate
+import io.github.playertwo1.bookconverter.core.translate.ModelPricing
 import io.github.playertwo1.bookconverter.core.translate.TranslationEngine
 import java.util.UUID
 import io.github.playertwo1.bookconverter.core.provider.resolveModel as resolveProviderModel
@@ -221,6 +223,13 @@ class ProviderSettings internal constructor(
         bilingualStyleConfig = BilingualStyleConfig()
     }
 
+    var pricingCurrency: String
+        get() = ModelPricing.normalizeCurrencyCode(prefs.getString(ModelPricingPreferencesCodec.KEY_CURRENCY, null))
+        set(value) {
+            val normalized = ModelPricing.normalizeCurrencyCode(value)
+            prefs.edit().putString(ModelPricingPreferencesCodec.KEY_CURRENCY, normalized).apply()
+        }
+
     var contentFilterRules: ContentFilterRules
         get() = ContentFilterPreferencesCodec.read { key -> prefs.getString(key, null) }
         set(value) {
@@ -332,6 +341,7 @@ internal object BilingualStylePreferencesCodec {
     const val KEY_ORIGINAL_COLOR = "bilingual.original_color"
     const val KEY_TRANSLATED_COLOR = "bilingual.translated_color"
     const val KEY_CUSTOM_CSS = "bilingual.custom_css"
+    const val KEY_COLUMN_GAP_PERCENT = "bilingual.column_gap_percent"
 
     fun read(getString: (String) -> String?): BilingualStyleConfig {
         val placement = getString(KEY_PLACEMENT)
@@ -343,12 +353,17 @@ internal object BilingualStylePreferencesCodec {
         val originalColor = BilingualStyleCss.sanitizeHexColor(getString(KEY_ORIGINAL_COLOR))
         val translatedColor = BilingualStyleCss.sanitizeHexColor(getString(KEY_TRANSLATED_COLOR))
         val customCss = getString(KEY_CUSTOM_CSS).orEmpty()
+        val columnGap = getString(KEY_COLUMN_GAP_PERCENT)
+            ?.toIntOrNull()
+            ?.coerceIn(BilingualStyleConfig.MIN_COLUMN_GAP_PERCENT, BilingualStyleConfig.MAX_COLUMN_GAP_PERCENT)
+            ?: BilingualStyleConfig.DEFAULT_COLUMN_GAP_PERCENT
         return BilingualStyleConfig(
             placement = placement,
             preset = preset,
             originalColorHex = originalColor,
             translatedColorHex = translatedColor,
             customCss = customCss,
+            columnGapPercent = columnGap,
         )
     }
 
@@ -364,8 +379,91 @@ internal object BilingualStylePreferencesCodec {
         val trans = BilingualStyleCss.sanitizeHexColor(config.translatedColorHex)
         if (trans != null) putString(KEY_TRANSLATED_COLOR, trans) else remove(KEY_TRANSLATED_COLOR)
         if (config.customCss.isNotBlank()) putString(KEY_CUSTOM_CSS, config.customCss) else remove(KEY_CUSTOM_CSS)
+        putString(KEY_COLUMN_GAP_PERCENT, config.clampedColumnGapPercent.toString())
     }
 }
+
+internal object ModelPricingPreferencesCodec {
+    const val KEY_CURRENCY = "pricing.currency"
+    private const val RATE_PREFIX = "pricing.rate."
+
+    fun rateKey(provider: Provider, modelId: String): String = "$RATE_PREFIX${provider.name}.${modelId.trim()}"
+
+    fun readRate(
+        provider: Provider,
+        modelId: String,
+        getString: (String) -> String?,
+    ): ModelPriceRate? {
+        val cleanModel = modelId.trim()
+        if (cleanModel.isEmpty()) return null
+        return decodeRate(getString(rateKey(provider, cleanModel)))
+    }
+
+    fun writeRate(
+        provider: Provider,
+        modelId: String,
+        rate: ModelPriceRate?,
+        putString: (String, String) -> Unit,
+        remove: (String) -> Unit,
+    ) {
+        val cleanModel = modelId.trim()
+        if (cleanModel.isEmpty()) return
+        val key = rateKey(provider, cleanModel)
+        val valid = rate?.let { ModelPricing.validateRate(it.inputPerMillion, it.outputPerMillion) }
+        if (valid == null) {
+            remove(key)
+        } else {
+            putString(key, "${valid.inputPerMillion}|${valid.outputPerMillion}")
+        }
+    }
+
+    fun readAllForProvider(
+        provider: Provider,
+        allEntries: Map<String, *>,
+    ): Map<String, ModelPriceRate> {
+        val prefix = "$RATE_PREFIX${provider.name}."
+        return allEntries.entries
+            .asSequence()
+            .filter { (k, _) -> k.startsWith(prefix) }
+            .mapNotNull { (k, v) ->
+                val modelId = k.removePrefix(prefix).trim()
+                val rate = if (modelId.isNotEmpty()) decodeRate(v as? String) else null
+                rate?.let { modelId to it }
+            }
+            .toMap(sortedMapOf())
+    }
+
+    private fun decodeRate(raw: String?): ModelPriceRate? {
+        val parts = raw?.split('|') ?: return null
+        if (parts.size != 2) return null
+        val input = parts[0].toDoubleOrNull() ?: return null
+        val output = parts[1].toDoubleOrNull() ?: return null
+        return ModelPricing.validateRate(input, output)
+    }
+}
+
+fun ProviderSettings.modelPriceRate(provider: Provider, modelId: String): ModelPriceRate? = ModelPricingPreferencesCodec.readRate(
+    provider = provider,
+    modelId = modelId,
+    getString = { key -> prefs.getString(key, null) },
+)
+
+fun ProviderSettings.setModelPriceRate(provider: Provider, modelId: String, rate: ModelPriceRate?) {
+    val editor = prefs.edit()
+    ModelPricingPreferencesCodec.writeRate(
+        provider = provider,
+        modelId = modelId,
+        rate = rate,
+        putString = { key, v -> editor.putString(key, v) },
+        remove = { key -> editor.remove(key) },
+    )
+    editor.apply()
+}
+
+fun ProviderSettings.allModelPriceRates(provider: Provider): Map<String, ModelPriceRate> = ModelPricingPreferencesCodec.readAllForProvider(
+    provider = provider,
+    allEntries = prefs.all,
+)
 
 internal object ContentFilterPreferencesCodec {
     const val KEY_EXCLUDE_CODE_BLOCKS = "content_filter.exclude_code_blocks"

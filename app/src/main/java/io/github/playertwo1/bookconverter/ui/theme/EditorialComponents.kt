@@ -491,6 +491,8 @@ fun EditorialTopBar(
     title: String,
     onBack: () -> Unit,
     modifier: Modifier = Modifier,
+    subtitle: String? = null,
+    backContentDescription: String = "Voltar",
     backEnabled: Boolean = true,
     trailingContent: (@Composable () -> Unit)? = null,
 ) {
@@ -506,10 +508,10 @@ fun EditorialTopBar(
                 .clickable(
                     enabled = backEnabled,
                     role = Role.Button,
-                    onClickLabel = "Voltar",
+                    onClickLabel = backContentDescription,
                     onClick = onBack,
                 )
-                .semantics { contentDescription = "Voltar" },
+                .semantics { contentDescription = backContentDescription },
             contentAlignment = Alignment.Center,
         ) {
             Icon(
@@ -522,16 +524,25 @@ fun EditorialTopBar(
             )
         }
         Spacer(Modifier.width(spacing.xs))
-        Text(
-            text = title,
-            style = BookconverterTheme.typography.editorialTitle,
-            color = colors.textPrimary,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier
-                .weight(1f)
-                .semantics { heading() },
-        )
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = title,
+                style = BookconverterTheme.typography.editorialTitle,
+                color = colors.textPrimary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.semantics { heading() },
+            )
+            if (!subtitle.isNullOrBlank()) {
+                Text(
+                    text = subtitle,
+                    style = BookconverterTheme.typography.metadataText,
+                    color = colors.textSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
         trailingContent?.invoke()
     }
 }

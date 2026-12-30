@@ -48,6 +48,10 @@ internal data class PreparedTranslationJobConfig(
     val maxChunkChars: Int = MAX_CHUNK_CHARS,
     val useSlidingWindowContext: Boolean = false,
     val slidingWindowParagraphLimit: Int = DEFAULT_SLIDING_WINDOW_PARAGRAPHS,
+    val moneyBudget: Double? = null,
+    val budgetCurrency: String? = null,
+    val inputPricePerMillion: Double? = null,
+    val outputPricePerMillion: Double? = null,
 )
 
 internal data class PreparedJobResult(
@@ -309,6 +313,10 @@ internal object TranslationJobPreparer {
             executionMode = if (config.useBatchMode) "BATCH" else "SYNC",
             useSlidingWindowContext = config.useSlidingWindowContext,
             slidingWindowParagraphLimit = clampedParagraphLimit,
+            moneyBudget = if (config.useBatchMode) null else config.moneyBudget,
+            budgetCurrency = config.budgetCurrency,
+            inputPricePerMillion = config.inputPricePerMillion,
+            outputPricePerMillion = config.outputPricePerMillion,
         )
 
         val jobId = translationDao.createJobWithChunks(job, chunkEntities)

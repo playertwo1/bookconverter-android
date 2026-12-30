@@ -5,7 +5,6 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.PaddingValues
@@ -20,12 +19,10 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.Icon
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
@@ -42,8 +39,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -67,7 +62,7 @@ import io.github.playertwo1.bookconverter.ui.components.AdaptiveInsetContainer
 import io.github.playertwo1.bookconverter.ui.components.AdaptiveSelectablePill
 import io.github.playertwo1.bookconverter.ui.components.AdaptiveSelectablePillGroup
 import io.github.playertwo1.bookconverter.ui.theme.BookconverterTheme
-import io.github.playertwo1.bookconverter.ui.theme.EditorialIcons
+import io.github.playertwo1.bookconverter.ui.theme.EditorialTopBar
 import io.github.playertwo1.bookconverter.ui.theme.Serif
 import io.github.playertwo1.bookconverter.ui.theme.bookconverterCheckboxColors
 import io.github.playertwo1.bookconverter.ui.theme.bookconverterTextFieldColors
@@ -209,41 +204,12 @@ private fun LookupSearchStep(
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         item {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(48.dp)
-                        .clip(CircleShape)
-                        .clickable(role = Role.Button, onClickLabel = "Fechar", onClick = onClose)
-                        .semantics { contentDescription = "Fechar busca" },
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(
-                        imageVector = EditorialIcons.ArrowBack,
-                        contentDescription = null,
-                        tint = BookconverterTheme.colors.textPrimary,
-                        modifier = Modifier.size(22.dp),
-                    )
-                }
-                Spacer(Modifier.width(4.dp))
-                Column(Modifier.weight(1f)) {
-                    Text(
-                        text = "Buscar informações do livro",
-                        fontFamily = Serif,
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 20.sp,
-                        color = BookconverterTheme.colors.textPrimary,
-                    )
-                    Text(
-                        text = "Consulta Open Library, Wikidata e Hardcover (se configurado).",
-                        color = BookconverterTheme.colors.textSecondary,
-                        fontSize = 12.sp,
-                    )
-                }
-            }
+            EditorialTopBar(
+                title = "Buscar informações do livro",
+                subtitle = "Consulta Open Library, Wikidata e Hardcover (se configurado).",
+                backContentDescription = "Fechar busca",
+                onBack = onClose,
+            )
         }
 
         if (books.isNotEmpty()) {
@@ -670,42 +636,13 @@ private fun LookupReviewStep(
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             item {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(48.dp)
-                            .clip(CircleShape)
-                            .clickable(role = Role.Button, onClickLabel = "Voltar aos resultados", onClick = onBackToResults)
-                            .semantics { contentDescription = "Voltar aos resultados" },
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Icon(
-                            imageVector = EditorialIcons.ArrowBack,
-                            contentDescription = null,
-                            tint = BookconverterTheme.colors.textPrimary,
-                            modifier = Modifier.size(22.dp),
-                        )
-                    }
-                    Spacer(Modifier.width(4.dp))
-                    Column(Modifier.weight(1f)) {
-                        Text(
-                            text = "Revisar informações",
-                            fontFamily = Serif,
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 20.sp,
-                            color = BookconverterTheme.colors.textPrimary,
-                        )
-                        val attr = candidate.sources.sortedBy { it.ordinal }.joinToString(", ") { it.displayName }
-                        Text(
-                            text = "Fontes: $attr. Marque o que deseja aplicar.",
-                            color = BookconverterTheme.colors.textSecondary,
-                            fontSize = 12.sp,
-                        )
-                    }
-                }
+                val attr = candidate.sources.sortedBy { it.ordinal }.joinToString(", ") { it.displayName }
+                EditorialTopBar(
+                    title = "Revisar informações",
+                    subtitle = "Fontes: $attr. Marque o que deseja aplicar.",
+                    backContentDescription = "Voltar aos resultados",
+                    onBack = onBackToResults,
+                )
             }
 
             item {

@@ -310,6 +310,8 @@ class TranslationRunner(private val applicationContext: Context) {
                                     done = currentJob.blockDone,
                                     total = currentJob.blockTotal,
                                     tokensUsed = currentJob.inputTokens + currentJob.outputTokens,
+                                    inputTokens = currentJob.inputTokens,
+                                    outputTokens = currentJob.outputTokens,
                                 )
                             } else {
                                 JobProgress(0, 0, 0)
@@ -337,6 +339,14 @@ class TranslationRunner(private val applicationContext: Context) {
                     var maxDoneNotified = job.blockDone
                     val executionTuning = resolveSyncExecutionTuning(provider?.let(providerSettings::tuning))
 
+                    val jobPricingRate = if (job.inputPricePerMillion != null && job.outputPricePerMillion != null) {
+                        io.github.playertwo1.bookconverter.core.translate.ModelPricing.validateRate(
+                            job.inputPricePerMillion,
+                            job.outputPricePerMillion,
+                        )
+                    } else {
+                        null
+                    }
                     val outcome = try {
                         engine.runJob(
                             jobId = job.id,
@@ -344,6 +354,8 @@ class TranslationRunner(private val applicationContext: Context) {
                             model = job.modelId,
                             effort = job.effort,
                             tokenBudget = job.tokenBudget,
+                            moneyBudget = job.moneyBudget,
+                            pricingRate = jobPricingRate,
                             store = store,
                             glossary = jobContext.glossary,
                             styleNotes = jobContext.styleNotes,
@@ -397,10 +409,25 @@ class TranslationRunner(private val applicationContext: Context) {
                             RunResult.WAIT_NETWORK
                         }
                         is JobOutcome.PausedBudget -> {
+                            val reason = if (outcome.moneyBudget != null && outcome.spentAmount != null) {
+                                val currency = job.budgetCurrency
+                                    ?: io.github.playertwo1.bookconverter.core.translate.ModelPricing.DEFAULT_CURRENCY
+                                val spentFmt = io.github.playertwo1.bookconverter.core.translate.ModelPricing.formatMoney(
+                                    outcome.spentAmount!!,
+                                    currency,
+                                )
+                                val capFmt = io.github.playertwo1.bookconverter.core.translate.ModelPricing.formatMoney(
+                                    outcome.moneyBudget!!,
+                                    currency,
+                                )
+                                "Teto de custo atingido ($spentFmt / $capFmt)"
+                            } else {
+                                "Teto de tokens atingido (${outcome.tokensUsed} / ${outcome.budget})"
+                            }
                             dao.updateJobStatus(
                                 job.id,
                                 JobStatus.PAUSED_BUDGET,
-                                "Teto de tokens atingido (${outcome.tokensUsed} / ${outcome.budget})",
+                                reason,
                                 outcomeTime,
                             )
                             null
@@ -1388,6 +1415,7 @@ class TranslationWorker(
         }
 
         /** A new Batch (no remote id yet) with a positive ceiling would send the whole book unchecked. */
-        fun batchCeilingBlocks(job: TranslationJob): Boolean = job.remoteBatchId == null && (job.tokenBudget ?: 0L) > 0L
+        fun batchCeilingBlocks(job: TranslationJob): Boolean = job.remoteBatchId == null &&
+            ((job.tokenBudget ?: 0L) > 0L || (job.moneyBudget ?: 0.0) > 0.0)
     }
 }

@@ -29,6 +29,18 @@ data class JobWithBook(
     val updatedAt: Long get() = job.updatedAt
     val executionMode: String get() = job.executionMode
     val remoteBatchId: String? get() = job.remoteBatchId
+    val moneyBudget: Double? get() = job.moneyBudget
+    val budgetCurrency: String? get() = job.budgetCurrency
+    val inputPricePerMillion: Double? get() = job.inputPricePerMillion
+    val outputPricePerMillion: Double? get() = job.outputPricePerMillion
+
+    val estimatedCost: Double?
+        get() {
+            val inRate = job.inputPricePerMillion ?: return null
+            val outRate = job.outputPricePerMillion ?: return null
+            return io.github.playertwo1.bookconverter.core.translate.ModelPricing.validateRate(inRate, outRate)
+                ?.costFor(job.inputTokens, job.outputTokens)
+        }
 }
 
 data class BookTranslationSummary(
@@ -365,6 +377,9 @@ interface TranslationDao {
     @Query("UPDATE TranslationJob SET tokenBudget = :tokenBudget, updatedAt = :updatedAt WHERE id = :jobId")
     suspend fun updateJobBudget(jobId: Long, tokenBudget: Long?, updatedAt: Long)
 
+    @Query("UPDATE TranslationJob SET moneyBudget = :moneyBudget, updatedAt = :updatedAt WHERE id = :jobId")
+    suspend fun updateJobMoneyBudget(jobId: Long, moneyBudget: Double?, updatedAt: Long)
+
     @Query("DELETE FROM TranslationJob WHERE id = :jobId")
     suspend fun deleteJob(jobId: Long)
 
@@ -427,6 +442,7 @@ interface TranslationDao {
         }
         if (clearBudget) {
             updateJobBudget(jobId, null, updatedAt)
+            updateJobMoneyBudget(jobId, null, updatedAt)
         }
         updateJobStatus(jobId, JobStatus.QUEUED, null, updatedAt)
     }
@@ -442,6 +458,20 @@ interface TranslationDao {
             resetFailedChunksToPending(jobId, updatedAt)
         }
         updateJobBudget(jobId, newBudget, updatedAt)
+        updateJobStatus(jobId, JobStatus.QUEUED, null, updatedAt)
+    }
+
+    @Transaction
+    suspend fun resumeJobWithMoneyBudget(
+        jobId: Long,
+        newMoneyBudget: Double,
+        updatedAt: Long,
+        retryFailed: Boolean = false,
+    ) {
+        if (retryFailed || countChunksByStatus(jobId, ChunkStatus.PENDING) == 0) {
+            resetFailedChunksToPending(jobId, updatedAt)
+        }
+        updateJobMoneyBudget(jobId, newMoneyBudget, updatedAt)
         updateJobStatus(jobId, JobStatus.QUEUED, null, updatedAt)
     }
 

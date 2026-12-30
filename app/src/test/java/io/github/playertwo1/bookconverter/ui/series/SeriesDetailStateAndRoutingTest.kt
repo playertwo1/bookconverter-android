@@ -67,34 +67,34 @@ class SeriesDetailStateAndRoutingTest {
     }
 
     @Test
-    fun appScaffoldHoistsOpenSeriesIdOutsideBottomTabsAndClearsOnRestore() {
+    fun appScaffoldHoistsDetailStackOutsideBottomTabsAndClearsOnRestore() {
         val src = resolveSource("io/github/playertwo1/bookconverter/ui/AppScaffold.kt")
 
         assertTrue(
-            "AppScaffold must hoist openSeriesId with rememberSaveable",
-            src.contains("var openSeriesId by rememberSaveable { mutableStateOf<Long?>(null) }"),
+            "AppScaffold must hoist detailStack with rememberSaveable",
+            src.contains("var detailStack by rememberSaveable(stateSaver = DetailStackSaver)"),
         )
         assertFalse(
-            "AppScaffold must not register an unconditional BackHandler for openSeriesId",
+            "AppScaffold must not register an unconditional BackHandler for SeriesDetailRoute",
             src.contains("BackHandler { openSeriesId = null }"),
         )
 
-        val beforeElse = src.substringBefore("else -> {")
+        val detailBranch = src.substringAfter("when (currentDetail) {").substringBefore("null -> {")
         assertTrue(
             "AppScaffold must render SeriesDetailRoute outside the bottom-tab branch",
-            beforeElse.contains("openingSeries != null -> {") && beforeElse.contains("SeriesDetailRoute("),
+            detailBranch.contains("is DetailEntry.Series -> {") && detailBranch.contains("SeriesDetailRoute("),
         )
 
-        val tabBranch = src.substringAfter("else -> {")
+        val tabBranch = src.substringAfter("null -> {")
         assertTrue(
             "Tab.Series must pass onOpenSeries to SeriesScreen",
-            tabBranch.contains("Tab.Series -> SeriesScreen(") && tabBranch.contains("onOpenSeries = { openSeriesId = it }"),
+            tabBranch.contains("Tab.Series -> SeriesScreen(") && tabBranch.contains("onOpenSeries = { pushDetail(DetailEntry.Series(it)) }"),
         )
 
         val restoreBlock = tabBranch.substringAfter("onRestoreCompleted = { message ->").substringBefore("onRestoreCompleted(message)")
         assertTrue(
-            "onRestoreCompleted must clear openSeriesId",
-            restoreBlock.contains("openSeriesId = null"),
+            "onRestoreCompleted must clear detailStack",
+            restoreBlock.contains("clearDetails()"),
         )
     }
 
@@ -123,9 +123,10 @@ class SeriesDetailStateAndRoutingTest {
             src.contains("var glossaryQuery by rememberSaveable(series.id) { mutableStateOf(\"\") }"),
         )
         assertTrue(
-            "SeriesDetailScreen must guard both BackHandler and top Back button via handleBack",
+            "SeriesDetailScreen must guard both BackHandler and EditorialTopBar onBack via handleBack",
             src.contains("BackHandler(onBack = handleBack)") &&
-                src.contains(".clickable(role = Role.Button, onClickLabel = \"Voltar\", onClick = handleBack)"),
+                src.contains("EditorialTopBar(") &&
+                src.contains("onBack = handleBack"),
         )
 
         val dialogsSrc = resolveSource("io/github/playertwo1/bookconverter/ui/series/SeriesDialogs.kt")
@@ -212,9 +213,9 @@ class SeriesDetailStateAndRoutingTest {
             .substringAfter("// Pinned Header, Section Tabs, and Persistent Error Banner")
             .substringBefore("LazyColumn(")
         assertTrue(
-            "SeriesDetailScreen pinned top Back chevron must use clearAndSetSemantics {}",
-            (detailHeader.contains("EditorialIcons.ArrowBack") || detailHeader.contains("\"‹\"")) &&
-                detailHeader.contains(".clearAndSetSemantics {}"),
+            "SeriesDetailScreen pinned top bar must reuse EditorialTopBar",
+            detailHeader.contains("EditorialTopBar(") &&
+                detailHeader.contains("onBack = handleBack"),
         )
         assertTrue("SeriesDetailScreen must include pinned 3-tab switcher", detailHeader.contains("SeriesDetailTab.entries.forEach"))
         assertTrue("SeriesDetailScreen must render pinned persistent error banner", detailHeader.contains("SeriesPinnedErrorBanner("))

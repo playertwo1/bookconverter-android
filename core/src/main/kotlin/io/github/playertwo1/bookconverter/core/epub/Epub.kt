@@ -723,7 +723,9 @@ class Epub private constructor(
                                     }
                                 }
                                 when (bilingualStyle.placement) {
-                                    BilingualPlacement.BELOW -> {
+                                    BilingualPlacement.BELOW,
+                                    BilingualPlacement.RIGHT,
+                                    -> {
                                         appendOriginal()
                                         el.appendElement("br")
                                         val span = el.appendElement("span")
@@ -731,7 +733,9 @@ class Epub private constructor(
                                         applyBilingualLang(span, isEpub2)
                                         setHtmlOrPlainText(span, replacement)
                                     }
-                                    BilingualPlacement.ABOVE -> {
+                                    BilingualPlacement.ABOVE,
+                                    BilingualPlacement.LEFT,
+                                    -> {
                                         val span = el.appendElement("span")
                                             .attr("class", BILINGUAL_CLASS)
                                         applyBilingualLang(span, isEpub2)
@@ -772,7 +776,7 @@ class Epub private constructor(
                 val siblingsByOriginal = pendingBilingualSiblings
                 val affectedParents = affectedSiblingParents
                 if (siblingsByOriginal != null && affectedParents != null) {
-                    val insertAbove = bilingualStyle.placement == BilingualPlacement.ABOVE
+                    val placement = bilingualStyle.placement
                     for (parent in affectedParents) {
                         val originalChildren = ArrayList(parent.childNodes())
                         for (idx in originalChildren.lastIndex downTo 0) {
@@ -780,7 +784,15 @@ class Epub private constructor(
                         }
                         for (child in originalChildren) {
                             val sibling = if (child is Element) siblingsByOriginal[child] else null
-                            if (insertAbove) {
+                            if (sibling != null && placement.isSideBySide) {
+                                parent.appendChild(
+                                    wrapSideBySideTable(
+                                        original = child as Element,
+                                        translated = sibling,
+                                        translationOnLeft = placement == BilingualPlacement.LEFT,
+                                    ),
+                                )
+                            } else if (placement == BilingualPlacement.ABOVE) {
                                 if (sibling != null) parent.appendChild(sibling)
                                 parent.appendChild(child)
                             } else {
@@ -879,9 +891,39 @@ class Epub private constructor(
         private val BLOCK_TAGS = setOf("p", "div", "h1", "h2", "h3", "h4", "h5", "h6", "li", "blockquote", "dt", "dd", "figcaption", "td", "th")
         private val INLINE_BILINGUAL_TAGS = setOf("li", "td", "th", "dt", "dd", "figcaption")
         private val PARAGRAPH_TAG = Tag.valueOf("p")
+        private val TABLE_TAG = Tag.valueOf("table")
+        private val TR_TAG = Tag.valueOf("tr")
+        private val TD_TAG = Tag.valueOf("td")
         internal const val BILINGUAL_CLASS = "bc-bilingual-trans"
         internal const val BILINGUAL_ORIGINAL_CLASS = "bc-bilingual-orig"
+        internal const val BILINGUAL_TABLE_CLASS = "bc-bilingual-table"
+        internal const val BILINGUAL_COL_CLASS = "bc-bilingual-col"
+        internal const val BILINGUAL_GAP_CLASS = "bc-bilingual-gap"
         internal const val BILINGUAL_LANG = "pt-BR"
+
+        private fun wrapSideBySideTable(
+            original: Element,
+            translated: Element,
+            translationOnLeft: Boolean,
+        ): Element {
+            val table = Element(TABLE_TAG, "").attr("class", BILINGUAL_TABLE_CLASS)
+            val row = Element(TR_TAG, "")
+            val leftCell = Element(TD_TAG, "").attr("class", BILINGUAL_COL_CLASS)
+            val gapCell = Element(TD_TAG, "").attr("class", BILINGUAL_GAP_CLASS)
+            val rightCell = Element(TD_TAG, "").attr("class", BILINGUAL_COL_CLASS)
+            if (translationOnLeft) {
+                leftCell.appendChild(translated)
+                rightCell.appendChild(original)
+            } else {
+                leftCell.appendChild(original)
+                rightCell.appendChild(translated)
+            }
+            row.appendChild(leftCell)
+            row.appendChild(gapCell)
+            row.appendChild(rightCell)
+            table.appendChild(row)
+            return table
+        }
         const val METADATA_SPINE_INDEX = -2
         const val TOC_SPINE_INDEX = -1
         private val FONT_OBFUSCATION = setOf("http://www.idpf.org/2008/embedding", "http://ns.adobe.com/pdf/enc#RC")

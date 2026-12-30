@@ -66,8 +66,32 @@ class DriveUploadCoordinatorTest {
                     DriveUploadStatus.NEEDS_RECONNECT,
                     DriveUploadStatus.FOLDER_INACCESSIBLE,
                     DriveUploadStatus.FAILED_RETRYABLE,
+                    DriveUploadStatus.FAILED_PERMANENT,
                 )
             }
+        }
+
+        override suspend fun retryTask(id: Long, updatedAt: Long): Int {
+            val idx = rows.indexOfFirst { it.id == id }
+            if (idx < 0) return 0
+            rows[idx] = rows[idx].copy(
+                status = DriveUploadStatus.PENDING,
+                lastError = null,
+                updatedAt = updatedAt,
+            )
+            emit()
+            return 1
+        }
+
+        override suspend fun dismissTask(id: Long, updatedAt: Long): Int {
+            val idx = rows.indexOfFirst { it.id == id }
+            if (idx < 0) return 0
+            rows[idx] = rows[idx].copy(
+                status = DriveUploadStatus.CANCELLED,
+                updatedAt = updatedAt,
+            )
+            emit()
+            return 1
         }
 
         override suspend fun pendingForAccount(accountEmail: String): List<DriveUploadTask> = rows.filter { it.accountEmail == accountEmail && it.status == DriveUploadStatus.PENDING }

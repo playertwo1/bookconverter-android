@@ -299,6 +299,86 @@ class MetadataEnrichmentCoordinator internal constructor(
         return updated ?: book
     }
 
+    suspend fun applyPendingReview(
+        bookId: Long,
+        selectedFields: Set<MetadataField>,
+    ): Book? {
+        val current = bookDao.byId(bookId) ?: return null
+        val review = parsePendingReview(current.pendingReviewJson) ?: return null
+        val chosenDiffs = review.diffs.filter { it.field in selectedFields }
+        if (chosenDiffs.isEmpty()) return dismissPendingReview(bookId)
+
+        val proposedAuthor = chosenDiffs.firstOrNull { it.field == MetadataField.AUTHOR }?.proposedValue?.trim()
+            ?.takeIf { it.isNotEmpty() }
+        val proposedSeriesName = chosenDiffs.firstOrNull { it.field == MetadataField.SERIES_NAME }?.proposedValue?.trim()
+            ?.takeIf { it.isNotEmpty() }
+
+        val targetSeriesId = if (proposedSeriesName != null && seriesDao != null) {
+            val matches = seriesDao.findAllByNameIgnoreCase(proposedSeriesName)
+            val authorForSeries = proposedAuthor ?: current.author
+            if (matches.isNotEmpty()) {
+                matchExistingSeriesForAuthor(
+                    matches = matches,
+                    cleanAuthor = authorForSeries,
+                    seriesDao = seriesDao,
+                    now = nowProvider(),
+                )?.id
+            } else {
+                val created = Series(
+                    name = proposedSeriesName,
+                    author = authorForSeries?.trim()?.takeIf { it.isNotEmpty() },
+                    styleNotes = "",
+                    glossaryVersion = 1,
+                    createdAt = nowProvider(),
+                    updatedAt = nowProvider(),
+                )
+                seriesDao.insertSeries(created)
+            }
+        } else {
+            current.seriesId
+        }
+
+        val updated = bookDao.updateMetadataIfUnchanged(current) { fresh ->
+            if (fresh.metadataRevision != current.metadataRevision) return@updateMetadataIfUnchanged null
+            var next = fresh
+            val provenance = parseFieldProvenance(fresh.fieldSourcesJson).toMutableMap()
+            for (diff in chosenDiffs) {
+                val value = diff.proposedValue.trim().takeIf { it.isNotEmpty() } ?: continue
+                next = applyDiffToBook(next, diff.field, value, targetSeriesId)
+                provenance[diff.field] = FieldProvenanceEntry(
+                    provenance = FieldProvenance.EXTERNAL_CONFIRMED,
+                    source = diff.source,
+                )
+            }
+            next.copy(
+                metadataRevision = fresh.metadataRevision + 1,
+                fieldSourcesJson = serializeFieldProvenance(provenance),
+                pendingReviewJson = null,
+                enrichmentStatus = EnrichmentStatus.ENRICHED.storageValue,
+            )
+        } ?: return null
+
+        return updated
+    }
+
+    private fun applyDiffToBook(
+        book: Book,
+        field: MetadataField,
+        value: String,
+        targetSeriesId: Long?,
+    ): Book = when (field) {
+        MetadataField.TITLE -> book.copy(title = value, titleIsProvisional = false)
+        MetadataField.AUTHOR -> book.copy(author = value)
+        MetadataField.ISBN -> book.copy(isbn = value)
+        MetadataField.PUBLISHER -> book.copy(publisher = value)
+        MetadataField.PUBLISHED_DATE -> book.copy(publishedDate = value)
+        MetadataField.LANGUAGE -> book.copy(language = value)
+        MetadataField.SUMMARY -> book.copy(summary = value)
+        MetadataField.SERIES_NAME -> book.copy(seriesId = targetSeriesId ?: book.seriesId)
+        MetadataField.SERIES_POSITION -> book.copy(seriesPosition = value)
+        MetadataField.SERIES_SUMMARY -> book
+    }
+
     suspend fun dismissPendingReview(bookId: Long): Book? {
         val current = bookDao.byId(bookId) ?: return null
         val review = parsePendingReview(current.pendingReviewJson)

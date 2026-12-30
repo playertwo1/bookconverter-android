@@ -64,6 +64,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import io.github.playertwo1.bookconverter.core.translate.ModelPricing
+import io.github.playertwo1.bookconverter.data.DriveUploadStatus
+import io.github.playertwo1.bookconverter.data.DriveUploadTask
 import io.github.playertwo1.bookconverter.data.JobStatus
 import io.github.playertwo1.bookconverter.data.JobWithBook
 import io.github.playertwo1.bookconverter.ui.components.AdaptiveControlsDefaults
@@ -93,6 +96,7 @@ fun ActivityScreen(
     onReviewExport: (Long) -> Unit = {},
     onOpenProviders: () -> Unit = {},
     onOpenLibrary: () -> Unit = {},
+    onOpenSettings: () -> Unit = {},
     onStartNewTranslation: (Long) -> Unit = {},
     vm: ActivityViewModel = viewModel(),
 ) {
@@ -142,6 +146,30 @@ fun ActivityScreen(
                         EmptyActivityView(onOpenLibrary = onOpenLibrary)
                     }
                 } else {
+                    // 0. Google Drive Uploads Section
+                    if (uiState.driveUploads.isNotEmpty()) {
+                        item {
+                            val hasAttention = uiState.driveUploads.any { task ->
+                                task.status == DriveUploadStatus.NEEDS_RECONNECT ||
+                                    task.status == DriveUploadStatus.FOLDER_INACCESSIBLE ||
+                                    task.status == DriveUploadStatus.FAILED_PERMANENT
+                            }
+                            DriveUploadsSectionHeader(
+                                count = uiState.driveUploads.size,
+                                isAttention = hasAttention,
+                            )
+                        }
+                        items(uiState.driveUploads, key = { "drive_${it.id}" }) { task ->
+                            DriveUploadTaskCard(
+                                task = task,
+                                onOpenSettings = onOpenSettings,
+                                onRetry = { vm.retryDriveUpload(task.id) },
+                                onDismiss = { vm.dismissDriveUpload(task.id) },
+                            )
+                            Spacer(Modifier.height(12.dp))
+                        }
+                    }
+
                     // 1. Active / In Progress Section
                     if (uiState.activeJobs.isNotEmpty()) {
                         item {
@@ -193,6 +221,7 @@ fun ActivityScreen(
                         items(uiState.historyJobs, key = { it.id }) { job ->
                             HistoryJobCard(
                                 job = job,
+                                isSyncedToDrive = job.id in uiState.completedDriveJobIds,
                                 onResume = { vm.resumeJob(job.id) },
                                 onOpenProviders = onOpenProviders,
                                 onStartNewTranslation = { onStartNewTranslation(job.bookId) },
@@ -233,8 +262,12 @@ fun ActivityScreen(
     if (budgetDialogJob != null) {
         IncreaseBudgetDialog(
             job = budgetDialogJob,
-            onConfirm = { newBudget ->
+            onConfirmTokenBudget = { newBudget ->
                 vm.resumeJobWithBudget(budgetDialogJob.id, newBudget)
+                budgetDialogJobId = null
+            },
+            onConfirmMoneyBudget = { newMoneyBudget, currency ->
+                vm.resumeJobWithMoneyBudget(budgetDialogJob.id, newMoneyBudget, currency)
                 budgetDialogJobId = null
             },
             onDismiss = { budgetDialogJobId = null },
@@ -471,6 +504,27 @@ private fun ActiveJobCard(
                 )
             }
 
+            val estimatedCost = job.estimatedCost
+            val moneyBudget = job.moneyBudget
+            val currency = job.budgetCurrency ?: ModelPricing.DEFAULT_CURRENCY
+            if (estimatedCost != null || moneyBudget != null) {
+                Spacer(Modifier.height(4.dp))
+                val costText = when {
+                    estimatedCost != null && moneyBudget != null ->
+                        "Custo estimado: ${ModelPricing.formatMoney(estimatedCost, currency)} / ${ModelPricing.formatMoney(moneyBudget, currency)}"
+                    estimatedCost != null ->
+                        "Custo estimado: ${ModelPricing.formatMoney(estimatedCost, currency)}"
+                    moneyBudget != null ->
+                        "Teto de custo: ${ModelPricing.formatMoney(moneyBudget, currency)}"
+                    else -> ""
+                }
+                Text(
+                    text = costText,
+                    color = BookconverterTheme.colors.textSecondary,
+                    style = BookconverterTheme.typography.metadataText,
+                )
+            }
+
             // Alert banner if waiting or paused budget
             when (job.status) {
                 JobStatus.WAITING_BATCH -> {
@@ -496,12 +550,17 @@ private fun ActiveJobCard(
                 }
                 JobStatus.PAUSED_BUDGET -> {
                     Spacer(Modifier.height(12.dp))
+                    val moneyBudget = job.moneyBudget
+                    val currency = job.budgetCurrency ?: ModelPricing.DEFAULT_CURRENCY
                     val budget = job.tokenBudget ?: 0L
                     AlertBanner(
-                        message = if (isBatchBudgetBlocked(job)) {
-                            "Nada foi enviado. " + TranslationWorker.BATCH_CEILING_REASON
-                        } else {
-                            "O teto de ${count(budget)} tokens foi atingido. Seu progresso foi salvo com segurança. Você pode aumentar o teto, continuar sem limite ou cancelar."
+                        message = when {
+                            isBatchBudgetBlocked(job) ->
+                                "Nada foi enviado. " + TranslationWorker.BATCH_CEILING_REASON
+                            moneyBudget != null ->
+                                "O teto de custo de ${ModelPricing.formatMoney(moneyBudget, currency)} foi atingido. Seu progresso foi salvo com segurança. Você pode aumentar o teto, continuar sem limite ou cancelar."
+                            else ->
+                                "O teto de ${count(budget)} tokens foi atingido. Seu progresso foi salvo com segurança. Você pode aumentar o teto, continuar sem limite ou cancelar."
                         },
                         isWarning = false,
                     )
@@ -766,6 +825,7 @@ private fun QueuedJobCard(
 @Composable
 private fun HistoryJobCard(
     job: JobWithBook,
+    isSyncedToDrive: Boolean = false,
     onResume: () -> Unit,
     onOpenProviders: () -> Unit,
     onStartNewTranslation: () -> Unit,
@@ -817,11 +877,34 @@ private fun HistoryJobCard(
 
             when (job.status) {
                 JobStatus.COMPLETED -> {
+                    val costSuffix = job.estimatedCost?.let { cost ->
+                        val currency = job.budgetCurrency ?: ModelPricing.DEFAULT_CURRENCY
+                        " · ~${ModelPricing.formatMoney(cost, currency)}"
+                    }.orEmpty()
                     Text(
-                        "${count(job.blockTotal)} blocos concluídos · ${count(totalTokens)} tokens",
+                        "${count(job.blockTotal)} blocos concluídos · ${count(totalTokens)} tokens$costSuffix",
                         color = BookconverterTheme.colors.textSecondary,
                         fontSize = 12.sp,
                     )
+                    if (isSyncedToDrive) {
+                        Spacer(Modifier.height(6.dp))
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Icon(
+                                imageVector = EditorialIcons.CloudDone,
+                                contentDescription = null,
+                                tint = BookconverterTheme.colors.positive,
+                                modifier = Modifier.size(16.dp),
+                            )
+                            Text(
+                                text = "Enviado para o Google Drive",
+                                color = BookconverterTheme.colors.textSecondary,
+                                fontSize = 12.sp,
+                            )
+                        }
+                    }
                 }
                 JobStatus.FAILED -> {
                     Text(
@@ -988,13 +1071,314 @@ private fun EmptyActivityView(
     )
 }
 
+@Composable
+private fun DriveUploadsSectionHeader(
+    count: Int,
+    isAttention: Boolean,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(
+                top = BookconverterTheme.spacing.sm,
+                bottom = BookconverterTheme.spacing.sm,
+            ),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Text(
+            text = "Envios ao Google Drive",
+            style = BookconverterTheme.typography.editorialTitle,
+            color = BookconverterTheme.colors.textPrimary,
+            modifier = Modifier.semantics { heading() },
+        )
+        Box(
+            modifier = Modifier
+                .clip(CircleShape)
+                .background(
+                    if (isAttention) BookconverterTheme.colors.danger else BookconverterTheme.colors.accent,
+                )
+                .padding(horizontal = 8.dp, vertical = 2.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(
+                text = count.toString(),
+                color = Color.White,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Bold,
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun DriveUploadTaskCard(
+    task: DriveUploadTask,
+    onOpenSettings: () -> Unit,
+    onRetry: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val (pillLabel, pillTone, pillIcon) = when (task.status) {
+        DriveUploadStatus.NEEDS_RECONNECT -> Triple("Reconectar necessário", EditorialTone.Danger, EditorialIcons.WarningCircle)
+        DriveUploadStatus.FOLDER_INACCESSIBLE -> Triple("Pasta inacessível", EditorialTone.Danger, EditorialIcons.WarningCircle)
+        DriveUploadStatus.FAILED_PERMANENT -> Triple("Falha permanente", EditorialTone.Danger, EditorialIcons.WarningCircle)
+        DriveUploadStatus.FAILED_RETRYABLE -> Triple("Nova tentativa agendada", EditorialTone.Warning, EditorialIcons.Clock)
+        DriveUploadStatus.UPLOADING -> Triple("Enviando...", EditorialTone.Accent, EditorialIcons.CloudUpload)
+        else -> Triple("Na fila", EditorialTone.Neutral, EditorialIcons.Clock)
+    }
+    val detailMessage = task.lastError?.takeIf { it.isNotBlank() } ?: when (task.status) {
+        DriveUploadStatus.NEEDS_RECONNECT ->
+            "Sessão do Google Drive expirada. Reconecte para retomar o envio."
+        DriveUploadStatus.FOLDER_INACCESSIBLE ->
+            "Pasta \"${task.targetFolderName}\" inacessível no Google Drive. Recrie a pasta em Ajustes."
+        DriveUploadStatus.FAILED_PERMANENT ->
+            "Não foi possível enviar o arquivo traduzido para o Google Drive."
+        DriveUploadStatus.FAILED_RETRYABLE ->
+            "Falha temporária no envio. O aplicativo tentará novamente automaticamente."
+        DriveUploadStatus.UPLOADING ->
+            "Enviando para ${task.targetFolderName} no Google Drive..."
+        else ->
+            "Aguardando envio para ${task.targetFolderName} no Google Drive."
+    }
+
+    M3Surface(
+        modifier = Modifier.fillMaxWidth(),
+        color = BookconverterTheme.colors.surface,
+        shape = RoundedCornerShape(BookconverterTheme.radii.card),
+        border = BorderStroke(1.dp, BookconverterTheme.colors.stroke),
+    ) {
+        Column(Modifier.padding(BookconverterTheme.spacing.md)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.Top,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Text(
+                    text = task.bookTitle,
+                    color = BookconverterTheme.colors.textPrimary,
+                    style = BookconverterTheme.typography.bookTitle,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(end = BookconverterTheme.spacing.xs),
+                )
+                EditorialStatusPill(
+                    icon = pillIcon,
+                    label = pillLabel,
+                    tone = pillTone,
+                )
+            }
+
+            Spacer(Modifier.height(BookconverterTheme.spacing.xs))
+
+            Text(
+                text = detailMessage,
+                color = BookconverterTheme.colors.textSecondary,
+                style = BookconverterTheme.typography.authorText,
+            )
+
+            if (task.status != DriveUploadStatus.UPLOADING) {
+                Spacer(Modifier.height(BookconverterTheme.spacing.md))
+                when (task.status) {
+                    DriveUploadStatus.NEEDS_RECONNECT -> {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            PrimaryButton(
+                                onClick = onOpenSettings,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .semantics { contentDescription = "Reconectar Google Drive para ${task.bookTitle}" },
+                                minHeight = AdaptiveControlsDefaults.MinTouchTargetHeight,
+                            ) {
+                                Text("Reconectar", fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                            }
+                            TextButton(
+                                onClick = onDismiss,
+                                modifier = Modifier
+                                    .defaultMinSize(minHeight = AdaptiveControlsDefaults.MinTouchTargetHeight)
+                                    .semantics { contentDescription = "Dispensar envio de ${task.bookTitle}" },
+                            ) {
+                                Text("Dispensar", color = BookconverterTheme.colors.textPrimary, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                            }
+                        }
+                    }
+                    DriveUploadStatus.FOLDER_INACCESSIBLE -> {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            PrimaryButton(
+                                onClick = onOpenSettings,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .semantics { contentDescription = "Recriar pasta do Google Drive para ${task.bookTitle}" },
+                                minHeight = AdaptiveControlsDefaults.MinTouchTargetHeight,
+                            ) {
+                                Text("Recriar pasta", fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                            }
+                            TextButton(
+                                onClick = onDismiss,
+                                modifier = Modifier
+                                    .defaultMinSize(minHeight = AdaptiveControlsDefaults.MinTouchTargetHeight)
+                                    .semantics { contentDescription = "Dispensar envio de ${task.bookTitle}" },
+                            ) {
+                                Text("Dispensar", color = BookconverterTheme.colors.textPrimary, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                            }
+                        }
+                    }
+                    DriveUploadStatus.FAILED_PERMANENT,
+                    DriveUploadStatus.FAILED_RETRYABLE,
+                    -> {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            AdaptiveOutlinedButton(
+                                onClick = onRetry,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .semantics { contentDescription = "Tentar novamente envio de ${task.bookTitle}" },
+                                minHeight = AdaptiveControlsDefaults.MinTouchTargetHeight,
+                                shape = RoundedCornerShape(BookconverterTheme.radii.control),
+                            ) {
+                                Text("Tentar novamente", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                            }
+                            AdaptiveOutlinedButton(
+                                onClick = onDismiss,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .semantics { contentDescription = "Dispensar envio de ${task.bookTitle}" },
+                                minHeight = AdaptiveControlsDefaults.MinTouchTargetHeight,
+                                shape = RoundedCornerShape(BookconverterTheme.radii.control),
+                            ) {
+                                Text("Dispensar", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                            }
+                        }
+                    }
+                    else -> {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.End,
+                        ) {
+                            TextButton(
+                                onClick = onDismiss,
+                                modifier = Modifier
+                                    .defaultMinSize(minHeight = AdaptiveControlsDefaults.MinTouchTargetHeight)
+                                    .semantics { contentDescription = "Dispensar envio de ${task.bookTitle}" },
+                            ) {
+                                Text("Dispensar", color = BookconverterTheme.colors.textSecondary, fontSize = 13.sp)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun IncreaseBudgetDialog(
     job: JobWithBook,
-    onConfirm: (Long) -> Unit,
+    onConfirmTokenBudget: (Long) -> Unit,
+    onConfirmMoneyBudget: (Double, String) -> Unit,
     onDismiss: () -> Unit,
 ) {
+    val isMoneyBudget = job.moneyBudget != null
+    if (isMoneyBudget) {
+        val currency = job.budgetCurrency ?: ModelPricing.DEFAULT_CURRENCY
+        val spent = job.estimatedCost ?: 0.0
+        val presets = remember(spent, job.moneyBudget, currency) {
+            moneyBudgetIncrementPresets(
+                spentAmount = spent,
+                currentBudget = job.moneyBudget,
+                currency = currency,
+            )
+        }
+        var budgetInput by rememberSaveable(job.id) {
+            mutableStateOf(String.format(java.util.Locale.US, "%.2f", presets.first().targetBudget))
+        }
+        val validation = validateNewMoneyBudget(budgetInput, spent, currency)
+
+        AdaptiveFormDialog(
+            title = "Aumentar teto de custo",
+            onDismissRequest = onDismiss,
+            confirmButton = {
+                PrimaryButton(
+                    onClick = {
+                        if (validation is MoneyBudgetValidationResult.Valid) {
+                            onConfirmMoneyBudget(validation.newBudget, currency)
+                        }
+                    },
+                    enabled = validation is MoneyBudgetValidationResult.Valid,
+                    minHeight = AdaptiveControlsDefaults.MinTouchTargetHeight,
+                ) {
+                    Text("Salvar e retomar", fontWeight = FontWeight.SemiBold)
+                }
+            },
+            dismissLabel = "Cancelar",
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text(
+                    text = "Defina um novo teto acima de ${ModelPricing.formatMoney(spent, currency)} já gasto em \"${job.bookTitle}\".",
+                    fontSize = 14.sp,
+                    color = BookconverterTheme.colors.textPrimary,
+                )
+                job.moneyBudget?.let { current ->
+                    Text(
+                        text = "Teto atual: ${ModelPricing.formatMoney(current, currency)}",
+                        fontSize = 12.sp,
+                        color = BookconverterTheme.colors.textSecondary,
+                    )
+                }
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    presets.forEach { preset ->
+                        AdaptiveOutlinedButton(
+                            onClick = {
+                                budgetInput = String.format(java.util.Locale.US, "%.2f", preset.targetBudget)
+                            },
+                            minHeight = AdaptiveControlsDefaults.MinTouchTargetHeight,
+                            shape = RoundedCornerShape(12.dp),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                        ) {
+                            Text(preset.label, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                        }
+                    }
+                }
+                OutlinedTextField(
+                    value = budgetInput,
+                    onValueChange = { next ->
+                        budgetInput = next.filter { it.isDigit() || it == '.' || it == ',' }
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                    singleLine = true,
+                    label = { Text("Novo teto ($currency)") },
+                    isError = validation is MoneyBudgetValidationResult.Invalid,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                    colors = bookconverterTextFieldColors(),
+                )
+                if (validation is MoneyBudgetValidationResult.Invalid) {
+                    Text(
+                        text = validation.message,
+                        color = BookconverterTheme.colors.danger,
+                        fontSize = 12.sp,
+                    )
+                }
+            }
+        }
+        return
+    }
+
     val usedTokens = job.inputTokens + job.outputTokens
     val presets = remember(usedTokens, job.tokenBudget) {
         budgetIncrementPresets(usedTokens = usedTokens, currentBudget = job.tokenBudget)
@@ -1011,7 +1395,7 @@ private fun IncreaseBudgetDialog(
             PrimaryButton(
                 onClick = {
                     if (validation is BudgetValidationResult.Valid) {
-                        onConfirm(validation.newBudget)
+                        onConfirmTokenBudget(validation.newBudget)
                     }
                 },
                 enabled = validation is BudgetValidationResult.Valid,

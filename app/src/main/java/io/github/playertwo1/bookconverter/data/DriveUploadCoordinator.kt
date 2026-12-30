@@ -124,6 +124,16 @@ internal enum class DriveProcessOutcome {
     RETRY,
 }
 
+internal data class DriveProcessReport(
+    val outcome: DriveProcessOutcome,
+    val needsReconnect: List<DriveUploadTask> = emptyList(),
+    val folderInaccessible: List<DriveUploadTask> = emptyList(),
+    val failedPermanent: List<DriveUploadTask> = emptyList(),
+) {
+    val hasAttentionItems: Boolean
+        get() = needsReconnect.isNotEmpty() || folderInaccessible.isNotEmpty() || failedPermanent.isNotEmpty()
+}
+
 class DriveUploadCoordinator internal constructor(
     private val driveUploads: DriveUploadDao,
     private val findBook: suspend (Long) -> Book?,
@@ -181,23 +191,50 @@ class DriveUploadCoordinator internal constructor(
         return insertedId > 0L
     }
 
-    internal suspend fun processPendingUploads(): DriveProcessOutcome {
-        if (!backend.isConnected) return DriveProcessOutcome.DONE
-        val accountEmail = backend.accountEmail ?: return DriveProcessOutcome.DONE
+    internal suspend fun processPendingUploads(): DriveProcessOutcome = processPendingUploadsWithReport().outcome
+
+    internal suspend fun processPendingUploadsWithReport(): DriveProcessReport {
+        if (!backend.isConnected) return DriveProcessReport(DriveProcessOutcome.DONE)
+        val accountEmail = backend.accountEmail ?: return DriveProcessReport(DriveProcessOutcome.DONE)
         // The worker is unique, so an UPLOADING row here was left by a run that was killed or stopped.
         driveUploads.resetStaleUploading(now())
         val tasks = driveUploads.pendingForAccount(accountEmail)
-        if (tasks.isEmpty()) return DriveProcessOutcome.DONE
+        if (tasks.isEmpty()) return DriveProcessReport(DriveProcessOutcome.DONE)
 
         var shouldRetry = false
+        val needsReconnect = mutableListOf<DriveUploadTask>()
+        val folderInaccessible = mutableListOf<DriveUploadTask>()
+        val failedPermanent = mutableListOf<DriveUploadTask>()
         for (task in tasks) {
             val outcome = processSingleTask(task)
             if (outcome == DriveProcessOutcome.RETRY) {
                 shouldRetry = true
             }
+            val updated = driveUploads.byId(task.id)
+            when (updated?.status) {
+                DriveUploadStatus.NEEDS_RECONNECT -> needsReconnect += updated
+                DriveUploadStatus.FOLDER_INACCESSIBLE -> folderInaccessible += updated
+                DriveUploadStatus.FAILED_PERMANENT -> failedPermanent += updated
+            }
         }
-        return if (shouldRetry) DriveProcessOutcome.RETRY else DriveProcessOutcome.DONE
+        return DriveProcessReport(
+            outcome = if (shouldRetry) DriveProcessOutcome.RETRY else DriveProcessOutcome.DONE,
+            needsReconnect = needsReconnect,
+            folderInaccessible = folderInaccessible,
+            failedPermanent = failedPermanent,
+        )
     }
+
+    suspend fun retryTask(taskId: Long): Boolean {
+        val updated = driveUploads.retryTask(taskId, now())
+        if (updated > 0) {
+            scheduleWorker(true)
+            return true
+        }
+        return false
+    }
+
+    suspend fun dismissTask(taskId: Long): Boolean = driveUploads.dismissTask(taskId, now()) > 0
 
     @Suppress("TooGenericExceptionCaught")
     private suspend fun processSingleTask(task: DriveUploadTask): DriveProcessOutcome {

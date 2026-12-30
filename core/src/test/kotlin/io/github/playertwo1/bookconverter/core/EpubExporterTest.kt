@@ -2069,4 +2069,80 @@ class EpubExporterTest {
             anchorReport.warnings.any { it.contains("Índice") || it.contains("sem âncora") },
         )
     }
+
+    @Test
+    fun sideBySideBilingualPlacementRendersTablesWithGapCssAndInlineFallback() {
+        val original = tmp.newFile("sbs_orig.epub")
+        createSyntheticEpub(original, ByteArray(16) { 1 }, "body { color: black; }")
+        val withExtras = tmp.newFile("sbs_extras.epub")
+        repackEpub(original, withExtras) { entries ->
+            entries["OEBPS/text/c1.xhtml"] = (
+                """<html xmlns="http://www.w3.org/1999/xhtml"><head><link rel="stylesheet" href="../styles/style.css"/></head>""" +
+                    """<body><h1 id="ch1">Chapter One</h1><p id="p1">First paragraph.</p><ul><li>List item</li></ul></body></html>"""
+                ).toByteArray()
+        }
+        val translations = mapOf(
+            "0:0" to "Capítulo Um",
+            "0:1" to "Primeiro parágrafo.",
+            "0:2" to "Item da lista",
+        )
+
+        val rightOut = File(tmp.root, "sbs_right.epub")
+        val rightStyle = BilingualStyleConfig(
+            placement = BilingualPlacement.RIGHT,
+            columnGapPercent = 6,
+        )
+        val rightReport = EpubExporter.exportPtBr(
+            originalFile = withExtras,
+            outputFile = rightOut,
+            translatedByBlockId = translations,
+            mode = EpubExportMode.BILINGUAL,
+            bilingualStyle = rightStyle,
+        )
+        assertTrue("RIGHT export should be valid: ${rightReport.issues}", rightReport.valid)
+
+        val rightCss = BilingualStyleCss.buildCss(rightStyle)
+        assertTrue(rightCss.contains("table.bc-bilingual-table"))
+        assertTrue(rightCss.contains("table-layout: fixed"))
+        assertTrue(rightCss.contains("width: 47%"))
+        assertTrue(rightCss.contains("width: 6%"))
+        assertTrue(rightCss.contains("margin-top: 0; margin-bottom: 0;"))
+
+        val rightXhtml = java.util.zip.ZipFile(rightOut).use { zip ->
+            zip.getInputStream(zip.getEntry("OEBPS/text/c1.xhtml")).readBytes().toString(Charsets.UTF_8)
+        }
+        val rightDoc = Jsoup.parse(rightXhtml, "", Parser.xmlParser())
+        val tables = rightDoc.select("table.bc-bilingual-table")
+        assertEquals(2, tables.size)
+        val firstCells = tables[0].select("td")
+        assertEquals(3, firstCells.size)
+        assertEquals("ch1", firstCells[0].selectFirst("h1")?.id())
+        assertEquals("", firstCells[1].text())
+        assertEquals("Capítulo Um", firstCells[2].selectFirst("p.bc-bilingual-trans")?.text())
+        // Inline tag <li> must remain inline with <br> instead of nested table
+        val li = rightDoc.selectFirst("li")!!
+        assertEquals(0, li.select("table").size)
+        assertEquals(1, li.select("br").size)
+
+        val leftOut = File(tmp.root, "sbs_left.epub")
+        val leftStyle = BilingualStyleConfig(
+            placement = BilingualPlacement.LEFT,
+            columnGapPercent = 8,
+        )
+        val leftReport = EpubExporter.exportPtBr(
+            originalFile = withExtras,
+            outputFile = leftOut,
+            translatedByBlockId = translations,
+            mode = EpubExportMode.BILINGUAL,
+            bilingualStyle = leftStyle,
+        )
+        assertTrue("LEFT export should be valid: ${leftReport.issues}", leftReport.valid)
+        val leftXhtml = java.util.zip.ZipFile(leftOut).use { zip ->
+            zip.getInputStream(zip.getEntry("OEBPS/text/c1.xhtml")).readBytes().toString(Charsets.UTF_8)
+        }
+        val leftDoc = Jsoup.parse(leftXhtml, "", Parser.xmlParser())
+        val leftCells = leftDoc.select("table.bc-bilingual-table")[1].select("td")
+        assertEquals("Primeiro parágrafo.", leftCells[0].selectFirst("p.bc-bilingual-trans")?.text())
+        assertEquals("p1", leftCells[2].selectFirst("p")?.id())
+    }
 }

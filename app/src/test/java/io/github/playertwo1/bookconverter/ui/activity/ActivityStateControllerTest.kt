@@ -108,7 +108,7 @@ class ActivityStateControllerTest {
 
             controller.resumeJob(1L, clearBudget = true)
             yield()
-            assertEquals("Tradução retomada sem teto de tokens.", controller.uiState.value.feedback?.message)
+            assertEquals("Tradução retomada sem teto.", controller.uiState.value.feedback?.message)
 
             controller.resumeJobWithBudget(1L, 120_000L)
             yield()

@@ -65,7 +65,10 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import io.github.playertwo1.bookconverter.core.metadata.parseNamedItems
 import io.github.playertwo1.bookconverter.core.provider.Provider
+import io.github.playertwo1.bookconverter.core.translate.CostEstimate
 import io.github.playertwo1.bookconverter.core.translate.Estimate
+import io.github.playertwo1.bookconverter.core.translate.ModelPriceRate
+import io.github.playertwo1.bookconverter.core.translate.ModelPricing
 import io.github.playertwo1.bookconverter.core.translate.PreviewResult
 import io.github.playertwo1.bookconverter.core.translate.Prompt
 import io.github.playertwo1.bookconverter.data.Book
@@ -272,13 +275,24 @@ fun NewTranslationScreen(
                         is PreviewState.Done -> PreviewDone(
                             result = pv.result,
                             estimate = pv.estimate,
+                            costEstimate = state.costEstimate,
+                            sampleCost = state.sampleCost,
+                            pricingCurrency = state.pricingCurrency,
+                            modelPriceRate = state.modelPriceRate,
+                            supportsModelPricing = state.supportsModelPricing,
                             budget = state.budget,
+                            budgetMode = state.budgetMode,
+                            moneyBudget = state.moneyBudget,
                             overBudget = state.overBudget,
                             batchMode = state.batchMode,
                             isPartialSelection = state.isPartialSelection,
                             selectedChapterCount = state.selectedChapterCount,
                             hasSelectedChapters = state.selectedChunks.isNotEmpty(),
                             onBudget = vm::setBudget,
+                            onBudgetMode = vm::setBudgetMode,
+                            onMoneyBudget = vm::setMoneyBudget,
+                            onSaveModelPriceRate = vm::saveInlineModelPriceRate,
+                            onClearModelPriceRate = vm::clearInlineModelPriceRate,
                         )
                     }
 
@@ -431,8 +445,13 @@ fun NewTranslationScreen(
                                 )
                             }
                             if (state.batchCeilingConflict) {
+                                val ceilingLabel = if (state.budgetMode == BudgetMode.CURRENCY && state.parsedMoneyBudget != null) {
+                                    ModelPricing.formatMoney(state.parsedMoneyBudget!!, state.pricingCurrency)
+                                } else {
+                                    "${count(state.budget.toLongOrNull() ?: 0L)} tokens"
+                                }
                                 BatchCeilingConflictCard(
-                                    message = "O modo econômico (Batch) envia todos os blocos de uma vez e não consegue parar no teto de ${count(state.budget.toLong())} tokens.",
+                                    message = "O modo econômico (Batch) envia todos os blocos de uma vez e não consegue parar no teto de $ceilingLabel.",
                                     onUseNormalMode = { vm.setUseBatchMode(false) },
                                     onConfirmBatchWithoutCeiling = vm::confirmBatchWithoutCeiling,
                                 )
@@ -1141,18 +1160,39 @@ internal fun ChapterChecklistSheetContent(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun PreviewDone(
     result: PreviewResult,
     estimate: Estimate?,
+    costEstimate: CostEstimate?,
+    sampleCost: Double?,
+    pricingCurrency: String,
+    modelPriceRate: ModelPriceRate?,
+    supportsModelPricing: Boolean,
     budget: String,
+    budgetMode: BudgetMode,
+    moneyBudget: String,
     overBudget: Boolean,
     batchMode: Boolean,
     isPartialSelection: Boolean,
     selectedChapterCount: Int,
     hasSelectedChapters: Boolean,
     onBudget: (String) -> Unit,
+    onBudgetMode: (BudgetMode) -> Unit,
+    onMoneyBudget: (String) -> Unit,
+    onSaveModelPriceRate: (String, String) -> String?,
+    onClearModelPriceRate: () -> Unit,
 ) {
+    var editingPricing by remember(result.model) { mutableStateOf(false) }
+    var inputPriceText by remember(result.model, modelPriceRate) {
+        mutableStateOf(modelPriceRate?.inputPerMillion?.toString().orEmpty())
+    }
+    var outputPriceText by remember(result.model, modelPriceRate) {
+        mutableStateOf(modelPriceRate?.outputPerMillion?.toString().orEmpty())
+    }
+    var priceError by remember(result.model) { mutableStateOf<String?>(null) }
+
     if (result.effortRejected) {
         TranslationSetupCard(Modifier.padding(top = 12.dp)) {
             Text("!", color = BookconverterTheme.colors.danger, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
@@ -1198,16 +1238,26 @@ private fun PreviewDone(
     val inTok = result.inputTokens
     val outTok = result.outputTokens
     TranslationSetupCard(Modifier.padding(top = 12.dp)) {
-        Text(
-            if (inTok != null && outTok != null) {
-                "Amostra: ${count(inTok)} de entrada · ${count(outTok)} de saída"
-            } else {
-                "O provedor não informou tokens"
-            },
-            color = BookconverterTheme.colors.textSecondary,
-            fontSize = 13.sp,
-            modifier = Modifier.weight(1f),
-        )
+        Column(Modifier.weight(1f)) {
+            Text(
+                if (inTok != null && outTok != null) {
+                    "Amostra: ${count(inTok)} de entrada · ${count(outTok)} de saída"
+                } else {
+                    "O provedor não informou tokens"
+                },
+                color = BookconverterTheme.colors.textSecondary,
+                fontSize = 13.sp,
+            )
+            if (sampleCost != null) {
+                Text(
+                    "Custo da amostra: ≈ ${ModelPricing.formatMoney(sampleCost, pricingCurrency)}",
+                    color = BookconverterTheme.colors.accentText,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Medium,
+                    modifier = Modifier.padding(top = 2.dp),
+                )
+            }
+        }
     }
 
     if (estimate != null) {
@@ -1220,10 +1270,24 @@ private fun PreviewDone(
         TranslationSetupCard(Modifier.padding(top = 8.dp)) {
             Column(Modifier.weight(1f)) {
                 Text(estimateHeading, color = BookconverterTheme.colors.textPrimary, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
+                if (costEstimate != null) {
+                    Text(
+                        "≈ ${ModelPricing.formatMoney(costEstimate.pointCost, costEstimate.currency)}",
+                        color = BookconverterTheme.colors.accentText,
+                        fontSize = 22.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.padding(top = 4.dp),
+                    )
+                    Text(
+                        "Entre ${ModelPricing.formatMoney(costEstimate.lowCost, costEstimate.currency)} e ${ModelPricing.formatMoney(costEstimate.highCost, costEstimate.currency)}",
+                        color = BookconverterTheme.colors.textSecondary,
+                        fontSize = 13.sp,
+                    )
+                }
                 Text(
                     "≈ ${count(estimate.total)} tokens",
                     color = BookconverterTheme.colors.textPrimary,
-                    fontSize = 22.sp,
+                    fontSize = if (costEstimate != null) 16.sp else 22.sp,
                     fontWeight = FontWeight.SemiBold,
                     modifier = Modifier.padding(top = 4.dp),
                 )
@@ -1252,24 +1316,199 @@ private fun PreviewDone(
         )
     }
 
-    OutlinedTextField(
-        value = budget,
-        onValueChange = onBudget,
-        label = { Text("Teto de tokens") },
-        supportingText = {
+    if (supportsModelPricing) {
+        TextButton(
+            onClick = { editingPricing = !editingPricing },
+            modifier = Modifier
+                .padding(top = 4.dp)
+                .defaultMinSize(minHeight = AdaptiveControlsDefaults.MinTouchTargetHeight),
+        ) {
             Text(
-                if (batchMode) {
-                    "O modo econômico (Batch) não aplica o teto."
-                } else {
-                    "Confere o teto entre blocos: o último bloco iniciado pode passar um pouco dele."
+                text = when {
+                    editingPricing -> "Ocultar configuração de preço"
+                    modelPriceRate != null -> "Editar preço deste modelo ($pricingCurrency/1M)"
+                    else -> "Configurar preço deste modelo ($pricingCurrency/1M)"
                 },
+                color = BookconverterTheme.colors.accentText,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.Medium,
             )
-        },
-        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-        singleLine = true,
-        colors = bookconverterTextFieldColors(),
-        modifier = Modifier.fillMaxWidth().padding(top = 16.dp),
-    )
+        }
+        if (editingPricing) {
+            TranslationSetupCard(Modifier.padding(top = 4.dp)) {
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        text = "Preço por 1M de tokens (${result.model})",
+                        color = BookconverterTheme.colors.textPrimary,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        OutlinedTextField(
+                            value = inputPriceText,
+                            onValueChange = {
+                                inputPriceText = it
+                                priceError = null
+                            },
+                            label = { Text("Entrada ($pricingCurrency)") },
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                            colors = bookconverterTextFieldColors(),
+                            modifier = Modifier.weight(1f),
+                        )
+                        OutlinedTextField(
+                            value = outputPriceText,
+                            onValueChange = {
+                                outputPriceText = it
+                                priceError = null
+                            },
+                            label = { Text("Saída ($pricingCurrency)") },
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                            colors = bookconverterTextFieldColors(),
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                    if (priceError != null) {
+                        Text(
+                            text = priceError.orEmpty(),
+                            color = BookconverterTheme.colors.danger,
+                            fontSize = 12.sp,
+                        )
+                    }
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        AdaptiveOutlinedButton(
+                            onClick = {
+                                val err = onSaveModelPriceRate(inputPriceText, outputPriceText)
+                                priceError = err
+                                if (err == null) {
+                                    editingPricing = false
+                                }
+                            },
+                            minHeight = AdaptiveControlsDefaults.MinTouchTargetHeight,
+                            shape = RoundedCornerShape(12.dp),
+                            border = BorderStroke(1.dp, BookconverterTheme.colors.accent),
+                            colors = ButtonDefaults.outlinedButtonColors(
+                                containerColor = BookconverterTheme.colors.accentSoft,
+                                contentColor = BookconverterTheme.colors.accentText,
+                            ),
+                        ) {
+                            Text("Salvar preço", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                        }
+                        if (modelPriceRate != null) {
+                            TextButton(
+                                onClick = {
+                                    onClearModelPriceRate()
+                                    inputPriceText = ""
+                                    outputPriceText = ""
+                                    priceError = null
+                                    editingPricing = false
+                                },
+                                modifier = Modifier.defaultMinSize(minHeight = AdaptiveControlsDefaults.MinTouchTargetHeight),
+                                colors = ButtonDefaults.textButtonColors(contentColor = BookconverterTheme.colors.danger),
+                            ) {
+                                Text("Remover preço", fontSize = 13.sp)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if (modelPriceRate != null) {
+        FlowRow(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(top = 12.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            listOf(
+                BudgetMode.TOKENS to "Teto em tokens",
+                BudgetMode.CURRENCY to "Teto em $pricingCurrency",
+            ).forEach { (mode, label) ->
+                val selected = budgetMode == mode
+                AdaptiveOutlinedButton(
+                    onClick = { onBudgetMode(mode) },
+                    minHeight = AdaptiveControlsDefaults.MinTouchTargetHeight,
+                    shape = BookconverterTheme.radii.pill,
+                    border = BorderStroke(
+                        1.dp,
+                        if (selected) BookconverterTheme.colors.accent else BookconverterTheme.colors.stroke,
+                    ),
+                    colors = ButtonDefaults.outlinedButtonColors(
+                        containerColor = if (selected) {
+                            BookconverterTheme.colors.accentSoft
+                        } else {
+                            BookconverterTheme.colors.surface
+                        },
+                        contentColor = if (selected) {
+                            BookconverterTheme.colors.accentText
+                        } else {
+                            BookconverterTheme.colors.textPrimary
+                        },
+                    ),
+                ) {
+                    Text(
+                        text = label,
+                        fontSize = 13.sp,
+                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                    )
+                }
+            }
+        }
+    }
+
+    if (budgetMode == BudgetMode.CURRENCY && modelPriceRate != null) {
+        OutlinedTextField(
+            value = moneyBudget,
+            onValueChange = onMoneyBudget,
+            label = { Text("Teto de gasto ($pricingCurrency)") },
+            placeholder = { Text("Ex.: 5.00") },
+            supportingText = {
+                Text(
+                    if (batchMode) {
+                        "O modo econômico (Batch) não aplica o teto."
+                    } else {
+                        "Confere o gasto estimado entre blocos: o último bloco iniciado pode passar um pouco dele."
+                    },
+                )
+            },
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+            singleLine = true,
+            colors = bookconverterTextFieldColors(),
+            modifier = Modifier.fillMaxWidth().padding(top = 12.dp),
+        )
+    } else {
+        OutlinedTextField(
+            value = budget,
+            onValueChange = onBudget,
+            label = { Text("Teto de tokens") },
+            supportingText = {
+                Text(
+                    if (batchMode) {
+                        "O modo econômico (Batch) não aplica o teto."
+                    } else {
+                        "Confere o teto entre blocos: o último bloco iniciado pode passar um pouco dele."
+                    },
+                )
+            },
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+            singleLine = true,
+            colors = bookconverterTextFieldColors(),
+            modifier = Modifier.fillMaxWidth().padding(top = if (modelPriceRate != null) 12.dp else 16.dp),
+        )
+    }
     if (overBudget) {
         Text(
             "A estimativa alta passa do teto: a tradução pode parar antes do fim.",

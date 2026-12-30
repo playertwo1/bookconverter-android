@@ -103,8 +103,8 @@ class AdaptiveFormDialogContractTest {
             !src.contains("ActivityFeedbackBannerCard("),
         )
         assertEquals(
-            "ActivityScreen must use AdaptiveFormDialog for IncreaseBudgetDialog",
-            1,
+            "ActivityScreen must use AdaptiveFormDialog for IncreaseBudgetDialog and IncreaseMoneyBudgetDialog",
+            2,
             Regex("""AdaptiveFormDialog\s*\(""").findAll(src).count(),
         )
         val activeCardSection = src.substringAfter("private fun ActiveJobCard(").substringBefore("private fun QueuedJobCard(")

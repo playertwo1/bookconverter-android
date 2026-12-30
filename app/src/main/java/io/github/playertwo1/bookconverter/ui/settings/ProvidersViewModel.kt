@@ -15,11 +15,15 @@ import io.github.playertwo1.bookconverter.core.provider.PendingSignIn
 import io.github.playertwo1.bookconverter.core.provider.Provider
 import io.github.playertwo1.bookconverter.core.provider.ProviderClient
 import io.github.playertwo1.bookconverter.core.provider.ProviderError
+import io.github.playertwo1.bookconverter.core.translate.ModelPriceRate
+import io.github.playertwo1.bookconverter.core.translate.ModelPricing
 import io.github.playertwo1.bookconverter.data.ProviderSettings
 import io.github.playertwo1.bookconverter.data.ProviderTuning
+import io.github.playertwo1.bookconverter.data.allModelPriceRates
 import io.github.playertwo1.bookconverter.data.keyCount
 import io.github.playertwo1.bookconverter.data.parseApiKeys
 import io.github.playertwo1.bookconverter.data.resetTuning
+import io.github.playertwo1.bookconverter.data.setModelPriceRate
 import io.github.playertwo1.bookconverter.data.setTuning
 import io.github.playertwo1.bookconverter.data.tuning
 import io.github.playertwo1.bookconverter.ui.runSuspendCatching
@@ -147,6 +151,20 @@ internal fun validateProviderTuning(
     )
 }
 
+internal interface ModelPricingGateway {
+    var pricingCurrency: String
+    fun allModelPriceRates(p: Provider): Map<String, ModelPriceRate>
+    fun setModelPriceRate(p: Provider, modelId: String, rate: ModelPriceRate?)
+}
+
+private object NoOpModelPricingGateway : ModelPricingGateway {
+    override var pricingCurrency: String
+        get() = ModelPricing.DEFAULT_CURRENCY
+        set(_) = Unit
+    override fun allModelPriceRates(p: Provider): Map<String, ModelPriceRate> = emptyMap()
+    override fun setModelPriceRate(p: Provider, modelId: String, rate: ModelPriceRate?) = Unit
+}
+
 internal interface ProvidersSettingsGateway {
     fun hasKey(p: Provider): Boolean
     fun hasStoredApiKey(p: Provider): Boolean = hasKey(p)
@@ -164,6 +182,7 @@ internal interface ProvidersSettingsGateway {
     fun tuning(p: Provider): ProviderTuning = ProviderTuning()
     fun setTuning(p: Provider, tuning: ProviderTuning) = Unit
     fun resetTuning(p: Provider) = Unit
+    val pricing: ModelPricingGateway get() = NoOpModelPricingGateway
 }
 
 internal interface ChatGptOAuthGateway {
@@ -201,6 +220,12 @@ internal class ProvidersController(
     private val _saveConfirmations = MutableStateFlow<Map<Provider, ProviderSaveConfirmation>>(emptyMap())
     val saveConfirmations: StateFlow<Map<Provider, ProviderSaveConfirmation>> = _saveConfirmations.asStateFlow()
 
+    private val _pricingCurrency = MutableStateFlow(ModelPricing.DEFAULT_CURRENCY)
+    val pricingCurrency: StateFlow<String> = _pricingCurrency.asStateFlow()
+
+    private val _modelPriceRates = MutableStateFlow<Map<Provider, Map<String, ModelPriceRate>>>(emptyMap())
+    val modelPriceRates: StateFlow<Map<Provider, Map<String, ModelPriceRate>>> = _modelPriceRates.asStateFlow()
+
     private val dirtyProviders = mutableSetOf<Provider>()
     private var confirmationSequence = 0L
     private var signIn: Job? = null
@@ -211,9 +236,15 @@ internal class ProvidersController(
 
     init {
         scope.launch {
-            val loaded = withContext(ioDispatcher) {
-                Provider.entries.map { readRow(it) }
+            val (loaded, currency, rates) = withContext(ioDispatcher) {
+                Triple(
+                    Provider.entries.map { readRow(it) },
+                    settings.pricing.pricingCurrency,
+                    Provider.entries.associateWith { settings.pricing.allModelPriceRates(it) },
+                )
             }
+            _pricingCurrency.value = currency
+            _modelPriceRates.value = rates
             _rows.update { current ->
                 val currentByProvider = current.associateBy { it.provider }
                 loaded.map { row ->
@@ -279,6 +310,54 @@ internal class ProvidersController(
 
     fun clearSaveConfirmation(p: Provider) {
         _saveConfirmations.update { if (p in it) it - p else it }
+    }
+
+    fun setPricingCurrency(currency: String) {
+        if (!ModelPricing.isValidCurrencyCode(currency)) return
+        val normalized = ModelPricing.normalizeCurrencyCode(currency)
+        _pricingCurrency.value = normalized
+        scope.launch(ioDispatcher) {
+            settings.pricing.pricingCurrency = normalized
+        }
+    }
+
+    fun saveModelPriceRate(
+        p: Provider,
+        modelId: String,
+        inputPerMillion: String,
+        outputPerMillion: String,
+    ): String? {
+        val trimmedModel = modelId.trim()
+        val input = inputPerMillion.trim().replace(',', '.').toDoubleOrNull()
+        val output = outputPerMillion.trim().replace(',', '.').toDoubleOrNull()
+        val rate = if (input != null && output != null) ModelPricing.validateRate(input, output) else null
+        return when {
+            trimmedModel.isEmpty() -> "Informe o ID do modelo."
+            rate == null -> "Informe valores numéricos maiores ou iguais a zero."
+            rate.inputPerMillion == 0.0 && rate.outputPerMillion == 0.0 ->
+                "Informe ao menos um valor maior que zero."
+            else -> {
+                scope.launch {
+                    val updated = withContext(ioDispatcher) {
+                        settings.pricing.setModelPriceRate(p, trimmedModel, rate)
+                        settings.pricing.allModelPriceRates(p)
+                    }
+                    _modelPriceRates.update { it + (p to updated) }
+                    emitSaveConfirmation(p, "Preço salvo para $trimmedModel")
+                }
+                null
+            }
+        }
+    }
+
+    fun removeModelPriceRate(p: Provider, modelId: String) {
+        scope.launch {
+            val updated = withContext(ioDispatcher) {
+                settings.pricing.setModelPriceRate(p, modelId, null)
+                settings.pricing.allModelPriceRates(p)
+            }
+            _modelPriceRates.update { it + (p to updated) }
+        }
     }
 
     private fun validateApiKeyInput(
@@ -603,6 +682,15 @@ class ProvidersViewModel(private val app: Application) : AndroidViewModel(app) {
             override fun tuning(p: Provider): ProviderTuning = settings.tuning(p)
             override fun setTuning(p: Provider, tuning: ProviderTuning) = settings.setTuning(p, tuning)
             override fun resetTuning(p: Provider) = settings.resetTuning(p)
+            override val pricing: ModelPricingGateway = object : ModelPricingGateway {
+                override var pricingCurrency: String
+                    get() = settings.pricingCurrency
+                    set(value) {
+                        settings.pricingCurrency = value
+                    }
+                override fun allModelPriceRates(p: Provider): Map<String, ModelPriceRate> = settings.allModelPriceRates(p)
+                override fun setModelPriceRate(p: Provider, modelId: String, rate: ModelPriceRate?) = settings.setModelPriceRate(p, modelId, rate)
+            }
         },
         chatGptOAuth = object : ChatGptOAuthGateway {
             private val auth = ChatGptAuth()
@@ -630,6 +718,17 @@ class ProvidersViewModel(private val app: Application) : AndroidViewModel(app) {
     val rows: StateFlow<List<ProviderRow>> = controller.rows
     val validationErrors: StateFlow<Map<Provider, ProviderValidationError>> = controller.validationErrors
     val saveConfirmations: StateFlow<Map<Provider, ProviderSaveConfirmation>> = controller.saveConfirmations
+    val pricingCurrency: StateFlow<String> = controller.pricingCurrency
+    val modelPriceRates: StateFlow<Map<Provider, Map<String, ModelPriceRate>>> = controller.modelPriceRates
+
+    fun setPricingCurrency(currency: String) = controller.setPricingCurrency(currency)
+    fun saveModelPriceRate(
+        p: Provider,
+        modelId: String,
+        inputPerMillion: String,
+        outputPerMillion: String,
+    ): String? = controller.saveModelPriceRate(p, modelId, inputPerMillion, outputPerMillion)
+    fun removeModelPriceRate(p: Provider, modelId: String) = controller.removeModelPriceRate(p, modelId)
 
     fun save(
         p: Provider,

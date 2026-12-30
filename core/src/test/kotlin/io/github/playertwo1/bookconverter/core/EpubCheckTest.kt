@@ -393,6 +393,18 @@ class EpubCheckTest {
                 placement = BilingualPlacement.ABOVE,
                 preset = BilingualStylePreset.MINIMAL,
             ),
+            "right-side-by-side" to BilingualStyleConfig(
+                placement = BilingualPlacement.RIGHT,
+                preset = BilingualStylePreset.CLASSIC_BORDER,
+                columnGapPercent = 6,
+            ),
+            "left-side-by-side-italic" to BilingualStyleConfig(
+                placement = BilingualPlacement.LEFT,
+                preset = BilingualStylePreset.ITALIC_SUBTLE,
+                originalColorHex = "#1F2937",
+                translatedColorHex = "#1D4ED8",
+                columnGapPercent = 4,
+            ),
         )
 
         for (version in listOf("3.0", "2.0")) {

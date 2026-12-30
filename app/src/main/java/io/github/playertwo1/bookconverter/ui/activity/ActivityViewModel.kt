@@ -3,10 +3,14 @@ package io.github.playertwo1.bookconverter.ui.activity
 import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import io.github.playertwo1.bookconverter.core.translate.ModelPricing
 import io.github.playertwo1.bookconverter.data.AppDatabase
+import io.github.playertwo1.bookconverter.data.DriveUploadCoordinator
+import io.github.playertwo1.bookconverter.data.DriveUploadTask
 import io.github.playertwo1.bookconverter.data.JobStatus
 import io.github.playertwo1.bookconverter.data.JobStatusBucket
 import io.github.playertwo1.bookconverter.data.JobWithBook
+import io.github.playertwo1.bookconverter.data.observeCompletedTasks
 import io.github.playertwo1.bookconverter.ui.count
 import io.github.playertwo1.bookconverter.worker.QueueManager
 import kotlinx.coroutines.CancellationException
@@ -16,6 +20,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
@@ -28,11 +33,17 @@ data class ActivityUiState(
     val activeJobs: List<JobWithBook> = emptyList(),
     val queuedJobs: List<JobWithBook> = emptyList(),
     val historyJobs: List<JobWithBook> = emptyList(),
+    val driveUploads: List<DriveUploadTask> = emptyList(),
+    val completedDriveJobIds: Set<Long> = emptySet(),
     val isEmpty: Boolean = true,
     val feedback: ActivityFeedbackBanner? = null,
 )
 
-fun partitionActivityJobs(jobs: List<JobWithBook>): ActivityUiState {
+fun partitionActivityJobs(
+    jobs: List<JobWithBook>,
+    driveUploads: List<DriveUploadTask> = emptyList(),
+    completedDriveJobIds: Set<Long> = emptySet(),
+): ActivityUiState {
     val active = mutableListOf<JobWithBook>()
     val queued = mutableListOf<JobWithBook>()
     val history = mutableListOf<JobWithBook>()
@@ -52,7 +63,9 @@ fun partitionActivityJobs(jobs: List<JobWithBook>): ActivityUiState {
         activeJobs = active,
         queuedJobs = queued,
         historyJobs = history,
-        isEmpty = jobs.isEmpty(),
+        driveUploads = driveUploads,
+        completedDriveJobIds = completedDriveJobIds,
+        isEmpty = jobs.isEmpty() && driveUploads.isEmpty(),
     )
 }
 
@@ -60,21 +73,35 @@ internal interface ActivityQueueActions {
     suspend fun pauseJob(jobId: Long)
     suspend fun resumeJob(jobId: Long, clearBudget: Boolean)
     suspend fun resumeJobWithBudget(jobId: Long, newBudget: Long)
+    suspend fun resumeJobWithMoneyBudget(jobId: Long, newMoneyBudget: Double) {}
     fun retryJobNow()
     suspend fun cancelJob(jobId: Long)
     suspend fun deleteJob(jobId: Long)
+    suspend fun retryDriveUpload(taskId: Long) {}
+    suspend fun dismissDriveUpload(taskId: Long) {}
 }
 
 internal class ActivityStateController(
     jobsFlow: Flow<List<JobWithBook>>,
     private val actions: ActivityQueueActions,
     private val scope: CoroutineScope,
+    driveUploadsFlow: Flow<List<DriveUploadTask>> = flowOf(emptyList()),
+    completedDriveTasksFlow: Flow<List<DriveUploadTask>> = flowOf(emptyList()),
     started: SharingStarted = SharingStarted.WhileSubscribed(5000),
 ) {
     private val feedbackFlow = MutableStateFlow<ActivityFeedbackBanner?>(null)
 
-    val uiState: StateFlow<ActivityUiState> = combine(jobsFlow, feedbackFlow) { jobs, feedback ->
-        partitionActivityJobs(jobs).copy(feedback = feedback)
+    val uiState: StateFlow<ActivityUiState> = combine(
+        jobsFlow,
+        driveUploadsFlow,
+        completedDriveTasksFlow,
+        feedbackFlow,
+    ) { jobs, driveUploads, completedDriveTasks, feedback ->
+        partitionActivityJobs(
+            jobs = jobs,
+            driveUploads = driveUploads,
+            completedDriveJobIds = completedDriveTasks.mapTo(linkedSetOf()) { it.jobId },
+        ).copy(feedback = feedback)
     }.stateIn(
         scope = scope,
         started = started,
@@ -96,7 +123,7 @@ internal class ActivityStateController(
 
     fun resumeJob(jobId: Long, clearBudget: Boolean = false) {
         val successMessage = if (clearBudget) {
-            "Tradução retomada sem teto de tokens."
+            "Tradução retomada sem teto."
         } else {
             "Tradução retomada e adicionada à fila."
         }
@@ -114,6 +141,34 @@ internal class ActivityStateController(
             errorPrefix = "Não foi possível atualizar o teto:",
         ) {
             actions.resumeJobWithBudget(jobId, newBudget)
+        }
+    }
+
+    fun resumeJobWithMoneyBudget(jobId: Long, newMoneyBudget: Double, currency: String) {
+        val formatted = ModelPricing.formatMoney(newMoneyBudget, currency)
+        runMutation(
+            successMessage = "Teto atualizado para $formatted e tradução retomada.",
+            errorPrefix = "Não foi possível atualizar o teto:",
+        ) {
+            actions.resumeJobWithMoneyBudget(jobId, newMoneyBudget)
+        }
+    }
+
+    fun retryDriveUpload(taskId: Long) {
+        runMutation(
+            successMessage = "Envio ao Google Drive reagendado.",
+            errorPrefix = "Não foi possível reagendar o envio:",
+        ) {
+            actions.retryDriveUpload(taskId)
+        }
+    }
+
+    fun dismissDriveUpload(taskId: Long) {
+        runMutation(
+            successMessage = "Envio ao Google Drive dispensado.",
+            errorPrefix = "Não foi possível dispensar o envio:",
+        ) {
+            actions.dismissDriveUpload(taskId)
         }
     }
 
@@ -177,9 +232,13 @@ internal class ActivityStateController(
 }
 
 class ActivityViewModel(app: Application) : AndroidViewModel(app) {
-    private val dao = AppDatabase.get(app).translations()
+    private val db = AppDatabase.get(app)
+    private val dao = db.translations()
+    private val driveDao = db.driveUploads()
     private val controller = ActivityStateController(
         jobsFlow = dao.observeAllJobsWithBook(),
+        driveUploadsFlow = driveDao.observePendingTasks(),
+        completedDriveTasksFlow = driveDao.observeCompletedTasks(),
         actions = object : ActivityQueueActions {
             override suspend fun pauseJob(jobId: Long) {
                 QueueManager.pauseJob(getApplication(), jobId)
@@ -193,6 +252,10 @@ class ActivityViewModel(app: Application) : AndroidViewModel(app) {
                 QueueManager.resumeJobWithBudget(getApplication(), jobId, newBudget)
             }
 
+            override suspend fun resumeJobWithMoneyBudget(jobId: Long, newMoneyBudget: Double) {
+                QueueManager.resumeJobWithMoneyBudget(getApplication(), jobId, newMoneyBudget)
+            }
+
             override fun retryJobNow() {
                 QueueManager.enqueue(getApplication())
             }
@@ -203,6 +266,14 @@ class ActivityViewModel(app: Application) : AndroidViewModel(app) {
 
             override suspend fun deleteJob(jobId: Long) {
                 QueueManager.deleteJob(getApplication(), jobId)
+            }
+
+            override suspend fun retryDriveUpload(taskId: Long) {
+                DriveUploadCoordinator(getApplication()).retryTask(taskId)
+            }
+
+            override suspend fun dismissDriveUpload(taskId: Long) {
+                DriveUploadCoordinator(getApplication()).dismissTask(taskId)
             }
         },
         scope = viewModelScope,
@@ -217,6 +288,12 @@ class ActivityViewModel(app: Application) : AndroidViewModel(app) {
     fun resumeJob(jobId: Long, clearBudget: Boolean = false) = controller.resumeJob(jobId, clearBudget)
 
     fun resumeJobWithBudget(jobId: Long, newBudget: Long) = controller.resumeJobWithBudget(jobId, newBudget)
+
+    fun resumeJobWithMoneyBudget(jobId: Long, newMoneyBudget: Double, currency: String) = controller.resumeJobWithMoneyBudget(jobId, newMoneyBudget, currency)
+
+    fun retryDriveUpload(taskId: Long) = controller.retryDriveUpload(taskId)
+
+    fun dismissDriveUpload(taskId: Long) = controller.dismissDriveUpload(taskId)
 
     fun retryJobNow(isBatchCheck: Boolean = false) = controller.retryJobNow(isBatchCheck)
 

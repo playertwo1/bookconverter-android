@@ -512,6 +512,9 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
     private val providerSettings = ProviderSettings(app)
     private val enrichmentSettings = MetadataEnrichmentSettings(app)
 
+    private val _retryingBookIds = MutableStateFlow<Set<Long>>(emptySet())
+    val retryingBookIds: StateFlow<Set<Long>> = _retryingBookIds.asStateFlow()
+
     val enrichmentMode: StateFlow<MetadataEnrichmentMode> = enrichmentSettings.modeFlow
 
     private val _hasConfiguredProvider = MutableStateFlow(true)
@@ -762,11 +765,17 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun retryBookEnrichment(bookId: Long) {
+        if (bookId in _retryingBookIds.value) return
+        _retryingBookIds.update { it + bookId }
         viewModelScope.launch(Dispatchers.IO) {
-            MetadataEnrichmentCoordinator.get(getApplication()).enrichBook(
-                bookId = bookId,
-                forceManualRetry = true,
-            )
+            try {
+                MetadataEnrichmentCoordinator.get(getApplication()).enrichBook(
+                    bookId = bookId,
+                    forceManualRetry = true,
+                )
+            } finally {
+                _retryingBookIds.update { it - bookId }
+            }
         }
     }
 

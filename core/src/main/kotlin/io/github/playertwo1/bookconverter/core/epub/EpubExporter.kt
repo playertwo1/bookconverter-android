@@ -16,6 +16,12 @@ enum class EpubExportMode {
 enum class BilingualPlacement {
     BELOW,
     ABOVE,
+    RIGHT,
+    LEFT,
+    ;
+
+    val isSideBySide: Boolean
+        get() = this == RIGHT || this == LEFT
 }
 
 /** Curated visual style presets for translated blocks in bilingual EPUBs. */
@@ -36,7 +42,17 @@ data class BilingualStyleConfig(
     val originalColorHex: String? = null,
     val translatedColorHex: String? = null,
     val customCss: String = "",
-)
+    val columnGapPercent: Int = DEFAULT_COLUMN_GAP_PERCENT,
+) {
+    val clampedColumnGapPercent: Int
+        get() = columnGapPercent.coerceIn(MIN_COLUMN_GAP_PERCENT, MAX_COLUMN_GAP_PERCENT)
+
+    companion object {
+        const val DEFAULT_COLUMN_GAP_PERCENT = 4
+        const val MIN_COLUMN_GAP_PERCENT = 0
+        const val MAX_COLUMN_GAP_PERCENT = 20
+    }
+}
 
 /**
  * Builds and sanitizes CSS rules for bilingual EPUB exports.
@@ -137,6 +153,7 @@ object BilingualStyleCss {
         val (marginTop, marginBottom) = when (config.placement) {
             BilingualPlacement.BELOW -> "0.25em" to "0.85em"
             BilingualPlacement.ABOVE -> "0.85em" to "0.25em"
+            BilingualPlacement.RIGHT, BilingualPlacement.LEFT -> "0" to "0"
         }
 
         val transDecls = mutableListOf<String>()
@@ -183,6 +200,14 @@ object BilingualStyleCss {
         }
         rules += ".${Epub.BILINGUAL_CLASS} { ${transDecls.joinToString(" ")} }"
         rules += "p.${Epub.BILINGUAL_CLASS} { ${blockDecls.joinToString(" ")} }"
+        if (config.placement.isSideBySide) {
+            val gap = config.clampedColumnGapPercent
+            val colWidth = (100 - gap) / 2.0
+            val colWidthStr = if (colWidth % 1.0 == 0.0) "${colWidth.toInt()}%" else "$colWidth%"
+            rules += "table.${Epub.BILINGUAL_TABLE_CLASS} { width: 100%; table-layout: fixed; border-collapse: collapse; margin: 0.45em 0; }"
+            rules += "td.${Epub.BILINGUAL_COL_CLASS} { width: $colWidthStr; vertical-align: top; padding: 0; border: 0; }"
+            rules += "td.${Epub.BILINGUAL_GAP_CLASS} { width: $gap%; padding: 0; border: 0; }"
+        }
         return rules.joinToString(" ")
     }
 }

@@ -1,10 +1,12 @@
 package io.github.playertwo1.bookconverter.ui.activity
 
+import io.github.playertwo1.bookconverter.core.translate.ModelPricing
 import io.github.playertwo1.bookconverter.data.JobStatus
 import io.github.playertwo1.bookconverter.data.JobWithBook
 import io.github.playertwo1.bookconverter.ui.count
 import io.github.playertwo1.bookconverter.worker.TranslationWorker
 import java.util.Locale
+import kotlin.math.ceil
 
 enum class FailedJobRecoveryKind {
     CREDENTIAL,
@@ -97,6 +99,56 @@ fun validateNewTokenBudget(rawInput: String, usedTokens: Long): BudgetValidation
         )
     } else {
         BudgetValidationResult.Valid(parsed)
+    }
+}
+
+sealed interface MoneyBudgetValidationResult {
+    data class Valid(val newBudget: Double) : MoneyBudgetValidationResult
+    data class Invalid(val message: String) : MoneyBudgetValidationResult
+}
+
+data class MoneyBudgetIncrementPreset(
+    val label: String,
+    val targetBudget: Double,
+)
+
+fun moneyBudgetIncrementPresets(
+    spentAmount: Double,
+    currentBudget: Double?,
+    currency: String,
+): List<MoneyBudgetIncrementPreset> {
+    val base = maxOf(spentAmount.coerceAtLeast(0.0), (currentBudget ?: 0.0).coerceAtLeast(0.0))
+    val increments = listOf(1.0, 5.0, 10.0)
+    return increments.map { delta ->
+        val target = ceil((base + delta) * 100.0) / 100.0
+        MoneyBudgetIncrementPreset(
+            label = "+${ModelPricing.formatMoney(delta, currency)}",
+            targetBudget = target,
+        )
+    }
+}
+
+fun validateNewMoneyBudget(
+    rawInput: String,
+    spentAmount: Double,
+    currency: String,
+): MoneyBudgetValidationResult {
+    val trimmed = rawInput.trim().replace(',', '.')
+    val safeSpent = spentAmount.coerceAtLeast(0.0)
+    if (trimmed.isEmpty()) {
+        return MoneyBudgetValidationResult.Invalid("Informe um novo teto de custo.")
+    }
+    val parsed = trimmed.toDoubleOrNull()
+        ?: return MoneyBudgetValidationResult.Invalid("Digite um valor numérico válido.")
+    if (!parsed.isFinite() || parsed <= 0.0) {
+        return MoneyBudgetValidationResult.Invalid("O teto deve ser maior que zero.")
+    }
+    return if (parsed <= safeSpent) {
+        MoneyBudgetValidationResult.Invalid(
+            "O novo teto deve ser maior que ${ModelPricing.formatMoney(safeSpent, currency)} já gasto.",
+        )
+    } else {
+        MoneyBudgetValidationResult.Valid(parsed)
     }
 }
 

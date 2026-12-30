@@ -64,6 +64,48 @@ class BilingualStyleConfigTest {
     }
 
     @Test
+    fun preferencesCodecRoundTripsSideBySideAndClampsColumnGapPercent() {
+        val store = mutableMapOf<String, String>()
+        val sideBySide = BilingualStyleConfig(
+            placement = BilingualPlacement.RIGHT,
+            columnGapPercent = 8,
+        )
+        BilingualStylePreferencesCodec.write(
+            config = sideBySide,
+            putString = { k, v -> store[k] = v },
+            remove = { k -> store.remove(k) },
+        )
+        val restored = BilingualStylePreferencesCodec.read { k -> store[k] }
+        assertEquals(BilingualPlacement.RIGHT, restored.placement)
+        assertEquals(8, restored.columnGapPercent)
+
+        val leftSide = sideBySide.copy(placement = BilingualPlacement.LEFT)
+        BilingualStylePreferencesCodec.write(
+            config = leftSide,
+            putString = { k, v -> store[k] = v },
+            remove = { k -> store.remove(k) },
+        )
+        assertEquals(BilingualPlacement.LEFT, BilingualStylePreferencesCodec.read { k -> store[k] }.placement)
+
+        // Out-of-bounds and invalid gap values clamp or fall back to default.
+        store[BilingualStylePreferencesCodec.KEY_COLUMN_GAP_PERCENT] = "99"
+        assertEquals(
+            BilingualStyleConfig.MAX_COLUMN_GAP_PERCENT,
+            BilingualStylePreferencesCodec.read { k -> store[k] }.columnGapPercent,
+        )
+        store[BilingualStylePreferencesCodec.KEY_COLUMN_GAP_PERCENT] = "-5"
+        assertEquals(
+            BilingualStyleConfig.MIN_COLUMN_GAP_PERCENT,
+            BilingualStylePreferencesCodec.read { k -> store[k] }.columnGapPercent,
+        )
+        store[BilingualStylePreferencesCodec.KEY_COLUMN_GAP_PERCENT] = "not-a-number"
+        assertEquals(
+            BilingualStyleConfig.DEFAULT_COLUMN_GAP_PERCENT,
+            BilingualStylePreferencesCodec.read { k -> store[k] }.columnGapPercent,
+        )
+    }
+
+    @Test
     fun actionRunnerUpdatesBilingualStyleIndependently() {
         val runner = ReviewExportActionRunner()
         assertEquals(BilingualStyleConfig(), runner.state.value.bilingualStyle)

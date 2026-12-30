@@ -110,6 +110,7 @@ import androidx.compose.material3.Surface as M3Surface
 @Composable
 fun LibraryScreen(
     onOpenBook: (Long) -> Unit,
+    onOpenSeries: (Long) -> Unit = {},
     onBatchTranslate: (List<Long>) -> Unit = {},
     onReviewExport: (Long) -> Unit = {},
     onOpenActivity: () -> Unit = {},
@@ -143,10 +144,12 @@ fun LibraryScreen(
     val hasConfiguredProvider by vm.hasConfiguredProvider.collectAsStateWithLifecycle()
     val selection by vm.selection.collectAsStateWithLifecycle()
     val enrichmentMode by vm.enrichmentMode.collectAsStateWithLifecycle()
+    val retryingBookIds by vm.retryingBookIds.collectAsStateWithLifecycle()
 
     var pendingDeleteBookId by rememberSaveable { mutableStateOf<Long?>(null) }
     var searchExpanded by rememberSaveable { mutableStateOf(false) }
     var headerMenuExpanded by remember { mutableStateOf(false) }
+    var attentionIndex by rememberSaveable { mutableStateOf(0) }
 
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
         if (uris.isNotEmpty()) {
@@ -540,17 +543,31 @@ fun LibraryScreen(
                     }
                 }
 
-                val enrichmentAttentionItems = bookItems.filter { item ->
-                    val status = EnrichmentStatus.fromStorage(item.book.enrichmentStatus)
-                    status == EnrichmentStatus.NEEDS_REVIEW ||
-                        status == EnrichmentStatus.FAILED ||
-                        status == EnrichmentStatus.WAITING_NETWORK
-                }
+                val enrichmentAttentionItems = bookItems
+                    .filter { item ->
+                        val status = EnrichmentStatus.fromStorage(item.book.enrichmentStatus)
+                        status == EnrichmentStatus.NEEDS_REVIEW ||
+                            status == EnrichmentStatus.FAILED ||
+                            status == EnrichmentStatus.WAITING_NETWORK
+                    }
+                    .sortedBy { item ->
+                        when (EnrichmentStatus.fromStorage(item.book.enrichmentStatus)) {
+                            EnrichmentStatus.NEEDS_REVIEW -> 0
+                            EnrichmentStatus.FAILED -> 1
+                            EnrichmentStatus.WAITING_NETWORK -> 2
+                            else -> 3
+                        }
+                    }
                 if (enrichmentAttentionItems.isNotEmpty()) {
                     item(key = "metadata-attention-banner") {
-                        val firstItem = enrichmentAttentionItems.first()
-                        val firstStatus = EnrichmentStatus.fromStorage(firstItem.book.enrichmentStatus)
-                        val review = parsePendingReview(firstItem.book.pendingReviewJson)
+                        val safeIndex = attentionIndex.coerceIn(0, enrichmentAttentionItems.lastIndex)
+                        if (safeIndex != attentionIndex) {
+                            attentionIndex = safeIndex
+                        }
+                        val currentItem = enrichmentAttentionItems[safeIndex]
+                        val currentStatus = EnrichmentStatus.fromStorage(currentItem.book.enrichmentStatus)
+                        val review = parsePendingReview(currentItem.book.pendingReviewJson)
+                        val isRetrying = currentItem.book.id in retryingBookIds
                         M3Surface(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -565,20 +582,73 @@ fun LibraryScreen(
                                     .padding(spacing.md),
                                 verticalArrangement = Arrangement.spacedBy(spacing.xs),
                             ) {
-                                val headingText = when (firstStatus) {
-                                    EnrichmentStatus.NEEDS_REVIEW -> "Revisar metadados: ${firstItem.book.title}"
-                                    EnrichmentStatus.WAITING_NETWORK -> "Aguardando rede: ${firstItem.book.title}"
-                                    EnrichmentStatus.FAILED -> "Falha ao buscar metadados: ${firstItem.book.title}"
-                                    else -> firstItem.book.title
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(spacing.xs),
+                                ) {
+                                    val headingText = when (currentStatus) {
+                                        EnrichmentStatus.NEEDS_REVIEW -> "Revisar metadados: ${currentItem.book.title}"
+                                        EnrichmentStatus.WAITING_NETWORK -> "Aguardando rede: ${currentItem.book.title}"
+                                        EnrichmentStatus.FAILED -> "Falha ao buscar metadados: ${currentItem.book.title}"
+                                        else -> currentItem.book.title
+                                    }
+                                    Text(
+                                        text = headingText,
+                                        style = typography.authorText,
+                                        color = colors.textPrimary,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    if (enrichmentAttentionItems.size > 1) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(2.dp),
+                                        ) {
+                                            IconButton(
+                                                onClick = {
+                                                    attentionIndex = if (safeIndex == 0) {
+                                                        enrichmentAttentionItems.lastIndex
+                                                    } else {
+                                                        safeIndex - 1
+                                                    }
+                                                },
+                                                modifier = Modifier
+                                                    .defaultMinSize(minWidth = spacing.touchTarget, minHeight = spacing.touchTarget)
+                                                    .semantics { contentDescription = "Aviso anterior" },
+                                            ) {
+                                                Icon(
+                                                    imageVector = EditorialIcons.ArrowBack,
+                                                    contentDescription = null,
+                                                    tint = colors.textSecondary,
+                                                    modifier = Modifier.size(18.dp),
+                                                )
+                                            }
+                                            Text(
+                                                text = "${safeIndex + 1} de ${enrichmentAttentionItems.size}",
+                                                style = typography.captionText,
+                                                color = colors.textSecondary,
+                                            )
+                                            IconButton(
+                                                onClick = {
+                                                    attentionIndex = (safeIndex + 1) % enrichmentAttentionItems.size
+                                                },
+                                                modifier = Modifier
+                                                    .defaultMinSize(minWidth = spacing.touchTarget, minHeight = spacing.touchTarget)
+                                                    .semantics { contentDescription = "Próximo aviso" },
+                                            ) {
+                                                Icon(
+                                                    imageVector = EditorialIcons.ChevronRight,
+                                                    contentDescription = null,
+                                                    tint = colors.textSecondary,
+                                                    modifier = Modifier.size(18.dp),
+                                                )
+                                            }
+                                        }
+                                    }
                                 }
-                                Text(
-                                    text = headingText,
-                                    style = typography.authorText,
-                                    color = colors.textPrimary,
-                                    maxLines = 2,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                                if (firstStatus == EnrichmentStatus.NEEDS_REVIEW && review?.reason?.isNotBlank() == true) {
+                                if (currentStatus == EnrichmentStatus.NEEDS_REVIEW && review?.reason?.isNotBlank() == true) {
                                     Text(
                                         text = review.reason,
                                         style = typography.metadataText,
@@ -589,18 +659,49 @@ fun LibraryScreen(
                                     horizontalArrangement = Arrangement.spacedBy(spacing.xs),
                                     verticalArrangement = Arrangement.spacedBy(spacing.xs),
                                 ) {
-                                    when (firstStatus) {
+                                    when (currentStatus) {
                                         EnrichmentStatus.NEEDS_REVIEW -> {
-                                            AdaptiveOutlinedButton(onClick = { onOpenBook(firstItem.book.id) }) {
+                                            AdaptiveOutlinedButton(onClick = { onOpenBook(currentItem.book.id) }) {
                                                 Text("Revisar")
                                             }
-                                            TextButton(onClick = { vm.dismissBookEnrichmentReview(firstItem.book.id) }) {
+                                            TextButton(
+                                                onClick = { vm.dismissBookEnrichmentReview(currentItem.book.id) },
+                                                modifier = Modifier.defaultMinSize(minHeight = spacing.touchTarget),
+                                            ) {
                                                 Text("Ignorar")
                                             }
                                         }
-                                        EnrichmentStatus.FAILED -> {
-                                            AdaptiveOutlinedButton(onClick = { vm.retryBookEnrichment(firstItem.book.id) }) {
-                                                Text("Tentar de novo")
+                                        EnrichmentStatus.FAILED,
+                                        EnrichmentStatus.WAITING_NETWORK,
+                                        -> {
+                                            AdaptiveOutlinedButton(
+                                                onClick = { vm.retryBookEnrichment(currentItem.book.id) },
+                                                enabled = !isRetrying,
+                                            ) {
+                                                if (isRetrying) {
+                                                    CircularProgressIndicator(
+                                                        modifier = Modifier.size(16.dp),
+                                                        strokeWidth = 2.dp,
+                                                        color = colors.accent,
+                                                    )
+                                                    Spacer(Modifier.width(spacing.xs))
+                                                    Text("Buscando…")
+                                                } else {
+                                                    Text(
+                                                        if (currentStatus == EnrichmentStatus.WAITING_NETWORK) {
+                                                            "Tentar agora"
+                                                        } else {
+                                                            "Tentar de novo"
+                                                        },
+                                                    )
+                                                }
+                                            }
+                                            TextButton(
+                                                onClick = { vm.dismissBookEnrichmentReview(currentItem.book.id) },
+                                                enabled = !isRetrying,
+                                                modifier = Modifier.defaultMinSize(minHeight = spacing.touchTarget),
+                                            ) {
+                                                Text("Ignorar")
                                             }
                                         }
                                         else -> Unit
@@ -813,6 +914,9 @@ fun LibraryScreen(
                                         expanded = expanded,
                                         reducedMotion = reducedMotion,
                                         onToggle = { vm.toggleSeriesExpanded(group.key) },
+                                        onOpenSeries = group.seriesId?.takeIf { !group.isUnassigned }?.let { sid ->
+                                            { onOpenSeries(sid) }
+                                        },
                                         modifier = itemModifier.padding(bottom = spacing.xs),
                                     ) {
                                         group.books.forEachIndexed { index, item ->
@@ -1245,6 +1349,7 @@ private fun SeriesGroupCard(
     expanded: Boolean,
     reducedMotion: Boolean,
     onToggle: () -> Unit,
+    onOpenSeries: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
     content: @Composable () -> Unit,
 ) {
@@ -1319,6 +1424,21 @@ private fun SeriesGroupCard(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
+                }
+                if (onOpenSeries != null) {
+                    IconButton(
+                        onClick = onOpenSeries,
+                        modifier = Modifier
+                            .defaultMinSize(minWidth = spacing.touchTarget, minHeight = spacing.touchTarget)
+                            .semantics { contentDescription = "Abrir série ${group.name}" },
+                    ) {
+                        Icon(
+                            imageVector = EditorialIcons.ChevronRight,
+                            contentDescription = null,
+                            tint = colors.accentText,
+                            modifier = Modifier.size(20.dp),
+                        )
+                    }
                 }
                 Icon(
                     imageVector = EditorialIcons.ChevronDown,

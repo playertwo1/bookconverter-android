@@ -154,6 +154,7 @@ class BatchTranslationEnqueueTest {
         override suspend fun clearJobBatchIdAndUpdateStatus(jobId: Long, status: String, failureReason: String?, updatedAt: Long) {}
         override suspend fun updateJobEffort(jobId: Long, effort: String?, updatedAt: Long) {}
         override suspend fun updateJobBudget(jobId: Long, tokenBudget: Long?, updatedAt: Long) {}
+        override suspend fun updateJobMoneyBudget(jobId: Long, moneyBudget: Double?, updatedAt: Long) {}
         override suspend fun deleteJob(jobId: Long) {}
         override suspend fun cancelActiveJobsForBook(bookId: Long, updatedAt: Long): Int = 0
         override suspend fun reconcileInProgress(jobId: Long, updatedAt: Long) {}

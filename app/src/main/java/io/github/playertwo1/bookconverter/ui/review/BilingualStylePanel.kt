@@ -56,7 +56,6 @@ import io.github.playertwo1.bookconverter.ui.components.AdaptiveControlsDefaults
 import io.github.playertwo1.bookconverter.ui.components.AdaptiveFormDialog
 import io.github.playertwo1.bookconverter.ui.components.AdaptiveOutlinedButton
 import io.github.playertwo1.bookconverter.ui.components.AdaptiveSelectablePill
-import io.github.playertwo1.bookconverter.ui.components.AdaptiveTwoColumnRow
 import io.github.playertwo1.bookconverter.ui.theme.BookconverterTheme
 import io.github.playertwo1.bookconverter.ui.theme.DarkBookconverterColors
 import io.github.playertwo1.bookconverter.ui.theme.LightBookconverterColors
@@ -235,13 +234,27 @@ internal fun BilingualStylePreset.displayLabel(): String = when (this) {
 internal fun BilingualPlacement.displayLabel(): String = when (this) {
     BilingualPlacement.BELOW -> "Abaixo do original"
     BilingualPlacement.ABOVE -> "Acima do original"
+    BilingualPlacement.LEFT -> "À esquerda"
+    BilingualPlacement.RIGHT -> "À direita"
 }
+
+private fun BilingualPlacement.pillLabel(): String = when (this) {
+    BilingualPlacement.BELOW -> "Abaixo"
+    BilingualPlacement.ABOVE -> "Acima"
+    BilingualPlacement.LEFT -> "À esquerda"
+    BilingualPlacement.RIGHT -> "À direita"
+}
+
+private val BILINGUAL_COLUMN_GAP_OPTIONS = listOf(0, 2, 4, 6, 8, 10)
 
 internal fun BilingualStyleConfig.summaryLabel(): String {
     val parts = mutableListOf(
         preset.displayLabel(),
         placement.displayLabel(),
     )
+    if (placement.isSideBySide) {
+        parts += "Espaçamento $columnGapPercent%"
+    }
     val translatedHex = BilingualStyleCss.sanitizeHexColor(translatedColorHex)
     val originalHex = BilingualStyleCss.sanitizeHexColor(originalColorHex)
     if (translatedHex != null || originalHex != null) {
@@ -310,6 +323,7 @@ internal fun BilingualStyleDialog(
     style: BilingualStyleConfig,
     enabled: Boolean,
     onSelectPlacement: (BilingualPlacement) -> Unit,
+    onSelectColumnGapPercent: (Int) -> Unit = {},
     onSelectPreset: (BilingualStylePreset) -> Unit,
     onSelectOriginalColor: (String?) -> Unit,
     onSelectTranslatedColor: (String?) -> Unit,
@@ -336,6 +350,7 @@ internal fun BilingualStyleDialog(
             style = style,
             enabled = enabled,
             onSelectPlacement = onSelectPlacement,
+            onSelectColumnGapPercent = onSelectColumnGapPercent,
             onSelectPreset = onSelectPreset,
             onSelectOriginalColor = onSelectOriginalColor,
             onSelectTranslatedColor = onSelectTranslatedColor,
@@ -351,6 +366,7 @@ internal fun BilingualStylePanel(
     style: BilingualStyleConfig,
     enabled: Boolean,
     onSelectPlacement: (BilingualPlacement) -> Unit,
+    onSelectColumnGapPercent: (Int) -> Unit = {},
     onSelectPreset: (BilingualStylePreset) -> Unit,
     onSelectOriginalColor: (String?) -> Unit,
     onSelectTranslatedColor: (String?) -> Unit,
@@ -412,37 +428,63 @@ internal fun BilingualStylePanel(
             color = BookconverterTheme.colors.textSecondary,
         )
         Spacer(Modifier.height(6.dp))
-        AdaptiveTwoColumnRow(
-            modifier = Modifier.selectableGroup(),
-            first = { itemModifier ->
+        FlowRow(
+            modifier = Modifier
+                .fillMaxWidth()
+                .selectableGroup(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            listOf(
+                BilingualPlacement.BELOW,
+                BilingualPlacement.ABOVE,
+                BilingualPlacement.LEFT,
+                BilingualPlacement.RIGHT,
+            ).forEach { placement ->
                 AdaptiveSelectablePill(
-                    label = "Abaixo do original",
-                    selected = style.placement == BilingualPlacement.BELOW,
-                    onClick = { onSelectPlacement(BilingualPlacement.BELOW) },
+                    label = placement.pillLabel(),
+                    selected = style.placement == placement,
+                    onClick = { onSelectPlacement(placement) },
                     enabled = enabled,
-                    modifier = itemModifier,
                     shape = RoundedCornerShape(8.dp),
                     unselectedContainerColor = BookconverterTheme.colors.surface,
                     fontSize = 13.sp,
                     selectedTextColor = BookconverterTheme.colors.textPrimary,
-                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
                 )
-            },
-            second = { itemModifier ->
-                AdaptiveSelectablePill(
-                    label = "Acima do original",
-                    selected = style.placement == BilingualPlacement.ABOVE,
-                    onClick = { onSelectPlacement(BilingualPlacement.ABOVE) },
-                    enabled = enabled,
-                    modifier = itemModifier,
-                    shape = RoundedCornerShape(8.dp),
-                    unselectedContainerColor = BookconverterTheme.colors.surface,
-                    fontSize = 13.sp,
-                    selectedTextColor = BookconverterTheme.colors.textPrimary,
-                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
-                )
-            },
-        )
+            }
+        }
+
+        if (style.placement.isSideBySide) {
+            Spacer(Modifier.height(10.dp))
+            Text(
+                text = "Espaçamento entre colunas",
+                fontSize = 12.sp,
+                color = BookconverterTheme.colors.textSecondary,
+            )
+            Spacer(Modifier.height(6.dp))
+            FlowRow(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .selectableGroup(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                BILINGUAL_COLUMN_GAP_OPTIONS.forEach { gap ->
+                    AdaptiveSelectablePill(
+                        label = "$gap%",
+                        selected = style.columnGapPercent == gap,
+                        onClick = { onSelectColumnGapPercent(gap) },
+                        enabled = enabled,
+                        shape = RoundedCornerShape(8.dp),
+                        unselectedContainerColor = BookconverterTheme.colors.surface,
+                        fontSize = 13.sp,
+                        selectedTextColor = BookconverterTheme.colors.textPrimary,
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                    )
+                }
+            }
+        }
 
         Spacer(Modifier.height(10.dp))
 
@@ -739,6 +781,20 @@ private fun BilingualLivePreview(style: BilingualStyleConfig) {
             BilingualPlacement.ABOVE -> {
                 translatedParagraph()
                 originalParagraph()
+            }
+            BilingualPlacement.LEFT -> {
+                Row(modifier = Modifier.fillMaxWidth()) {
+                    Box(modifier = Modifier.weight(1f)) { translatedParagraph() }
+                    Spacer(Modifier.width((style.columnGapPercent * 2).dp))
+                    Box(modifier = Modifier.weight(1f)) { originalParagraph() }
+                }
+            }
+            BilingualPlacement.RIGHT -> {
+                Row(modifier = Modifier.fillMaxWidth()) {
+                    Box(modifier = Modifier.weight(1f)) { originalParagraph() }
+                    Spacer(Modifier.width((style.columnGapPercent * 2).dp))
+                    Box(modifier = Modifier.weight(1f)) { translatedParagraph() }
+                }
             }
         }
     }
