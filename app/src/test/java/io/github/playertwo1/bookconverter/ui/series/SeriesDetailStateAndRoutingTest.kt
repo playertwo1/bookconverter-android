@@ -125,7 +125,10 @@ class SeriesDetailStateAndRoutingTest {
         assertTrue(
             "SeriesDetailScreen must guard both BackHandler and top Back button via handleBack",
             src.contains("BackHandler(onBack = handleBack)") &&
-                src.contains(".clickable(role = Role.Button, onClickLabel = \"Voltar\", onClick = handleBack)"),
+                (
+                    src.contains("EditorialTopBar(") &&
+                        src.substringAfter("private fun SeriesDetailScreen(").contains("onBack = handleBack")
+                    ),
         )
 
         val dialogsSrc = resolveSource("io/github/playertwo1/bookconverter/ui/series/SeriesDialogs.kt")
@@ -211,10 +214,15 @@ class SeriesDetailStateAndRoutingTest {
         val detailHeader = src
             .substringAfter("// Pinned Header, Section Tabs, and Persistent Error Banner")
             .substringBefore("LazyColumn(")
+        val editorialSrc = resolveSource("io/github/playertwo1/bookconverter/ui/theme/EditorialComponents.kt")
+        val editorialTopBar = editorialSrc
+            .substringAfter("fun EditorialTopBar(")
+            .substringBefore("fun EditorialExpandableChevron(")
         assertTrue(
-            "SeriesDetailScreen pinned top Back chevron must use clearAndSetSemantics {}",
-            (detailHeader.contains("EditorialIcons.ArrowBack") || detailHeader.contains("\"‹\"")) &&
-                detailHeader.contains(".clearAndSetSemantics {}"),
+            "SeriesDetailScreen pinned header must use EditorialTopBar with clearAndSetSemantics {} on back icon",
+            detailHeader.contains("EditorialTopBar(") &&
+                editorialTopBar.contains("EditorialIcons.ArrowBack") &&
+                editorialTopBar.contains(".clearAndSetSemantics {}"),
         )
         assertTrue("SeriesDetailScreen must include pinned 3-tab switcher", detailHeader.contains("SeriesDetailTab.entries.forEach"))
         assertTrue("SeriesDetailScreen must render pinned persistent error banner", detailHeader.contains("SeriesPinnedErrorBanner("))

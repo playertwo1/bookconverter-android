@@ -31,7 +31,6 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.selection.selectableGroup
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -93,6 +92,7 @@ import io.github.playertwo1.bookconverter.ui.components.AdaptiveSelectableOption
 import io.github.playertwo1.bookconverter.ui.components.AdaptiveTwoColumnRow
 import io.github.playertwo1.bookconverter.ui.theme.BookconverterTheme
 import io.github.playertwo1.bookconverter.ui.theme.EditorialIcons
+import io.github.playertwo1.bookconverter.ui.theme.EditorialTopBar
 import io.github.playertwo1.bookconverter.ui.theme.PrimaryButton
 import io.github.playertwo1.bookconverter.ui.theme.bookconverterTextFieldColors
 import io.github.playertwo1.bookconverter.ui.theme.rememberReducedMotionEnabled
@@ -1186,71 +1186,39 @@ private fun ReviewTopBar(
     onBack: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    Row(
-        modifier = modifier
-            .fillMaxWidth()
-            .testTag("review_top_bar"),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Box(
-            modifier = Modifier
-                .size(48.dp)
-                .clip(CircleShape)
-                .clickable(role = Role.Button, onClickLabel = "Voltar", onClick = onBack)
-                .semantics { contentDescription = "Voltar" },
-            contentAlignment = Alignment.Center,
-        ) {
-            Icon(
-                imageVector = EditorialIcons.ArrowBack,
-                contentDescription = null,
-                tint = BookconverterTheme.colors.textPrimary,
-                modifier = Modifier.size(22.dp),
-            )
-        }
-
-        Spacer(Modifier.width(8.dp))
-
-        Column(modifier = Modifier.weight(1f)) {
-            Text(
-                text = uiState.book?.title ?: "Revisão e Exportação",
-                style = MaterialTheme.typography.titleMedium,
-                color = BookconverterTheme.colors.textPrimary,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            if (!uiState.book?.author.isNullOrBlank()) {
-                Text(
-                    text = uiState.book?.author.orEmpty(),
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = BookconverterTheme.colors.textSecondary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
+    val showProgress = !uiState.isLoading && !isReviewResourceMissing(uiState) && uiState.totalBlocksCount > 0
+    EditorialTopBar(
+        title = uiState.book?.title ?: "Revisão e Exportação",
+        subtitle = uiState.book?.author?.takeIf { it.isNotBlank() },
+        onBack = onBack,
+        modifier = modifier.testTag("review_top_bar"),
+        trailingContent = if (showProgress) {
+            {
+                val total = uiState.totalBlocksCount
+                val translated = uiState.translatedBlocksCount
+                val percentage = ((translated.toFloat() / total.toFloat()) * 100).toInt()
+                val isComplete = translated >= total
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(
+                            if (isComplete) BookconverterTheme.colors.positiveSoft else BookconverterTheme.colors.accentSoft,
+                        )
+                        .padding(horizontal = 8.dp, vertical = 4.dp)
+                        .testTag("review_top_bar_progress"),
+                ) {
+                    Text(
+                        text = "$translated/$total · $percentage%",
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = if (isComplete) BookconverterTheme.colors.positive else BookconverterTheme.colors.accentText,
+                    )
+                }
             }
-        }
-
-        if (!uiState.isLoading && !isReviewResourceMissing(uiState) && uiState.totalBlocksCount > 0) {
-            val total = uiState.totalBlocksCount
-            val translated = uiState.translatedBlocksCount
-            val percentage = ((translated.toFloat() / total.toFloat()) * 100).toInt()
-            val isComplete = translated >= total
-            Spacer(Modifier.width(8.dp))
-            Box(
-                modifier = Modifier
-                    .clip(RoundedCornerShape(8.dp))
-                    .background(if (isComplete) BookconverterTheme.colors.positiveSoft else BookconverterTheme.colors.accentSoft)
-                    .padding(horizontal = 8.dp, vertical = 4.dp)
-                    .testTag("review_top_bar_progress"),
-            ) {
-                Text(
-                    text = "$translated/$total · $percentage%",
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    color = if (isComplete) BookconverterTheme.colors.positive else BookconverterTheme.colors.accentText,
-                )
-            }
-        }
-    }
+        } else {
+            null
+        },
+    )
 }
 
 @OptIn(ExperimentalLayoutApi::class)
