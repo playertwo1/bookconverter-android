@@ -110,6 +110,7 @@ import androidx.compose.material3.Surface as M3Surface
 @Composable
 fun LibraryScreen(
     onOpenBook: (Long) -> Unit,
+    onOpenSeries: (Long) -> Unit = {},
     onBatchTranslate: (List<Long>) -> Unit = {},
     onReviewExport: (Long) -> Unit = {},
     onOpenActivity: () -> Unit = {},
@@ -813,6 +814,9 @@ fun LibraryScreen(
                                         expanded = expanded,
                                         reducedMotion = reducedMotion,
                                         onToggle = { vm.toggleSeriesExpanded(group.key) },
+                                        onOpenSeries = group.seriesId
+                                            ?.takeUnless { group.isUnassigned }
+                                            ?.let { seriesId -> { onOpenSeries(seriesId) } },
                                         modifier = itemModifier.padding(bottom = spacing.xs),
                                     ) {
                                         group.books.forEachIndexed { index, item ->
@@ -1245,6 +1249,7 @@ private fun SeriesGroupCard(
     expanded: Boolean,
     reducedMotion: Boolean,
     onToggle: () -> Unit,
+    onOpenSeries: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
     content: @Composable () -> Unit,
 ) {
@@ -1290,7 +1295,12 @@ private fun SeriesGroupCard(
                     .semantics {
                         stateDescription = if (expanded) "Expandido" else "Recolhido"
                     }
-                    .padding(horizontal = spacing.md, vertical = spacing.sm),
+                    .padding(
+                        start = spacing.md,
+                        end = if (onOpenSeries != null) spacing.xs else spacing.md,
+                        top = spacing.sm,
+                        bottom = spacing.sm,
+                    ),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(spacing.sm),
             ) {
@@ -1329,6 +1339,25 @@ private fun SeriesGroupCard(
                         .rotate(rotation)
                         .clearAndSetSemantics {},
                 )
+                if (onOpenSeries != null) {
+                    IconButton(
+                        onClick = onOpenSeries,
+                        modifier = Modifier
+                            .defaultMinSize(minWidth = spacing.touchTarget, minHeight = spacing.touchTarget)
+                            .semantics {
+                                contentDescription = "Abrir série ${group.name}"
+                            },
+                    ) {
+                        Icon(
+                            imageVector = EditorialIcons.ChevronRight,
+                            contentDescription = null,
+                            tint = colors.accentText,
+                            modifier = Modifier
+                                .size(20.dp)
+                                .clearAndSetSemantics {},
+                        )
+                    }
+                }
             }
             AnimatedVisibility(
                 visible = expanded,

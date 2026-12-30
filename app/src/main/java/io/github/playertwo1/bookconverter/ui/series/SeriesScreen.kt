@@ -144,6 +144,7 @@ internal fun filterGlossaryEntries(
 @Composable
 fun SeriesScreen(
     onOpenSeries: (Long) -> Unit = {},
+    onOpenBook: (Long) -> Unit = {},
     modifier: Modifier = Modifier,
     vm: SeriesViewModel = viewModel(),
 ) {
@@ -191,6 +192,7 @@ fun SeriesScreen(
             }
         },
         onSelectSeries = onOpenSeries,
+        onOpenBook = onOpenBook,
         modifier = modifier,
     )
 
@@ -232,6 +234,7 @@ fun SeriesScreen(
 fun SeriesDetailRoute(
     seriesId: Long,
     onBack: () -> Unit,
+    onOpenBook: (Long) -> Unit = {},
     modifier: Modifier = Modifier,
     vm: SeriesViewModel = viewModel(),
 ) {
@@ -267,6 +270,7 @@ fun SeriesDetailRoute(
             metadataLookupState = metadataLookupState,
             onDismissMessage = { vm.clearMessage() },
             onBack = exitDetail,
+            onOpenBook = onOpenBook,
             onUpdateSeries = { id, name, author, notes, summary, keepSummary ->
                 vm.updateSeries(id, name, author, notes, summary, keepSummary)
             },
@@ -405,6 +409,7 @@ private fun SeriesListScreen(
     onCreateFromBook: (Book) -> Unit,
     onToggleSeriesExpand: (Long) -> Unit,
     onSelectSeries: (Long) -> Unit,
+    onOpenBook: (Long) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val reducedMotion = rememberReducedMotionEnabled()
@@ -467,6 +472,7 @@ private fun SeriesListScreen(
                         reducedMotion = reducedMotion,
                         onToggleExpand = { onToggleSeriesExpand(summary.series.id) },
                         onClick = { onSelectSeries(summary.series.id) },
+                        onOpenBook = onOpenBook,
                     )
                 }
             } else {
@@ -557,6 +563,7 @@ private fun SeriesCard(
     reducedMotion: Boolean,
     onToggleExpand: () -> Unit,
     onClick: () -> Unit,
+    onOpenBook: (Long) -> Unit,
 ) {
     val series = summary.series
     val colors = BookconverterTheme.colors
@@ -591,9 +598,7 @@ private fun SeriesCard(
     M3Surface(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(bottom = 12.dp)
-            .clip(RoundedCornerShape(16.dp))
-            .clickable(onClickLabel = "Abrir série", role = Role.Button, onClick = onClick),
+            .padding(bottom = 12.dp),
         color = colors.surface,
         shape = RoundedCornerShape(16.dp),
         border = BorderStroke(1.dp, borderColor),
@@ -601,7 +606,13 @@ private fun SeriesCard(
         Column(modifier = Modifier.fillMaxWidth()) {
             Row(
                 modifier = Modifier
+                    .fillMaxWidth()
                     .defaultMinSize(minHeight = 72.dp)
+                    .clickable(
+                        onClickLabel = "Abrir série ${series.name}",
+                        role = Role.Button,
+                        onClick = onClick,
+                    )
                     .padding(16.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(spacing.sm),
@@ -702,6 +713,12 @@ private fun SeriesCard(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
+                                .defaultMinSize(minHeight = spacing.touchTarget)
+                                .clickable(
+                                    role = Role.Button,
+                                    onClickLabel = "Abrir livro ${book.title}",
+                                    onClick = { onOpenBook(book.id) },
+                                )
                                 .padding(horizontal = spacing.md, vertical = spacing.sm),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(spacing.sm),
@@ -739,6 +756,14 @@ private fun SeriesCard(
                                     )
                                 }
                             }
+                            Icon(
+                                imageVector = EditorialIcons.ChevronRight,
+                                contentDescription = null,
+                                tint = colors.textTertiary,
+                                modifier = Modifier
+                                    .size(18.dp)
+                                    .clearAndSetSemantics {},
+                            )
                         }
                     }
                 }
@@ -760,6 +785,7 @@ private fun SeriesDetailScreen(
     metadataLookupState: BookMetadataLookupUiState,
     onDismissMessage: () -> Unit,
     onBack: () -> Unit,
+    onOpenBook: (Long) -> Unit,
     onUpdateSeries: (Long, String, String?, String, String?, Boolean) -> Unit,
     onDeleteSeries: (Long) -> Unit,
     onToggleBook: (Book) -> Unit,
@@ -791,6 +817,7 @@ private fun SeriesDetailScreen(
     var showAddTermDialog by rememberSaveable { mutableStateOf(false) }
     var showDeleteSeriesDialog by rememberSaveable { mutableStateOf(false) }
     var showDiscardNotesDialog by rememberSaveable { mutableStateOf(false) }
+    var pendingOpenBookId by rememberSaveable { mutableStateOf<Long?>(null) }
 
     var showPickBookDialog by rememberSaveable { mutableStateOf(false) }
     var entryIdToEdit by rememberSaveable { mutableStateOf<Long?>(null) }
@@ -805,8 +832,22 @@ private fun SeriesDetailScreen(
         handleSeriesDetailBack(
             isNotesModified = isNotesModified,
             isExtractingMemory = isExtractingMemory,
-            onShowDiscardDialog = { showDiscardNotesDialog = true },
+            onShowDiscardDialog = {
+                pendingOpenBookId = null
+                showDiscardNotesDialog = true
+            },
             onBack = onBack,
+        )
+    }
+    val handleOpenBook: (Long) -> Unit = { targetBookId ->
+        handleSeriesDetailBack(
+            isNotesModified = isNotesModified,
+            isExtractingMemory = isExtractingMemory,
+            onShowDiscardDialog = {
+                pendingOpenBookId = targetBookId
+                showDiscardNotesDialog = true
+            },
+            onBack = { onOpenBook(targetBookId) },
         )
     }
     BackHandler(onBack = handleBack)
@@ -1126,7 +1167,13 @@ private fun SeriesDetailScreen(
                                 M3Surface(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .padding(bottom = 8.dp),
+                                        .padding(bottom = 8.dp)
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .clickable(
+                                            role = Role.Button,
+                                            onClickLabel = "Abrir livro ${book.title}",
+                                            onClick = { handleOpenBook(book.id) },
+                                        ),
                                     color = BookconverterTheme.colors.surface,
                                     shape = RoundedCornerShape(12.dp),
                                     border = BorderStroke(1.dp, BookconverterTheme.colors.stroke),
@@ -2015,7 +2062,10 @@ private fun SeriesDetailScreen(
             else -> "Descartar"
         }
         AlertDialog(
-            onDismissRequest = { showDiscardNotesDialog = false },
+            onDismissRequest = {
+                showDiscardNotesDialog = false
+                pendingOpenBookId = null
+            },
             containerColor = BookconverterTheme.colors.surface,
             titleContentColor = BookconverterTheme.colors.textPrimary,
             textContentColor = BookconverterTheme.colors.textSecondary,
@@ -2038,11 +2088,17 @@ private fun SeriesDetailScreen(
             confirmButton = {
                 DangerButton(
                     onClick = {
+                        val targetBookId = pendingOpenBookId
                         showDiscardNotesDialog = false
+                        pendingOpenBookId = null
                         if (isExtractingMemory) {
                             onCancelExtraction()
                         }
-                        onBack()
+                        if (targetBookId != null) {
+                            onOpenBook(targetBookId)
+                        } else {
+                            onBack()
+                        }
                     },
                 ) {
                     Text(confirmText, fontWeight = FontWeight.SemiBold)
@@ -2050,7 +2106,10 @@ private fun SeriesDetailScreen(
             },
             dismissButton = {
                 TextButton(
-                    onClick = { showDiscardNotesDialog = false },
+                    onClick = {
+                        showDiscardNotesDialog = false
+                        pendingOpenBookId = null
+                    },
                     colors = ButtonDefaults.textButtonColors(contentColor = BookconverterTheme.colors.textSecondary),
                     modifier = Modifier.defaultMinSize(minHeight = AdaptiveControlsDefaults.MinTouchTargetHeight),
                 ) {
