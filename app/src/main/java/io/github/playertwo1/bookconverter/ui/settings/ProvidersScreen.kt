@@ -30,7 +30,6 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.Icon
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -50,7 +49,6 @@ import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
-import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
@@ -66,6 +64,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import io.github.playertwo1.bookconverter.core.provider.Provider
 import io.github.playertwo1.bookconverter.data.ProviderTuning
 import io.github.playertwo1.bookconverter.data.defaultBase
+import io.github.playertwo1.bookconverter.data.parseApiKeys
 import io.github.playertwo1.bookconverter.ui.components.AdaptiveControlsDefaults
 import io.github.playertwo1.bookconverter.ui.components.AdaptiveInsetContainer
 import io.github.playertwo1.bookconverter.ui.components.AdaptiveTwoColumnRow
@@ -75,7 +74,7 @@ import io.github.playertwo1.bookconverter.ui.theme.BookconverterColors
 import io.github.playertwo1.bookconverter.ui.theme.BookconverterTheme
 import io.github.playertwo1.bookconverter.ui.theme.DestructiveConfirmDialog
 import io.github.playertwo1.bookconverter.ui.theme.EditorialExpandableChevron
-import io.github.playertwo1.bookconverter.ui.theme.EditorialIcons
+import io.github.playertwo1.bookconverter.ui.theme.EditorialTopBar
 import io.github.playertwo1.bookconverter.ui.theme.PrimaryButton
 import io.github.playertwo1.bookconverter.ui.theme.bookconverterTextFieldColors
 import io.github.playertwo1.bookconverter.ui.theme.rememberReducedMotionEnabled
@@ -112,27 +111,10 @@ fun ProvidersScreen(onBack: () -> Unit) {
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = 24.dp),
         ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Box(
-                    Modifier
-                        .size(48.dp)
-                        .clickable(role = Role.Button, onClickLabel = "Voltar", onClick = onBack)
-                        .semantics { contentDescription = "Voltar" },
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(
-                        imageVector = EditorialIcons.ArrowBack,
-                        contentDescription = null,
-                        tint = BookconverterTheme.colors.textPrimary,
-                        modifier = Modifier.size(22.dp),
-                    )
-                }
-                Text(
-                    "Provedores de IA",
-                    style = BookconverterTheme.typography.editorialTitle,
-                    color = BookconverterTheme.colors.textPrimary,
-                )
-            }
+            EditorialTopBar(
+                title = "Provedores de IA",
+                onBack = onBack,
+            )
             Spacer(Modifier.height(16.dp))
             rows.forEach { row ->
                 val p = row.provider
@@ -551,6 +533,31 @@ private fun configuredProviderStatusText(row: ProviderRow): String = when (val c
     is Check.Failed -> c.message
 }
 
+internal fun apiKeySupportingText(
+    rawKey: String,
+    isLocal: Boolean,
+): String {
+    val parsedKeyCount = parseApiKeys(rawKey).size
+    if (parsedKeyCount == 0) {
+        return if (isLocal) {
+            "Opcional. Se o servidor exigir autenticação, informe uma ou mais chaves separadas por vírgula ou quebra de linha."
+        } else {
+            "Separe várias chaves por vírgula ou quebra de linha para rotação automática em caso de limite ou erro."
+        }
+    }
+    val countLabel = if (parsedKeyCount == 1) {
+        "1 chave pronta para salvar"
+    } else {
+        "$parsedKeyCount chaves prontas para salvar"
+    }
+    val separatorHint = if (isLocal) {
+        "Opcional · Separe várias chaves por vírgula ou quebra de linha"
+    } else {
+        "Separe várias chaves por vírgula ou quebra de linha"
+    }
+    return "$countLabel · $separatorHint"
+}
+
 @Composable
 internal fun ProviderFields(
     row: ProviderRow,
@@ -622,19 +629,13 @@ internal fun ProviderFields(
             else -> "Cole uma ou mais chaves (vírgula ou quebra de linha)"
         },
         isError = validationError?.target == ProviderFieldErrorTarget.API_KEY,
-        imeAction = ImeAction.Next,
-        keyboardActions = KeyboardActions(
-            onNext = { focusManager.moveFocus(FocusDirection.Down) },
-        ),
+        imeAction = ImeAction.Default,
+        keyboardActions = KeyboardActions.Default,
         singleLine = false,
         maxLines = 4,
         supportingText = {
             Text(
-                if (isLocal) {
-                    "Opcional. Se o servidor exigir autenticação, informe uma ou mais chaves separadas por vírgula ou quebra de linha."
-                } else {
-                    "Separe várias chaves por vírgula ou quebra de linha para rotação automática em caso de limite ou erro."
-                },
+                apiKeySupportingText(rawKey = key, isLocal = isLocal),
                 color = BookconverterTheme.colors.textTertiary,
                 fontSize = 12.sp,
             )
