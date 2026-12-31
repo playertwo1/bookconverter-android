@@ -34,6 +34,8 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -624,15 +626,13 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
     val expandedSeriesKeys: StateFlow<Set<String>> = _expandedSeriesKeys.asStateFlow()
 
     val authorsByBookId: StateFlow<Map<Long, List<BookAuthor>>> = bookAuthorDao.observeAll()
-        .combine(books) { authors, _ ->
-            authors.groupBy { it.bookId }
-        }
+        .map { authors -> authors.groupBy { it.bookId } }
+        .flowOn(Dispatchers.Default)
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyMap())
 
     val seriesById: StateFlow<Map<Long, Series>> = seriesDao.observeAll()
-        .combine(books) { seriesList, _ ->
-            seriesList.associateBy { it.id }
-        }
+        .map { seriesList -> seriesList.associateBy { it.id } }
+        .flowOn(Dispatchers.Default)
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyMap())
 
     val visibleBookItems: StateFlow<List<LibraryBookItem>> = combine(
@@ -642,21 +642,27 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
         authorsByBookId,
     ) { items, activeFilter, query, authorsMap ->
         filterLibraryBookItems(items, activeFilter, query, authorsMap)
-    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    }
+        .flowOn(Dispatchers.Default)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     val authorGroups: StateFlow<List<AuthorGroup>> = combine(
         visibleBookItems,
         authorsByBookId,
     ) { visible, authorsMap ->
         groupBooksByAuthor(visible, authorsMap)
-    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    }
+        .flowOn(Dispatchers.Default)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     val seriesGroups: StateFlow<List<SeriesGroup>> = combine(
         visibleBookItems,
         seriesById,
     ) { visible, seriesMap ->
         groupBooksBySeries(visible, seriesMap)
-    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    }
+        .flowOn(Dispatchers.Default)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     private val _message = MutableStateFlow<String?>(null)
     val message: StateFlow<String?> = _message.asStateFlow()
