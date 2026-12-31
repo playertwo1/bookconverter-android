@@ -24,10 +24,12 @@ import io.github.playertwo1.bookconverter.core.metadata.parsePendingReview
 import io.github.playertwo1.bookconverter.core.provider.Provider
 import io.github.playertwo1.bookconverter.core.provider.ProviderError
 import io.github.playertwo1.bookconverter.core.translate.Chunk
+import io.github.playertwo1.bookconverter.core.translate.DEFAULT_PRICING_CURRENCY
 import io.github.playertwo1.bookconverter.core.translate.DEFAULT_SLIDING_WINDOW_ENABLED
 import io.github.playertwo1.bookconverter.core.translate.DEFAULT_SLIDING_WINDOW_PARAGRAPHS
 import io.github.playertwo1.bookconverter.core.translate.Estimate
 import io.github.playertwo1.bookconverter.core.translate.GlossaryTerm
+import io.github.playertwo1.bookconverter.core.translate.ModelPricing
 import io.github.playertwo1.bookconverter.core.translate.PreviewResult
 import io.github.playertwo1.bookconverter.core.translate.Prompt
 import io.github.playertwo1.bookconverter.core.translate.averagePrecedingContextChars
@@ -35,8 +37,11 @@ import io.github.playertwo1.bookconverter.core.translate.chunk
 import io.github.playertwo1.bookconverter.core.translate.clampSlidingWindowParagraphs
 import io.github.playertwo1.bookconverter.core.translate.computePrecedingContextsForChunks
 import io.github.playertwo1.bookconverter.core.translate.estimate
+import io.github.playertwo1.bookconverter.core.translate.formatMoney
+import io.github.playertwo1.bookconverter.core.translate.parsePositiveMonetaryAmount
 import io.github.playertwo1.bookconverter.core.translate.preview
 import io.github.playertwo1.bookconverter.core.translate.sampleChunk
+import io.github.playertwo1.bookconverter.core.translate.supportsPerModelPricing
 import io.github.playertwo1.bookconverter.data.AppDatabase
 import io.github.playertwo1.bookconverter.data.Book
 import io.github.playertwo1.bookconverter.data.BookContextBuilder
@@ -52,6 +57,9 @@ import io.github.playertwo1.bookconverter.data.applyMetadataToBook
 import io.github.playertwo1.bookconverter.data.buildNewGlossaryEntries
 import io.github.playertwo1.bookconverter.data.defaultAppliedFields
 import io.github.playertwo1.bookconverter.data.maxChunkChars
+import io.github.playertwo1.bookconverter.data.modelPricing
+import io.github.playertwo1.bookconverter.data.pricingCurrency
+import io.github.playertwo1.bookconverter.data.setModelPricing
 import io.github.playertwo1.bookconverter.data.tuning
 import io.github.playertwo1.bookconverter.ui.runSuspendCatching
 import io.github.playertwo1.bookconverter.ui.series.BookMetadataLookupUiState
@@ -118,6 +126,11 @@ fun Book.hasEnrichedMetadata(): Boolean = !metadataSourcesJson.isNullOrBlank() |
     !charactersJson.isNullOrBlank() ||
     !locationsJson.isNullOrBlank()
 
+enum class BudgetMode {
+    TOKENS,
+    MONETARY,
+}
+
 data class NewTranslationState(
     val book: Book? = null,
     /** Null while the EPUB is being read. */
@@ -146,6 +159,10 @@ data class NewTranslationState(
     val askConsent: Boolean = false,
     /** Token ceiling typed by the user (D11/D12); digits only. Stored on the job in P2. */
     val budget: String = "",
+    val budgetMode: BudgetMode = BudgetMode.TOKENS,
+    val costBudget: String = "",
+    val pricingCurrency: String = DEFAULT_PRICING_CURRENCY,
+    val modelPricing: ModelPricing? = null,
     val starting: Boolean = false,
     val startError: String? = null,
     val seriesList: List<SeriesSummary> = emptyList(),
@@ -227,15 +244,49 @@ data class NewTranslationState(
             !contentFilterReloading
     val batchMode: Boolean get() = useBatchMode && supportsBatch
 
+    val supportsPricing: Boolean
+        get() = provider?.supportsPerModelPricing() == true
+
+    val activeBudgetKey: String
+        get() = when (budgetMode) {
+            BudgetMode.TOKENS -> budget
+            BudgetMode.MONETARY -> "money:${costBudget.trim()}"
+        }
+
+    val hasPositiveActiveBudget: Boolean
+        get() = when (budgetMode) {
+            BudgetMode.TOKENS -> (budget.toLongOrNull() ?: 0L) > 0L
+            BudgetMode.MONETARY -> modelPricing != null && (parsePositiveMonetaryAmount(costBudget) ?: 0.0) > 0.0
+        }
+
     /** Batch sends every pending block at once and cannot stop at the ceiling: the user must choose. */
     val batchCeilingConflict: Boolean
-        get() = hasBatchCeilingConflict(batchMode, budget, batchWithoutCeilingFor)
+        get() = when (budgetMode) {
+            BudgetMode.TOKENS -> hasBatchCeilingConflict(batchMode, budget, batchWithoutCeilingFor)
+            BudgetMode.MONETARY -> batchMode && hasPositiveActiveBudget && batchWithoutCeilingFor != activeBudgetKey
+        }
+
+    val batchCeilingConflictLabel: String?
+        get() = when (budgetMode) {
+            BudgetMode.TOKENS -> budget.toLongOrNull()?.takeIf { it > 0L }?.let {
+                "${io.github.playertwo1.bookconverter.ui.count(it)} tokens"
+            }
+            BudgetMode.MONETARY -> parsePositiveMonetaryAmount(costBudget)?.let {
+                formatMoney(it, pricingCurrency)
+            }
+        }
 
     /** Upper estimate above the ceiling: the screen warns before the user starts. */
     val overBudget: Boolean
         get() {
-            val high = ((preview as? PreviewState.Done)?.estimate ?: return false).high.total
-            return budget.toLongOrNull()?.let { high > it } ?: false
+            val est = (preview as? PreviewState.Done)?.estimate ?: return false
+            return when (budgetMode) {
+                BudgetMode.TOKENS -> budget.toLongOrNull()?.let { est.high.total > it } ?: false
+                BudgetMode.MONETARY -> {
+                    val highCost = est.cost(modelPricing, pricingCurrency)?.high ?: return false
+                    parsePositiveMonetaryAmount(costBudget)?.let { highCost > it } ?: false
+                }
+            }
         }
 
     val normalizedCustomInstructions: String?
@@ -1097,6 +1148,7 @@ class NewTranslationViewModel internal constructor(
         val defaultUseSlidingWindow = settings.useSlidingWindowContextByDefault
         val defaultSlidingWindowLimit = settings.slidingWindowParagraphLimit
         val defaultFilterRules = settings.contentFilterRules
+        val initialCurrency = settings.pricingCurrency
         val initialProvider = settings.lastProvider?.takeIf { it in available } ?: available.firstOrNull()
         val initialMaxChunkChars = initialProvider?.let(settings::maxChunkChars) ?: ProviderTuning.DEFAULT_MAX_CHUNK_CHARS
         contentFilterReloadCoordinator.recordAppliedRules(defaultFilterRules)
@@ -1108,10 +1160,20 @@ class NewTranslationViewModel internal constructor(
                 slidingWindowParagraphLimit = defaultSlidingWindowLimit,
                 contentFilterRules = defaultFilterRules,
                 maxChunkChars = initialMaxChunkChars,
+                pricingCurrency = initialCurrency,
             )
         }
         loadBook()
         initialProvider?.let(::selectProvider)
+
+        viewModelScope.launch {
+            state
+                .map { it.provider to it.model }
+                .distinctUntilChanged()
+                .collectLatest { (p, m) ->
+                    refreshModelPricingFor(p, m)
+                }
+        }
 
         viewModelScope.launch {
             var previousSig: CacheLookupSignature? = null
@@ -1248,8 +1310,12 @@ class NewTranslationViewModel internal constructor(
         bookLoadRunner.retryLoadBook()
     }
 
-    /** Call when returning from the providers screen: a key or chunk size may have changed. */
-    fun refreshProviders() = providerModelCoordinator.refreshProviders()
+    /** Call when returning from the providers screen: a key, chunk size, or pricing may have changed. */
+    fun refreshProviders() {
+        providerModelCoordinator.refreshProviders()
+        val current = _state.value
+        refreshModelPricingFor(current.provider, current.model)
+    }
 
     fun selectProvider(p: Provider) = providerModelCoordinator.selectProvider(p)
 
@@ -1318,9 +1384,68 @@ class NewTranslationViewModel internal constructor(
     }
 
     /** Keeps the typed ceiling on screen; the Batch job is created without it. */
-    fun confirmBatchWithoutCeiling() = _state.update { it.copy(batchWithoutCeilingFor = it.budget) }
+    fun confirmBatchWithoutCeiling() = _state.update { it.copy(batchWithoutCeilingFor = it.activeBudgetKey) }
 
     fun setBudget(text: String) = _state.update { it.copy(budget = text.filter(Char::isDigit).take(12)) }
+
+    fun setBudgetMode(mode: BudgetMode) = _state.update { st ->
+        if (mode == BudgetMode.MONETARY && (!st.supportsPricing || st.modelPricing == null)) {
+            st
+        } else {
+            st.copy(budgetMode = mode, batchWithoutCeilingFor = null)
+        }
+    }
+
+    fun setCostBudget(text: String) {
+        val filtered = text.filter { it.isDigit() || it == '.' || it == ',' }.take(12)
+        _state.update { it.copy(costBudget = filtered) }
+    }
+
+    fun saveInlineModelPricing(pricing: ModelPricing) {
+        val st = _state.value
+        val p = st.provider ?: return
+        val m = st.model?.takeIf { it.isNotBlank() } ?: return
+        if (!p.supportsPerModelPricing()) return
+        settings.setModelPricing(p, m, pricing)
+        _state.update { cur ->
+            cur.copy(
+                pricingCurrency = settings.pricingCurrency,
+                modelPricing = pricing,
+            )
+        }
+    }
+
+    fun clearInlineModelPricing() {
+        val st = _state.value
+        val p = st.provider ?: return
+        val m = st.model?.takeIf { it.isNotBlank() } ?: return
+        settings.setModelPricing(p, m, null)
+        _state.update { cur ->
+            cur.copy(
+                modelPricing = null,
+                budgetMode = BudgetMode.TOKENS,
+                costBudget = "",
+                batchWithoutCeilingFor = null,
+            )
+        }
+    }
+
+    private fun refreshModelPricingFor(provider: Provider?, model: String?) {
+        val currency = settings.pricingCurrency
+        val pricing = if (provider != null && provider.supportsPerModelPricing() && !model.isNullOrBlank()) {
+            settings.modelPricing(provider, model)
+        } else {
+            null
+        }
+        _state.update { st ->
+            val nextMode = if (pricing == null) BudgetMode.TOKENS else st.budgetMode
+            st.copy(
+                pricingCurrency = currency,
+                modelPricing = pricing,
+                budgetMode = nextMode,
+            )
+        }
+    }
 
     private fun mapPersistedFetchState(book: Book): BookMetadataFetchState {
         val status = EnrichmentStatus.fromStorage(book.enrichmentStatus)
@@ -1939,7 +2064,21 @@ class NewTranslationViewModel internal constructor(
                     val db = AppDatabase.get(getApplication())
                     val now = System.currentTimeMillis()
                     // Batch cannot apply a ceiling; it only gets here after "Batch sem teto".
-                    val tokenBudget = if (s.batchMode) null else s.budget.toLongOrNull()?.takeIf { it > 0 }
+                    val tokenBudget = if (s.batchMode || s.budgetMode != BudgetMode.TOKENS) {
+                        null
+                    } else {
+                        s.budget.toLongOrNull()?.takeIf { it > 0 }
+                    }
+                    val snapshottedPricing = if (provider.supportsPerModelPricing()) {
+                        s.modelPricing ?: settings.modelPricing(provider, model)
+                    } else {
+                        null
+                    }
+                    val costBudget = if (s.batchMode || s.budgetMode != BudgetMode.MONETARY || snapshottedPricing == null) {
+                        null
+                    } else {
+                        parsePositiveMonetaryAmount(s.costBudget)
+                    }
                     val seriesSnapshot = TranslationJobPreparer.loadSeriesSnapshot(db.series(), s.selectedSeriesId)
                     val providerTuning = settings.tuning(provider)
                     val result = TranslationJobPreparer.prepareAndCreateJob(
@@ -1956,6 +2095,9 @@ class NewTranslationViewModel internal constructor(
                             useTranslationCache = s.useTranslationCache,
                             useSlidingWindowContext = s.useSlidingWindowContext,
                             slidingWindowParagraphLimit = s.slidingWindowParagraphLimit,
+                            costBudget = costBudget,
+                            pricingCurrency = snapshottedPricing?.let { s.pricingCurrency },
+                            modelPricing = snapshottedPricing,
                             temperature = if (provider == Provider.CHATGPT) null else providerTuning.temperature,
                             topP = if (provider == Provider.CHATGPT) null else providerTuning.topP,
                         ),

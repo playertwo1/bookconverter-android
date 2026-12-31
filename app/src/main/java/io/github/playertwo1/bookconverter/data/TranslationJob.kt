@@ -98,6 +98,10 @@ data class TranslationJob(
     val useSlidingWindowContext: Boolean = false,
     @ColumnInfo(defaultValue = "3")
     val slidingWindowParagraphLimit: Int = 3,
+    val costBudget: Double? = null,
+    val pricingCurrency: String? = null,
+    val inputPricePerMillion: Double? = null,
+    val outputPricePerMillion: Double? = null,
     val temperature: Double? = null,
     val topP: Double? = null,
 )

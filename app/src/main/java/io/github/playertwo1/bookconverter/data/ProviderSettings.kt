@@ -18,7 +18,17 @@ import io.github.playertwo1.bookconverter.core.provider.ProviderClient
 import io.github.playertwo1.bookconverter.core.provider.ProviderError
 import io.github.playertwo1.bookconverter.core.provider.RotatingProviderClient
 import io.github.playertwo1.bookconverter.core.provider.providerClient
+import io.github.playertwo1.bookconverter.core.translate.DEFAULT_PRICING_CURRENCY
+import io.github.playertwo1.bookconverter.core.translate.ModelPricing
 import io.github.playertwo1.bookconverter.core.translate.TranslationEngine
+import io.github.playertwo1.bookconverter.core.translate.normalizeCurrencyCode
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.doubleOrNull
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.put
 import java.util.UUID
 import io.github.playertwo1.bookconverter.core.provider.resolveModel as resolveProviderModel
 import io.github.playertwo1.bookconverter.core.translate.MAX_CHUNK_CHARS as CORE_DEFAULT_MAX_CHUNK_CHARS
@@ -539,4 +549,118 @@ internal object ProviderTuningPreferencesCodec {
         remove(temperatureKey(provider))
         remove(topPKey(provider))
     }
+}
+
+internal object ModelPricingPreferencesCodec {
+    const val KEY_CURRENCY = "pricing.currency"
+    private const val FIELD_INPUT = "input"
+    private const val FIELD_OUTPUT = "output"
+
+    fun providerModelsKey(provider: Provider): String = "pricing.models.$provider"
+
+    fun readCurrency(getString: (String) -> String?): String = normalizeCurrencyCode(getString(KEY_CURRENCY)) ?: DEFAULT_PRICING_CURRENCY
+
+    fun readModel(
+        provider: Provider,
+        modelId: String,
+        getString: (String) -> String?,
+    ): ModelPricing? {
+        val key = modelId.trim()
+        if (key.isEmpty()) return null
+        return readAllForProvider(provider, getString)[key]
+    }
+
+    fun encode(models: Map<String, ModelPricing>): String = buildJsonObject {
+        for ((id, rate) in models.toSortedMap()) {
+            put(
+                id,
+                buildJsonObject {
+                    put(FIELD_INPUT, rate.inputPerMillion)
+                    put(FIELD_OUTPUT, rate.outputPerMillion)
+                },
+            )
+        }
+    }.toString()
+
+    fun decode(raw: String?): Map<String, ModelPricing> {
+        val trimmed = raw?.takeIf { it.isNotBlank() } ?: return emptyMap()
+        val parsed = runCatching { Json.parseToJsonElement(trimmed).jsonObject }.getOrNull() ?: return emptyMap()
+        return buildMap(parsed.size) {
+            parsed.forEach { (modelId, element) ->
+                val cleanId = modelId.trim()
+                val valid = parseEntry(element)
+                if (cleanId.isNotEmpty() && valid != null) {
+                    put(cleanId, valid)
+                }
+            }
+        }
+    }
+
+    private fun parseEntry(element: kotlinx.serialization.json.JsonElement): ModelPricing? {
+        val obj = element as? JsonObject ?: return null
+        val input = obj[FIELD_INPUT]?.jsonPrimitive?.doubleOrNull ?: return null
+        val output = obj[FIELD_OUTPUT]?.jsonPrimitive?.doubleOrNull ?: return null
+        return ModelPricing.createOrNull(input, output)
+    }
+
+    fun readAllForProvider(
+        provider: Provider,
+        getString: (String) -> String?,
+    ): Map<String, ModelPricing> = decode(getString(providerModelsKey(provider)))
+
+    fun writeModel(
+        provider: Provider,
+        modelId: String,
+        pricing: ModelPricing?,
+        getString: (String) -> String?,
+        putString: (String, String) -> Unit,
+        remove: (String) -> Unit,
+    ) {
+        val cleanId = modelId.trim()
+        if (cleanId.isEmpty()) return
+        val existing = readAllForProvider(provider, getString).toMutableMap()
+        if (pricing == null) {
+            existing.remove(cleanId)
+        } else {
+            existing[cleanId] = pricing
+        }
+        val key = providerModelsKey(provider)
+        if (existing.isEmpty()) {
+            remove(key)
+        } else {
+            putString(key, encode(existing))
+        }
+    }
+}
+
+var ProviderSettings.pricingCurrency: String
+    get() = ModelPricingPreferencesCodec.readCurrency { key -> prefs.getString(key, null) }
+    set(value) {
+        setPricingCurrency(value)
+    }
+
+fun ProviderSettings.setPricingCurrency(code: String): Boolean {
+    val normalized = normalizeCurrencyCode(code) ?: return false
+    prefs.edit().putString(ModelPricingPreferencesCodec.KEY_CURRENCY, normalized).apply()
+    return true
+}
+
+fun ProviderSettings.modelPricing(provider: Provider, modelId: String): ModelPricing? = ModelPricingPreferencesCodec.readModel(provider, modelId) { key -> prefs.getString(key, null) }
+
+fun ProviderSettings.allModelPricings(provider: Provider): Map<String, ModelPricing> = ModelPricingPreferencesCodec.readAllForProvider(provider) { key -> prefs.getString(key, null) }
+
+fun ProviderSettings.setModelPricing(provider: Provider, modelId: String, pricing: ModelPricing?): Boolean {
+    val normalizedModel = modelId.trim()
+    if (normalizedModel.isEmpty()) return false
+    val editor = prefs.edit()
+    ModelPricingPreferencesCodec.writeModel(
+        provider = provider,
+        modelId = normalizedModel,
+        pricing = pricing,
+        getString = { key -> prefs.getString(key, null) },
+        putString = { key, v -> editor.putString(key, v) },
+        remove = { key -> editor.remove(key) },
+    )
+    editor.apply()
+    return true
 }

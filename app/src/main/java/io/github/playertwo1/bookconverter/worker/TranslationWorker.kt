@@ -24,11 +24,14 @@ import io.github.playertwo1.bookconverter.core.provider.ProviderError
 import io.github.playertwo1.bookconverter.core.provider.SamplingConfig
 import io.github.playertwo1.bookconverter.core.provider.batchProviderClient
 import io.github.playertwo1.bookconverter.core.translate.BookContext
+import io.github.playertwo1.bookconverter.core.translate.DEFAULT_PRICING_CURRENCY
 import io.github.playertwo1.bookconverter.core.translate.Effort
 import io.github.playertwo1.bookconverter.core.translate.GlossaryTerm
 import io.github.playertwo1.bookconverter.core.translate.IndexedSourceChunk
 import io.github.playertwo1.bookconverter.core.translate.JobOutcome
 import io.github.playertwo1.bookconverter.core.translate.JobProgress
+import io.github.playertwo1.bookconverter.core.translate.ModelPricing
+import io.github.playertwo1.bookconverter.core.translate.MonetaryBudget
 import io.github.playertwo1.bookconverter.core.translate.Prompt
 import io.github.playertwo1.bookconverter.core.translate.StoredChunk
 import io.github.playertwo1.bookconverter.core.translate.TranslationEngine
@@ -38,7 +41,9 @@ import io.github.playertwo1.bookconverter.core.translate.clampSlidingWindowParag
 import io.github.playertwo1.bookconverter.core.translate.collectPrecedingParagraphsFromReverseChunks
 import io.github.playertwo1.bookconverter.core.translate.computePrecedingContextsById
 import io.github.playertwo1.bookconverter.core.translate.extractParagraphsFromEncodedSource
+import io.github.playertwo1.bookconverter.core.translate.formatMoney
 import io.github.playertwo1.bookconverter.core.translate.formatPrecedingContext
+import io.github.playertwo1.bookconverter.core.translate.normalizeCurrencyCode
 import io.github.playertwo1.bookconverter.data.AppDatabase
 import io.github.playertwo1.bookconverter.data.BatchApplySummary
 import io.github.playertwo1.bookconverter.data.BatchChunkCompletion
@@ -282,6 +287,8 @@ class TranslationRunner(private val applicationContext: Context) {
                                     done = currentJob.blockDone,
                                     total = currentJob.blockTotal,
                                     tokensUsed = currentJob.inputTokens + currentJob.outputTokens,
+                                    inputTokens = currentJob.inputTokens,
+                                    outputTokens = currentJob.outputTokens,
                                 )
                             } else {
                                 JobProgress(0, 0, 0)
@@ -311,6 +318,8 @@ class TranslationRunner(private val applicationContext: Context) {
                                     done = currentJob.blockDone,
                                     total = currentJob.blockTotal,
                                     tokensUsed = currentJob.inputTokens + currentJob.outputTokens,
+                                    inputTokens = currentJob.inputTokens,
+                                    outputTokens = currentJob.outputTokens,
                                 )
                             } else {
                                 JobProgress(0, 0, 0)
@@ -337,6 +346,7 @@ class TranslationRunner(private val applicationContext: Context) {
                     val progressMutex = Mutex()
                     var maxDoneNotified = job.blockDone
                     val executionTuning = resolveSyncExecutionTuning(provider?.let(providerSettings::tuning))
+                    val monetaryBudget = TranslationWorker.resolveMonetaryBudget(job)
 
                     val outcome = try {
                         engine.runJob(
@@ -367,6 +377,7 @@ class TranslationRunner(private val applicationContext: Context) {
                             requestIntervalMs = executionTuning.requestIntervalMs,
                             customInstructions = jobContext.customInstructions,
                             sampling = SamplingConfig(temperature = job.temperature, topP = job.topP),
+                            monetaryBudget = monetaryBudget,
                         )
                     } catch (ce: CancellationException) {
                         throw ce
@@ -399,10 +410,18 @@ class TranslationRunner(private val applicationContext: Context) {
                             RunResult.WAIT_NETWORK
                         }
                         is JobOutcome.PausedBudget -> {
+                            val costBudget = outcome.costBudget
+                            val costUsed = outcome.costUsed
+                            val budgetMessage = if (costBudget != null && costUsed != null) {
+                                val currency = outcome.currency ?: DEFAULT_PRICING_CURRENCY
+                                "Teto de gasto atingido (${formatMoney(costUsed, currency)} / ${formatMoney(costBudget, currency)})"
+                            } else {
+                                "Teto de tokens atingido (${outcome.tokensUsed} / ${outcome.budget})"
+                            }
                             dao.updateJobStatus(
                                 job.id,
                                 JobStatus.PAUSED_BUDGET,
-                                "Teto de tokens atingido (${outcome.tokensUsed} / ${outcome.budget})",
+                                budgetMessage,
                                 outcomeTime,
                             )
                             null
@@ -1395,6 +1414,15 @@ class TranslationWorker(
         }
 
         /** A new Batch (no remote id yet) with a positive ceiling would send the whole book unchecked. */
-        fun batchCeilingBlocks(job: TranslationJob): Boolean = job.remoteBatchId == null && (job.tokenBudget ?: 0L) > 0L
+        fun batchCeilingBlocks(job: TranslationJob): Boolean = job.remoteBatchId == null && ((job.tokenBudget ?: 0L) > 0L || (job.costBudget ?: 0.0) > 0.0)
+
+        internal fun resolveMonetaryBudget(job: TranslationJob): MonetaryBudget? {
+            val maxCost = job.costBudget?.takeIf { it.isFinite() && it > 0.0 } ?: return null
+            val inputRate = job.inputPricePerMillion ?: return null
+            val outputRate = job.outputPricePerMillion ?: return null
+            val pricing = ModelPricing.createOrNull(inputRate, outputRate) ?: return null
+            val currency = normalizeCurrencyCode(job.pricingCurrency) ?: DEFAULT_PRICING_CURRENCY
+            return MonetaryBudget(maxCost = maxCost, pricing = pricing, currency = currency)
+        }
     }
 }
