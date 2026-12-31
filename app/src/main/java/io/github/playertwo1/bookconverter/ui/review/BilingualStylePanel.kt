@@ -22,6 +22,7 @@ import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -30,6 +31,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -311,87 +313,108 @@ internal fun BilingualStyleSummaryRow(
     }
 }
 
+internal val BilingualStyleConfigSaver = listSaver<BilingualStyleConfig, Any?>(
+    save = { config ->
+        listOf(
+            config.placement.name,
+            config.preset.name,
+            config.originalColorHex,
+            config.translatedColorHex,
+            config.customCss,
+            config.columnGapPercent,
+        )
+    },
+    restore = { saved ->
+        BilingualStyleConfig(
+            placement = (saved.getOrNull(0) as? String)?.let { name ->
+                BilingualPlacement.entries.firstOrNull { it.name == name }
+            } ?: BilingualPlacement.BELOW,
+            preset = (saved.getOrNull(1) as? String)?.let { name ->
+                BilingualStylePreset.entries.firstOrNull { it.name == name }
+            } ?: BilingualStylePreset.CLASSIC_BORDER,
+            originalColorHex = saved.getOrNull(2) as? String,
+            translatedColorHex = saved.getOrNull(3) as? String,
+            customCss = saved.getOrNull(4) as? String ?: "",
+            columnGapPercent = BilingualStyleConfig.clampColumnGapPercent(
+                (saved.getOrNull(5) as? Int) ?: BilingualStyleConfig.DEFAULT_COLUMN_GAP_PERCENT,
+            ),
+        )
+    },
+)
+
 @Composable
 internal fun BilingualStyleDialog(
     style: BilingualStyleConfig,
     enabled: Boolean,
-    onSelectPlacement: (BilingualPlacement) -> Unit,
-    onSelectPreset: (BilingualStylePreset) -> Unit,
-    onSelectOriginalColor: (String?) -> Unit,
-    onSelectTranslatedColor: (String?) -> Unit,
-    onCustomCssChange: (String) -> Unit,
-    onSelectColumnGapPercent: (Int) -> Unit = {},
-    onReset: () -> Unit,
+    onApply: (BilingualStyleConfig) -> Unit,
     onDismiss: () -> Unit,
 ) {
+    var draftStyle by rememberSaveable(style, stateSaver = BilingualStyleConfigSaver) {
+        mutableStateOf(style)
+    }
+
     AdaptiveFormDialog(
         title = "Estilo do EPUB bilíngue",
         onDismissRequest = onDismiss,
         confirmButton = {
             PrimaryButton(
-                onClick = onDismiss,
+                onClick = {
+                    onApply(draftStyle)
+                    onDismiss()
+                },
+                enabled = enabled,
                 minHeight = AdaptiveControlsDefaults.MinTouchTargetHeight,
                 shape = RoundedCornerShape(8.dp),
-                modifier = Modifier.semantics { contentDescription = "Concluir edição do estilo bilíngue" },
+                modifier = Modifier.semantics { contentDescription = "Aplicar estilo do EPUB bilíngue" },
             ) {
-                Text("Concluir", fontWeight = FontWeight.SemiBold)
+                Text("Aplicar", fontWeight = FontWeight.SemiBold)
             }
         },
-        dismissButton = null,
+        contentModifier = Modifier.testTag("bilingual_style_panel"),
+        pinnedHeader = {
+            BilingualStylePreviewHeader(
+                style = draftStyle,
+                enabled = enabled,
+                onReset = { draftStyle = BilingualStyleConfig() },
+            )
+        },
     ) {
-        BilingualStylePanel(
-            style = style,
+        BilingualStyleControls(
+            style = draftStyle,
             enabled = enabled,
-            onSelectPlacement = onSelectPlacement,
-            onSelectPreset = onSelectPreset,
-            onSelectOriginalColor = onSelectOriginalColor,
-            onSelectTranslatedColor = onSelectTranslatedColor,
-            onCustomCssChange = onCustomCssChange,
-            onSelectColumnGapPercent = onSelectColumnGapPercent,
-            onReset = onReset,
+            onSelectPlacement = { draftStyle = draftStyle.copy(placement = it) },
+            onSelectPreset = { draftStyle = draftStyle.copy(preset = it) },
+            onSelectOriginalColor = { draftStyle = draftStyle.copy(originalColorHex = it) },
+            onSelectTranslatedColor = { draftStyle = draftStyle.copy(translatedColorHex = it) },
+            onCustomCssChange = { draftStyle = draftStyle.copy(customCss = it) },
+            onSelectColumnGapPercent = {
+                draftStyle = draftStyle.copy(
+                    columnGapPercent = BilingualStyleConfig.clampColumnGapPercent(it),
+                )
+            },
+            modifier = Modifier.padding(top = 12.dp),
         )
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
-internal fun BilingualStylePanel(
+private fun BilingualStylePreviewHeader(
     style: BilingualStyleConfig,
     enabled: Boolean,
-    onSelectPlacement: (BilingualPlacement) -> Unit,
-    onSelectPreset: (BilingualStylePreset) -> Unit,
-    onSelectOriginalColor: (String?) -> Unit,
-    onSelectTranslatedColor: (String?) -> Unit,
-    onCustomCssChange: (String) -> Unit,
-    onSelectColumnGapPercent: (Int) -> Unit = {},
     onReset: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val isDefault = style == BilingualStyleConfig()
-    var cssExpanded by rememberSaveable { mutableStateOf(style.customCss.isNotBlank()) }
-    val cssWarning = remember(style.customCss) {
-        BilingualStyleCss.validateCustomCss(style.customCss)
-    }
-
-    Column(
-        modifier = modifier
-            .fillMaxWidth()
-            .testTag("bilingual_style_panel")
-            .clip(RoundedCornerShape(12.dp))
-            .background(BookconverterTheme.colors.field.copy(alpha = 0.65f))
-            .border(1.dp, BookconverterTheme.colors.stroke, RoundedCornerShape(12.dp))
-            .padding(12.dp),
-    ) {
+    Column(modifier = modifier.fillMaxWidth()) {
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
-                text = "Estilo do EPUB bilíngue",
-                fontSize = 13.sp,
-                fontWeight = FontWeight.SemiBold,
-                color = BookconverterTheme.colors.textPrimary,
+                text = "Prévia no leitor",
+                fontSize = 12.sp,
+                color = BookconverterTheme.colors.textSecondary,
                 modifier = Modifier.weight(1f, fill = false),
             )
             TextButton(
@@ -411,9 +434,69 @@ internal fun BilingualStylePanel(
                 )
             }
         }
+        Spacer(Modifier.height(4.dp))
+        BilingualLivePreview(style = style)
+        Spacer(Modifier.height(12.dp))
+        HorizontalDivider(color = BookconverterTheme.colors.stroke)
+    }
+}
 
-        Spacer(Modifier.height(6.dp))
+@Composable
+internal fun BilingualStylePanel(
+    style: BilingualStyleConfig,
+    enabled: Boolean,
+    onSelectPlacement: (BilingualPlacement) -> Unit,
+    onSelectPreset: (BilingualStylePreset) -> Unit,
+    onSelectOriginalColor: (String?) -> Unit,
+    onSelectTranslatedColor: (String?) -> Unit,
+    onCustomCssChange: (String) -> Unit,
+    onSelectColumnGapPercent: (Int) -> Unit = {},
+    onReset: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .testTag("bilingual_style_panel"),
+    ) {
+        BilingualStylePreviewHeader(
+            style = style,
+            enabled = enabled,
+            onReset = onReset,
+        )
+        BilingualStyleControls(
+            style = style,
+            enabled = enabled,
+            onSelectPlacement = onSelectPlacement,
+            onSelectPreset = onSelectPreset,
+            onSelectOriginalColor = onSelectOriginalColor,
+            onSelectTranslatedColor = onSelectTranslatedColor,
+            onCustomCssChange = onCustomCssChange,
+            onSelectColumnGapPercent = onSelectColumnGapPercent,
+            modifier = Modifier.padding(top = 12.dp),
+        )
+    }
+}
 
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun BilingualStyleControls(
+    style: BilingualStyleConfig,
+    enabled: Boolean,
+    onSelectPlacement: (BilingualPlacement) -> Unit,
+    onSelectPreset: (BilingualStylePreset) -> Unit,
+    onSelectOriginalColor: (String?) -> Unit,
+    onSelectTranslatedColor: (String?) -> Unit,
+    onCustomCssChange: (String) -> Unit,
+    onSelectColumnGapPercent: (Int) -> Unit = {},
+    modifier: Modifier = Modifier,
+) {
+    var cssExpanded by rememberSaveable { mutableStateOf(style.customCss.isNotBlank()) }
+    val cssWarning = remember(style.customCss) {
+        BilingualStyleCss.validateCustomCss(style.customCss)
+    }
+
+    Column(modifier = modifier.fillMaxWidth()) {
         // Placement
         Text(
             text = "Posição da tradução",
@@ -505,17 +588,8 @@ internal fun BilingualStylePanel(
         )
 
         Spacer(Modifier.height(12.dp))
-
-        // Live two-paragraph preview
-        Text(
-            text = "Prévia no leitor",
-            fontSize = 12.sp,
-            color = BookconverterTheme.colors.textSecondary,
-        )
+        HorizontalDivider(color = BookconverterTheme.colors.stroke)
         Spacer(Modifier.height(6.dp))
-        BilingualLivePreview(style = style)
-
-        Spacer(Modifier.height(10.dp))
 
         // Collapsible custom CSS
         Row(

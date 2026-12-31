@@ -2426,10 +2426,16 @@ class ReviewExportViewModel(private val app: Application) : AndroidViewModel(app
         actionRunner.setExportMode(mode)
     }
 
+    fun applyBilingualStyle(config: BilingualStyleConfig) {
+        val normalized = config.copy(
+            columnGapPercent = BilingualStyleConfig.clampColumnGapPercent(config.columnGapPercent),
+        )
+        actionRunner.setBilingualStyle(normalized)
+        settings.bilingualStyleConfig = normalized
+    }
+
     private fun updateBilingualStyle(transform: (BilingualStyleConfig) -> BilingualStyleConfig) {
-        val updated = transform(actionState.value.bilingualStyle)
-        actionRunner.setBilingualStyle(updated)
-        settings.bilingualStyleConfig = updated
+        applyBilingualStyle(transform(actionState.value.bilingualStyle))
     }
 
     fun setBilingualPlacement(placement: BilingualPlacement) {

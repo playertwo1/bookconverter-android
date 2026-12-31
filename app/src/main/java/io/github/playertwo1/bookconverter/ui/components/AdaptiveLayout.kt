@@ -4,6 +4,7 @@ import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.WindowInsets
@@ -99,11 +100,17 @@ fun AdaptiveInsetContainer(
     )
 }
 
+private val MinPinnedHeaderViewportHeight = 300.dp
+
 /**
  * Shared themed form dialog wrapping Material 3 [AlertDialog] with a vertically
  * scrollable content [Column] so multi-field forms and validation messages stay
  * reachable when the soft keyboard is open, in landscape mode, or at large font
  * scales, while keeping the title and action buttons pinned.
+ *
+ * When [pinnedHeader] is provided, it stays pinned above the scrollable [content]
+ * on standard portrait heights and falls back to scrolling with [content] on very
+ * short viewports (such as landscape or when the IME is open).
  *
  * Do not nest a scrollable [androidx.compose.foundation.lazy.LazyColumn] inside
  * [content]; list-picker dialogs should keep their own bounded list layout.
@@ -131,6 +138,7 @@ fun AdaptiveFormDialog(
     scrollState: ScrollState = rememberScrollState(),
     contentModifier: Modifier = Modifier,
     properties: DialogProperties = DialogProperties(),
+    pinnedHeader: (@Composable ColumnScope.() -> Unit)? = null,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val colors = BookconverterTheme.colors
@@ -151,12 +159,38 @@ fun AdaptiveFormDialog(
             )
         },
         text = {
-            Column(
-                modifier = contentModifier
-                    .fillMaxWidth()
-                    .verticalScroll(scrollState),
-                content = content,
-            )
+            if (pinnedHeader == null) {
+                Column(
+                    modifier = contentModifier
+                        .fillMaxWidth()
+                        .verticalScroll(scrollState),
+                    content = content,
+                )
+            } else {
+                BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+                    if (maxHeight >= MinPinnedHeaderViewportHeight) {
+                        Column(modifier = Modifier.fillMaxWidth()) {
+                            pinnedHeader()
+                            Column(
+                                modifier = contentModifier
+                                    .fillMaxWidth()
+                                    .weight(1f, fill = false)
+                                    .verticalScroll(scrollState),
+                                content = content,
+                            )
+                        }
+                    } else {
+                        Column(
+                            modifier = contentModifier
+                                .fillMaxWidth()
+                                .verticalScroll(scrollState),
+                        ) {
+                            pinnedHeader()
+                            content()
+                        }
+                    }
+                }
+            }
         },
         confirmButton = confirmButton,
         dismissButton = dismissButton,

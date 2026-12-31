@@ -7,6 +7,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assert
+import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertHeightIsAtLeast
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsNotSelected
@@ -14,13 +15,17 @@ import androidx.compose.ui.test.assertIsSelectable
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.assertTextEquals
+import androidx.compose.ui.test.getUnclippedBoundsInRoot
+import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isDialog
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTextReplacement
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -530,16 +535,100 @@ class ReviewExportScreenTest {
         composeRule.onNodeWithTag("review_tab_exportar").performClick()
         composeRule.onNodeWithText("Bilíngue").performClick()
 
-        // Primary Save EPUB button stays visible without inline bilingual style swatches/CSS.
-        composeRule.onNodeWithTag("export_save_epub_button").assertIsDisplayed()
+        // Style summary row renders above Save and Share EPUB buttons without inline controls.
         composeRule.onNodeWithTag("bilingual_style_summary_row").assertIsDisplayed()
+        composeRule.onNodeWithTag("export_save_epub_button").assertIsDisplayed()
+        composeRule.onNodeWithTag("export_share_epub_button").assertIsDisplayed()
         composeRule.onNodeWithTag("bilingual_style_panel").assertDoesNotExist()
+        val summaryBounds = composeRule.onNodeWithTag("bilingual_style_summary_row").getUnclippedBoundsInRoot()
+        val saveBounds = composeRule.onNodeWithTag("export_save_epub_button").getUnclippedBoundsInRoot()
+        val shareBounds = composeRule.onNodeWithTag("export_share_epub_button").getUnclippedBoundsInRoot()
+        assertTrue(summaryBounds.bottom <= saveBounds.top)
+        assertTrue(summaryBounds.bottom <= shareBounds.top)
 
-        // Opening the style editor shows the full panel inside a dialog.
+        // Opening the style editor shows a single title and keeps the live preview visible while scrolling.
         composeRule.onNodeWithTag("bilingual_style_open_button").performClick()
         composeRule.onNodeWithTag("bilingual_style_panel").assertIsDisplayed()
-        composeRule.onNodeWithText("Concluir").performClick()
+        composeRule.onNodeWithTag("bilingual_style_preview").assertIsDisplayed()
+        composeRule.onAllNodes(hasText("Estilo do EPUB bilíngue") and hasAnyAncestor(isDialog()))
+            .assertCountEquals(1)
+        composeRule.onNodeWithText("CSS personalizado (avançado)", substring = true)
+            .performScrollTo()
+            .assertIsDisplayed()
+        composeRule.onNodeWithTag("bilingual_style_preview").assertIsDisplayed()
+        composeRule.onNodeWithText("Cancelar").performClick()
         composeRule.onNodeWithTag("bilingual_style_panel").assertDoesNotExist()
+    }
+
+    @Test
+    fun bilingualStyleDialog_cancelDiscardsDraftAndApplyPersistsChanges() {
+        val block = ReviewBlockItem(
+            chunkId = 1L,
+            chunkIndex = 0,
+            spineIndex = 0,
+            blockInChunkIndex = 0,
+            globalIndex = 1,
+            originalText = "Call me Ishmael.",
+            translatedText = "Chame-me de Ismael.",
+            status = "COMPLETED",
+        )
+        val initialStyle = BilingualStyleConfig(
+            placement = BilingualPlacement.ABOVE,
+            preset = BilingualStylePreset.ITALIC_SUBTLE,
+        )
+        var state by mutableStateOf(
+            baseUiState(listOf(block)).copy(
+                exportMode = io.github.playertwo1.bookconverter.core.epub.EpubExportMode.BILINGUAL,
+                bilingualStyle = initialStyle,
+            ),
+        )
+        val appliedStyles = mutableListOf<BilingualStyleConfig>()
+
+        composeRule.setContent {
+            BookconverterTheme(themeMode = AppThemeMode.AMOLED) {
+                ReviewExportContent(
+                    uiState = state,
+                    onBack = {},
+                    onApplyBilingualStyle = { updated ->
+                        appliedStyles += updated
+                        state = state.copy(bilingualStyle = updated)
+                    },
+                )
+            }
+        }
+
+        composeRule.onNodeWithTag("review_tab_exportar").performClick()
+        composeRule.onNodeWithTag("bilingual_style_summary_row")
+            .assertTextContains(initialStyle.summaryLabel(), substring = true)
+
+        // Modifying options and tapping Restaurar padrão then Cancelar discards all edits.
+        composeRule.onNodeWithTag("bilingual_style_open_button").performClick()
+        composeRule.onNodeWithText("À direita do original").performClick()
+        composeRule.onNodeWithText("Restaurar padrão").performClick()
+        composeRule.onNodeWithText("Cancelar").performClick()
+        composeRule.onNodeWithTag("bilingual_style_panel").assertDoesNotExist()
+        assertTrue(appliedStyles.isEmpty())
+        assertEquals(initialStyle, state.bilingualStyle)
+        composeRule.onNodeWithTag("bilingual_style_summary_row")
+            .assertTextContains(initialStyle.summaryLabel(), substring = true)
+
+        // Editing and tapping Aplicar commits the draft and updates the summary row.
+        composeRule.onNodeWithTag("bilingual_style_open_button").performClick()
+        composeRule.onNodeWithText("À direita do original").performClick()
+        composeRule.onNodeWithText("8%").performClick()
+        composeRule.onNodeWithText("Destaque").performClick()
+        composeRule.onNodeWithText("Aplicar").performClick()
+        composeRule.onNodeWithTag("bilingual_style_panel").assertDoesNotExist()
+
+        val expected = BilingualStyleConfig(
+            placement = BilingualPlacement.RIGHT,
+            preset = BilingualStylePreset.INDENTED_CARD,
+            columnGapPercent = 8,
+        )
+        assertEquals(listOf(expected), appliedStyles)
+        assertEquals(expected, state.bilingualStyle)
+        composeRule.onNodeWithTag("bilingual_style_summary_row")
+            .assertTextContains(expected.summaryLabel(), substring = true)
     }
 
     @Test

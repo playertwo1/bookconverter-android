@@ -262,4 +262,52 @@ class BilingualStyleConfigTest {
             source.contains(".bc-bilingual-trans"),
         )
     }
+
+    @Test
+    fun bilingualStyleConfigSaverRoundTripsAndClampsColumnGap() {
+        val scope = androidx.compose.runtime.saveable.SaverScope { true }
+        val custom = BilingualStyleConfig(
+            placement = BilingualPlacement.RIGHT,
+            preset = BilingualStylePreset.INDENTED_CARD,
+            originalColorHex = "#1F2937",
+            translatedColorHex = "#1D4ED8",
+            customCss = "font-style: italic;",
+            columnGapPercent = 99,
+        )
+        val saved = with(BilingualStyleConfigSaver) { scope.save(custom) }
+        assertNotNull(saved)
+        val restored = BilingualStyleConfigSaver.restore(saved!!)
+        assertEquals(
+            custom.copy(columnGapPercent = BilingualStyleConfig.MAX_COLUMN_GAP_PERCENT),
+            restored,
+        )
+    }
+
+    @Test
+    fun bilingualExportRowOrderingAndDialogContractsHold() {
+        fun resolve(path: String): String {
+            val file = listOf(java.io.File("src/main/java/$path"), java.io.File("app/src/main/java/$path"))
+                .firstOrNull { it.isFile }
+                ?: error("$path not found")
+            return file.readText()
+        }
+
+        val screenSrc = resolve("io/github/playertwo1/bookconverter/ui/review/ReviewExportScreen.kt")
+        val summaryIdx = screenSrc.indexOf("BilingualStyleSummaryRow(")
+        val saveBtnIdx = screenSrc.indexOf("testTag(\"export_save_epub_button\")")
+        assertTrue("BilingualStyleSummaryRow must render before export_save_epub_button", summaryIdx in 0 until saveBtnIdx)
+
+        val panelSrc = resolve("io/github/playertwo1/bookconverter/ui/review/BilingualStylePanel.kt")
+        val dialogSection = panelSrc.substringAfter("internal fun BilingualStyleDialog(")
+            .substringBefore("private fun BilingualStylePreviewHeader(")
+        assertTrue("BilingualStyleDialog must expose Aplicar button", dialogSection.contains("Text(\"Aplicar\""))
+        assertFalse("BilingualStyleDialog must keep Cancelar dismiss button", dialogSection.contains("dismissButton = null"))
+        assertTrue("BilingualStyleDialog must pin BilingualStylePreviewHeader", dialogSection.contains("pinnedHeader = {"))
+
+        val vmSrc = resolve("io/github/playertwo1/bookconverter/ui/review/ReviewExportViewModel.kt")
+        assertTrue(
+            "ReviewExportViewModel must expose applyBilingualStyle(config: BilingualStyleConfig)",
+            vmSrc.contains("fun applyBilingualStyle(config: BilingualStyleConfig)"),
+        )
+    }
 }
