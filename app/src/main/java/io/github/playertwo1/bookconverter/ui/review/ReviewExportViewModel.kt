@@ -37,6 +37,7 @@ import io.github.playertwo1.bookconverter.data.DriveUploadGateway
 import io.github.playertwo1.bookconverter.data.EpubExportPipeline
 import io.github.playertwo1.bookconverter.data.ExportCacheDirs
 import io.github.playertwo1.bookconverter.data.GoogleDriveSettings
+import io.github.playertwo1.bookconverter.data.JobStatus
 import io.github.playertwo1.bookconverter.data.LoadedTranslationJobContext
 import io.github.playertwo1.bookconverter.data.PdfExporter
 import io.github.playertwo1.bookconverter.data.ProviderSettings
@@ -1018,6 +1019,7 @@ data class ReviewExportUiState(
     val chapters: List<ReviewChapterOption> = emptyList(),
     val chapterTitlesBySpine: Map<Int, String> = emptyMap(),
     val searchQuery: String = "",
+    val appliedSearchQuery: String? = null,
     val filter: ReviewFilter = ReviewFilter.TODOS,
     val selectedSpineIndex: Int? = null,
     val totalBlocksCount: Int = 0,
@@ -1040,6 +1042,15 @@ data class ReviewExportUiState(
 ) {
     val hasActiveFilters: Boolean
         get() = filter != ReviewFilter.TODOS || selectedSpineIndex != null || searchQuery.isNotBlank()
+
+    val effectiveSearchQuery: String
+        get() = appliedSearchQuery ?: searchQuery
+
+    val isSearchFilterPending: Boolean
+        get() = appliedSearchQuery != null && appliedSearchQuery != searchQuery
+
+    val isBackgroundTranslationActive: Boolean
+        get() = job?.status in JobStatus.RUNNABLE_STATUSES
 
     val isBusy: Boolean
         get() = when {
@@ -1066,6 +1077,7 @@ internal data class DecodedChunksSnapshot(
 internal data class FilteredReviewSnapshot(
     val data: DecodedChunksSnapshot = DecodedChunksSnapshot(),
     val filteredBlocks: List<ReviewBlockItem> = emptyList(),
+    val appliedSearchQuery: String = "",
 )
 
 internal const val REVIEW_SEARCH_DEBOUNCE_MS = 200L
@@ -1498,6 +1510,7 @@ internal class ReviewFilterController(
                 selectedSpineIndex = selectedSpine,
                 searchQuery = debouncedQuery,
             ),
+            appliedSearchQuery = debouncedQuery,
         )
     }.flowOn(filterDispatcher)
 }
@@ -1561,12 +1574,19 @@ internal fun describeActiveFilterScope(
     return parts.joinToString(" · ")
 }
 
+internal data class PendingBatchRetranslateRequest(
+    val targets: List<ReviewBlockKey>,
+    val isRetranslateAll: Boolean,
+    val scopeDescription: String,
+)
+
 internal fun batchRetranslateButtonLabel(
     filter: ReviewFilter,
     count: Int,
     hasChapterOrSearchFilter: Boolean,
 ): String = when {
     count <= 1 -> "Retraduzir 1 bloco"
+    filter == ReviewFilter.TODOS && !hasChapterOrSearchFilter -> "Retraduzir tudo ($count)"
     filter == ReviewFilter.PENDENTES && !hasChapterOrSearchFilter -> "Retraduzir pendentes ($count)"
     else -> "Retraduzir filtrados ($count)"
 }
@@ -2388,6 +2408,7 @@ class ReviewExportViewModel(private val app: Application) : AndroidViewModel(app
             chapters = data.chapters,
             chapterTitlesBySpine = data.chapterTitlesBySpine,
             searchQuery = rawSearchQuery,
+            appliedSearchQuery = filtered.appliedSearchQuery,
             filter = rawFilter,
             selectedSpineIndex = rawSelectedSpine,
             totalBlocksCount = data.totalBlocksCount,
@@ -2921,14 +2942,26 @@ class ReviewExportViewModel(private val app: Application) : AndroidViewModel(app
         }
     }
 
+    fun startRetranslateAll() {
+        val allTargets = uiState.value.blocks.map { ReviewBlockKey(it.chunkId, it.blockInChunkIndex) }
+        if (allTargets.isEmpty()) return
+        startBatchRetranslation(allTargets)
+    }
+
     fun startBatchRetranslation(
         targets: List<ReviewBlockKey> = uiState.value.filteredBlocks.map { ReviewBlockKey(it.chunkId, it.blockInChunkIndex) },
     ) {
+        if (uiState.value.isBackgroundTranslationActive) return
         runWithRetranslationConsent {
             var resolvedContext: ResolvedRetranslationContext? = null
             batchRunner.start(
                 targets = targets,
                 precheck = {
+                    val activeJobId = uiState.value.job?.id ?: jobIdFlow.value
+                    val latestJob = activeJobId?.let { dao.jobById(it) } ?: uiState.value.job
+                    if (latestJob?.status in JobStatus.RUNNABLE_STATUSES) {
+                        error("Pause ou aguarde a tradução em andamento antes de retraduzir em lote.")
+                    }
                     resolvedContext = resolveRetranslationContext()
                 },
                 retranslateSingle = { target ->

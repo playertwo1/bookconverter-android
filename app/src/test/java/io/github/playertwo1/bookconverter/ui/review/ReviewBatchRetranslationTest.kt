@@ -334,7 +334,8 @@ class ReviewBatchRetranslationTest {
         assertEquals("Retraduzir 1 bloco", batchRetranslateButtonLabel(ReviewFilter.PENDENTES, 1, false))
         assertEquals("Retraduzir pendentes (5)", batchRetranslateButtonLabel(ReviewFilter.PENDENTES, 5, false))
         assertEquals("Retraduzir filtrados (5)", batchRetranslateButtonLabel(ReviewFilter.PENDENTES, 5, true))
-        assertEquals("Retraduzir filtrados (8)", batchRetranslateButtonLabel(ReviewFilter.TODOS, 8, false))
+        assertEquals("Retraduzir tudo (8)", batchRetranslateButtonLabel(ReviewFilter.TODOS, 8, false))
+        assertEquals("Retraduzir filtrados (8)", batchRetranslateButtonLabel(ReviewFilter.TODOS, 8, true))
 
         assertEquals(
             "Lote concluído: 3 de 3 blocos retraduzidos.",
