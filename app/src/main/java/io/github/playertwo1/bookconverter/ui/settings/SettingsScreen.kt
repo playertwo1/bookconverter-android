@@ -79,6 +79,7 @@ import io.github.playertwo1.bookconverter.data.PlayServicesDriveAuthClient
 import io.github.playertwo1.bookconverter.ui.components.AdaptiveControlsDefaults
 import io.github.playertwo1.bookconverter.ui.components.AdaptiveFormDialog
 import io.github.playertwo1.bookconverter.ui.components.AdaptiveInsetContainer
+import io.github.playertwo1.bookconverter.ui.components.AdaptiveOutlinedButton
 import io.github.playertwo1.bookconverter.ui.components.AdaptiveSelectableOptionRow
 import io.github.playertwo1.bookconverter.ui.components.AdaptiveSwitchRow
 import io.github.playertwo1.bookconverter.ui.components.AdaptiveTwoColumnRow
@@ -100,8 +101,8 @@ import io.github.playertwo1.bookconverter.ui.theme.rememberReducedMotionEnabled
 @Composable
 fun SettingsScreen(
     onOpenProviders: () -> Unit,
-    onRestoreCompleted: (String) -> Unit = {},
     onOpenActivity: () -> Unit = {},
+    onRestoreCompleted: (String) -> Unit = {},
 ) {
     val app = LocalContext.current.applicationContext as Application
     val vm: SettingsViewModel = viewModel { SettingsViewModel(app) }
@@ -215,9 +216,9 @@ fun SettingsScreen(
                 onSendTestFile = vm::sendDriveTestFile,
                 onRetryPendingUploads = vm::retryPendingDriveUploads,
                 onRecreateFolder = vm::recreateDriveFolder,
+                onOpenActivity = onOpenActivity,
                 onRequestDisconnect = { showDisconnectDriveDialog = true },
                 onAutoUploadChange = vm::setDriveAutoUpload,
-                onOpenActivity = onOpenActivity,
             )
 
             TranslationCacheSettingsCard(
@@ -637,6 +638,54 @@ private enum class DriveConnectionStep {
     CONNECTED,
 }
 
+internal enum class DriveHealthStatus {
+    HEALTHY,
+    ATTENTION_REQUIRED,
+    PERMANENT_FAILURE,
+    RETRYING,
+}
+
+internal data class DriveHealthBadge(
+    val status: DriveHealthStatus,
+    val label: String,
+    val tone: EditorialTone,
+    val isHealthy: Boolean,
+)
+
+internal fun resolveDriveHealthBadge(state: SettingsUiState): DriveHealthBadge = when {
+    state.driveNeedsReconnectCount > 0 || state.driveFolderInaccessibleCount > 0 -> DriveHealthBadge(
+        status = DriveHealthStatus.ATTENTION_REQUIRED,
+        label = "Atenção",
+        tone = EditorialTone.Danger,
+        isHealthy = false,
+    )
+    state.drivePermanentFailuresCount > 0 -> DriveHealthBadge(
+        status = DriveHealthStatus.PERMANENT_FAILURE,
+        label = "Atenção",
+        tone = EditorialTone.Danger,
+        isHealthy = false,
+    )
+    state.driveFailedUploadsCount > 0 -> DriveHealthBadge(
+        status = DriveHealthStatus.RETRYING,
+        label = "Atenção",
+        tone = EditorialTone.Warning,
+        isHealthy = false,
+    )
+    else -> DriveHealthBadge(
+        status = DriveHealthStatus.HEALTHY,
+        label = "Conectado",
+        tone = EditorialTone.Positive,
+        isHealthy = true,
+    )
+}
+
+internal fun formatAffectedBooksSummary(titles: List<String>, maxPreview: Int = 2): String {
+    if (titles.isEmpty()) return ""
+    val preview = titles.take(maxPreview).joinToString(", ")
+    val remaining = titles.size - maxPreview
+    return if (remaining > 0) "$preview e mais $remaining" else preview
+}
+
 @Composable
 private fun GoogleDriveSettingsCard(
     state: SettingsUiState,
@@ -644,19 +693,31 @@ private fun GoogleDriveSettingsCard(
     onSendTestFile: () -> Unit,
     onRetryPendingUploads: () -> Unit,
     onRecreateFolder: () -> Unit,
+    onOpenActivity: () -> Unit,
     onRequestDisconnect: () -> Unit,
     onAutoUploadChange: (Boolean) -> Unit,
-    onOpenActivity: () -> Unit = {},
 ) {
     val motion = BookconverterTheme.motion
     val reducedMotion = rememberReducedMotionEnabled()
     val stateDurationMs = motion.durationOrZero(motion.stateChangeMs, reducedMotion)
-    val hasDriveAttention = state.driveNeedsReconnectCount > 0 || state.driveFolderInaccessibleCount > 0
     val connectionStep = when {
         state.isDriveConnected -> DriveConnectionStep.CONNECTED
         state.isDriveLoading -> DriveConnectionStep.CONNECTING
         else -> DriveConnectionStep.DISCONNECTED
     }
+    val healthBadge = resolveDriveHealthBadge(state)
+    val healthIcon = if (healthBadge.isHealthy) EditorialIcons.CheckCircle else EditorialIcons.WarningCircle
+    val healthIconTint = when (healthBadge.tone) {
+        EditorialTone.Positive -> BookconverterTheme.colors.positive
+        EditorialTone.Warning -> BookconverterTheme.colors.warning
+        EditorialTone.Danger -> BookconverterTheme.colors.danger
+        else -> BookconverterTheme.colors.textSecondary
+    }
+    val hasAnyDriveQueueItems = state.driveNeedsReconnectCount > 0 ||
+        state.driveFolderInaccessibleCount > 0 ||
+        state.drivePermanentFailuresCount > 0 ||
+        state.drivePendingUploadsCount > 0 ||
+        state.driveFailedUploadsCount > 0
 
     Column(
         Modifier
@@ -679,19 +740,11 @@ private fun GoogleDriveSettingsCard(
                 modifier = Modifier.weight(1f),
             )
             if (state.isDriveConnected) {
-                if (hasDriveAttention) {
-                    EditorialStatusPill(
-                        label = "Atenção",
-                        tone = EditorialTone.Danger,
-                        icon = EditorialIcons.WarningCircle,
-                    )
-                } else {
-                    EditorialStatusPill(
-                        label = "Conectado",
-                        tone = EditorialTone.Positive,
-                        icon = EditorialIcons.CheckCircle,
-                    )
-                }
+                EditorialStatusPill(
+                    label = healthBadge.label,
+                    tone = healthBadge.tone,
+                    icon = healthIcon,
+                )
             }
         }
         Text(
@@ -771,17 +824,9 @@ private fun GoogleDriveSettingsCard(
                                 )
                             }
                             Icon(
-                                imageVector = if (hasDriveAttention) {
-                                    EditorialIcons.WarningCircle
-                                } else {
-                                    EditorialIcons.CheckCircle
-                                },
+                                imageVector = healthIcon,
                                 contentDescription = null,
-                                tint = if (hasDriveAttention) {
-                                    BookconverterTheme.colors.danger
-                                } else {
-                                    BookconverterTheme.colors.positive
-                                },
+                                tint = healthIconTint,
                                 modifier = Modifier.size(18.dp),
                             )
                         }
@@ -924,8 +969,9 @@ private fun GoogleDriveSettingsCard(
 
         if (state.driveNeedsReconnectCount > 0) {
             Spacer(Modifier.height(12.dp))
+            val suffix = formatAffectedBooksSummary(state.driveReconnectBookTitles).takeIf { it.isNotBlank() }?.let { " ($it)" } ?: ""
             StatusBanner(
-                text = "Reconectar para enviar (${state.driveNeedsReconnectCount} envio(s) aguardando autorização).",
+                text = "Reconectar para enviar: ${state.driveNeedsReconnectCount} envio(s) aguardando autorização$suffix.",
                 color = BookconverterTheme.colors.danger,
             )
             Spacer(Modifier.height(8.dp))
@@ -934,14 +980,19 @@ private fun GoogleDriveSettingsCard(
                 enabled = !state.isDriveLoading,
                 modifier = Modifier.fillMaxWidth(),
             ) {
-                Text("Reconectar", fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                Text(
+                    if (state.isDriveLoading) "Reconectando..." else "Reconectar",
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.SemiBold,
+                )
             }
         }
 
         if (state.driveFolderInaccessibleCount > 0) {
             Spacer(Modifier.height(12.dp))
+            val suffix = formatAffectedBooksSummary(state.driveFolderInaccessibleBookTitles).takeIf { it.isNotBlank() }?.let { " ($it)" } ?: ""
             StatusBanner(
-                text = "Pasta inacessível no Google Drive (${state.driveFolderInaccessibleCount} envio(s) bloqueado(s)).",
+                text = "Pasta inacessível no Google Drive: ${state.driveFolderInaccessibleCount} envio(s) bloqueado(s)$suffix.",
                 color = BookconverterTheme.colors.danger,
             )
             Spacer(Modifier.height(8.dp))
@@ -954,28 +1005,13 @@ private fun GoogleDriveSettingsCard(
             }
         }
 
-        if (state.drivePermanentFailedCount > 0) {
+        if (state.drivePermanentFailuresCount > 0) {
             Spacer(Modifier.height(12.dp))
-            val titlesPreview = state.driveAttentionBookTitles.take(2).joinToString(", ")
-            val suffix = if (titlesPreview.isNotBlank()) " ($titlesPreview)" else ""
+            val suffix = formatAffectedBooksSummary(state.drivePermanentFailureBookTitles).takeIf { it.isNotBlank() }?.let { ": $it" } ?: ""
             StatusBanner(
-                text = "Falha permanente em ${state.drivePermanentFailedCount} envio(s) ao Google Drive$suffix.",
+                text = "Falha permanente em ${state.drivePermanentFailuresCount} envio(s)$suffix. Abra Atividade para ver o motivo ou dispensar.",
                 color = BookconverterTheme.colors.danger,
             )
-            Spacer(Modifier.height(8.dp))
-            Button(
-                onClick = onOpenActivity,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .defaultMinSize(minHeight = 48.dp),
-                shape = RoundedCornerShape(BookconverterTheme.radii.control),
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = BookconverterTheme.colors.field,
-                    contentColor = BookconverterTheme.colors.textPrimary,
-                ),
-            ) {
-                Text("Gerenciar envios em Atividade", fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
-            }
         }
 
         val totalQueuedUploads = state.drivePendingUploadsCount + state.driveFailedUploadsCount
@@ -996,6 +1032,18 @@ private fun GoogleDriveSettingsCard(
                     fontSize = 14.sp,
                     fontWeight = FontWeight.SemiBold,
                 )
+            }
+        }
+
+        if (hasAnyDriveQueueItems) {
+            Spacer(Modifier.height(8.dp))
+            AdaptiveOutlinedButton(
+                onClick = onOpenActivity,
+                modifier = Modifier.fillMaxWidth(),
+                minHeight = AdaptiveControlsDefaults.MinTouchTargetHeight,
+                shape = RoundedCornerShape(BookconverterTheme.radii.control),
+            ) {
+                Text("Ver fila em Atividade", fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
             }
         }
 

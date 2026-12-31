@@ -84,13 +84,14 @@ enum class Tab(val label: String) {
 
 @Composable
 fun AppScaffold(
-    initialRestoreMessage: String? = null,
+    initialTab: Tab = Tab.Biblioteca,
     requestedTab: Tab? = null,
     onRequestedTabConsumed: () -> Unit = {},
+    initialRestoreMessage: String? = null,
     onRestoreCompleted: (String) -> Unit = {},
 ) {
     val screenStores: ScreenStoreRegistry = viewModel()
-    var tab by rememberSaveable { mutableStateOf(Tab.Biblioteca) }
+    var tab by rememberSaveable { mutableStateOf(initialTab) }
     var detailBackStack by rememberSaveable(stateSaver = DetailBackStackSaver) {
         mutableStateOf<List<DetailDestination>>(emptyList())
     }
@@ -109,14 +110,6 @@ fun AppScaffold(
     var pendingScannedPdfUri by rememberSaveable { mutableStateOf<String?>(null) }
     var restoreBannerMessage by rememberSaveable { mutableStateOf(initialRestoreMessage) }
     var libraryStatusMessage by rememberSaveable { mutableStateOf<String?>(null) }
-
-    val pushDetail: (DetailDestination) -> Unit = { destination ->
-        detailBackStack = pushDetailDestination(detailBackStack, destination)
-    }
-    val popDetail: () -> Unit = {
-        detailBackStack = popDetailDestination(detailBackStack)
-    }
-
     LaunchedEffect(requestedTab) {
         if (requestedTab != null) {
             detailBackStack = emptyList()
@@ -127,11 +120,18 @@ fun AppScaffold(
             showQuickTranslate = false
             showPdfConversion = false
             showScannedPdf = false
+            pendingScannedPdfUri = null
             tab = requestedTab
             onRequestedTabConsumed()
         }
     }
 
+    val pushDetail: (DetailDestination) -> Unit = { destination ->
+        detailBackStack = pushDetailDestination(detailBackStack, destination)
+    }
+    val popDetail: () -> Unit = {
+        detailBackStack = popDetailDestination(detailBackStack)
+    }
     val currentDetail = detailBackStack.lastOrNull()
     val detailTransition = updateTransition(targetState = currentDetail, label = "detail-navigation-transition")
     val activeStoreKeys = remember(

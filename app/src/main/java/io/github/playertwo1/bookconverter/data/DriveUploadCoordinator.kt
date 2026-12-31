@@ -124,14 +124,24 @@ internal enum class DriveProcessOutcome {
     RETRY,
 }
 
+internal data class DriveTaskRunOutcome(
+    val taskId: Long,
+    val bookTitle: String,
+    val fileName: String,
+    val status: String,
+    val lastError: String?,
+)
+
 internal data class DriveProcessReport(
     val outcome: DriveProcessOutcome,
-    val needsReconnect: List<DriveUploadTask> = emptyList(),
-    val folderInaccessible: List<DriveUploadTask> = emptyList(),
-    val failedPermanent: List<DriveUploadTask> = emptyList(),
+    val completed: List<DriveTaskRunOutcome> = emptyList(),
+    val needsReconnect: List<DriveTaskRunOutcome> = emptyList(),
+    val folderInaccessible: List<DriveTaskRunOutcome> = emptyList(),
+    val failedPermanent: List<DriveTaskRunOutcome> = emptyList(),
+    val retriesExhausted: List<DriveTaskRunOutcome> = emptyList(),
 ) {
-    val hasAttentionItems: Boolean
-        get() = needsReconnect.isNotEmpty() || folderInaccessible.isNotEmpty() || failedPermanent.isNotEmpty()
+    val attentionItems: List<DriveTaskRunOutcome>
+        get() = needsReconnect + folderInaccessible + failedPermanent + retriesExhausted
 }
 
 class DriveUploadCoordinator internal constructor(
@@ -143,6 +153,7 @@ class DriveUploadCoordinator internal constructor(
     private val exportsDir: File,
     private val scheduleWorker: (newTask: Boolean) -> Unit,
     private val cancelWorker: () -> Unit,
+    private val clearAttentionNotification: () -> Unit = {},
     private val now: () -> Long = System::currentTimeMillis,
 ) {
     constructor(
@@ -158,6 +169,7 @@ class DriveUploadCoordinator internal constructor(
         exportsDir = ExportCacheDirs.driveUploads(context.applicationContext.cacheDir),
         scheduleWorker = { newTask -> DriveUploadWorker.enqueue(context.applicationContext, newTask) },
         cancelWorker = { DriveUploadWorker.cancel(context.applicationContext) },
+        clearAttentionNotification = { DriveUploadWorker.clearAttentionNotification(context.applicationContext) },
     )
 
     suspend fun enqueueUploadForCompletedJob(jobId: Long): Boolean {
@@ -202,49 +214,45 @@ class DriveUploadCoordinator internal constructor(
         if (tasks.isEmpty()) return DriveProcessReport(DriveProcessOutcome.DONE)
 
         var shouldRetry = false
-        val needsReconnect = mutableListOf<DriveUploadTask>()
-        val folderInaccessible = mutableListOf<DriveUploadTask>()
-        val failedPermanent = mutableListOf<DriveUploadTask>()
+        val completed = mutableListOf<DriveTaskRunOutcome>()
+        val needsReconnect = mutableListOf<DriveTaskRunOutcome>()
+        val folderInaccessible = mutableListOf<DriveTaskRunOutcome>()
+        val failedPermanent = mutableListOf<DriveTaskRunOutcome>()
+        val retriesExhausted = mutableListOf<DriveTaskRunOutcome>()
         for (task in tasks) {
             val outcome = processSingleTask(task)
             if (outcome == DriveProcessOutcome.RETRY) {
                 shouldRetry = true
             }
-            val updated = driveUploads.byId(task.id)
-            when (updated?.status) {
-                DriveUploadStatus.NEEDS_RECONNECT -> needsReconnect += updated
-                DriveUploadStatus.FOLDER_INACCESSIBLE -> folderInaccessible += updated
-                DriveUploadStatus.FAILED_PERMANENT -> failedPermanent += updated
+            val updated = driveUploads.byId(task.id) ?: continue
+            val item = DriveTaskRunOutcome(
+                taskId = updated.id,
+                bookTitle = updated.bookTitle,
+                fileName = updated.fileName,
+                status = updated.status,
+                lastError = updated.lastError,
+            )
+            when (updated.status) {
+                DriveUploadStatus.COMPLETED -> completed += item
+                DriveUploadStatus.NEEDS_RECONNECT -> needsReconnect += item
+                DriveUploadStatus.FOLDER_INACCESSIBLE -> folderInaccessible += item
+                DriveUploadStatus.FAILED_PERMANENT -> failedPermanent += item
+                DriveUploadStatus.FAILED_RETRYABLE -> retriesExhausted += item
             }
         }
         return DriveProcessReport(
             outcome = if (shouldRetry) DriveProcessOutcome.RETRY else DriveProcessOutcome.DONE,
+            completed = completed,
             needsReconnect = needsReconnect,
             folderInaccessible = folderInaccessible,
             failedPermanent = failedPermanent,
+            retriesExhausted = retriesExhausted,
         )
     }
-
-    suspend fun retryTask(taskId: Long): Boolean {
-        val updated = driveUploads.retryTask(taskId, now())
-        if (updated > 0) {
-            scheduleWorker(true)
-            return true
-        }
-        return false
-    }
-
-    suspend fun dismissTask(taskId: Long): Boolean = driveUploads.dismissTask(taskId, now()) > 0
 
     @Suppress("TooGenericExceptionCaught")
     private suspend fun processSingleTask(task: DriveUploadTask): DriveProcessOutcome {
-        driveUploads.markStatus(
-            id = task.id,
-            status = DriveUploadStatus.UPLOADING,
-            attemptCount = task.attemptCount,
-            lastError = task.lastError,
-            updatedAt = now(),
-        )
+        if (driveUploads.claimForUpload(task.id, now()) == 0) return DriveProcessOutcome.DONE
 
         val token = when (val tokenResult = backend.ensureAccessToken()) {
             is DriveTokenResult.Token -> tokenResult.accessToken
@@ -451,6 +459,7 @@ class DriveUploadCoordinator internal constructor(
     suspend fun requeueAndSchedulePending() {
         val email = backend.accountEmail ?: return
         driveUploads.requeueRecoverableForAccount(email, now())
+        clearAttentionNotification()
         if (driveUploads.pendingForAccount(email).isNotEmpty()) {
             scheduleWorker(true)
         }
@@ -461,10 +470,34 @@ class DriveUploadCoordinator internal constructor(
             ?: throw ProviderError(401, "Google Drive não conectado", ErrorKind.SIGNED_OUT)
         val folder = backend.recreateAppFolder()
         driveUploads.updateFolderForAccount(email, folder.id, folder.name, now())
+        clearAttentionNotification()
         if (driveUploads.pendingForAccount(email).isNotEmpty()) {
             scheduleWorker(true)
         }
         return folder
+    }
+
+    /** Fails instead of requeuing when the connected account could never process the task. */
+    suspend fun retryTask(taskId: Long): Boolean {
+        val task = driveUploads.byId(taskId) ?: return false
+        check(backend.isConnected && backend.accountEmail != null) {
+            "O Google Drive está desconectado. Conecte a conta em Ajustes."
+        }
+        check(backend.accountEmail == task.accountEmail) {
+            "Este envio é da conta ${task.accountEmail}. Conecte essa conta em Ajustes."
+        }
+        val updated = driveUploads.requeueTask(taskId, now()) > 0
+        if (updated) {
+            clearAttentionNotification()
+            scheduleWorker(true)
+        }
+        return updated
+    }
+
+    suspend fun dismissTask(taskId: Long): Boolean {
+        val dismissed = driveUploads.dismissTask(taskId, now()) > 0
+        if (dismissed) clearAttentionNotification()
+        return dismissed
     }
 
     suspend fun disconnectAndCancelPending() {
@@ -474,6 +507,7 @@ class DriveUploadCoordinator internal constructor(
         }
         backend.clearAuth()
         cancelWorker()
+        clearAttentionNotification()
     }
 
     companion object {

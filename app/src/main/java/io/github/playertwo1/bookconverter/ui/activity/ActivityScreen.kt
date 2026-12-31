@@ -66,7 +66,6 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import io.github.playertwo1.bookconverter.core.translate.ModelPricing
 import io.github.playertwo1.bookconverter.data.DriveUploadStatus
-import io.github.playertwo1.bookconverter.data.DriveUploadTask
 import io.github.playertwo1.bookconverter.data.JobStatus
 import io.github.playertwo1.bookconverter.data.JobWithBook
 import io.github.playertwo1.bookconverter.ui.components.AdaptiveControlsDefaults
@@ -106,6 +105,8 @@ fun ActivityScreen(
     var pendingActionType by rememberSaveable { mutableStateOf<String?>(null) }
     var pendingBookTitle by rememberSaveable { mutableStateOf<String?>(null) }
     var budgetDialogJobId by rememberSaveable { mutableStateOf<Long?>(null) }
+    var dismissUploadId by rememberSaveable { mutableStateOf<Long?>(null) }
+    var dismissUploadTitle by rememberSaveable { mutableStateOf("") }
 
     LaunchedEffect(uiState.feedback) {
         val banner = uiState.feedback ?: return@LaunchedEffect
@@ -148,25 +149,32 @@ fun ActivityScreen(
                 } else {
                     // 0. Google Drive Uploads Section
                     if (uiState.driveUploads.isNotEmpty()) {
-                        item {
-                            val hasAttention = uiState.driveUploads.any { task ->
-                                task.status == DriveUploadStatus.NEEDS_RECONNECT ||
-                                    task.status == DriveUploadStatus.FOLDER_INACCESSIBLE ||
-                                    task.status == DriveUploadStatus.FAILED_PERMANENT
-                            }
+                        item(key = "drive-uploads-header") {
                             DriveUploadsSectionHeader(
                                 count = uiState.driveUploads.size,
-                                isAttention = hasAttention,
+                                hasBlockingOrPermanentError = uiState.driveUploads.any {
+                                    it.requiredAccountEmail != null ||
+                                        it.status == DriveUploadStatus.NEEDS_RECONNECT ||
+                                        it.status == DriveUploadStatus.FOLDER_INACCESSIBLE ||
+                                        it.status == DriveUploadStatus.FAILED_PERMANENT
+                                },
                             )
                         }
-                        items(uiState.driveUploads, key = { "drive_${it.id}" }) { task ->
-                            DriveUploadTaskCard(
-                                task = task,
-                                onOpenSettings = onOpenSettings,
-                                onRetry = { vm.retryDriveUpload(task.id) },
-                                onDismiss = { vm.dismissDriveUpload(task.id) },
+                        items(uiState.driveUploads, key = { "drive-upload-${it.id}" }) { upload ->
+                            DriveUploadCard(
+                                item = upload,
+                                onRetry = { vm.retryDriveUpload(upload.id) },
+                                onReconnect = onOpenSettings,
+                                onRecreateFolder = vm::recreateDriveFolder,
+                                onDismiss = {
+                                    dismissUploadId = upload.id
+                                    dismissUploadTitle = upload.bookTitle
+                                },
                             )
                             Spacer(Modifier.height(12.dp))
+                        }
+                        item(key = "drive-uploads-spacer") {
+                            Spacer(Modifier.height(4.dp))
                         }
                     }
 
@@ -221,7 +229,7 @@ fun ActivityScreen(
                         items(uiState.historyJobs, key = { it.id }) { job ->
                             HistoryJobCard(
                                 job = job,
-                                isSyncedToDrive = job.id in uiState.completedDriveJobIds,
+                                completedDriveFolderName = uiState.completedDriveFoldersByJobId[job.id],
                                 onResume = { vm.resumeJob(job.id) },
                                 onOpenProviders = onOpenProviders,
                                 onStartNewTranslation = { onStartNewTranslation(job.bookId) },
@@ -271,6 +279,17 @@ fun ActivityScreen(
                 budgetDialogJobId = null
             },
             onDismiss = { budgetDialogJobId = null },
+        )
+    }
+
+    dismissUploadId?.let { uploadId ->
+        DismissDriveUploadDialog(
+            bookTitle = dismissUploadTitle,
+            onConfirm = {
+                vm.dismissDriveUpload(uploadId)
+                dismissUploadId = null
+            },
+            onDismiss = { dismissUploadId = null },
         )
     }
 
@@ -368,6 +387,289 @@ private fun SectionHeader(title: String) {
             bottom = BookconverterTheme.spacing.sm,
         ),
     )
+}
+
+@Composable
+private fun DriveUploadsSectionHeader(
+    count: Int,
+    hasBlockingOrPermanentError: Boolean,
+) {
+    val badgeColor = if (hasBlockingOrPermanentError) {
+        BookconverterTheme.colors.danger
+    } else {
+        BookconverterTheme.colors.accent
+    }
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(
+                top = BookconverterTheme.spacing.sm,
+                bottom = BookconverterTheme.spacing.sm,
+            ),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(BookconverterTheme.spacing.xs),
+    ) {
+        Text(
+            text = "Envios ao Google Drive",
+            color = BookconverterTheme.colors.textPrimary,
+            style = BookconverterTheme.typography.sectionHeading,
+            modifier = Modifier.semantics { heading() },
+        )
+        Box(
+            modifier = Modifier
+                .defaultMinSize(minWidth = 22.dp, minHeight = 22.dp)
+                .clip(CircleShape)
+                .background(badgeColor)
+                .padding(horizontal = 6.dp, vertical = 2.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(
+                text = count.toString(),
+                color = Color.White,
+                style = BookconverterTheme.typography.captionText,
+                fontWeight = FontWeight.Bold,
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun DriveUploadCard(
+    item: DriveUploadItemUi,
+    onRetry: () -> Unit,
+    onReconnect: () -> Unit,
+    onRecreateFolder: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    // A task from another account only moves again once that account is connected.
+    val displayStatus = if (item.requiredAccountEmail != null) DriveUploadStatus.NEEDS_RECONNECT else item.status
+    val (pillLabel, pillTone, pillIcon) = when (displayStatus) {
+        DriveUploadStatus.PENDING -> Triple("Na fila", EditorialTone.Neutral, EditorialIcons.Clock)
+        DriveUploadStatus.UPLOADING -> Triple("Enviando", EditorialTone.Accent, EditorialIcons.CloudUpload)
+        DriveUploadStatus.NEEDS_RECONNECT -> Triple("Reconectar necessário", EditorialTone.Danger, EditorialIcons.WarningCircle)
+        DriveUploadStatus.FOLDER_INACCESSIBLE -> Triple("Pasta inacessível", EditorialTone.Danger, EditorialIcons.WarningCircle)
+        DriveUploadStatus.FAILED_RETRYABLE -> Triple("Falha temporária", EditorialTone.Warning, EditorialIcons.WarningCircle)
+        DriveUploadStatus.FAILED_PERMANENT -> Triple("Falha permanente", EditorialTone.Danger, EditorialIcons.WarningCircle)
+        else -> Triple("Pendente", EditorialTone.Neutral, EditorialIcons.Clock)
+    }
+    val detailMessage = item.requiredAccountEmail?.let {
+        "Este envio é da conta $it. Conecte essa conta em Ajustes para retomar."
+    } ?: item.lastError?.takeIf { it.isNotBlank() } ?: when (item.status) {
+        DriveUploadStatus.PENDING -> "Aguardando envio para ${item.targetFolderName} no Google Drive."
+        DriveUploadStatus.UPLOADING -> "Enviando ${item.fileName} para ${item.targetFolderName}..."
+        DriveUploadStatus.NEEDS_RECONNECT -> "Sessão do Google Drive expirada. Reconecte para retomar o envio."
+        DriveUploadStatus.FOLDER_INACCESSIBLE -> "Pasta \"${item.targetFolderName}\" inacessível no Google Drive."
+        DriveUploadStatus.FAILED_RETRYABLE -> "Não foi possível concluir o envio. Tente novamente."
+        DriveUploadStatus.FAILED_PERMANENT -> "Não foi possível enviar este arquivo ao Google Drive."
+        else -> "Aguardando processamento no Google Drive."
+    }
+
+    M3Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("drive_upload_card_${item.id}"),
+        color = BookconverterTheme.colors.surface,
+        shape = RoundedCornerShape(BookconverterTheme.radii.card),
+        border = BorderStroke(1.dp, BookconverterTheme.colors.stroke),
+    ) {
+        Column(Modifier.padding(BookconverterTheme.spacing.md)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.Top,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Text(
+                    text = item.bookTitle,
+                    color = BookconverterTheme.colors.textPrimary,
+                    style = BookconverterTheme.typography.bookTitle,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(end = BookconverterTheme.spacing.xs),
+                )
+                EditorialStatusPill(
+                    label = pillLabel,
+                    tone = pillTone,
+                    icon = pillIcon,
+                )
+            }
+
+            Spacer(Modifier.height(BookconverterTheme.spacing.sm))
+
+            Text(
+                text = detailMessage,
+                color = BookconverterTheme.colors.textSecondary,
+                style = BookconverterTheme.typography.authorText,
+            )
+
+            when (displayStatus) {
+                DriveUploadStatus.NEEDS_RECONNECT -> {
+                    Spacer(Modifier.height(BookconverterTheme.spacing.md))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        PrimaryButton(
+                            onClick = onReconnect,
+                            modifier = Modifier
+                                .weight(1f)
+                                .semantics {
+                                    contentDescription = "Reconectar Google Drive para enviar ${item.bookTitle}"
+                                },
+                            minHeight = AdaptiveControlsDefaults.MinTouchTargetHeight,
+                        ) {
+                            Text("Reconectar", fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                        }
+                        TextButton(
+                            onClick = onDismiss,
+                            modifier = Modifier
+                                .defaultMinSize(minHeight = AdaptiveControlsDefaults.MinTouchTargetHeight)
+                                .semantics {
+                                    contentDescription = "Dispensar envio de ${item.bookTitle}"
+                                },
+                        ) {
+                            Text(
+                                "Dispensar",
+                                color = BookconverterTheme.colors.textSecondary,
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                        }
+                    }
+                }
+                DriveUploadStatus.FOLDER_INACCESSIBLE -> {
+                    Spacer(Modifier.height(BookconverterTheme.spacing.md))
+                    FlowRow(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        itemVerticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        PrimaryButton(
+                            onClick = onRecreateFolder,
+                            modifier = Modifier.semantics {
+                                contentDescription = "Recriar pasta BookConverter para enviar ${item.bookTitle}"
+                            },
+                            minHeight = AdaptiveControlsDefaults.MinTouchTargetHeight,
+                        ) {
+                            Text("Recriar pasta", fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                        }
+                        TextButton(
+                            onClick = onDismiss,
+                            modifier = Modifier
+                                .defaultMinSize(minHeight = AdaptiveControlsDefaults.MinTouchTargetHeight)
+                                .semantics {
+                                    contentDescription = "Dispensar envio de ${item.bookTitle}"
+                                },
+                        ) {
+                            Text(
+                                "Dispensar",
+                                color = BookconverterTheme.colors.textSecondary,
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                        }
+                    }
+                }
+                DriveUploadStatus.FAILED_RETRYABLE -> {
+                    Spacer(Modifier.height(BookconverterTheme.spacing.md))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        PrimaryButton(
+                            onClick = onRetry,
+                            modifier = Modifier
+                                .weight(1f)
+                                .semantics {
+                                    contentDescription = "Tentar novamente envio de ${item.bookTitle}"
+                                },
+                            minHeight = AdaptiveControlsDefaults.MinTouchTargetHeight,
+                        ) {
+                            Text("Tentar novamente", fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                        }
+                        TextButton(
+                            onClick = onDismiss,
+                            modifier = Modifier
+                                .defaultMinSize(minHeight = AdaptiveControlsDefaults.MinTouchTargetHeight)
+                                .semantics {
+                                    contentDescription = "Dispensar envio de ${item.bookTitle}"
+                                },
+                        ) {
+                            Text(
+                                "Dispensar",
+                                color = BookconverterTheme.colors.textSecondary,
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                        }
+                    }
+                }
+                DriveUploadStatus.FAILED_PERMANENT -> {
+                    Spacer(Modifier.height(BookconverterTheme.spacing.md))
+                    FlowRow(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        AdaptiveOutlinedButton(
+                            onClick = onRetry,
+                            modifier = Modifier.semantics {
+                                contentDescription = "Tentar novamente envio de ${item.bookTitle}"
+                            },
+                            minHeight = AdaptiveControlsDefaults.MinTouchTargetHeight,
+                            shape = RoundedCornerShape(BookconverterTheme.radii.control),
+                        ) {
+                            Text("Tentar novamente", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                        }
+                        AdaptiveOutlinedButton(
+                            onClick = onDismiss,
+                            modifier = Modifier.semantics {
+                                contentDescription = "Dispensar envio de ${item.bookTitle}"
+                            },
+                            minHeight = AdaptiveControlsDefaults.MinTouchTargetHeight,
+                            shape = RoundedCornerShape(BookconverterTheme.radii.control),
+                        ) {
+                            Text(
+                                "Dispensar",
+                                color = BookconverterTheme.colors.textSecondary,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                        }
+                    }
+                }
+                DriveUploadStatus.PENDING -> {
+                    Spacer(Modifier.height(BookconverterTheme.spacing.sm))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.End,
+                    ) {
+                        TextButton(
+                            onClick = onDismiss,
+                            modifier = Modifier
+                                .defaultMinSize(minHeight = AdaptiveControlsDefaults.MinTouchTargetHeight)
+                                .semantics {
+                                    contentDescription = "Dispensar envio de ${item.bookTitle}"
+                                },
+                        ) {
+                            Text(
+                                "Dispensar",
+                                color = BookconverterTheme.colors.textSecondary,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                        }
+                    }
+                }
+                else -> Unit
+            }
+        }
+    }
 }
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -825,7 +1127,7 @@ private fun QueuedJobCard(
 @Composable
 private fun HistoryJobCard(
     job: JobWithBook,
-    isSyncedToDrive: Boolean = false,
+    completedDriveFolderName: String? = null,
     onResume: () -> Unit,
     onOpenProviders: () -> Unit,
     onStartNewTranslation: () -> Unit,
@@ -886,7 +1188,7 @@ private fun HistoryJobCard(
                         color = BookconverterTheme.colors.textSecondary,
                         fontSize = 12.sp,
                     )
-                    if (isSyncedToDrive) {
+                    if (!completedDriveFolderName.isNullOrBlank()) {
                         Spacer(Modifier.height(6.dp))
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
@@ -899,7 +1201,7 @@ private fun HistoryJobCard(
                                 modifier = Modifier.size(16.dp),
                             )
                             Text(
-                                text = "Enviado para o Google Drive",
+                                text = "Enviado para $completedDriveFolderName no Drive",
                                 color = BookconverterTheme.colors.textSecondary,
                                 fontSize = 12.sp,
                             )
@@ -1069,217 +1371,6 @@ private fun EmptyActivityView(
         onAction = onOpenLibrary,
         modifier = Modifier.padding(top = BookconverterTheme.spacing.xl),
     )
-}
-
-@Composable
-private fun DriveUploadsSectionHeader(
-    count: Int,
-    isAttention: Boolean,
-) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(
-                top = BookconverterTheme.spacing.sm,
-                bottom = BookconverterTheme.spacing.sm,
-            ),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        Text(
-            text = "Envios ao Google Drive",
-            style = BookconverterTheme.typography.editorialTitle,
-            color = BookconverterTheme.colors.textPrimary,
-            modifier = Modifier.semantics { heading() },
-        )
-        Box(
-            modifier = Modifier
-                .clip(CircleShape)
-                .background(
-                    if (isAttention) BookconverterTheme.colors.danger else BookconverterTheme.colors.accent,
-                )
-                .padding(horizontal = 8.dp, vertical = 2.dp),
-            contentAlignment = Alignment.Center,
-        ) {
-            Text(
-                text = count.toString(),
-                color = Color.White,
-                fontSize = 12.sp,
-                fontWeight = FontWeight.Bold,
-            )
-        }
-    }
-}
-
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
-private fun DriveUploadTaskCard(
-    task: DriveUploadTask,
-    onOpenSettings: () -> Unit,
-    onRetry: () -> Unit,
-    onDismiss: () -> Unit,
-) {
-    val (pillLabel, pillTone, pillIcon) = when (task.status) {
-        DriveUploadStatus.NEEDS_RECONNECT -> Triple("Reconectar necessário", EditorialTone.Danger, EditorialIcons.WarningCircle)
-        DriveUploadStatus.FOLDER_INACCESSIBLE -> Triple("Pasta inacessível", EditorialTone.Danger, EditorialIcons.WarningCircle)
-        DriveUploadStatus.FAILED_PERMANENT -> Triple("Falha permanente", EditorialTone.Danger, EditorialIcons.WarningCircle)
-        DriveUploadStatus.FAILED_RETRYABLE -> Triple("Nova tentativa agendada", EditorialTone.Warning, EditorialIcons.Clock)
-        DriveUploadStatus.UPLOADING -> Triple("Enviando...", EditorialTone.Accent, EditorialIcons.CloudUpload)
-        else -> Triple("Na fila", EditorialTone.Neutral, EditorialIcons.Clock)
-    }
-    val detailMessage = task.lastError?.takeIf { it.isNotBlank() } ?: when (task.status) {
-        DriveUploadStatus.NEEDS_RECONNECT ->
-            "Sessão do Google Drive expirada. Reconecte para retomar o envio."
-        DriveUploadStatus.FOLDER_INACCESSIBLE ->
-            "Pasta \"${task.targetFolderName}\" inacessível no Google Drive. Recrie a pasta em Ajustes."
-        DriveUploadStatus.FAILED_PERMANENT ->
-            "Não foi possível enviar o arquivo traduzido para o Google Drive."
-        DriveUploadStatus.FAILED_RETRYABLE ->
-            "Falha temporária no envio. O aplicativo tentará novamente automaticamente."
-        DriveUploadStatus.UPLOADING ->
-            "Enviando para ${task.targetFolderName} no Google Drive..."
-        else ->
-            "Aguardando envio para ${task.targetFolderName} no Google Drive."
-    }
-
-    M3Surface(
-        modifier = Modifier.fillMaxWidth(),
-        color = BookconverterTheme.colors.surface,
-        shape = RoundedCornerShape(BookconverterTheme.radii.card),
-        border = BorderStroke(1.dp, BookconverterTheme.colors.stroke),
-    ) {
-        Column(Modifier.padding(BookconverterTheme.spacing.md)) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.Top,
-                horizontalArrangement = Arrangement.SpaceBetween,
-            ) {
-                Text(
-                    text = task.bookTitle,
-                    color = BookconverterTheme.colors.textPrimary,
-                    style = BookconverterTheme.typography.bookTitle,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier
-                        .weight(1f)
-                        .padding(end = BookconverterTheme.spacing.xs),
-                )
-                EditorialStatusPill(
-                    icon = pillIcon,
-                    label = pillLabel,
-                    tone = pillTone,
-                )
-            }
-
-            Spacer(Modifier.height(BookconverterTheme.spacing.xs))
-
-            Text(
-                text = detailMessage,
-                color = BookconverterTheme.colors.textSecondary,
-                style = BookconverterTheme.typography.authorText,
-            )
-
-            if (task.status != DriveUploadStatus.UPLOADING) {
-                Spacer(Modifier.height(BookconverterTheme.spacing.md))
-                when (task.status) {
-                    DriveUploadStatus.NEEDS_RECONNECT -> {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            PrimaryButton(
-                                onClick = onOpenSettings,
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .semantics { contentDescription = "Reconectar Google Drive para ${task.bookTitle}" },
-                                minHeight = AdaptiveControlsDefaults.MinTouchTargetHeight,
-                            ) {
-                                Text("Reconectar", fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
-                            }
-                            TextButton(
-                                onClick = onDismiss,
-                                modifier = Modifier
-                                    .defaultMinSize(minHeight = AdaptiveControlsDefaults.MinTouchTargetHeight)
-                                    .semantics { contentDescription = "Dispensar envio de ${task.bookTitle}" },
-                            ) {
-                                Text("Dispensar", color = BookconverterTheme.colors.textPrimary, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
-                            }
-                        }
-                    }
-                    DriveUploadStatus.FOLDER_INACCESSIBLE -> {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            PrimaryButton(
-                                onClick = onOpenSettings,
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .semantics { contentDescription = "Recriar pasta do Google Drive para ${task.bookTitle}" },
-                                minHeight = AdaptiveControlsDefaults.MinTouchTargetHeight,
-                            ) {
-                                Text("Recriar pasta", fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
-                            }
-                            TextButton(
-                                onClick = onDismiss,
-                                modifier = Modifier
-                                    .defaultMinSize(minHeight = AdaptiveControlsDefaults.MinTouchTargetHeight)
-                                    .semantics { contentDescription = "Dispensar envio de ${task.bookTitle}" },
-                            ) {
-                                Text("Dispensar", color = BookconverterTheme.colors.textPrimary, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
-                            }
-                        }
-                    }
-                    DriveUploadStatus.FAILED_PERMANENT,
-                    DriveUploadStatus.FAILED_RETRYABLE,
-                    -> {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            AdaptiveOutlinedButton(
-                                onClick = onRetry,
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .semantics { contentDescription = "Tentar novamente envio de ${task.bookTitle}" },
-                                minHeight = AdaptiveControlsDefaults.MinTouchTargetHeight,
-                                shape = RoundedCornerShape(BookconverterTheme.radii.control),
-                            ) {
-                                Text("Tentar novamente", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-                            }
-                            AdaptiveOutlinedButton(
-                                onClick = onDismiss,
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .semantics { contentDescription = "Dispensar envio de ${task.bookTitle}" },
-                                minHeight = AdaptiveControlsDefaults.MinTouchTargetHeight,
-                                shape = RoundedCornerShape(BookconverterTheme.radii.control),
-                            ) {
-                                Text("Dispensar", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-                            }
-                        }
-                    }
-                    else -> {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.End,
-                        ) {
-                            TextButton(
-                                onClick = onDismiss,
-                                modifier = Modifier
-                                    .defaultMinSize(minHeight = AdaptiveControlsDefaults.MinTouchTargetHeight)
-                                    .semantics { contentDescription = "Dispensar envio de ${task.bookTitle}" },
-                            ) {
-                                Text("Dispensar", color = BookconverterTheme.colors.textSecondary, fontSize = 13.sp)
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
 }
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -1454,6 +1545,42 @@ private fun IncreaseBudgetDialog(
             }
         }
     }
+}
+
+@Composable
+private fun DismissDriveUploadDialog(
+    bookTitle: String,
+    onConfirm: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = BookconverterTheme.colors.surface,
+        titleContentColor = BookconverterTheme.colors.textPrimary,
+        textContentColor = BookconverterTheme.colors.textSecondary,
+        title = { Text("Dispensar envio?") },
+        text = {
+            Text(
+                "\"$bookTitle\" sairá da fila e esta versão não será enviada automaticamente ao Google Drive. " +
+                    "O livro e a tradução continuam no aparelho.",
+                fontSize = 14.sp,
+                color = BookconverterTheme.colors.textPrimary,
+            )
+        },
+        confirmButton = {
+            DangerButton(onClick = onConfirm) {
+                Text("Dispensar")
+            }
+        },
+        dismissButton = {
+            TextButton(
+                onClick = onDismiss,
+                modifier = Modifier.defaultMinSize(minHeight = 48.dp),
+            ) {
+                Text("Voltar", color = BookconverterTheme.colors.textSecondary)
+            }
+        },
+    )
 }
 
 @Composable

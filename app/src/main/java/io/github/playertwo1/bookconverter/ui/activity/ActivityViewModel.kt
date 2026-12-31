@@ -6,11 +6,12 @@ import androidx.lifecycle.viewModelScope
 import io.github.playertwo1.bookconverter.core.translate.ModelPricing
 import io.github.playertwo1.bookconverter.data.AppDatabase
 import io.github.playertwo1.bookconverter.data.DriveUploadCoordinator
+import io.github.playertwo1.bookconverter.data.DriveUploadStatus
 import io.github.playertwo1.bookconverter.data.DriveUploadTask
+import io.github.playertwo1.bookconverter.data.GoogleDriveSettings
 import io.github.playertwo1.bookconverter.data.JobStatus
 import io.github.playertwo1.bookconverter.data.JobStatusBucket
 import io.github.playertwo1.bookconverter.data.JobWithBook
-import io.github.playertwo1.bookconverter.data.observeCompletedTasks
 import io.github.playertwo1.bookconverter.ui.count
 import io.github.playertwo1.bookconverter.worker.QueueManager
 import kotlinx.coroutines.CancellationException
@@ -21,6 +22,7 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
@@ -29,21 +31,31 @@ data class ActivityFeedbackBanner(
     val isError: Boolean = false,
 )
 
+data class DriveUploadItemUi(
+    val id: Long,
+    val jobId: Long,
+    val bookId: Long,
+    val bookTitle: String,
+    val fileName: String,
+    val targetFolderName: String,
+    val status: String,
+    val lastError: String?,
+    val updatedAt: Long,
+    /** Set when the task belongs to an account other than the connected one, so it cannot progress. */
+    val requiredAccountEmail: String? = null,
+)
+
 data class ActivityUiState(
     val activeJobs: List<JobWithBook> = emptyList(),
     val queuedJobs: List<JobWithBook> = emptyList(),
     val historyJobs: List<JobWithBook> = emptyList(),
-    val driveUploads: List<DriveUploadTask> = emptyList(),
-    val completedDriveJobIds: Set<Long> = emptySet(),
+    val driveUploads: List<DriveUploadItemUi> = emptyList(),
+    val completedDriveFoldersByJobId: Map<Long, String> = emptyMap(),
     val isEmpty: Boolean = true,
     val feedback: ActivityFeedbackBanner? = null,
 )
 
-fun partitionActivityJobs(
-    jobs: List<JobWithBook>,
-    driveUploads: List<DriveUploadTask> = emptyList(),
-    completedDriveJobIds: Set<Long> = emptySet(),
-): ActivityUiState {
+fun partitionActivityJobs(jobs: List<JobWithBook>): ActivityUiState {
     val active = mutableListOf<JobWithBook>()
     val queued = mutableListOf<JobWithBook>()
     val history = mutableListOf<JobWithBook>()
@@ -63,11 +75,24 @@ fun partitionActivityJobs(
         activeJobs = active,
         queuedJobs = queued,
         historyJobs = history,
-        driveUploads = driveUploads,
-        completedDriveJobIds = completedDriveJobIds,
-        isEmpty = jobs.isEmpty() && driveUploads.isEmpty(),
+        isEmpty = jobs.isEmpty(),
     )
 }
+
+internal fun DriveUploadTask.toDriveUploadItemUi(connectedAccountEmail: String?): DriveUploadItemUi = DriveUploadItemUi(
+    id = id,
+    jobId = jobId,
+    bookId = bookId,
+    bookTitle = bookTitle,
+    fileName = fileName,
+    targetFolderName = targetFolderName,
+    status = status,
+    lastError = lastError,
+    updatedAt = updatedAt,
+    requiredAccountEmail = accountEmail.takeIf { it != connectedAccountEmail },
+)
+
+private const val DRIVE_ITEM_CHANGED_MESSAGE = "O envio já começou ou não está mais na fila."
 
 internal interface ActivityQueueActions {
     suspend fun pauseJob(jobId: Long)
@@ -77,16 +102,18 @@ internal interface ActivityQueueActions {
     fun retryJobNow()
     suspend fun cancelJob(jobId: Long)
     suspend fun deleteJob(jobId: Long)
-    suspend fun retryDriveUpload(taskId: Long) {}
-    suspend fun dismissDriveUpload(taskId: Long) {}
+    suspend fun retryDriveUpload(taskId: Long): Boolean = false
+    suspend fun dismissDriveUpload(taskId: Long): Boolean = false
+    suspend fun recreateDriveFolder() = Unit
 }
 
 internal class ActivityStateController(
     jobsFlow: Flow<List<JobWithBook>>,
+    driveUploadsFlow: Flow<List<DriveUploadTask>> = flowOf(emptyList()),
+    completedDriveUploadsFlow: Flow<List<DriveUploadTask>> = flowOf(emptyList()),
+    private val connectedDriveAccount: () -> String? = { null },
     private val actions: ActivityQueueActions,
     private val scope: CoroutineScope,
-    driveUploadsFlow: Flow<List<DriveUploadTask>> = flowOf(emptyList()),
-    completedDriveTasksFlow: Flow<List<DriveUploadTask>> = flowOf(emptyList()),
     started: SharingStarted = SharingStarted.WhileSubscribed(5000),
 ) {
     private val feedbackFlow = MutableStateFlow<ActivityFeedbackBanner?>(null)
@@ -94,14 +121,23 @@ internal class ActivityStateController(
     val uiState: StateFlow<ActivityUiState> = combine(
         jobsFlow,
         driveUploadsFlow,
-        completedDriveTasksFlow,
+        completedDriveUploadsFlow,
         feedbackFlow,
-    ) { jobs, driveUploads, completedDriveTasks, feedback ->
-        partitionActivityJobs(
-            jobs = jobs,
-            driveUploads = driveUploads,
-            completedDriveJobIds = completedDriveTasks.mapTo(linkedSetOf()) { it.jobId },
-        ).copy(feedback = feedback)
+    ) { jobs, driveTasks, completedTasks, feedback ->
+        val connectedAccount = connectedDriveAccount()
+        val uploadItems = driveTasks.map { it.toDriveUploadItemUi(connectedAccount) }
+        val completedFolders = buildMap {
+            for (task in completedTasks) {
+                putIfAbsent(task.jobId, task.targetFolderName)
+            }
+        }
+        val partitioned = partitionActivityJobs(jobs)
+        partitioned.copy(
+            driveUploads = uploadItems,
+            completedDriveFoldersByJobId = completedFolders,
+            isEmpty = jobs.isEmpty() && uploadItems.isEmpty(),
+            feedback = feedback,
+        )
     }.stateIn(
         scope = scope,
         started = started,
@@ -154,24 +190,6 @@ internal class ActivityStateController(
         }
     }
 
-    fun retryDriveUpload(taskId: Long) {
-        runMutation(
-            successMessage = "Envio ao Google Drive reagendado.",
-            errorPrefix = "Não foi possível reagendar o envio:",
-        ) {
-            actions.retryDriveUpload(taskId)
-        }
-    }
-
-    fun dismissDriveUpload(taskId: Long) {
-        runMutation(
-            successMessage = "Envio ao Google Drive dispensado.",
-            errorPrefix = "Não foi possível dispensar o envio:",
-        ) {
-            actions.dismissDriveUpload(taskId)
-        }
-    }
-
     fun retryJobNow(isBatchCheck: Boolean = false) {
         val successMessage = if (isBatchCheck) {
             "Verificação do lote iniciada."
@@ -209,6 +227,33 @@ internal class ActivityStateController(
         }
     }
 
+    fun retryDriveUpload(taskId: Long) {
+        runMutation(
+            successMessage = "Envio reagendado para o Google Drive.",
+            errorPrefix = "Não foi possível reagendar o envio:",
+        ) {
+            check(actions.retryDriveUpload(taskId)) { DRIVE_ITEM_CHANGED_MESSAGE }
+        }
+    }
+
+    fun dismissDriveUpload(taskId: Long) {
+        runMutation(
+            successMessage = "Item removido da fila do Google Drive.",
+            errorPrefix = "Não foi possível dispensar o envio:",
+        ) {
+            check(actions.dismissDriveUpload(taskId)) { DRIVE_ITEM_CHANGED_MESSAGE }
+        }
+    }
+
+    fun recreateDriveFolder() {
+        runMutation(
+            successMessage = "Pasta BookConverter recriada e envios retomados.",
+            errorPrefix = "Não foi possível recriar a pasta:",
+        ) {
+            actions.recreateDriveFolder()
+        }
+    }
+
     private fun runMutation(
         successMessage: String,
         errorPrefix: String,
@@ -234,11 +279,16 @@ internal class ActivityStateController(
 class ActivityViewModel(app: Application) : AndroidViewModel(app) {
     private val db = AppDatabase.get(app)
     private val dao = db.translations()
-    private val driveDao = db.driveUploads()
+    private val driveUploadsDao = db.driveUploads()
+    private val driveSettings = GoogleDriveSettings(app)
+    private val driveUploadCoordinator = DriveUploadCoordinator(app, db, driveSettings)
     private val controller = ActivityStateController(
         jobsFlow = dao.observeAllJobsWithBook(),
-        driveUploadsFlow = driveDao.observePendingTasks(),
-        completedDriveTasksFlow = driveDao.observeCompletedTasks(),
+        driveUploadsFlow = driveUploadsDao.observePendingTasks(),
+        completedDriveUploadsFlow = driveUploadsDao.observeAll().map { tasks ->
+            tasks.filter { it.status == DriveUploadStatus.COMPLETED }
+        },
+        connectedDriveAccount = { driveSettings.accountEmail.takeIf { driveSettings.isConnected } },
         actions = object : ActivityQueueActions {
             override suspend fun pauseJob(jobId: Long) {
                 QueueManager.pauseJob(getApplication(), jobId)
@@ -268,12 +318,12 @@ class ActivityViewModel(app: Application) : AndroidViewModel(app) {
                 QueueManager.deleteJob(getApplication(), jobId)
             }
 
-            override suspend fun retryDriveUpload(taskId: Long) {
-                DriveUploadCoordinator(getApplication()).retryTask(taskId)
-            }
+            override suspend fun retryDriveUpload(taskId: Long): Boolean = driveUploadCoordinator.retryTask(taskId)
 
-            override suspend fun dismissDriveUpload(taskId: Long) {
-                DriveUploadCoordinator(getApplication()).dismissTask(taskId)
+            override suspend fun dismissDriveUpload(taskId: Long): Boolean = driveUploadCoordinator.dismissTask(taskId)
+
+            override suspend fun recreateDriveFolder() {
+                driveUploadCoordinator.recreateFolderAndResume()
             }
         },
         scope = viewModelScope,
@@ -291,13 +341,15 @@ class ActivityViewModel(app: Application) : AndroidViewModel(app) {
 
     fun resumeJobWithMoneyBudget(jobId: Long, newMoneyBudget: Double, currency: String) = controller.resumeJobWithMoneyBudget(jobId, newMoneyBudget, currency)
 
-    fun retryDriveUpload(taskId: Long) = controller.retryDriveUpload(taskId)
-
-    fun dismissDriveUpload(taskId: Long) = controller.dismissDriveUpload(taskId)
-
     fun retryJobNow(isBatchCheck: Boolean = false) = controller.retryJobNow(isBatchCheck)
 
     fun cancelJob(jobId: Long) = controller.cancelJob(jobId)
 
     fun deleteJob(jobId: Long) = controller.deleteJob(jobId)
+
+    fun retryDriveUpload(taskId: Long) = controller.retryDriveUpload(taskId)
+
+    fun dismissDriveUpload(taskId: Long) = controller.dismissDriveUpload(taskId)
+
+    fun recreateDriveFolder() = controller.recreateDriveFolder()
 }
