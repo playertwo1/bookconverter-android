@@ -971,7 +971,7 @@ fun LibraryScreen(
                         EditorialEmptyState(
                             icon = EditorialIcons.BookOpen,
                             title = "Sua biblioteca está vazia",
-                            description = "Importe um livro EPUB, MOBI ou AZW3 sem DRM para organizar e traduzir.",
+                            description = "Importe um livro EPUB, MOBI, AZW3, TXT ou Markdown sem DRM para organizar e traduzir.",
                             actionLabel = "Importar livro",
                             onAction = {
                                 vm.clearMessage()
