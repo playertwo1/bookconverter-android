@@ -5,6 +5,7 @@ import io.github.playertwo1.bookconverter.core.provider.ErrorKind
 import io.github.playertwo1.bookconverter.core.provider.Provider
 import io.github.playertwo1.bookconverter.core.provider.ProviderClient
 import io.github.playertwo1.bookconverter.core.provider.ProviderError
+import io.github.playertwo1.bookconverter.core.provider.SamplingConfig
 import io.github.playertwo1.bookconverter.core.provider.Translation
 import io.github.playertwo1.bookconverter.data.DriveUploadGateway
 import kotlinx.coroutines.CompletableDeferred
@@ -71,7 +72,7 @@ class QuickTranslateControllerTest {
         },
     ) : ProviderClient {
         override fun listModels(): List<String> = listModelsBlock()
-        override fun translate(model: String, system: String, text: String, effort: String?): Translation = translateBlock(model, system, text, effort)
+        override fun translate(model: String, system: String, text: String, effort: String?, sampling: SamplingConfig): Translation = translateBlock(model, system, text, effort)
     }
 
     private suspend fun waitUntil(timeoutMs: Long = 3_000L, predicate: () -> Boolean) {

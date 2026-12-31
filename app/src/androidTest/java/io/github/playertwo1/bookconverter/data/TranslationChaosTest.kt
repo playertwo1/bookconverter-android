@@ -12,6 +12,7 @@ import io.github.playertwo1.bookconverter.core.provider.ErrorKind
 import io.github.playertwo1.bookconverter.core.provider.Provider
 import io.github.playertwo1.bookconverter.core.provider.ProviderClient
 import io.github.playertwo1.bookconverter.core.provider.ProviderError
+import io.github.playertwo1.bookconverter.core.provider.SamplingConfig
 import io.github.playertwo1.bookconverter.core.provider.Translation
 import io.github.playertwo1.bookconverter.core.translate.Effort
 import io.github.playertwo1.bookconverter.core.translate.JobOutcome
@@ -139,7 +140,7 @@ class TranslationChaosTest {
 
         override fun listModels(): List<String> = listOf("gpt-4o")
 
-        override fun translate(model: String, system: String, text: String, effort: String?): Translation {
+        override fun translate(model: String, system: String, text: String, effort: String?, sampling: SamplingConfig): Translation {
             callCount.incrementAndGet()
             return handler(model, system, text, effort)
         }
@@ -691,7 +692,7 @@ class TranslationChaosTest {
 
             val polled = mutableListOf<String>()
             val batchClient = object : BatchProviderClient {
-                override suspend fun submitBatch(model: String, effort: String?, items: Sequence<BatchRequestItem>) = error("unused")
+                override suspend fun submitBatch(model: String, effort: String?, items: Sequence<BatchRequestItem>, sampling: SamplingConfig) = error("unused")
                 override suspend fun pollBatch(batchId: String): BatchStatus {
                     polled += batchId
                     return BatchStatus(batchId, BatchJobState.IN_PROGRESS, doneCount = 1, totalCount = 2)
@@ -700,7 +701,7 @@ class TranslationChaosTest {
             }
             val syncClient = object : ProviderClient {
                 override fun listModels() = listOf("gpt-4o")
-                override fun translate(model: String, system: String, text: String, effort: String?): Translation = Translation("⟦1⟧\nTraduzido sync", model, 10L, 12L)
+                override fun translate(model: String, system: String, text: String, effort: String?, sampling: SamplingConfig): Translation = Translation("⟦1⟧\nTraduzido sync", model, 10L, 12L)
             }
 
             val result = runRoomQueuePass(db, batchClientFor = { batchClient }, syncClient = syncClient)
@@ -755,7 +756,7 @@ class TranslationChaosTest {
 
             val unusedSync = object : ProviderClient {
                 override fun listModels() = listOf("gpt-4o")
-                override fun translate(model: String, system: String, text: String, effort: String?) = error("unused")
+                override fun translate(model: String, system: String, text: String, effort: String?, sampling: SamplingConfig) = error("unused")
             }
 
             // Pass 1: Both QUEUED batch jobs submit in a single pass
@@ -764,7 +765,7 @@ class TranslationChaosTest {
                 db = db,
                 batchClientFor = { job ->
                     object : BatchProviderClient {
-                        override suspend fun submitBatch(model: String, effort: String?, items: Sequence<BatchRequestItem>): String {
+                        override suspend fun submitBatch(model: String, effort: String?, items: Sequence<BatchRequestItem>, sampling: SamplingConfig): String {
                             submittedForJob += job.id
                             assertEquals(2, items.count())
                             return "remote_${job.id}"
@@ -790,7 +791,7 @@ class TranslationChaosTest {
                 db = db,
                 batchClientFor = {
                     object : BatchProviderClient {
-                        override suspend fun submitBatch(model: String, effort: String?, items: Sequence<BatchRequestItem>) = error("unused")
+                        override suspend fun submitBatch(model: String, effort: String?, items: Sequence<BatchRequestItem>, sampling: SamplingConfig) = error("unused")
                         override suspend fun pollBatch(batchId: String): BatchStatus {
                             pollPass2 += batchId
                             return if (batchId == "remote_$job1Id") {
@@ -823,7 +824,7 @@ class TranslationChaosTest {
                 db = db,
                 batchClientFor = {
                     object : BatchProviderClient {
-                        override suspend fun submitBatch(model: String, effort: String?, items: Sequence<BatchRequestItem>) = error("unused")
+                        override suspend fun submitBatch(model: String, effort: String?, items: Sequence<BatchRequestItem>, sampling: SamplingConfig) = error("unused")
                         override suspend fun pollBatch(batchId: String) = BatchStatus(batchId, BatchJobState.COMPLETED, doneCount = 2, totalCount = 2)
                         override suspend fun fetchResults(batchId: String, onItem: suspend (BatchItemResult) -> Unit) {
                             for (chunk in job1Chunks) {
@@ -884,7 +885,7 @@ class TranslationChaosTest {
 
             val unusedSync = object : ProviderClient {
                 override fun listModels() = listOf("gpt-4o")
-                override fun translate(model: String, system: String, text: String, effort: String?) = error("should not run sync on network error")
+                override fun translate(model: String, system: String, text: String, effort: String?, sampling: SamplingConfig) = error("should not run sync on network error")
             }
 
             // 1. NETWORK error -> WAIT_NETWORK
@@ -892,7 +893,7 @@ class TranslationChaosTest {
                 db = db,
                 batchClientFor = {
                     object : BatchProviderClient {
-                        override suspend fun submitBatch(model: String, effort: String?, items: Sequence<BatchRequestItem>) = error("unused")
+                        override suspend fun submitBatch(model: String, effort: String?, items: Sequence<BatchRequestItem>, sampling: SamplingConfig) = error("unused")
                         override suspend fun pollBatch(batchId: String): BatchStatus = throw ProviderError(null, "Sem conexão", ErrorKind.NETWORK)
                         override suspend fun fetchResults(batchId: String, onItem: suspend (BatchItemResult) -> Unit) = error("unused")
                     }
@@ -910,7 +911,7 @@ class TranslationChaosTest {
                 db = db,
                 batchClientFor = {
                     object : BatchProviderClient {
-                        override suspend fun submitBatch(model: String, effort: String?, items: Sequence<BatchRequestItem>) = error("unused")
+                        override suspend fun submitBatch(model: String, effort: String?, items: Sequence<BatchRequestItem>, sampling: SamplingConfig) = error("unused")
                         override suspend fun pollBatch(batchId: String): BatchStatus = throw ProviderError(429, "Limite atingido", ErrorKind.RATE_LIMIT)
                         override suspend fun fetchResults(batchId: String, onItem: suspend (BatchItemResult) -> Unit) = error("unused")
                     }

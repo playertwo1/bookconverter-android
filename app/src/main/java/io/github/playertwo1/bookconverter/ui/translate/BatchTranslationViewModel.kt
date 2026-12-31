@@ -17,9 +17,9 @@ import io.github.playertwo1.bookconverter.data.BookTranslationSummary
 import io.github.playertwo1.bookconverter.data.JobStatus
 import io.github.playertwo1.bookconverter.data.ProviderSettings
 import io.github.playertwo1.bookconverter.data.SeriesSummary
-import io.github.playertwo1.bookconverter.data.maxChunkChars
 import io.github.playertwo1.bookconverter.data.modelPricing
 import io.github.playertwo1.bookconverter.data.pricingCurrency
+import io.github.playertwo1.bookconverter.data.tuning
 import io.github.playertwo1.bookconverter.ui.runSuspendCatching
 import io.github.playertwo1.bookconverter.worker.QueueManager
 import kotlinx.coroutines.CancellationException
@@ -597,6 +597,7 @@ class BatchTranslationViewModel internal constructor(
         } else {
             null
         }
+        val providerTuning = settings.tuning(provider)
         return PreparedTranslationJobConfig(
             provider = provider,
             modelId = model,
@@ -606,11 +607,13 @@ class BatchTranslationViewModel internal constructor(
             customInstructions = claimed.normalizedCustomInstructions,
             useBatchMode = claimed.batchMode,
             useTranslationCache = claimed.useTranslationCache,
-            maxChunkChars = settings.maxChunkChars(provider),
+            maxChunkChars = providerTuning.maxChunkChars,
             useSlidingWindowContext = claimed.useSlidingWindowContext,
             slidingWindowParagraphLimit = claimed.slidingWindowParagraphLimit,
             pricingCurrency = snapshottedPricing?.let { settings.pricingCurrency },
             modelPricing = snapshottedPricing,
+            temperature = if (provider == Provider.CHATGPT) null else providerTuning.temperature,
+            topP = if (provider == Provider.CHATGPT) null else providerTuning.topP,
         )
     }
 

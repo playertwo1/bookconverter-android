@@ -1,6 +1,7 @@
 package io.github.playertwo1.bookconverter.core
 
 import io.github.playertwo1.bookconverter.core.provider.ProviderClient
+import io.github.playertwo1.bookconverter.core.provider.SamplingConfig
 import io.github.playertwo1.bookconverter.core.provider.Translation
 import io.github.playertwo1.bookconverter.core.translate.Effort
 import io.github.playertwo1.bookconverter.core.translate.JobOutcome
@@ -82,7 +83,7 @@ class TranslationEngineProgressLockTest {
 
         val client = object : ProviderClient {
             override fun listModels(): List<String> = listOf("test-model")
-            override fun translate(model: String, system: String, text: String, effort: String?): Translation = Translation("⟦1⟧\nTraduzido", model, 15L, 25L)
+            override fun translate(model: String, system: String, text: String, effort: String?, sampling: SamplingConfig): Translation = Translation("⟦1⟧\nTraduzido", model, 15L, 25L)
         }
 
         val reported = mutableListOf<JobProgress>()

@@ -5,6 +5,7 @@ import io.github.playertwo1.bookconverter.core.metadata.MetadataSource
 import io.github.playertwo1.bookconverter.core.metadata.serializeNamedItems
 import io.github.playertwo1.bookconverter.core.provider.Provider
 import io.github.playertwo1.bookconverter.core.provider.ProviderClient
+import io.github.playertwo1.bookconverter.core.provider.SamplingConfig
 import io.github.playertwo1.bookconverter.core.provider.Translation
 import io.github.playertwo1.bookconverter.core.translate.Effort
 import io.github.playertwo1.bookconverter.core.translate.JobProgress
@@ -51,7 +52,7 @@ class ReviewRetranslationContextAndCacheTest {
 
         override fun listModels(): List<String> = emptyList()
 
-        override fun translate(model: String, system: String, text: String, effort: String?): Translation {
+        override fun translate(model: String, system: String, text: String, effort: String?, sampling: SamplingConfig): Translation {
             capturedModels += model
             capturedSystems += system
             return Translation(replyForText(text), model, 10, 10)

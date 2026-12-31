@@ -8,6 +8,7 @@ import io.github.playertwo1.bookconverter.core.provider.GeminiBatchClient
 import io.github.playertwo1.bookconverter.core.provider.OpenAiBatchClient
 import io.github.playertwo1.bookconverter.core.provider.Provider
 import io.github.playertwo1.bookconverter.core.provider.ProviderError
+import io.github.playertwo1.bookconverter.core.provider.SamplingConfig
 import io.github.playertwo1.bookconverter.core.provider.batchProviderClient
 import io.github.playertwo1.bookconverter.core.provider.readGeminiPollObject
 import kotlinx.coroutines.runBlocking
@@ -17,6 +18,7 @@ import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
@@ -922,5 +924,53 @@ class BatchProvidersTest {
         // Heap retention delta after GC should remain well below a small constant ceiling (no retained DOM/list)
         val retainedDeltaBytes = (heapAfter - heapBefore).coerceAtLeast(0L)
         assertTrue("Expected bounded heap retention, delta was $retainedDeltaBytes bytes", retainedDeltaBytes < 16L * 1024 * 1024)
+    }
+
+    @Test
+    fun batchClientsSerializeSamplingWithProviderGuards() = runBlocking {
+        val items = listOf(BatchRequestItem(customId = "c1", systemPrompt = "sys", userText = "hi"))
+
+        // OpenAI batch emits temperature and top_p when provided.
+        val openAi = OpenAiBatchClient(apiKey = "sk-test", baseUrl = "$base/v1", http = testHttp)
+        reply(200, """{"id":"file-1"}""")
+        reply(200, """{"id":"batch-1"}""")
+        openAi.submitBatch("gpt-4o", null, items, SamplingConfig(temperature = 0.5, topP = 0.9))
+        val openAiFileBody = server.takeRequest().body.readUtf8()
+        server.takeRequest()
+        assertTrue(openAiFileBody.contains(""""temperature":0.5"""))
+        assertTrue(openAiFileBody.contains(""""top_p":0.9"""))
+
+        // Anthropic batch clamps temperature, prefers temperature over top_p, and omits sampling when effort != null.
+        val anthropic = AnthropicBatchClient(apiKey = "sk-ant", baseUrl = base, http = testHttp)
+        reply(200, """{"id":"msgbatch_1"}""")
+        anthropic.submitBatch("claude-x", null, items, SamplingConfig(temperature = 1.6, topP = 0.8))
+        val antTempBody = server.takeRequest().body.readUtf8()
+        assertTrue(antTempBody.contains(""""temperature":1.0"""))
+        assertFalse(antTempBody.contains("top_p"))
+
+        reply(200, """{"id":"msgbatch_2"}""")
+        anthropic.submitBatch("claude-x", null, items, SamplingConfig(temperature = null, topP = 0.75))
+        val antTopPBody = server.takeRequest().body.readUtf8()
+        assertFalse(antTopPBody.contains("temperature"))
+        assertTrue(antTopPBody.contains(""""top_p":0.75"""))
+
+        reply(200, """{"id":"msgbatch_3"}""")
+        anthropic.submitBatch("claude-x", "high", items, SamplingConfig(temperature = 0.5, topP = 0.8))
+        val antEffortBody = server.takeRequest().body.readUtf8()
+        assertTrue(antEffortBody.contains(""""output_config":{"effort":"high"}"""))
+        assertFalse(antEffortBody.contains("temperature"))
+        assertFalse(antEffortBody.contains("top_p"))
+
+        // Gemini batch emits generationConfig with temperature and topP, with or without effort.
+        val gemini = GeminiBatchClient(apiKey = "gem-key", baseUrl = base, http = testHttp)
+        reply(200, """{"name":"batches/gem-1"}""")
+        gemini.submitBatch("gemini-2.5", "low", items, SamplingConfig(temperature = 0.3, topP = 0.92))
+        val gemWithEffort = server.takeRequest().body.readUtf8()
+        assertTrue(gemWithEffort.contains(""""generationConfig":{"thinkingConfig":{"thinkingLevel":"low"},"temperature":0.3,"topP":0.92}"""))
+
+        reply(200, """{"name":"batches/gem-2"}""")
+        gemini.submitBatch("gemini-2.5", null, items, SamplingConfig(temperature = 0.4))
+        val gemTempOnly = server.takeRequest().body.readUtf8()
+        assertTrue(gemTempOnly.contains(""""generationConfig":{"temperature":0.4}"""))
     }
 }

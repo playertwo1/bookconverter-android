@@ -24,7 +24,29 @@ enum class Provider(val label: String, val defaultBaseUrl: String) {
 
 data class Translation(val text: String, val model: String, val inputTokens: Long?, val outputTokens: Long?)
 
-enum class ErrorKind { INVALID_KEY, SIGNED_OUT, PLAN_UNAVAILABLE, MODEL_UNAVAILABLE, EFFORT_REJECTED, RATE_LIMIT, SERVER, NETWORK, REFUSED, BAD_OUTPUT, OTHER }
+/** Optional sampling overrides. Null fields leave the provider's own default untouched. */
+data class SamplingConfig(
+    val temperature: Double? = null,
+    val topP: Double? = null,
+) {
+    val isEmpty: Boolean
+        get() = temperature == null && topP == null
+}
+
+enum class ErrorKind {
+    INVALID_KEY,
+    SIGNED_OUT,
+    PLAN_UNAVAILABLE,
+    MODEL_UNAVAILABLE,
+    EFFORT_REJECTED,
+    SAMPLING_REJECTED,
+    RATE_LIMIT,
+    SERVER,
+    NETWORK,
+    REFUSED,
+    BAD_OUTPUT,
+    OTHER,
+}
 
 /** [status] is the HTTP status when the provider answered; null for network failures. [message] is the provider's own text. */
 class ProviderError(val status: Int?, message: String, val kind: ErrorKind = classify(status, message)) : Exception(message) {
@@ -36,6 +58,7 @@ class ProviderError(val status: Int?, message: String, val kind: ErrorKind = cla
             ErrorKind.PLAN_UNAVAILABLE -> "O seu plano do ChatGPT não permite uso neste app (ou a região/workspace bloqueia)."
             ErrorKind.MODEL_UNAVAILABLE -> "Este modelo não está disponível para a sua chave. Escolha outro."
             ErrorKind.EFFORT_REJECTED -> "Este modelo não aceita esse nível de esforço."
+            ErrorKind.SAMPLING_REJECTED -> "Este modelo não aceita ajustes de temperatura ou top-p."
             ErrorKind.RATE_LIMIT -> "Limite de uso ou cota do provedor atingido. Tente mais tarde ou confira o saldo."
             ErrorKind.SERVER -> "O provedor está instável agora (erro ${status ?: "?"}). Tente de novo em instantes."
             ErrorKind.NETWORK -> "Sem conexão com o provedor. Confira a internet e a URL base. (${message?.take(120)})"
@@ -48,7 +71,8 @@ class ProviderError(val status: Int?, message: String, val kind: ErrorKind = cla
 // Both a field the effort control writes and rejection wording must appear: a 400 that merely mentions
 // "thinking" (e.g. a max_tokens complaint) is not an answer about effort. Same rule as the desktop's rejected_parameter.
 private val EFFORT_FIELD = Regex("""reasoning(\.effort)?|reasoning_effort|thinking[ _]?level|thinkingLevel|thinkingConfig|output_config(\.effort)?|\beffort\b""", RegexOption.IGNORE_CASE)
-private val REJECTION = Regex("""unsupported|not supported|unknown|unrecognized|invalid|not allowed|does not support|isn't supported""", RegexOption.IGNORE_CASE)
+private val SAMPLING_FIELD = Regex("""\btemperature\b|\btop_p\b|\btopP\b|\btop[ _]p\b""", RegexOption.IGNORE_CASE)
+private val REJECTION = Regex("""unsupported|not supported|unknown|unrecognized|invalid|not allowed|does not support|isn't supported|cannot both be specified|only the default""", RegexOption.IGNORE_CASE)
 private val MODEL_MISSING = Regex("""model.{0,80}(not found|does not exist|not supported|is not available|no access|not have access)|model_not_found|not_found_error""", RegexOption.IGNORE_CASE)
 
 internal fun classify(status: Int?, body: String?): ErrorKind {
@@ -65,16 +89,35 @@ internal fun classify(status: Int?, body: String?): ErrorKind {
         status == 404 -> ErrorKind.MODEL_UNAVAILABLE
         status == 400 && Regex("API key not valid|API_KEY_INVALID", RegexOption.IGNORE_CASE).containsMatchIn(text) -> ErrorKind.INVALID_KEY
         (status == 400 || status == 422) && EFFORT_FIELD.containsMatchIn(text) && REJECTION.containsMatchIn(text) -> ErrorKind.EFFORT_REJECTED
+        (status == 400 || status == 422) && SAMPLING_FIELD.containsMatchIn(text) && REJECTION.containsMatchIn(text) -> ErrorKind.SAMPLING_REJECTED
         (status == 400 || status == 422) && MODEL_MISSING.containsMatchIn(text) -> ErrorKind.MODEL_UNAVAILABLE
         else -> ErrorKind.OTHER
     }
+}
+
+/**
+ * Anthropic rejects requests that combine sampling with extended thinking or send both `temperature` and `top_p`.
+ * Omit sampling when [effort] is active, clamp `temperature` to `0.0..1.0`, and prefer `temperature` over `top_p`.
+ */
+internal fun resolveAnthropicSampling(effort: String?, sampling: SamplingConfig): SamplingConfig {
+    if (effort != null) return SamplingConfig()
+    val temperature = sampling.temperature?.takeIf { it.isFinite() }?.coerceIn(0.0, 1.0)
+    if (temperature != null) return SamplingConfig(temperature = temperature, topP = null)
+    val topP = sampling.topP?.takeIf { it.isFinite() }?.coerceIn(0.0, 1.0)
+    return SamplingConfig(temperature = null, topP = topP)
 }
 
 interface ProviderClient {
     fun listModels(): List<String>
 
     /** [effort] is passed through as-is ("low", "medium", "high"...); null leaves the provider default. */
-    fun translate(model: String, system: String, text: String, effort: String?): Translation
+    fun translate(
+        model: String,
+        system: String,
+        text: String,
+        effort: String?,
+        sampling: SamplingConfig = SamplingConfig(),
+    ): Translation
 }
 
 /**
@@ -109,7 +152,13 @@ class ChatGptClient(private val token: () -> String, private val base: String = 
 
     override fun listModels(): List<String> = signedIn { models() }
 
-    override fun translate(model: String, system: String, text: String, effort: String?): Translation = signedIn { stream(model, system, text, effort) }
+    override fun translate(
+        model: String,
+        system: String,
+        text: String,
+        effort: String?,
+        sampling: SamplingConfig,
+    ): Translation = signedIn { stream(model, system, text, effort) }
 
     fun transcribeImage(model: String, system: String, prompt: String, imageBase64Jpeg: String, effort: String? = null): Translation = signedIn {
         val body = responsesBody(model, system, effort) {
@@ -223,12 +272,20 @@ private class OpenAiClient(private val key: String, private val base: String) : 
         return data.mapNotNull { it.asJsonObjectOrNull()?.stringOrNull("id") }.sorted()
     }
 
-    override fun translate(model: String, system: String, text: String, effort: String?): Translation {
+    override fun translate(
+        model: String,
+        system: String,
+        text: String,
+        effort: String?,
+        sampling: SamplingConfig,
+    ): Translation {
         val body = buildJsonObject {
             put("model", model)
             put("instructions", system)
             put("input", text)
             if (effort != null) putJsonObject("reasoning") { put("effort", effort) }
+            sampling.temperature?.takeIf { it.isFinite() }?.let { put("temperature", it) }
+            sampling.topP?.takeIf { it.isFinite() }?.let { put("top_p", it) }
         }
         val r = executeJson(http, req("/responses").post(body.toString().toRequestBody(JSON_TYPE)).build(), allowBlank = false)
         val messageContent = r.arrayOrNull("output").orEmpty()
@@ -276,7 +333,15 @@ private class GeminiClient(private val key: String, private val base: String) : 
         return models.sorted()
     }
 
-    override fun translate(model: String, system: String, text: String, effort: String?): Translation {
+    override fun translate(
+        model: String,
+        system: String,
+        text: String,
+        effort: String?,
+        sampling: SamplingConfig,
+    ): Translation {
+        val temperature = sampling.temperature?.takeIf { it.isFinite() }
+        val topP = sampling.topP?.takeIf { it.isFinite() }
         val body = buildJsonObject {
             putJsonObject("systemInstruction") { putJsonArray("parts") { addJsonObject { put("text", system) } } }
             putJsonArray("contents") {
@@ -285,7 +350,13 @@ private class GeminiClient(private val key: String, private val base: String) : 
                     putJsonArray("parts") { addJsonObject { put("text", text) } }
                 }
             }
-            if (effort != null) putJsonObject("generationConfig") { putJsonObject("thinkingConfig") { put("thinkingLevel", effort) } }
+            if (effort != null || temperature != null || topP != null) {
+                putJsonObject("generationConfig") {
+                    if (effort != null) putJsonObject("thinkingConfig") { put("thinkingLevel", effort) }
+                    temperature?.let { put("temperature", it) }
+                    topP?.let { put("topP", it) }
+                }
+            }
         }
         val r = executeJson(http, req("/models/$model:generateContent").post(body.toString().toRequestBody(JSON_TYPE)).build(), allowBlank = false)
         val firstCandidate = r.arrayOrNull("candidates")?.firstOrNull().asJsonObjectOrNull()
@@ -346,7 +417,14 @@ class AnthropicClient(
         return models.sorted()
     }
 
-    override fun translate(model: String, system: String, text: String, effort: String?): Translation {
+    override fun translate(
+        model: String,
+        system: String,
+        text: String,
+        effort: String?,
+        sampling: SamplingConfig,
+    ): Translation {
+        val effectiveSampling = resolveAnthropicSampling(effort, sampling)
         val body = buildJsonObject {
             put("model", model)
             put("max_tokens", 16000L)
@@ -362,6 +440,8 @@ class AnthropicClient(
                     put("effort", effort)
                 }
             }
+            effectiveSampling.temperature?.let { put("temperature", it) }
+            effectiveSampling.topP?.let { put("top_p", it) }
         }
         val r = executeJson(clientHttp, req("/v1/messages").post(body.toString().toRequestBody(JSON_TYPE)).build(), allowBlank = false)
         if (r.stringOrNull("stop_reason") == "refusal") {
@@ -431,7 +511,13 @@ open class OpenAiCompatibleClient(
 
     override fun listModels(): List<String> = fetchModels()
 
-    override fun translate(model: String, system: String, text: String, effort: String?): Translation {
+    override fun translate(
+        model: String,
+        system: String,
+        text: String,
+        effort: String?,
+        sampling: SamplingConfig,
+    ): Translation {
         val body = buildJsonObject {
             put("model", model)
             putJsonArray("messages") {
@@ -447,6 +533,8 @@ open class OpenAiCompatibleClient(
             if (effort != null) {
                 put("reasoning_effort", effort)
             }
+            sampling.temperature?.takeIf { it.isFinite() }?.let { put("temperature", it) }
+            sampling.topP?.takeIf { it.isFinite() }?.let { put("top_p", it) }
         }
 
         val request = req(chatUrl).post(body.toString().toRequestBody(JSON_TYPE)).build()

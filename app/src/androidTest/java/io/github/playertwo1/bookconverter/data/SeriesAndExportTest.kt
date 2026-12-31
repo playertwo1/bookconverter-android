@@ -5,6 +5,7 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import io.github.playertwo1.bookconverter.core.provider.Provider
 import io.github.playertwo1.bookconverter.core.provider.ProviderClient
+import io.github.playertwo1.bookconverter.core.provider.SamplingConfig
 import io.github.playertwo1.bookconverter.core.provider.Translation
 import io.github.playertwo1.bookconverter.core.translate.Effort
 import io.github.playertwo1.bookconverter.core.translate.Glossary
@@ -271,7 +272,7 @@ class SeriesAndExportTest {
             val receivedSystemPrompts = mutableListOf<String>()
             val fakeClient = object : ProviderClient {
                 override fun listModels(): List<String> = listOf("gpt-4o")
-                override fun translate(model: String, system: String, text: String, effort: String?): Translation {
+                override fun translate(model: String, system: String, text: String, effort: String?, sampling: SamplingConfig): Translation {
                     receivedSystemPrompts.add(system)
                     val translated = when {
                         text.contains("Psychohistory") ->

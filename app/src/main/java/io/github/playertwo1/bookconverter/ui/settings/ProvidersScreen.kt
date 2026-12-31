@@ -140,8 +140,8 @@ fun ProvidersScreen(onBack: () -> Unit) {
                     validationError = validationErrors[p],
                     saveConfirmation = saveConfirmations[p],
                     onToggle = { expanded = if (open) null else p.name },
-                    onSave = { key, url, concurrency, intervalMs, chunkChars, updateBaseUrl ->
-                        vm.save(p, key, url, concurrency, intervalMs, chunkChars, updateBaseUrl)
+                    onSave = { key, url, concurrency, intervalMs, chunkChars, temperature, topP, updateBaseUrl ->
+                        vm.save(p, key, url, concurrency, intervalMs, chunkChars, updateBaseUrl, temperature, topP)
                     },
                     onSaveTuning = { concurrency, intervalMs, chunkChars ->
                         vm.saveTuning(p, concurrency, intervalMs, chunkChars)
@@ -289,6 +289,8 @@ internal fun ProviderCard(
         concurrency: String,
         intervalMs: String,
         chunkChars: String,
+        temperature: String,
+        topP: String,
         updateBaseUrl: Boolean,
     ) -> String?,
     onSaveTuning: (concurrency: String, intervalMs: String, chunkChars: String) -> String?,
@@ -349,7 +351,7 @@ internal fun ProviderCard(
                 }
                 if (!row.tuning.isDefault) {
                     Text(
-                        "${row.maxConcurrency} paralelas · ${row.requestIntervalMs} ms · ${row.maxChunkChars} caracteres",
+                        buildProviderTuningSummary(row),
                         color = BookconverterTheme.colors.textTertiary,
                         style = BookconverterTheme.typography.metadataText,
                     )
@@ -503,6 +505,7 @@ internal fun ChatGptFields(
             chunkChars = it.filter(Char::isDigit).take(5)
             onClearFeedback()
         },
+        showSamplingControls = false,
         errorTarget = validationError?.target,
         onDone = submitTuning,
         actionsContent = {
@@ -606,6 +609,8 @@ internal fun ProviderFields(
         concurrency: String,
         intervalMs: String,
         chunkChars: String,
+        temperature: String,
+        topP: String,
         updateBaseUrl: Boolean,
     ) -> String?,
     onResetTuning: () -> Unit,
@@ -635,6 +640,8 @@ internal fun ProviderFields(
     var concurrency by remember(row.maxConcurrency) { mutableStateOf(row.maxConcurrency.toString()) }
     var intervalMs by remember(row.requestIntervalMs) { mutableStateOf(row.requestIntervalMs.toString()) }
     var chunkChars by remember(row.maxChunkChars) { mutableStateOf(row.maxChunkChars.toString()) }
+    var temperature by remember(row.temperature) { mutableStateOf(formatOptionalSampling(row.temperature)) }
+    var topP by remember(row.topP) { mutableStateOf(formatOptionalSampling(row.topP)) }
     var tuningExpanded by remember(p) { mutableStateOf(!row.tuning.isDefault) }
     var tuningToggledByUser by remember(p) { mutableStateOf(false) }
 
@@ -647,7 +654,7 @@ internal fun ProviderFields(
 
     val submit: () -> Unit = {
         val updateBaseUrl = row.loaded || urlDirty || url.isNotBlank()
-        val err = onSave(key, url, concurrency, intervalMs, chunkChars, updateBaseUrl)
+        val err = onSave(key, url, concurrency, intervalMs, chunkChars, temperature, topP, updateBaseUrl)
         if (err == null) {
             key = ""
             urlDirty = false
@@ -739,6 +746,17 @@ internal fun ProviderFields(
             chunkChars = it.filter(Char::isDigit).take(5)
             onClearFeedback()
         },
+        showSamplingControls = true,
+        temperature = temperature,
+        onTemperatureChange = {
+            temperature = filterDecimalInput(it)
+            onClearFeedback()
+        },
+        topP = topP,
+        onTopPChange = {
+            topP = filterDecimalInput(it)
+            onClearFeedback()
+        },
         errorTarget = validationError?.target,
         onDone = submit,
         actionsContent = {
@@ -747,6 +765,8 @@ internal fun ProviderFields(
                     concurrency = ProviderTuning.DEFAULT_MAX_CONCURRENCY.toString()
                     intervalMs = ProviderTuning.DEFAULT_REQUEST_INTERVAL_MS.toString()
                     chunkChars = ProviderTuning.DEFAULT_MAX_CHUNK_CHARS.toString()
+                    temperature = ""
+                    topP = ""
                     onClearFeedback()
                     onResetTuning()
                 },
@@ -852,6 +872,26 @@ private fun ProviderFeedbackLine(
     }
 }
 
+private fun formatOptionalSampling(value: Double?): String {
+    if (value == null) return ""
+    return java.math.BigDecimal.valueOf(value).stripTrailingZeros().toPlainString()
+}
+
+private fun filterDecimalInput(raw: String): String = raw.filter { it.isDigit() || it == '.' || it == ',' }.take(6)
+
+internal fun buildProviderTuningSummary(row: ProviderRow): String {
+    val parts = mutableListOf(
+        "${row.maxConcurrency} paralelas",
+        "${row.requestIntervalMs} ms",
+        "${row.maxChunkChars} caracteres",
+    )
+    if (row.provider != Provider.CHATGPT) {
+        row.temperature?.let { parts += "temp ${formatOptionalSampling(it)}" }
+        row.topP?.let { parts += "top-p ${formatOptionalSampling(it)}" }
+    }
+    return parts.joinToString(" · ")
+}
+
 @Composable
 private fun CollapsibleProviderTuningSection(
     row: ProviderRow,
@@ -863,6 +903,11 @@ private fun CollapsibleProviderTuningSection(
     onIntervalMsChange: (String) -> Unit,
     chunkChars: String,
     onChunkCharsChange: (String) -> Unit,
+    showSamplingControls: Boolean = row.provider != Provider.CHATGPT,
+    temperature: String = "",
+    onTemperatureChange: (String) -> Unit = {},
+    topP: String = "",
+    onTopPChange: (String) -> Unit = {},
     errorTarget: ProviderFieldErrorTarget?,
     onDone: () -> Unit,
     actionsContent: @Composable () -> Unit,
@@ -871,7 +916,7 @@ private fun CollapsibleProviderTuningSection(
     val subtitle = if (row.tuning.isDefault) {
         "Padrões ativos"
     } else {
-        "${row.maxConcurrency} paralelas · ${row.requestIntervalMs} ms · ${row.maxChunkChars} caracteres"
+        buildProviderTuningSummary(row)
     }
 
     Spacer(Modifier.height(12.dp))
@@ -937,6 +982,11 @@ private fun CollapsibleProviderTuningSection(
                     onIntervalMsChange = onIntervalMsChange,
                     chunkChars = chunkChars,
                     onChunkCharsChange = onChunkCharsChange,
+                    showSamplingControls = showSamplingControls,
+                    temperature = temperature,
+                    onTemperatureChange = onTemperatureChange,
+                    topP = topP,
+                    onTopPChange = onTopPChange,
                     errorTarget = errorTarget,
                     onDone = onDone,
                 )
@@ -954,6 +1004,11 @@ private fun ProviderTuningFields(
     onIntervalMsChange: (String) -> Unit,
     chunkChars: String,
     onChunkCharsChange: (String) -> Unit,
+    showSamplingControls: Boolean = true,
+    temperature: String = "",
+    onTemperatureChange: (String) -> Unit = {},
+    topP: String = "",
+    onTopPChange: (String) -> Unit = {},
     errorTarget: ProviderFieldErrorTarget?,
     onDone: () -> Unit,
 ) {
@@ -996,8 +1051,12 @@ private fun ProviderTuningFields(
         label = { Text("Tamanho do bloco (${ProviderTuning.MIN_CHUNK_CHARS}–${ProviderTuning.MAX_CHUNK_CHARS} caracteres)") },
         placeholder = { Text(ProviderTuning.DEFAULT_MAX_CHUNK_CHARS.toString()) },
         isError = errorTarget == ProviderFieldErrorTarget.CHUNK_CHARS,
-        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, imeAction = ImeAction.Done),
+        keyboardOptions = KeyboardOptions(
+            keyboardType = KeyboardType.Number,
+            imeAction = if (showSamplingControls) ImeAction.Next else ImeAction.Done,
+        ),
         keyboardActions = KeyboardActions(
+            onNext = { focusManager.moveFocus(FocusDirection.Down) },
             onDone = {
                 focusManager.clearFocus()
                 onDone()
@@ -1007,6 +1066,45 @@ private fun ProviderTuningFields(
         colors = bookconverterTextFieldColors(),
         modifier = Modifier.fillMaxWidth(),
     )
+    if (showSamplingControls) {
+        Spacer(Modifier.height(8.dp))
+        OutlinedTextField(
+            value = temperature,
+            onValueChange = onTemperatureChange,
+            label = { Text("Temperatura (opcional, 0–2)") },
+            placeholder = { Text("Padrão do modelo") },
+            isError = errorTarget == ProviderFieldErrorTarget.TEMPERATURE,
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal, imeAction = ImeAction.Next),
+            keyboardActions = KeyboardActions(onNext = { focusManager.moveFocus(FocusDirection.Down) }),
+            singleLine = true,
+            colors = bookconverterTextFieldColors(),
+            modifier = Modifier.fillMaxWidth(),
+        )
+        Spacer(Modifier.height(8.dp))
+        OutlinedTextField(
+            value = topP,
+            onValueChange = onTopPChange,
+            label = { Text("Top-p (opcional, 0–1)") },
+            placeholder = { Text("Padrão do modelo") },
+            isError = errorTarget == ProviderFieldErrorTarget.TOP_P,
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal, imeAction = ImeAction.Done),
+            keyboardActions = KeyboardActions(
+                onDone = {
+                    focusManager.clearFocus()
+                    onDone()
+                },
+            ),
+            singleLine = true,
+            colors = bookconverterTextFieldColors(),
+            modifier = Modifier.fillMaxWidth(),
+        )
+        Text(
+            "Deixe em branco para usar o padrão do modelo. Na Anthropic, a temperatura tem prioridade sobre top-p e ambos são omitidos quando o esforço está ativo.",
+            color = BookconverterTheme.colors.textTertiary,
+            fontSize = 12.sp,
+            modifier = Modifier.padding(top = 4.dp),
+        )
+    }
 }
 
 @Composable

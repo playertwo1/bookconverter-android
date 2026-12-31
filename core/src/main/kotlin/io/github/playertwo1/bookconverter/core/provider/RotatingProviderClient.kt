@@ -28,8 +28,14 @@ class RotatingProviderClient(
 
     override fun listModels(): List<String> = executeWithFailover { it.listModels() }
 
-    override fun translate(model: String, system: String, text: String, effort: String?): Translation = executeWithFailover {
-        it.translate(model, system, text, effort)
+    override fun translate(
+        model: String,
+        system: String,
+        text: String,
+        effort: String?,
+        sampling: SamplingConfig,
+    ): Translation = executeWithFailover {
+        it.translate(model, system, text, effort, sampling)
     }
 
     private fun <T> executeWithFailover(call: (ProviderClient) -> T): T {

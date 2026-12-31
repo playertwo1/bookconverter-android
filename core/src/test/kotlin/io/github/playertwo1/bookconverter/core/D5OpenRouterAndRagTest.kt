@@ -4,6 +4,7 @@ import io.github.playertwo1.bookconverter.core.provider.ErrorKind
 import io.github.playertwo1.bookconverter.core.provider.OpenRouterClient
 import io.github.playertwo1.bookconverter.core.provider.Provider
 import io.github.playertwo1.bookconverter.core.provider.ProviderError
+import io.github.playertwo1.bookconverter.core.provider.SamplingConfig
 import io.github.playertwo1.bookconverter.core.provider.Translation
 import io.github.playertwo1.bookconverter.core.provider.fetchModels
 import io.github.playertwo1.bookconverter.core.provider.providerClient
@@ -566,7 +567,7 @@ class D5OpenRouterAndRagTest {
 
         val fakeClient = object : io.github.playertwo1.bookconverter.core.provider.ProviderClient {
             override fun listModels(): List<String> = listOf("test-model")
-            override fun translate(model: String, system: String, text: String, effort: String?): Translation {
+            override fun translate(model: String, system: String, text: String, effort: String?, sampling: SamplingConfig): Translation {
                 capturedSystemPrompt = system
                 return Translation("⟦1⟧\nTradução teste", model, 10L, 10L)
             }
@@ -630,7 +631,7 @@ class D5OpenRouterAndRagTest {
 
         val fakeClient = object : io.github.playertwo1.bookconverter.core.provider.ProviderClient {
             override fun listModels(): List<String> = listOf("test-model")
-            override fun translate(model: String, system: String, text: String, effort: String?): Translation {
+            override fun translate(model: String, system: String, text: String, effort: String?, sampling: SamplingConfig): Translation {
                 capturedSystemPrompt = system
                 return Translation("⟦1⟧\nTradução teste", model, 10L, 10L)
             }

@@ -15,6 +15,7 @@ import io.github.playertwo1.bookconverter.MainActivity
 import io.github.playertwo1.bookconverter.core.provider.ErrorKind
 import io.github.playertwo1.bookconverter.core.provider.ProviderClient
 import io.github.playertwo1.bookconverter.core.provider.ProviderError
+import io.github.playertwo1.bookconverter.core.provider.SamplingConfig
 import io.github.playertwo1.bookconverter.core.provider.Translation
 import io.github.playertwo1.bookconverter.data.AppDatabase
 import io.github.playertwo1.bookconverter.data.Book
@@ -100,7 +101,7 @@ class TranslationServiceTest {
         TranslationRunner.clientForTests = {
             object : ProviderClient {
                 override fun listModels() = listOf("fake")
-                override fun translate(model: String, system: String, text: String, effort: String?): Translation {
+                override fun translate(model: String, system: String, text: String, effort: String?, sampling: SamplingConfig): Translation {
                     Thread.sleep(1_000)
                     sent += text
                     return Translation("⟦1⟧\ntraduzido", model, 1, 1)
@@ -147,7 +148,7 @@ class TranslationServiceTest {
         TranslationRunner.clientForTests = {
             object : ProviderClient {
                 override fun listModels() = listOf("fake")
-                override fun translate(model: String, system: String, text: String, effort: String?): Translation {
+                override fun translate(model: String, system: String, text: String, effort: String?, sampling: SamplingConfig): Translation {
                     startedBlock.countDown()
                     allowFinish.await(30, TimeUnit.SECONDS)
                     return Translation("⟦1⟧\ntraduzido", model, 1, 1)
@@ -202,7 +203,7 @@ class TranslationServiceTest {
         TranslationRunner.clientForTests = {
             object : ProviderClient {
                 override fun listModels() = listOf("fake")
-                override fun translate(model: String, system: String, text: String, effort: String?): Translation {
+                override fun translate(model: String, system: String, text: String, effort: String?, sampling: SamplingConfig): Translation {
                     failed.complete(Unit)
                     throw ProviderError(null, "Sem conexão", ErrorKind.NETWORK)
                 }
@@ -233,7 +234,7 @@ class TranslationServiceTest {
         TranslationRunner.clientForTests = {
             object : ProviderClient {
                 override fun listModels() = listOf("fake")
-                override fun translate(model: String, system: String, text: String, effort: String?): Translation {
+                override fun translate(model: String, system: String, text: String, effort: String?, sampling: SamplingConfig): Translation {
                     failed.complete(Unit)
                     throw ProviderError(429, "Rate limit exceeded", ErrorKind.RATE_LIMIT)
                 }

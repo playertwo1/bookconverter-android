@@ -3,6 +3,7 @@ package io.github.playertwo1.bookconverter.core
 import io.github.playertwo1.bookconverter.core.epub.Block
 import io.github.playertwo1.bookconverter.core.provider.Provider
 import io.github.playertwo1.bookconverter.core.provider.ProviderClient
+import io.github.playertwo1.bookconverter.core.provider.SamplingConfig
 import io.github.playertwo1.bookconverter.core.provider.Translation
 import io.github.playertwo1.bookconverter.core.translate.Chunk
 import io.github.playertwo1.bookconverter.core.translate.ChunkStatus
@@ -189,6 +190,7 @@ class PricingAndMonetaryBudgetTest {
             system: String,
             text: String,
             effort: String?,
+            sampling: SamplingConfig,
         ): Translation = Translation(
             text = text,
             model = model,

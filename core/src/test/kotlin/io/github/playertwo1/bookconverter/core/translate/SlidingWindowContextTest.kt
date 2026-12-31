@@ -2,6 +2,7 @@ package io.github.playertwo1.bookconverter.core.translate
 
 import io.github.playertwo1.bookconverter.core.epub.Block
 import io.github.playertwo1.bookconverter.core.provider.ProviderClient
+import io.github.playertwo1.bookconverter.core.provider.SamplingConfig
 import io.github.playertwo1.bookconverter.core.provider.Translation
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -107,7 +108,7 @@ class SlidingWindowContextTest {
         var capturedSystemPrompt: String? = null
         val client = object : ProviderClient {
             override fun listModels(): List<String> = emptyList()
-            override fun translate(model: String, system: String, text: String, effort: String?): Translation {
+            override fun translate(model: String, system: String, text: String, effort: String?, sampling: SamplingConfig): Translation {
                 capturedSystemPrompt = system
                 return Translation(
                     text = "⟦1⟧\nTexto traduzido",

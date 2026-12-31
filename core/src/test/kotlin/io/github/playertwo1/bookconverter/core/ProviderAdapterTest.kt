@@ -3,11 +3,13 @@ package io.github.playertwo1.bookconverter.core
 import io.github.playertwo1.bookconverter.core.provider.ErrorKind
 import io.github.playertwo1.bookconverter.core.provider.Provider
 import io.github.playertwo1.bookconverter.core.provider.ProviderError
+import io.github.playertwo1.bookconverter.core.provider.SamplingConfig
 import io.github.playertwo1.bookconverter.core.provider.providerClient
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Test
@@ -175,5 +177,94 @@ class ProviderAdapterTest {
             allowBlank = true,
         )
         assertTrue(res.isEmpty())
+    }
+
+    @Test fun openAiSerializesSamplingAndOmitsWhenNull() {
+        val c = providerClient(Provider.OPENAI, "k", base)
+        reply(200, """{"model":"gpt-4o","output":[{"type":"message","content":[{"type":"output_text","text":"⟦1⟧ Olá"}]}]}""")
+        c.translate("gpt-4o", "sys", "hi", null, SamplingConfig(temperature = 0.7, topP = 0.9))
+        val withSampling = server.takeRequest().body.readUtf8()
+        assertTrue(withSampling.contains(""""temperature":0.7"""))
+        assertTrue(withSampling.contains(""""top_p":0.9"""))
+
+        reply(200, """{"model":"gpt-4o","output":[{"type":"message","content":[{"type":"output_text","text":"⟦1⟧ Olá"}]}]}""")
+        c.translate("gpt-4o", "sys", "hi", null, SamplingConfig())
+        val withoutSampling = server.takeRequest().body.readUtf8()
+        assertFalse(withoutSampling.contains("temperature"))
+        assertFalse(withoutSampling.contains("top_p"))
+    }
+
+    @Test fun geminiSerializesSamplingInsideGenerationConfig() {
+        val c = providerClient(Provider.GEMINI, "k", base)
+        reply(200, """{"candidates":[{"content":{"parts":[{"text":"⟦1⟧ Olá"}]},"finishReason":"STOP"}]}""")
+        c.translate("gemini-2.5", "sys", "hi", "low", SamplingConfig(temperature = 0.4, topP = 0.85))
+        val withBoth = server.takeRequest().body.readUtf8()
+        assertTrue(withBoth.contains(""""generationConfig""""))
+        assertTrue(withBoth.contains(""""thinkingLevel":"low""""))
+        assertTrue(withBoth.contains(""""temperature":0.4"""))
+        assertTrue(withBoth.contains(""""topP":0.85"""))
+
+        reply(200, """{"candidates":[{"content":{"parts":[{"text":"⟦1⟧ Olá"}]},"finishReason":"STOP"}]}""")
+        c.translate("gemini-2.5", "sys", "hi", null, SamplingConfig(temperature = 0.6))
+        val tempOnly = server.takeRequest().body.readUtf8()
+        assertTrue(tempOnly.contains(""""generationConfig":{"temperature":0.6}"""))
+
+        reply(200, """{"candidates":[{"content":{"parts":[{"text":"⟦1⟧ Olá"}]},"finishReason":"STOP"}]}""")
+        c.translate("gemini-2.5", "sys", "hi", null, SamplingConfig())
+        val none = server.takeRequest().body.readUtf8()
+        assertFalse(none.contains("generationConfig"))
+    }
+
+    @Test fun anthropicAppliesSamplingGuards() {
+        val c = providerClient(Provider.ANTHROPIC, "k", base)
+        val okReply = """{"id":"msg_1","type":"message","role":"assistant","model":"claude-x","content":[{"type":"text","text":"⟦1⟧ Olá"}],"stop_reason":"end_turn"}"""
+
+        // Clamps temperature to 1.0 and prefers temperature over top_p when both are set.
+        reply(200, okReply)
+        c.translate("claude-x", "sys", "hi", null, SamplingConfig(temperature = 1.8, topP = 0.8))
+        val bothBody = server.takeRequest().body.readUtf8()
+        assertTrue(bothBody.contains(""""temperature":1.0"""))
+        assertFalse(bothBody.contains("top_p"))
+
+        // Sends top_p when only top_p is set.
+        reply(200, okReply)
+        c.translate("claude-x", "sys", "hi", null, SamplingConfig(temperature = null, topP = 0.85))
+        val topPBody = server.takeRequest().body.readUtf8()
+        assertFalse(topPBody.contains("temperature"))
+        assertTrue(topPBody.contains(""""top_p":0.85"""))
+
+        // Omits sampling completely when effort is active.
+        reply(200, okReply)
+        c.translate("claude-x", "sys", "hi", "high", SamplingConfig(temperature = 0.5, topP = 0.8))
+        val effortBody = server.takeRequest().body.readUtf8()
+        assertTrue(effortBody.contains(""""output_config":{"effort":"high"}"""))
+        assertFalse(effortBody.contains("temperature"))
+        assertFalse(effortBody.contains("top_p"))
+    }
+
+    @Test fun openAiCompatibleSerializesSamplingAndChatGptOmitsIt() {
+        val openRouter = providerClient(Provider.OPENROUTER, "k", base)
+        reply(200, """{"model":"m","choices":[{"message":{"content":"⟦1⟧ Olá"},"finish_reason":"stop"}]}""")
+        openRouter.translate("m", "sys", "hi", null, SamplingConfig(temperature = 0.3, topP = 0.95))
+        val orBody = server.takeRequest().body.readUtf8()
+        assertTrue(orBody.contains(""""temperature":0.3"""))
+        assertTrue(orBody.contains(""""top_p":0.95"""))
+
+        val chatGpt = providerClient(Provider.CHATGPT, "tok", base)
+        val sse = "data: {\"type\":\"response.output_text.delta\",\"delta\":\"⟦1⟧ Olá\"}\n\n" +
+            "data: {\"type\":\"response.completed\",\"response\":{\"model\":\"gpt-5\",\"usage\":{\"input_tokens\":5,\"output_tokens\":5}}}\n\n"
+        server.enqueue(MockResponse().setResponseCode(200).setHeader("Content-Type", "text/event-stream").setBody(sse))
+        chatGpt.translate("gpt-5", "sys", "hi", null, SamplingConfig(temperature = 0.7, topP = 0.9))
+        val chatGptBody = server.takeRequest().body.readUtf8()
+        assertFalse(chatGptBody.contains("temperature"))
+        assertFalse(chatGptBody.contains("top_p"))
+    }
+
+    @Test fun samplingRejectionErrorsAreClassified() {
+        val c = providerClient(Provider.OPENAI, "k", base)
+        reply(400, """{"error":{"message":"Unsupported parameter: 'temperature' is not supported with this model.","param":"temperature"}}""")
+        assertEquals(ErrorKind.SAMPLING_REJECTED, kindOf { c.translate("o3", "s", "t", null, SamplingConfig(temperature = 0.5)) })
+        reply(422, """{"error":{"message":"Invalid parameter top_p: not allowed for this model."}}""")
+        assertEquals(ErrorKind.SAMPLING_REJECTED, kindOf { c.translate("o3", "s", "t", null, SamplingConfig(topP = 0.8)) })
     }
 }
