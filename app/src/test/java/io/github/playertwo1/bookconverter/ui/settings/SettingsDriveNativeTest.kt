@@ -30,6 +30,8 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.net.ServerSocket
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 
 class SettingsDriveNativeTest {
 
@@ -44,7 +46,14 @@ class SettingsDriveNativeTest {
         override var autoUploadOnComplete: Boolean = false
         override var clientId: String = ""
         override val hasClientSecret: Boolean = false
-        override val isConnected: Boolean get() = connectedBacking
+        var nextConnectEmail: String = "native@example.com"
+        var onReadIsConnected: () -> Unit = {}
+
+        override val isConnected: Boolean
+            get() {
+                onReadIsConnected()
+                return connectedBacking
+            }
         override val accountEmail: String? get() = emailBacking
         override fun readClientSecret(): String = ""
         override fun writeClientSecret(secret: String) = Unit
@@ -67,12 +76,13 @@ class SettingsDriveNativeTest {
         }
 
         override suspend fun connectNativeAccount(accessToken: String): NativeDriveConnection {
+            val targetEmail = nextConnectEmail
             connectedBacking = true
-            emailBacking = "native@example.com"
+            emailBacking = targetEmail
             selectedFolderId = "app-folder-1"
             selectedFolderName = "BookConverter"
             return NativeDriveConnection(
-                account = DriveAccountInfo("native@example.com", "Native User"),
+                account = DriveAccountInfo(targetEmail, "Native User"),
                 folder = DriveFolder("app-folder-1", "BookConverter"),
             )
         }
@@ -310,6 +320,90 @@ class SettingsDriveNativeTest {
             assertEquals(listOf("Duna"), state.driveReconnectBookTitles)
             assertEquals(listOf("O Problema dos Três Corpos"), state.drivePermanentFailureBookTitles)
             assertTrue(state.driveFolderInaccessibleBookTitles.isEmpty())
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    private fun sampleUploadTask(
+        id: Long,
+        bookTitle: String,
+        accountEmail: String,
+        status: String,
+        lastError: String? = null,
+    ) = DriveUploadTask(
+        id = id,
+        jobId = 9L + id,
+        bookId = 99L + id,
+        bookTitle = bookTitle,
+        fileName = "book-$id.epub",
+        outputRevisionKey = "rev-$id",
+        accountEmail = accountEmail,
+        targetFolderId = "fold-bc",
+        targetFolderName = "BookConverter",
+        status = status,
+        lastError = lastError,
+        createdAt = 1000L + id,
+        updatedAt = 2000L + id,
+    )
+
+    @Test
+    fun observePendingUploadsRefiltersWhenDriveEmailLoadsOrAccountSwitches() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        try {
+            val allowInitialLoad = CountDownLatch(1)
+            val tasksFlow = MutableStateFlow(
+                listOf(
+                    sampleUploadTask(1L, "Duna", "conta1@example.com", DriveUploadStatus.PENDING),
+                    sampleUploadTask(2L, "Fundação", "conta2@example.com", DriveUploadStatus.NEEDS_RECONNECT, "Reconectar"),
+                    sampleUploadTask(3L, "Neuromancer", "conta2@example.com", DriveUploadStatus.FAILED_PERMANENT, "Ausente"),
+                ),
+            )
+            val queueGateway = object : DriveUploadQueueGateway {
+                override fun observePendingTasks(): Flow<List<DriveUploadTask>> = tasksFlow
+                override suspend fun reconcilePendingUploads() = Unit
+                override suspend fun requeueAndSchedulePending() = Unit
+                override suspend fun recreateFolderAndResume(): DriveFolder = DriveFolder("fold-bc", "BookConverter")
+                override suspend fun disconnectAndCancelPending() = Unit
+            }
+            val driveStore = FakeStore(
+                isConnected = true,
+                accountEmail = "conta1@example.com",
+                selectedFolderId = "fold-bc",
+                selectedFolderName = "BookConverter",
+            ).apply {
+                onReadIsConnected = { allowInitialLoad.await(3, TimeUnit.SECONDS) }
+            }
+            val controller = createController(scope, driveStore = driveStore, driveUploadQueue = queueGateway)
+
+            waitUntil {
+                controller.uiState.value.driveEmail.isEmpty() &&
+                    controller.uiState.value.drivePendingUploadsCount == 1 &&
+                    controller.uiState.value.driveNeedsReconnectCount == 1 &&
+                    controller.uiState.value.drivePermanentFailuresCount == 1
+            }
+
+            allowInitialLoad.countDown()
+            waitUntil {
+                controller.uiState.value.driveEmail == "conta1@example.com" &&
+                    controller.uiState.value.drivePendingUploadsCount == 1 &&
+                    controller.uiState.value.driveNeedsReconnectCount == 0 &&
+                    controller.uiState.value.drivePermanentFailuresCount == 0
+            }
+            assertTrue(controller.uiState.value.driveReconnectBookTitles.isEmpty())
+            assertTrue(controller.uiState.value.drivePermanentFailureBookTitles.isEmpty())
+
+            driveStore.nextConnectEmail = "conta2@example.com"
+            controller.connectGoogleDriveNative()
+            waitUntil {
+                controller.uiState.value.driveEmail == "conta2@example.com" &&
+                    !controller.uiState.value.isDriveLoading &&
+                    controller.uiState.value.drivePendingUploadsCount == 0 &&
+                    controller.uiState.value.driveNeedsReconnectCount == 1 &&
+                    controller.uiState.value.drivePermanentFailuresCount == 1
+            }
+            assertEquals(listOf("Fundação"), controller.uiState.value.driveReconnectBookTitles)
+            assertEquals(listOf("Neuromancer"), controller.uiState.value.drivePermanentFailureBookTitles)
         } finally {
             scope.cancel()
         }
