@@ -12,11 +12,13 @@ import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.lifecycle.lifecycleScope
 import io.github.playertwo1.bookconverter.data.CoverMaintenance
 import io.github.playertwo1.bookconverter.data.DriveUploadCoordinator
 import io.github.playertwo1.bookconverter.data.MetadataEnrichmentCoordinator
 import io.github.playertwo1.bookconverter.ui.AppScaffold
+import io.github.playertwo1.bookconverter.ui.Tab
 import io.github.playertwo1.bookconverter.ui.theme.BookconverterTheme
 import io.github.playertwo1.bookconverter.ui.theme.ThemePreferences
 import io.github.playertwo1.bookconverter.ui.theme.resolveIsDark
@@ -25,6 +27,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
+    private val pendingTabRequest = mutableStateOf<Tab?>(null)
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         ThemePreferences.init(applicationContext)
@@ -35,9 +39,15 @@ class MainActivity : ComponentActivity() {
         } else {
             null
         }
+        val initialTab = if (savedInstanceState == null) {
+            consumeTabExtra(intent) ?: Tab.Biblioteca
+        } else {
+            Tab.Biblioteca
+        }
         setContent {
             val themeMode by ThemePreferences.themeMode.collectAsState()
             val isDark = resolveIsDark(themeMode, isSystemInDarkTheme())
+            val requestedTab by pendingTabRequest
             DisposableEffect(isDark) {
                 enableEdgeToEdge(
                     statusBarStyle = if (isDark) {
@@ -55,10 +65,21 @@ class MainActivity : ComponentActivity() {
             }
             BookconverterTheme(themeMode = themeMode) {
                 AppScaffold(
+                    initialTab = initialTab,
+                    requestedTab = requestedTab,
+                    onRequestedTabConsumed = { pendingTabRequest.value = null },
                     initialRestoreMessage = initialRestoreMessage,
                     onRestoreCompleted = ::relaunchAfterRestore,
                 )
             }
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        consumeTabExtra(intent)?.let { requested ->
+            pendingTabRequest.value = requested
         }
     }
 
@@ -79,6 +100,26 @@ class MainActivity : ComponentActivity() {
 
     companion object {
         const val EXTRA_RESTORE_MESSAGE = "io.github.playertwo1.bookconverter.EXTRA_RESTORE_MESSAGE"
+        const val EXTRA_INITIAL_TAB = "io.github.playertwo1.bookconverter.EXTRA_INITIAL_TAB"
+        const val TAB_ACTIVITY = "activity"
+
+        internal fun resolveTabExtra(rawValue: String?): Tab? = when (rawValue) {
+            TAB_ACTIVITY -> Tab.Atividade
+            else -> null
+        }
+
+        private fun consumeTabExtra(intent: Intent?): Tab? {
+            val resolved = resolveTabExtra(intent?.getStringExtra(EXTRA_INITIAL_TAB))
+            if (resolved != null) {
+                intent?.removeExtra(EXTRA_INITIAL_TAB)
+            }
+            return resolved
+        }
+
+        internal fun createOpenActivityTabIntent(context: Context): Intent = Intent(context, MainActivity::class.java).apply {
+            addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+            putExtra(EXTRA_INITIAL_TAB, TAB_ACTIVITY)
+        }
 
         internal fun createPostRestoreIntent(context: Context, summaryMessage: String): Intent = Intent(context, MainActivity::class.java).apply {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)

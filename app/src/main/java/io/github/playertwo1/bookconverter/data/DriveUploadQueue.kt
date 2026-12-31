@@ -64,7 +64,7 @@ interface DriveUploadDao {
     fun observeAll(): Flow<List<DriveUploadTask>>
 
     @Query(
-        "SELECT * FROM DriveUploadTask WHERE status IN ('PENDING', 'UPLOADING', 'NEEDS_RECONNECT', 'FOLDER_INACCESSIBLE', 'FAILED_RETRYABLE') " +
+        "SELECT * FROM DriveUploadTask WHERE status IN ('PENDING', 'UPLOADING', 'NEEDS_RECONNECT', 'FOLDER_INACCESSIBLE', 'FAILED_RETRYABLE', 'FAILED_PERMANENT') " +
             "ORDER BY createdAt ASC, id ASC",
     )
     fun observePendingTasks(): Flow<List<DriveUploadTask>>
@@ -75,16 +75,16 @@ interface DriveUploadDao {
     )
     suspend fun pendingForAccount(accountEmail: String): List<DriveUploadTask>
 
-    @Query(
-        "SELECT * FROM DriveUploadTask WHERE status IN ('PENDING', 'UPLOADING') ORDER BY createdAt ASC, id ASC",
-    )
-    suspend fun activeTasks(): List<DriveUploadTask>
-
     @Query("SELECT * FROM DriveUploadTask WHERE id = :id")
     suspend fun byId(id: Long): DriveUploadTask?
 
+    /** Returns 0 when the task was dismissed or cancelled after the worker loaded its queue snapshot. */
+    @Query("UPDATE DriveUploadTask SET status = 'UPLOADING', updatedAt = :updatedAt WHERE id = :id AND status = 'PENDING'")
+    suspend fun claimForUpload(id: Long, updatedAt: Long): Int
+
     @Query(
-        "UPDATE DriveUploadTask SET status = :status, attemptCount = :attemptCount, lastError = :lastError, updatedAt = :updatedAt WHERE id = :id",
+        "UPDATE DriveUploadTask SET status = :status, attemptCount = :attemptCount, lastError = :lastError, updatedAt = :updatedAt " +
+            "WHERE id = :id AND status != 'CANCELLED'",
     )
     suspend fun markStatus(
         id: Long,
@@ -95,7 +95,8 @@ interface DriveUploadDao {
     ): Int
 
     @Query(
-        "UPDATE DriveUploadTask SET status = 'COMPLETED', remoteFileId = :remoteFileId, lastError = NULL, updatedAt = :updatedAt WHERE id = :id",
+        "UPDATE DriveUploadTask SET status = 'COMPLETED', remoteFileId = :remoteFileId, lastError = NULL, updatedAt = :updatedAt " +
+            "WHERE id = :id AND status != 'CANCELLED'",
     )
     suspend fun markCompleted(id: Long, remoteFileId: String?, updatedAt: Long): Int
 
@@ -104,9 +105,21 @@ interface DriveUploadDao {
 
     @Query(
         "UPDATE DriveUploadTask SET status = 'CANCELLED', updatedAt = :updatedAt " +
-            "WHERE accountEmail = :accountEmail AND status IN ('PENDING', 'UPLOADING', 'NEEDS_RECONNECT', 'FOLDER_INACCESSIBLE', 'FAILED_RETRYABLE')",
+            "WHERE accountEmail = :accountEmail AND status IN ('PENDING', 'UPLOADING', 'NEEDS_RECONNECT', 'FOLDER_INACCESSIBLE', 'FAILED_RETRYABLE', 'FAILED_PERMANENT')",
     )
     suspend fun cancelPendingForAccount(accountEmail: String, updatedAt: Long): Int
+
+    @Query(
+        "UPDATE DriveUploadTask SET status = 'PENDING', attemptCount = 0, lastError = NULL, updatedAt = :updatedAt " +
+            "WHERE id = :id AND status IN ('FAILED_RETRYABLE', 'FAILED_PERMANENT', 'NEEDS_RECONNECT', 'FOLDER_INACCESSIBLE')",
+    )
+    suspend fun requeueTask(id: Long, updatedAt: Long): Int
+
+    @Query(
+        "UPDATE DriveUploadTask SET status = 'CANCELLED', updatedAt = :updatedAt " +
+            "WHERE id = :id AND status IN ('PENDING', 'NEEDS_RECONNECT', 'FOLDER_INACCESSIBLE', 'FAILED_RETRYABLE', 'FAILED_PERMANENT')",
+    )
+    suspend fun dismissTask(id: Long, updatedAt: Long): Int
 
     @Query(
         "UPDATE DriveUploadTask SET targetFolderId = :folderId, targetFolderName = :folderName, " +
