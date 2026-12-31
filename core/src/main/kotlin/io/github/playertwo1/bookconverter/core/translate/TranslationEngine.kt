@@ -3,6 +3,7 @@ package io.github.playertwo1.bookconverter.core.translate
 import io.github.playertwo1.bookconverter.core.provider.ErrorKind
 import io.github.playertwo1.bookconverter.core.provider.ProviderClient
 import io.github.playertwo1.bookconverter.core.provider.ProviderError
+import io.github.playertwo1.bookconverter.core.provider.SamplingConfig
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
@@ -242,6 +243,7 @@ class TranslationEngine(
         maxConcurrency: Int = DEFAULT_MAX_CONCURRENCY,
         requestIntervalMs: Long = 0L,
         customInstructions: String? = null,
+        sampling: SamplingConfig = SamplingConfig(),
     ): JobOutcome = coroutineScope {
         val promptAssembler = TranslationPromptAssembler(
             glossary = glossary,
@@ -259,6 +261,7 @@ class TranslationEngine(
                 client = client,
                 model = model,
                 initialEffort = effort,
+                initialSampling = sampling,
                 tokenBudget = tokenBudget,
                 store = store,
                 promptAssembler = promptAssembler,
@@ -274,6 +277,7 @@ class TranslationEngine(
         val client: ProviderClient,
         val model: String,
         val initialEffort: Effort?,
+        val initialSampling: SamplingConfig,
         val tokenBudget: Long?,
         val store: TranslationStore,
         val promptAssembler: TranslationPromptAssembler,
@@ -309,6 +313,8 @@ class TranslationEngine(
 
         private var currentEffort: Effort? = config.initialEffort
         private var effortVerified = (config.initialEffort == null)
+        private var currentSampling: SamplingConfig = config.initialSampling
+        private var samplingVerified = config.initialSampling.isEmpty
         private var completedChunksCount = 0
         private var failedChunksThisRun = 0
         private var consecutiveChunkFailures = 0
@@ -383,7 +389,7 @@ class TranslationEngine(
 
         private suspend fun computeAllowedConcurrency(): Int? {
             var allowedConcurrency = concurrency
-            if (!effortVerified) {
+            if (!effortVerified || !samplingVerified) {
                 allowedConcurrency = 1
             }
             val budget = tokenBudget ?: return allowedConcurrency
@@ -519,6 +525,7 @@ class TranslationEngine(
                         observedMaxChunkTokens = event.tokensUsed
                     }
                     effortVerified = true
+                    samplingVerified = true
                     if (event.progress != null && !stopping.get()) {
                         reportProgress(event.progress)
                     }
@@ -587,13 +594,13 @@ class TranslationEngine(
                 if (!prepareForRequest()) return AttemptResult.DONE
 
                 attemptsThisRun++
-                val attemptEffort = storeMutex.withLock { currentEffort }
+                val (attemptEffort, attemptSampling) = storeMutex.withLock { currentEffort to currentSampling }
                 val attemptEpoch = rateLimitGate.currentEpoch()
 
                 val translation = try {
-                    invokeTranslate(promptToSend, chunk.sourceText, attemptEffort)
+                    invokeTranslate(promptToSend, chunk.sourceText, attemptEffort, attemptSampling)
                 } catch (e: ProviderError) {
-                    return handleProviderError(e, attemptEffort, attemptEpoch)
+                    return handleProviderError(e, attemptEffort, attemptSampling, attemptEpoch)
                 }
 
                 val decodeFailure = validateTranslationOutput(translation.text, chunk.blockCount)
@@ -631,11 +638,13 @@ class TranslationEngine(
             private suspend fun handleProviderError(
                 error: ProviderError,
                 attemptEffort: Effort?,
+                attemptSampling: SamplingConfig,
                 attemptEpoch: Long,
             ): AttemptResult {
                 if (cancelIfStopping()) return AttemptResult.DONE
                 return when (error.kind) {
                     ErrorKind.EFFORT_REJECTED -> handleEffortRejected(error, attemptEffort)
+                    ErrorKind.SAMPLING_REJECTED -> handleSamplingRejected(error, attemptSampling)
                     ErrorKind.BAD_OUTPUT -> handleBadOutputError(error)
                     ErrorKind.SERVER -> handleServerError(error)
                     ErrorKind.RATE_LIMIT -> handleRateLimitError(error, attemptEpoch)
@@ -664,6 +673,19 @@ class TranslationEngine(
             private suspend fun handleEffortRejected(error: ProviderError, attemptEffort: Effort?): AttemptResult {
                 if (attemptEffort != null) {
                     downgradeEffort()
+                    return AttemptResult.CONTINUE
+                }
+                resetChunkNonCancellable()
+                completions.trySend(WorkerEvent.Terminal(chunk.id, JobOutcome.Failed(error.userMessage)))
+                return AttemptResult.DONE
+            }
+
+            private suspend fun handleSamplingRejected(
+                error: ProviderError,
+                attemptSampling: SamplingConfig,
+            ): AttemptResult {
+                if (!attemptSampling.isEmpty) {
+                    dropSampling()
                     return AttemptResult.CONTINUE
                 }
                 resetChunkNonCancellable()
@@ -749,12 +771,14 @@ class TranslationEngine(
             promptToSend: String,
             sourceText: String,
             attemptEffort: Effort?,
+            attemptSampling: SamplingConfig,
         ) = runCatching {
             client.translate(
                 model = model,
                 system = promptToSend,
                 text = sourceText,
                 effort = attemptEffort,
+                sampling = attemptSampling,
             )
         }.getOrElse { error ->
             when (error) {
@@ -775,6 +799,15 @@ class TranslationEngine(
                     store.onEffortDowngraded(jobId, null)
                 }
                 effortVerified = true
+            }
+        }
+
+        private suspend fun dropSampling() {
+            storeMutex.withLock {
+                if (!currentSampling.isEmpty) {
+                    currentSampling = SamplingConfig()
+                }
+                samplingVerified = true
             }
         }
 

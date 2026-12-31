@@ -27,17 +27,23 @@ data class ProviderTuning(
     val maxConcurrency: Int = DEFAULT_MAX_CONCURRENCY,
     val requestIntervalMs: Long = DEFAULT_REQUEST_INTERVAL_MS,
     val maxChunkChars: Int = DEFAULT_MAX_CHUNK_CHARS,
+    val temperature: Double? = null,
+    val topP: Double? = null,
 ) {
     fun clamped(): ProviderTuning = ProviderTuning(
         maxConcurrency = maxConcurrency.coerceIn(MIN_CONCURRENCY, MAX_CONCURRENCY),
         requestIntervalMs = requestIntervalMs.coerceIn(MIN_REQUEST_INTERVAL_MS, MAX_REQUEST_INTERVAL_MS),
         maxChunkChars = maxChunkChars.coerceIn(MIN_CHUNK_CHARS, MAX_CHUNK_CHARS),
+        temperature = temperature?.takeIf { it.isFinite() }?.coerceIn(MIN_TEMPERATURE, MAX_TEMPERATURE),
+        topP = topP?.takeIf { it.isFinite() }?.coerceIn(MIN_TOP_P, MAX_TOP_P),
     )
 
     val isDefault: Boolean
         get() = maxConcurrency == DEFAULT_MAX_CONCURRENCY &&
             requestIntervalMs == DEFAULT_REQUEST_INTERVAL_MS &&
-            maxChunkChars == DEFAULT_MAX_CHUNK_CHARS
+            maxChunkChars == DEFAULT_MAX_CHUNK_CHARS &&
+            temperature == null &&
+            topP == null
 
     companion object {
         const val DEFAULT_MAX_CONCURRENCY = TranslationEngine.DEFAULT_MAX_CONCURRENCY
@@ -51,6 +57,12 @@ data class ProviderTuning(
         const val DEFAULT_MAX_CHUNK_CHARS = CORE_DEFAULT_MAX_CHUNK_CHARS
         const val MIN_CHUNK_CHARS = 500
         const val MAX_CHUNK_CHARS = 20_000
+
+        const val MIN_TEMPERATURE = 0.0
+        const val MAX_TEMPERATURE = 2.0
+
+        const val MIN_TOP_P = 0.0
+        const val MAX_TOP_P = 1.0
     }
 }
 
@@ -442,6 +454,7 @@ fun ProviderSettings.tuning(p: Provider): ProviderTuning = ProviderTuningPrefere
     provider = p,
     getInt = { key, default -> prefs.getInt(key, default) },
     getLong = { key, default -> prefs.getLong(key, default) },
+    getString = { key -> prefs.getString(key, null) },
 )
 
 fun ProviderSettings.setTuning(p: Provider, tuning: ProviderTuning) {
@@ -451,6 +464,8 @@ fun ProviderSettings.setTuning(p: Provider, tuning: ProviderTuning) {
         tuning = tuning,
         putInt = { key, value -> editor.putInt(key, value) },
         putLong = { key, value -> editor.putLong(key, value) },
+        putString = { key, value -> editor.putString(key, value) },
+        remove = { key -> editor.remove(key) },
     )
     editor.apply()
 }
@@ -474,15 +489,20 @@ internal object ProviderTuningPreferencesCodec {
     fun concurrencyKey(provider: Provider): String = "tuning.concurrency.$provider"
     fun intervalMsKey(provider: Provider): String = "tuning.interval_ms.$provider"
     fun chunkCharsKey(provider: Provider): String = "tuning.chunk_chars.$provider"
+    fun temperatureKey(provider: Provider): String = "tuning.temperature.$provider"
+    fun topPKey(provider: Provider): String = "tuning.top_p.$provider"
 
     fun read(
         provider: Provider,
         getInt: (String, Int) -> Int,
         getLong: (String, Long) -> Long,
+        getString: (String) -> String? = { null },
     ): ProviderTuning = ProviderTuning(
         maxConcurrency = getInt(concurrencyKey(provider), ProviderTuning.DEFAULT_MAX_CONCURRENCY),
         requestIntervalMs = getLong(intervalMsKey(provider), ProviderTuning.DEFAULT_REQUEST_INTERVAL_MS),
         maxChunkChars = getInt(chunkCharsKey(provider), ProviderTuning.DEFAULT_MAX_CHUNK_CHARS),
+        temperature = getString(temperatureKey(provider))?.toDoubleOrNull(),
+        topP = getString(topPKey(provider))?.toDoubleOrNull(),
     ).clamped()
 
     fun write(
@@ -490,11 +510,23 @@ internal object ProviderTuningPreferencesCodec {
         tuning: ProviderTuning,
         putInt: (String, Int) -> Unit,
         putLong: (String, Long) -> Unit,
+        putString: (String, String) -> Unit = { _, _ -> },
+        remove: (String) -> Unit = {},
     ) {
         val clamped = tuning.clamped()
         putInt(concurrencyKey(provider), clamped.maxConcurrency)
         putLong(intervalMsKey(provider), clamped.requestIntervalMs)
         putInt(chunkCharsKey(provider), clamped.maxChunkChars)
+        if (clamped.temperature != null) {
+            putString(temperatureKey(provider), clamped.temperature.toString())
+        } else {
+            remove(temperatureKey(provider))
+        }
+        if (clamped.topP != null) {
+            putString(topPKey(provider), clamped.topP.toString())
+        } else {
+            remove(topPKey(provider))
+        }
     }
 
     fun reset(
@@ -504,5 +536,7 @@ internal object ProviderTuningPreferencesCodec {
         remove(concurrencyKey(provider))
         remove(intervalMsKey(provider))
         remove(chunkCharsKey(provider))
+        remove(temperatureKey(provider))
+        remove(topPKey(provider))
     }
 }

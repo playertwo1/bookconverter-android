@@ -2,6 +2,7 @@ package io.github.playertwo1.bookconverter.core
 
 import io.github.playertwo1.bookconverter.core.epub.Block
 import io.github.playertwo1.bookconverter.core.provider.ProviderClient
+import io.github.playertwo1.bookconverter.core.provider.SamplingConfig
 import io.github.playertwo1.bookconverter.core.provider.Translation
 import io.github.playertwo1.bookconverter.core.translate.BookContext
 import io.github.playertwo1.bookconverter.core.translate.BookContextItem
@@ -141,7 +142,7 @@ class TranslationPromptAssemblerTest {
         val capturedSystems = mutableListOf<String>()
         val client = object : ProviderClient {
             override fun listModels(): List<String> = emptyList()
-            override fun translate(model: String, system: String, text: String, effort: String?): Translation {
+            override fun translate(model: String, system: String, text: String, effort: String?, sampling: SamplingConfig): Translation {
                 capturedSystems += system
                 return Translation("⟦1⟧\nPaul Atreides observou a colheitadeira de especiaria do deserto.", model, 10, 10)
             }
@@ -198,7 +199,7 @@ class TranslationPromptAssemblerTest {
         val capturedSystems = mutableListOf<String>()
         val client = object : ProviderClient {
             override fun listModels(): List<String> = emptyList()
-            override fun translate(model: String, system: String, text: String, effort: String?): Translation {
+            override fun translate(model: String, system: String, text: String, effort: String?, sampling: SamplingConfig): Translation {
                 capturedSystems += system
                 return Translation("⟦1⟧\nTraduzido", model, 10, 10)
             }

@@ -34,8 +34,19 @@ data class BatchItemResult(
 )
 
 interface BatchProviderClient {
-    suspend fun submitBatch(model: String, effort: String? = null, items: Sequence<BatchRequestItem>): String
-    suspend fun submitBatch(model: String, effort: String? = null, items: List<BatchRequestItem>): String = submitBatch(model, effort, items.asSequence())
+    suspend fun submitBatch(
+        model: String,
+        effort: String? = null,
+        items: Sequence<BatchRequestItem>,
+        sampling: SamplingConfig = SamplingConfig(),
+    ): String
+
+    suspend fun submitBatch(
+        model: String,
+        effort: String? = null,
+        items: List<BatchRequestItem>,
+        sampling: SamplingConfig = SamplingConfig(),
+    ): String = submitBatch(model, effort, items.asSequence(), sampling)
 
     suspend fun pollBatch(batchId: String): BatchStatus
 
@@ -58,9 +69,16 @@ class OpenAiBatchClient(
 ) : BatchProviderClient {
     private val base = (baseUrl ?: "https://api.openai.com/v1").removeSuffix("/")
 
-    override suspend fun submitBatch(model: String, effort: String?, items: Sequence<BatchRequestItem>): String = withContext(Dispatchers.IO) {
+    override suspend fun submitBatch(
+        model: String,
+        effort: String?,
+        items: Sequence<BatchRequestItem>,
+        sampling: SamplingConfig,
+    ): String = withContext(Dispatchers.IO) {
         val iterator = items.iterator()
         require(iterator.hasNext()) { "items cannot be empty" }
+        val temperature = sampling.temperature?.takeIf { it.isFinite() }
+        val topP = sampling.topP?.takeIf { it.isFinite() }
 
         val jsonlBody = streamingRequestBody(MEDIA_TYPE_JSONL) { sink ->
             val writer = JsonSinkWriter(sink)
@@ -82,6 +100,8 @@ class OpenAiBatchClient(
                     writer.writeStringField("effort", effort)
                     writer.writeByte('}'.code)
                 }
+                temperature?.let { writer.writeDoubleField("temperature", it, leadingComma = true) }
+                topP?.let { writer.writeDoubleField("top_p", it, leadingComma = true) }
                 writer.writeRaw("}}")
             }
         }
@@ -240,9 +260,15 @@ class AnthropicBatchClient(
 ) : BatchProviderClient {
     private val base = (baseUrl ?: "https://api.anthropic.com").removeSuffix("/v1").removeSuffix("/")
 
-    override suspend fun submitBatch(model: String, effort: String?, items: Sequence<BatchRequestItem>): String = withContext(Dispatchers.IO) {
+    override suspend fun submitBatch(
+        model: String,
+        effort: String?,
+        items: Sequence<BatchRequestItem>,
+        sampling: SamplingConfig,
+    ): String = withContext(Dispatchers.IO) {
         val iterator = items.iterator()
         require(iterator.hasNext()) { "items cannot be empty" }
+        val effectiveSampling = resolveAnthropicSampling(effort, sampling)
 
         val body = streamingRequestBody(JSON_TYPE) { sink ->
             val writer = JsonSinkWriter(sink)
@@ -266,6 +292,8 @@ class AnthropicBatchClient(
                     writer.writeStringField("effort", effort)
                     writer.writeByte('}'.code)
                 }
+                effectiveSampling.temperature?.let { writer.writeDoubleField("temperature", it, leadingComma = true) }
+                effectiveSampling.topP?.let { writer.writeDoubleField("top_p", it, leadingComma = true) }
                 writer.writeRaw("}}")
             }
             writer.writeRaw("]}")
@@ -378,10 +406,17 @@ class GeminiBatchClient(
         return "$base/v1beta/$clean"
     }
 
-    override suspend fun submitBatch(model: String, effort: String?, items: Sequence<BatchRequestItem>): String = withContext(Dispatchers.IO) {
+    override suspend fun submitBatch(
+        model: String,
+        effort: String?,
+        items: Sequence<BatchRequestItem>,
+        sampling: SamplingConfig,
+    ): String = withContext(Dispatchers.IO) {
         val iterator = items.iterator()
         require(iterator.hasNext()) { "items cannot be empty" }
         val cleanModel = model.removePrefix("models/")
+        val temperature = sampling.temperature?.takeIf { it.isFinite() }
+        val topP = sampling.topP?.takeIf { it.isFinite() }
 
         val body = streamingRequestBody(JSON_TYPE) { sink ->
             val writer = JsonSinkWriter(sink)
@@ -398,10 +433,23 @@ class GeminiBatchClient(
                 writer.writeRaw("}]},\"contents\":[{\"role\":\"user\",\"parts\":[{")
                 writer.writeStringField("text", item.userText)
                 writer.writeRaw("}]}]")
-                if (effort != null) {
-                    writer.writeRaw(",\"generationConfig\":{\"thinkingConfig\":{")
-                    writer.writeStringField("thinkingLevel", effort)
-                    writer.writeRaw("}}")
+                if (effort != null || temperature != null || topP != null) {
+                    writer.writeRaw(",\"generationConfig\":{")
+                    var needComma = false
+                    if (effort != null) {
+                        writer.writeRaw("\"thinkingConfig\":{")
+                        writer.writeStringField("thinkingLevel", effort)
+                        writer.writeByte('}'.code)
+                        needComma = true
+                    }
+                    temperature?.let {
+                        writer.writeDoubleField("temperature", it, leadingComma = needComma)
+                        needComma = true
+                    }
+                    topP?.let {
+                        writer.writeDoubleField("topP", it, leadingComma = needComma)
+                    }
+                    writer.writeByte('}'.code)
                 }
                 writer.writeRaw("}}")
             }

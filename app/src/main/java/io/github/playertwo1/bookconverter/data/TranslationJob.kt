@@ -98,4 +98,6 @@ data class TranslationJob(
     val useSlidingWindowContext: Boolean = false,
     @ColumnInfo(defaultValue = "3")
     val slidingWindowParagraphLimit: Int = 3,
+    val temperature: Double? = null,
+    val topP: Double? = null,
 )

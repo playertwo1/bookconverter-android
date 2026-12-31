@@ -4,6 +4,7 @@ import io.github.playertwo1.bookconverter.core.provider.ChatGptTokens
 import io.github.playertwo1.bookconverter.core.provider.PendingSignIn
 import io.github.playertwo1.bookconverter.core.provider.Provider
 import io.github.playertwo1.bookconverter.core.provider.ProviderClient
+import io.github.playertwo1.bookconverter.core.provider.SamplingConfig
 import io.github.playertwo1.bookconverter.core.provider.Translation
 import io.github.playertwo1.bookconverter.data.ProviderTuning
 import io.github.playertwo1.bookconverter.data.parseApiKeys
@@ -119,7 +120,7 @@ class ProvidersViewModelTest {
             if (!hasKey(p)) return null
             return object : ProviderClient {
                 override fun listModels(): List<String> = listOf("gpt-4o-mini")
-                override fun translate(model: String, system: String, text: String, effort: String?): Translation = error("Unused in test")
+                override fun translate(model: String, system: String, text: String, effort: String?, sampling: SamplingConfig): Translation = error("Unused in test")
             }
         }
 
@@ -674,5 +675,84 @@ class ProvidersViewModelTest {
             "ProvidersScreen must use EditorialTopBar for heading semantics and 48 dp back target",
             providersSrc.contains("EditorialTopBar("),
         )
+    }
+
+    @Test
+    fun validateProviderTuningParsesOptionalSamplingAndRejectsOutOfRange() {
+        val blank = validateProviderTuning("4", "0", "3000", "", "   ")
+        assertTrue(blank is ProviderTuningValidation.Valid)
+        val blankTuning = (blank as ProviderTuningValidation.Valid).tuning
+        assertNull(blankTuning.temperature)
+        assertNull(blankTuning.topP)
+
+        val validDecimals = validateProviderTuning("4", "0", "3000", "0,75", "0.9")
+        assertTrue(validDecimals is ProviderTuningValidation.Valid)
+        val validTuning = (validDecimals as ProviderTuningValidation.Valid).tuning
+        assertEquals(0.75, validTuning.temperature!!, 1e-6)
+        assertEquals(0.9, validTuning.topP!!, 1e-6)
+
+        val badTemp = validateProviderTuning("4", "0", "3000", "2.5", "0.9")
+        assertTrue(badTemp is ProviderTuningValidation.Invalid)
+        assertEquals(ProviderFieldErrorTarget.TEMPERATURE, (badTemp as ProviderTuningValidation.Invalid).target)
+
+        val badTopP = validateProviderTuning("4", "0", "3000", "0.7", "1.2")
+        assertTrue(badTopP is ProviderTuningValidation.Invalid)
+        assertEquals(ProviderFieldErrorTarget.TOP_P, (badTopP as ProviderTuningValidation.Invalid).target)
+
+        val nonNumeric = validateProviderTuning("4", "0", "3000", "abc", "")
+        assertTrue(nonNumeric is ProviderTuningValidation.Invalid)
+        assertEquals(ProviderFieldErrorTarget.TEMPERATURE, (nonNumeric as ProviderTuningValidation.Invalid).target)
+    }
+
+    @Test
+    fun controllerPersistsAndResetsSamplingAndOmitsForChatGpt() = runBlocking {
+        val ioExecutor = Executors.newSingleThreadExecutor { r -> Thread(r, "test-sampling-io") }
+        val ioDispatcher = ioExecutor.asCoroutineDispatcher()
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        try {
+            val settings = FakeProvidersSettings(keys = mutableMapOf(Provider.OPENAI to "sk-test"))
+            val controller = createController(scope, settings, ioDispatcher = ioDispatcher)
+            waitUntil { controller.rows.value.first { it.provider == Provider.OPENAI }.loaded }
+
+            val err = controller.save(
+                p = Provider.OPENAI,
+                key = "",
+                baseUrl = "",
+                concurrencyInput = "4",
+                intervalMsInput = "0",
+                chunkCharsInput = "3000",
+                temperatureInput = "0.6",
+                topPInput = "0.85",
+            )
+            assertNull(err)
+            waitUntil {
+                val row = controller.rows.value.first { it.provider == Provider.OPENAI }
+                row.temperature == 0.6 && row.topP == 0.85
+            }
+
+            // ChatGPT ignores sampling inputs even if passed.
+            val chatGptErr = controller.saveTuning(
+                p = Provider.CHATGPT,
+                concurrencyInput = "2",
+                intervalMsInput = "0",
+                chunkCharsInput = "3000",
+                temperatureInput = "0.7",
+                topPInput = "0.9",
+            )
+            assertNull(chatGptErr)
+            waitUntil {
+                val row = controller.rows.value.first { it.provider == Provider.CHATGPT }
+                row.maxConcurrency == 2 && row.temperature == null && row.topP == null
+            }
+
+            controller.resetTuning(Provider.OPENAI)
+            waitUntil {
+                val row = controller.rows.value.first { it.provider == Provider.OPENAI }
+                row.temperature == null && row.topP == null
+            }
+        } finally {
+            scope.cancel()
+            ioExecutor.shutdownNow()
+        }
     }
 }

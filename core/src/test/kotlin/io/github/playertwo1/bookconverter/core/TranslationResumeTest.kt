@@ -1,6 +1,7 @@
 package io.github.playertwo1.bookconverter.core
 
 import io.github.playertwo1.bookconverter.core.provider.ProviderClient
+import io.github.playertwo1.bookconverter.core.provider.SamplingConfig
 import io.github.playertwo1.bookconverter.core.provider.Translation
 import io.github.playertwo1.bookconverter.core.translate.Effort
 import io.github.playertwo1.bookconverter.core.translate.JobOutcome
@@ -85,7 +86,7 @@ class TranslationResumeTest {
     private class FakeTranslator(private val onCall: (String) -> Unit = {}) : ProviderClient {
         val sent = mutableListOf<String>()
         override fun listModels() = listOf("fake")
-        override fun translate(model: String, system: String, text: String, effort: String?): Translation {
+        override fun translate(model: String, system: String, text: String, effort: String?, sampling: SamplingConfig): Translation {
             sent += text
             onCall(text)
             return Translation("⟦1⟧\ntraduzido", model, 1, 1)

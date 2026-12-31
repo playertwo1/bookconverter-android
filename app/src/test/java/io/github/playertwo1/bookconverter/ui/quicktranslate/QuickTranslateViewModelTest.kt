@@ -5,6 +5,7 @@ import io.github.playertwo1.bookconverter.core.provider.ErrorKind
 import io.github.playertwo1.bookconverter.core.provider.Provider
 import io.github.playertwo1.bookconverter.core.provider.ProviderClient
 import io.github.playertwo1.bookconverter.core.provider.ProviderError
+import io.github.playertwo1.bookconverter.core.provider.SamplingConfig
 import io.github.playertwo1.bookconverter.core.provider.Translation
 import io.github.playertwo1.bookconverter.data.DriveUploadGateway
 import io.github.playertwo1.bookconverter.data.PdfExporter
@@ -43,7 +44,7 @@ class QuickTranslateViewModelTest {
             } else {
                 object : ProviderClient {
                     override fun listModels(): List<String> = listOfNotNull(models[provider], "gpt-4o-mini").distinct()
-                    override fun translate(model: String, system: String, text: String, effort: String?): Translation = Translation(text = "Traduzido: $text", inputTokens = 10, outputTokens = 12, model = model)
+                    override fun translate(model: String, system: String, text: String, effort: String?, sampling: SamplingConfig): Translation = Translation(text = "Traduzido: $text", inputTokens = 10, outputTokens = 12, model = model)
                 }
             }
         },
@@ -344,7 +345,7 @@ class QuickTranslateViewModelTest {
             settings.clientFactory = {
                 object : ProviderClient {
                     override fun listModels(): List<String> = listOf("gpt-4o-mini")
-                    override fun translate(model: String, system: String, text: String, effort: String?): Translation {
+                    override fun translate(model: String, system: String, text: String, effort: String?, sampling: SamplingConfig): Translation {
                         if (effort != null) {
                             throw ProviderError(400, "Effort unsupported", ErrorKind.EFFORT_REJECTED)
                         }

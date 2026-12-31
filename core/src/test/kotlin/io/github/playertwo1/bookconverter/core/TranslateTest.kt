@@ -5,6 +5,7 @@ import io.github.playertwo1.bookconverter.core.epub.Epub
 import io.github.playertwo1.bookconverter.core.provider.ErrorKind
 import io.github.playertwo1.bookconverter.core.provider.ProviderClient
 import io.github.playertwo1.bookconverter.core.provider.ProviderError
+import io.github.playertwo1.bookconverter.core.provider.SamplingConfig
 import io.github.playertwo1.bookconverter.core.provider.Translation
 import io.github.playertwo1.bookconverter.core.translate.BookContext
 import io.github.playertwo1.bookconverter.core.translate.BookContextItem
@@ -70,7 +71,7 @@ class TranslateTest {
         val efforts = mutableListOf<String?>()
         val systems = mutableListOf<String>()
         override fun listModels() = listOf("m")
-        override fun translate(model: String, system: String, text: String, effort: String?): Translation {
+        override fun translate(model: String, system: String, text: String, effort: String?, sampling: SamplingConfig): Translation {
             efforts += effort
             systems += system
             if (effort != null && rejectEffort) throw ProviderError(400, "Unsupported parameter: 'reasoning.effort' is not supported with this model.")
@@ -95,7 +96,7 @@ class TranslateTest {
     @Test fun previewDoesNotSwallowOtherErrors() {
         val client = object : ProviderClient {
             override fun listModels() = emptyList<String>()
-            override fun translate(model: String, system: String, text: String, effort: String?): Translation = throw ProviderError(401, "bad key")
+            override fun translate(model: String, system: String, text: String, effort: String?, sampling: SamplingConfig): Translation = throw ProviderError(401, "bad key")
         }
         try {
             preview(client, "m", "high", Chunk(listOf(block(0, 0, "x"))))

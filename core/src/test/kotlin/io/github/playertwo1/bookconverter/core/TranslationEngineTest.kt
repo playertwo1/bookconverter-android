@@ -7,6 +7,7 @@ import io.github.playertwo1.bookconverter.core.provider.ErrorKind
 import io.github.playertwo1.bookconverter.core.provider.ProviderClient
 import io.github.playertwo1.bookconverter.core.provider.ProviderError
 import io.github.playertwo1.bookconverter.core.provider.RotatingProviderClient
+import io.github.playertwo1.bookconverter.core.provider.SamplingConfig
 import io.github.playertwo1.bookconverter.core.provider.Translation
 import io.github.playertwo1.bookconverter.core.translate.ChunkStatus
 import io.github.playertwo1.bookconverter.core.translate.Effort
@@ -138,7 +139,7 @@ class TranslationEngineTest {
     ) : ProviderClient {
         val calls: MutableList<String> = Collections.synchronizedList(mutableListOf())
         override fun listModels(): List<String> = listOf("model-test")
-        override fun translate(model: String, system: String, text: String, effort: String?): Translation {
+        override fun translate(model: String, system: String, text: String, effort: String?, sampling: SamplingConfig): Translation {
             calls.add(text)
             return handler(model, system, text, effort)
         }
@@ -395,6 +396,67 @@ class TranslationEngineTest {
         // Chunk 1 was called directly with null.
         assertEquals(listOf("high", null, null), effortsReceived)
         assertEquals(2, store.currentProgress(1L).done)
+    }
+
+    @Test
+    fun samplingRejectedDropsSamplingRetriesOnceAndCompletes() = runBlocking {
+        val store = FakeTranslationStore()
+        store.addChunk(id = 1L, chunkIndex = 0, blockCount = 1)
+        store.addChunk(id = 2L, chunkIndex = 1, blockCount = 1)
+
+        val samplingReceived = mutableListOf<SamplingConfig>()
+        val client = object : ProviderClient {
+            override fun listModels(): List<String> = listOf("o3")
+            override fun translate(model: String, system: String, text: String, effort: String?, sampling: SamplingConfig): Translation {
+                samplingReceived.add(sampling)
+                if (!sampling.isEmpty) {
+                    throw ProviderError(400, "Unsupported parameter: 'temperature' is not supported with this model.", ErrorKind.SAMPLING_REJECTED)
+                }
+                return Translation("⟦1⟧\nTraduzido", model, 10L, 10L)
+            }
+        }
+
+        val initialSampling = SamplingConfig(temperature = 0.7, topP = 0.9)
+        val engine = TranslationEngine(delayFn = {})
+        val outcome = engine.runJob(
+            jobId = 1L,
+            client = client,
+            model = "o3",
+            store = store,
+            maxConcurrency = 2,
+            sampling = initialSampling,
+        )
+
+        assertEquals(JobOutcome.Completed, outcome)
+        assertEquals(listOf(initialSampling, SamplingConfig(), SamplingConfig()), samplingReceived)
+        assertEquals(2, store.currentProgress(1L).done)
+    }
+
+    @Test
+    fun samplingRejectedWithEmptySamplingFailsWithoutLooping() = runBlocking {
+        val store = FakeTranslationStore()
+        store.addChunk(id = 1L, chunkIndex = 0, blockCount = 1)
+
+        var calls = 0
+        val client = object : ProviderClient {
+            override fun listModels(): List<String> = listOf("o3")
+            override fun translate(model: String, system: String, text: String, effort: String?, sampling: SamplingConfig): Translation {
+                calls++
+                throw ProviderError(400, "Unsupported parameter: temperature", ErrorKind.SAMPLING_REJECTED)
+            }
+        }
+
+        val engine = TranslationEngine(delayFn = {})
+        val outcome = engine.runJob(
+            jobId = 1L,
+            client = client,
+            model = "o3",
+            store = store,
+            sampling = SamplingConfig(),
+        )
+
+        assertTrue(outcome is JobOutcome.Failed)
+        assertEquals(1, calls)
     }
 
     @Test
@@ -979,7 +1041,7 @@ class TranslationEngineTest {
         var attempt = 0
         val client = object : ProviderClient {
             override fun listModels(): List<String> = listOf("m")
-            override fun translate(model: String, system: String, text: String, effort: String?): Translation {
+            override fun translate(model: String, system: String, text: String, effort: String?, sampling: SamplingConfig): Translation {
                 recordedPrompts += system
                 attempt++
                 return when (attempt) {
@@ -1036,7 +1098,7 @@ class TranslationEngineTest {
         val recordedPrompts = mutableListOf<String>()
         val client = object : ProviderClient {
             override fun listModels(): List<String> = listOf("m")
-            override fun translate(model: String, system: String, text: String, effort: String?): Translation {
+            override fun translate(model: String, system: String, text: String, effort: String?, sampling: SamplingConfig): Translation {
                 recordedPrompts += system
                 return Translation("⟦1⟧\n<p>Parágrafo traduzido.</p>", model, 15L, 20L)
             }

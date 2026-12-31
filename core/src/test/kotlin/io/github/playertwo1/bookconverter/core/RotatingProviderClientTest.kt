@@ -4,6 +4,7 @@ import io.github.playertwo1.bookconverter.core.provider.ErrorKind
 import io.github.playertwo1.bookconverter.core.provider.ProviderClient
 import io.github.playertwo1.bookconverter.core.provider.ProviderError
 import io.github.playertwo1.bookconverter.core.provider.RotatingProviderClient
+import io.github.playertwo1.bookconverter.core.provider.SamplingConfig
 import io.github.playertwo1.bookconverter.core.provider.Translation
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertThrows
@@ -32,7 +33,7 @@ class RotatingProviderClientTest {
             return onListModels()
         }
 
-        override fun translate(model: String, system: String, text: String, effort: String?): Translation {
+        override fun translate(model: String, system: String, text: String, effort: String?, sampling: SamplingConfig): Translation {
             translateCalls.incrementAndGet()
             return onTranslate(model, system, text, effort)
         }
@@ -233,5 +234,28 @@ class RotatingProviderClientTest {
             releaseHealthy.countDown()
             pool.shutdownNow()
         }
+    }
+
+    @Test
+    fun forwardsSamplingConfigAcrossFailover() {
+        val seen = mutableListOf<Pair<String, SamplingConfig>>()
+        val first = object : ProviderClient {
+            override fun listModels(): List<String> = emptyList()
+            override fun translate(model: String, system: String, text: String, effort: String?, sampling: SamplingConfig): Translation {
+                seen += "first" to sampling
+                throw ProviderError(429, "rate limit", ErrorKind.RATE_LIMIT)
+            }
+        }
+        val second = object : ProviderClient {
+            override fun listModels(): List<String> = emptyList()
+            override fun translate(model: String, system: String, text: String, effort: String?, sampling: SamplingConfig): Translation {
+                seen += "second" to sampling
+                return Translation("ok:$text", model, 1L, 1L)
+            }
+        }
+        val sampling = SamplingConfig(temperature = 0.65, topP = 0.85)
+        val rotating = RotatingProviderClient(listOf(first, second))
+        assertEquals("ok:hello", rotating.translate("m", "s", "hello", null, sampling).text)
+        assertEquals(listOf("first" to sampling, "second" to sampling), seen)
     }
 }

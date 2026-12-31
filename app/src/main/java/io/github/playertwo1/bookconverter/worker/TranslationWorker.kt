@@ -21,6 +21,7 @@ import io.github.playertwo1.bookconverter.core.provider.ErrorKind
 import io.github.playertwo1.bookconverter.core.provider.Provider
 import io.github.playertwo1.bookconverter.core.provider.ProviderClient
 import io.github.playertwo1.bookconverter.core.provider.ProviderError
+import io.github.playertwo1.bookconverter.core.provider.SamplingConfig
 import io.github.playertwo1.bookconverter.core.provider.batchProviderClient
 import io.github.playertwo1.bookconverter.core.translate.BookContext
 import io.github.playertwo1.bookconverter.core.translate.Effort
@@ -365,6 +366,7 @@ class TranslationRunner(private val applicationContext: Context) {
                             maxConcurrency = executionTuning.maxConcurrency,
                             requestIntervalMs = executionTuning.requestIntervalMs,
                             customInstructions = jobContext.customInstructions,
+                            sampling = SamplingConfig(temperature = job.temperature, topP = job.topP),
                         )
                     } catch (ce: CancellationException) {
                         throw ce
@@ -1104,7 +1106,12 @@ class TranslationRunner(private val applicationContext: Context) {
 
                 try {
                     withContext(NonCancellable) {
-                        val batchId = batchClient.submitBatch(job.modelId, job.effort, itemsSequence)
+                        val batchId = batchClient.submitBatch(
+                            model = job.modelId,
+                            effort = job.effort,
+                            items = itemsSequence,
+                            sampling = SamplingConfig(temperature = job.temperature, topP = job.topP),
+                        )
                         updateJobBatchId(batchId, JobStatus.WAITING_BATCH, nowProvider())
                     }
                 } catch (ce: CancellationException) {

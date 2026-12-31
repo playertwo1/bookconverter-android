@@ -52,6 +52,7 @@ import io.github.playertwo1.bookconverter.data.applyMetadataToBook
 import io.github.playertwo1.bookconverter.data.buildNewGlossaryEntries
 import io.github.playertwo1.bookconverter.data.defaultAppliedFields
 import io.github.playertwo1.bookconverter.data.maxChunkChars
+import io.github.playertwo1.bookconverter.data.tuning
 import io.github.playertwo1.bookconverter.ui.runSuspendCatching
 import io.github.playertwo1.bookconverter.ui.series.BookMetadataLookupUiState
 import io.github.playertwo1.bookconverter.ui.series.buildMetadataLookupUiState
@@ -1940,6 +1941,7 @@ class NewTranslationViewModel internal constructor(
                     // Batch cannot apply a ceiling; it only gets here after "Batch sem teto".
                     val tokenBudget = if (s.batchMode) null else s.budget.toLongOrNull()?.takeIf { it > 0 }
                     val seriesSnapshot = TranslationJobPreparer.loadSeriesSnapshot(db.series(), s.selectedSeriesId)
+                    val providerTuning = settings.tuning(provider)
                     val result = TranslationJobPreparer.prepareAndCreateJob(
                         book = book,
                         queuedChunks = queuedChunks,
@@ -1954,6 +1956,8 @@ class NewTranslationViewModel internal constructor(
                             useTranslationCache = s.useTranslationCache,
                             useSlidingWindowContext = s.useSlidingWindowContext,
                             slidingWindowParagraphLimit = s.slidingWindowParagraphLimit,
+                            temperature = if (provider == Provider.CHATGPT) null else providerTuning.temperature,
+                            topP = if (provider == Provider.CHATGPT) null else providerTuning.topP,
                         ),
                         seriesSnapshot = seriesSnapshot,
                         now = now,

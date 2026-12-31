@@ -4,6 +4,7 @@ import io.github.playertwo1.bookconverter.core.provider.ErrorKind
 import io.github.playertwo1.bookconverter.core.provider.Provider
 import io.github.playertwo1.bookconverter.core.provider.ProviderClient
 import io.github.playertwo1.bookconverter.core.provider.ProviderError
+import io.github.playertwo1.bookconverter.core.provider.SamplingConfig
 import io.github.playertwo1.bookconverter.core.provider.Translation
 import io.github.playertwo1.bookconverter.data.ChunkStatus
 import io.github.playertwo1.bookconverter.data.JobStatus
@@ -181,7 +182,7 @@ class ReviewRetranslationEnginePickerTest {
         val rejectedRecords = mutableListOf<Triple<Provider, String, String>>()
         val client = object : ProviderClient {
             override fun listModels(): List<String> = listOf("claude-3-7-sonnet")
-            override fun translate(model: String, system: String, text: String, effort: String?): Translation {
+            override fun translate(model: String, system: String, text: String, effort: String?, sampling: SamplingConfig): Translation {
                 capturedEfforts += effort
                 if (effort != null) {
                     throw ProviderError(400, "Effort not supported", ErrorKind.EFFORT_REJECTED)
@@ -250,7 +251,7 @@ class ReviewRetranslationEnginePickerTest {
         val capturedEfforts = mutableListOf<String?>()
         val client = object : ProviderClient {
             override fun listModels(): List<String> = emptyList()
-            override fun translate(model: String, system: String, text: String, effort: String?): Translation {
+            override fun translate(model: String, system: String, text: String, effort: String?, sampling: SamplingConfig): Translation {
                 capturedEfforts += effort
                 return Translation("⟦1⟧\nOlá!", model, 8, 8)
             }

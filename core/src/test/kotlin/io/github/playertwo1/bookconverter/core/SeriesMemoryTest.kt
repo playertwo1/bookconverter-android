@@ -2,6 +2,7 @@ package io.github.playertwo1.bookconverter.core
 
 import io.github.playertwo1.bookconverter.core.epub.Epub
 import io.github.playertwo1.bookconverter.core.provider.ProviderClient
+import io.github.playertwo1.bookconverter.core.provider.SamplingConfig
 import io.github.playertwo1.bookconverter.core.provider.Translation
 import io.github.playertwo1.bookconverter.core.translate.ExtractionStatus
 import io.github.playertwo1.bookconverter.core.translate.GlossaryTerm
@@ -40,7 +41,7 @@ class SeriesMemoryTest {
 
         override fun listModels(): List<String> = listOf("fake-model")
 
-        override fun translate(model: String, system: String, text: String, effort: String?): Translation {
+        override fun translate(model: String, system: String, text: String, effort: String?, sampling: SamplingConfig): Translation {
             calls.add(text)
             return cannedResponse(model, system, text, effort)
         }

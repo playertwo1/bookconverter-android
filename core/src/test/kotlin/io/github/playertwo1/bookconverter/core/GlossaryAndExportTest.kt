@@ -1,6 +1,7 @@
 package io.github.playertwo1.bookconverter.core
 
 import io.github.playertwo1.bookconverter.core.provider.ProviderClient
+import io.github.playertwo1.bookconverter.core.provider.SamplingConfig
 import io.github.playertwo1.bookconverter.core.provider.Translation
 import io.github.playertwo1.bookconverter.core.translate.ChunkStatus
 import io.github.playertwo1.bookconverter.core.translate.Effort
@@ -105,7 +106,7 @@ class GlossaryAndExportTest {
 
         override fun listModels(): List<String> = listOf("model-test")
 
-        override fun translate(model: String, system: String, text: String, effort: String?): Translation {
+        override fun translate(model: String, system: String, text: String, effort: String?, sampling: SamplingConfig): Translation {
             calls.add(RecordedCall(model, system, text, effort))
             return Translation("⟦1⟧\nTraduzido", model, 10L, 20L)
         }

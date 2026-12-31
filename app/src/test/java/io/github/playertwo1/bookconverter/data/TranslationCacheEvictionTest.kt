@@ -6,6 +6,7 @@ import io.github.playertwo1.bookconverter.core.provider.BatchProviderClient
 import io.github.playertwo1.bookconverter.core.provider.BatchRequestItem
 import io.github.playertwo1.bookconverter.core.provider.BatchStatus
 import io.github.playertwo1.bookconverter.core.provider.Provider
+import io.github.playertwo1.bookconverter.core.provider.SamplingConfig
 import io.github.playertwo1.bookconverter.ui.translate.TranslationJobPreparer
 import io.github.playertwo1.bookconverter.worker.TranslationRunner
 import kotlinx.coroutines.flow.Flow
@@ -326,7 +327,7 @@ class TranslationCacheEvictionTest {
         }
 
         val successClient = object : BatchProviderClient {
-            override suspend fun submitBatch(model: String, effort: String?, items: Sequence<BatchRequestItem>): String = "batch-1"
+            override suspend fun submitBatch(model: String, effort: String?, items: Sequence<BatchRequestItem>, sampling: SamplingConfig): String = "batch-1"
             override suspend fun pollBatch(batchId: String): BatchStatus = BatchStatus(batchId, BatchJobState.COMPLETED, 5, 5)
             override suspend fun fetchResults(batchId: String, onItem: suspend (BatchItemResult) -> Unit) {
                 (1L..5L).forEach { id ->
@@ -374,7 +375,7 @@ class TranslationCacheEvictionTest {
         }
 
         val failingClient = object : BatchProviderClient {
-            override suspend fun submitBatch(model: String, effort: String?, items: Sequence<BatchRequestItem>): String = "batch-2"
+            override suspend fun submitBatch(model: String, effort: String?, items: Sequence<BatchRequestItem>, sampling: SamplingConfig): String = "batch-2"
             override suspend fun pollBatch(batchId: String): BatchStatus = BatchStatus(batchId, BatchJobState.COMPLETED, 4, 4)
             override suspend fun fetchResults(batchId: String, onItem: suspend (BatchItemResult) -> Unit) {
                 onItem(BatchItemResult(customId = "6", text = "⟦1⟧Tradução 6", inputTokens = 5L, outputTokens = 6L))

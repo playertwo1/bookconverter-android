@@ -103,7 +103,7 @@ interface BookDao {
         DriveUploadTask::class,
         BookAuthor::class,
     ],
-    version = 14,
+    version = 15,
     exportSchema = true,
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -397,6 +397,13 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_14_15 = object : Migration(14, 15) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE `TranslationJob` ADD COLUMN `temperature` REAL DEFAULT NULL")
+                db.execSQL("ALTER TABLE `TranslationJob` ADD COLUMN `topP` REAL DEFAULT NULL")
+            }
+        }
+
         @Volatile
         private var instance: AppDatabase? = null
 
@@ -416,6 +423,7 @@ abstract class AppDatabase : RoomDatabase() {
                     MIGRATION_11_12,
                     MIGRATION_12_13,
                     MIGRATION_13_14,
+                    MIGRATION_14_15,
                 )
                 .build()
                 .also { instance = it }

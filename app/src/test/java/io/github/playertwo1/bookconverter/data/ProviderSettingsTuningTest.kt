@@ -146,4 +146,82 @@ class ProviderSettingsTuningTest {
             ),
         )
     }
+
+    @Test
+    fun codecRoundTripsClampsAndClearsSamplingFields() {
+        val intPrefs = mutableMapOf<String, Int>()
+        val longPrefs = mutableMapOf<String, Long>()
+        val stringPrefs = mutableMapOf<String, String>()
+
+        val custom = ProviderTuning(
+            maxConcurrency = 4,
+            requestIntervalMs = 0L,
+            maxChunkChars = 3_000,
+            temperature = 0.75,
+            topP = 0.9,
+        )
+        assertFalse(custom.isDefault)
+
+        ProviderTuningPreferencesCodec.write(
+            provider = Provider.OPENAI,
+            tuning = custom,
+            putInt = { k, v -> intPrefs[k] = v },
+            putLong = { k, v -> longPrefs[k] = v },
+            putString = { k, v -> stringPrefs[k] = v },
+            remove = { k ->
+                intPrefs.remove(k)
+                longPrefs.remove(k)
+                stringPrefs.remove(k)
+            },
+        )
+        val restored = ProviderTuningPreferencesCodec.read(
+            provider = Provider.OPENAI,
+            getInt = { k, d -> intPrefs[k] ?: d },
+            getLong = { k, d -> longPrefs[k] ?: d },
+            getString = { k -> stringPrefs[k] },
+        )
+        assertEquals(custom, restored)
+
+        // Out-of-range values clamp to 0.0..2.0 and 0.0..1.0.
+        ProviderTuningPreferencesCodec.write(
+            provider = Provider.ANTHROPIC,
+            tuning = ProviderTuning(temperature = 5.0, topP = -0.5),
+            putInt = { k, v -> intPrefs[k] = v },
+            putLong = { k, v -> longPrefs[k] = v },
+            putString = { k, v -> stringPrefs[k] = v },
+            remove = { k -> stringPrefs.remove(k) },
+        )
+        val clamped = ProviderTuningPreferencesCodec.read(
+            provider = Provider.ANTHROPIC,
+            getInt = { k, d -> intPrefs[k] ?: d },
+            getLong = { k, d -> longPrefs[k] ?: d },
+            getString = { k -> stringPrefs[k] },
+        )
+        assertEquals(ProviderTuning.MAX_TEMPERATURE, clamped.temperature)
+        assertEquals(ProviderTuning.MIN_TOP_P, clamped.topP)
+
+        // Clearing back to null removes persisted keys.
+        ProviderTuningPreferencesCodec.write(
+            provider = Provider.OPENAI,
+            tuning = ProviderTuning(temperature = null, topP = null),
+            putInt = { k, v -> intPrefs[k] = v },
+            putLong = { k, v -> longPrefs[k] = v },
+            putString = { k, v -> stringPrefs[k] = v },
+            remove = { k -> stringPrefs.remove(k) },
+        )
+        assertFalse(stringPrefs.containsKey(ProviderTuningPreferencesCodec.temperatureKey(Provider.OPENAI)))
+        assertFalse(stringPrefs.containsKey(ProviderTuningPreferencesCodec.topPKey(Provider.OPENAI)))
+
+        // Reset removes Anthropic sampling keys as well.
+        ProviderTuningPreferencesCodec.reset(
+            provider = Provider.ANTHROPIC,
+            remove = { k ->
+                intPrefs.remove(k)
+                longPrefs.remove(k)
+                stringPrefs.remove(k)
+            },
+        )
+        assertFalse(stringPrefs.containsKey(ProviderTuningPreferencesCodec.temperatureKey(Provider.ANTHROPIC)))
+        assertFalse(stringPrefs.containsKey(ProviderTuningPreferencesCodec.topPKey(Provider.ANTHROPIC)))
+    }
 }

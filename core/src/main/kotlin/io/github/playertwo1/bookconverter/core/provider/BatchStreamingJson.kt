@@ -30,6 +30,11 @@ internal class JsonSinkWriter(private val sink: BufferedSink) {
         sink.writeUtf8(value.toString())
     }
 
+    fun writeDouble(value: Double) {
+        require(value.isFinite()) { "JSON does not support non-finite double: $value" }
+        sink.writeUtf8(value.toString())
+    }
+
     fun writeString(value: String) {
         sink.writeByte('"'.code)
         var start = 0
@@ -80,6 +85,12 @@ internal class JsonSinkWriter(private val sink: BufferedSink) {
         if (leadingComma) sink.writeByte(','.code)
         writeKey(key)
         writeLong(value)
+    }
+
+    fun writeDoubleField(key: String, value: Double, leadingComma: Boolean = false) {
+        if (leadingComma) sink.writeByte(','.code)
+        writeKey(key)
+        writeDouble(value)
     }
 }
 
