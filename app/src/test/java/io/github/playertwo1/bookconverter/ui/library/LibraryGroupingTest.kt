@@ -232,4 +232,60 @@ class LibraryGroupingTest {
         val queryAuthorGroups = groupBooksByAuthor(filteredByQuery, emptyMap())
         assertEquals(listOf("Frank Herbert"), queryAuthorGroups.map { it.displayName })
     }
+
+    @Test
+    fun sortBooksBySeriesVolumeMatchesComparatorIncludingAccentsAndTieBreaks() {
+        val books = listOf(
+            testBook(id = 10L, title = "Volume Dez", seriesPosition = "10", importedAt = 1L),
+            testBook(id = 2L, title = "Volume Dois", seriesPosition = "2", importedAt = 2L),
+            testBook(id = 99L, title = "Prólogo", seriesPosition = "Prólogo", importedAt = 3L),
+            testBook(id = 15L, title = "Interlúdio", seriesPosition = "1,5", importedAt = 4L),
+            testBook(id = 50L, title = "Árvore", seriesPosition = "Extra", importedAt = 5L),
+            testBook(id = 51L, title = "Arvore", seriesPosition = "Extra", importedAt = 6L),
+            testBook(id = 52L, title = "  árvore  ", seriesPosition = "Extra", importedAt = 7L),
+            testBook(id = 1L, title = "Volume Um", seriesPosition = "1", importedAt = 8L),
+            testBook(id = 30L, title = "Desconhecido", seriesPosition = null, importedAt = 9L),
+            testBook(id = 0L, title = "Volume Zero", seriesPosition = "0", importedAt = 10L),
+            testBook(id = 5L, title = "Extra A", seriesPosition = "Extra", importedAt = 11L),
+        )
+
+        val expected = books.sortedWith(SeriesVolumeComparator)
+        val actual = sortBooksBySeriesVolume(books)
+
+        assertEquals(expected.map { it.id }, actual.map { it.id })
+        assertEquals(
+            expected.map { it.id },
+            sortBookItemsBySeriesVolume(books.map { testItem(it) }).map { it.book.id },
+        )
+    }
+
+    @Test
+    fun sortBooksBySeriesVolumeIsSafeAcrossConcurrentThreads() {
+        val books = (1..80).map { idx ->
+            val pos = when (idx % 5) {
+                0 -> null
+                1 -> "Extra"
+                2 -> "${idx / 3},5"
+                else -> (idx % 12).toString()
+            }
+            val title = if (idx % 2 == 0) "Águia $idx" else "Aguia $idx"
+            testBook(id = idx.toLong(), title = title, seriesPosition = pos, importedAt = idx.toLong())
+        }
+        val expectedIds = books.sortedWith(SeriesVolumeComparator).map { it.id }
+
+        val pool = java.util.concurrent.Executors.newFixedThreadPool(4)
+        try {
+            val futures = (1..16).map { seed ->
+                pool.submit<List<Long>> {
+                    val shuffled = books.shuffled(java.util.Random(seed.toLong()))
+                    sortBooksBySeriesVolume(shuffled).map { it.id }
+                }
+            }
+            futures.forEach { future ->
+                assertEquals(expectedIds, future.get())
+            }
+        } finally {
+            pool.shutdownNow()
+        }
+    }
 }

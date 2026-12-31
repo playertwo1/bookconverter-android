@@ -100,7 +100,6 @@ import io.github.playertwo1.bookconverter.ui.components.AdaptiveControlsDefaults
 import io.github.playertwo1.bookconverter.ui.components.AdaptiveInsetContainer
 import io.github.playertwo1.bookconverter.ui.components.AdaptiveSelectablePill
 import io.github.playertwo1.bookconverter.ui.components.AdaptiveSelectablePillGroup
-import io.github.playertwo1.bookconverter.ui.library.SeriesVolumeComparator
 import io.github.playertwo1.bookconverter.ui.sizeLabel
 import io.github.playertwo1.bookconverter.ui.theme.BookconverterTheme
 import io.github.playertwo1.bookconverter.ui.theme.DangerButton
@@ -150,18 +149,13 @@ fun SeriesScreen(
 ) {
     val seriesList by vm.seriesList.collectAsStateWithLifecycle()
     val allBooks by vm.allBooks.collectAsStateWithLifecycle()
+    val booksBySeriesId by vm.booksBySeriesId.collectAsStateWithLifecycle()
     val message by vm.message.collectAsStateWithLifecycle()
     val metadataLookupState by vm.metadataLookupState.collectAsStateWithLifecycle()
 
     var showCreateDialog by rememberSaveable { mutableStateOf(false) }
     var pendingBookForSeries by remember { mutableStateOf<Book?>(null) }
     val unlinkedBooks = remember(allBooks) { allBooks.filter { it.seriesId == null } }
-    val booksBySeriesId = remember(allBooks) {
-        allBooks
-            .filter { it.seriesId != null }
-            .groupBy { it.seriesId!! }
-            .mapValues { (_, list) -> list.sortedWith(SeriesVolumeComparator) }
-    }
     var expandedSeriesIds by rememberSaveable(
         stateSaver = listSaver(
             save = { it.toList() },
@@ -248,6 +242,7 @@ fun SeriesDetailRoute(
     val isExtractingMemory by vm.isExtractingMemory.collectAsStateWithLifecycle()
     val extractionProgress by vm.extractionProgress.collectAsStateWithLifecycle()
     val allBooks by vm.allBooks.collectAsStateWithLifecycle()
+    val linkedBooks by vm.selectedSeriesBooks.collectAsStateWithLifecycle()
     val message by vm.message.collectAsStateWithLifecycle()
     val metadataLookupState by vm.metadataLookupState.collectAsStateWithLifecycle()
 
@@ -266,6 +261,7 @@ fun SeriesDetailRoute(
             isExtractingMemory = isExtractingMemory,
             extractionProgress = extractionProgress,
             allBooks = allBooks,
+            linkedBooks = linkedBooks,
             message = message,
             metadataLookupState = metadataLookupState,
             onDismissMessage = { vm.clearMessage() },
@@ -781,6 +777,7 @@ private fun SeriesDetailScreen(
     isExtractingMemory: Boolean,
     extractionProgress: String?,
     allBooks: List<Book>,
+    linkedBooks: List<Book>,
     message: String?,
     metadataLookupState: BookMetadataLookupUiState,
     onDismissMessage: () -> Unit,
@@ -865,11 +862,6 @@ private fun SeriesDetailScreen(
         onDismissMessage()
     }
 
-    val linkedBooks = remember(allBooks, series.id) {
-        allBooks
-            .filter { it.seriesId == series.id }
-            .sortedWith(SeriesVolumeComparator)
-    }
     val filteredGlossary = remember(glossary, glossaryQuery) {
         filterGlossaryEntries(glossary, glossaryQuery)
     }

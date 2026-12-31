@@ -34,8 +34,31 @@ data class BatchItemResult(
 )
 
 interface BatchProviderClient {
-    suspend fun submitBatch(model: String, effort: String? = null, items: Sequence<BatchRequestItem>): String
-    suspend fun submitBatch(model: String, effort: String? = null, items: List<BatchRequestItem>): String = submitBatch(model, effort, items.asSequence())
+    suspend fun submitBatch(
+        model: String,
+        effort: String? = null,
+        items: Sequence<BatchRequestItem>,
+    ): String = submitBatch(model, effort, items, SamplingConfig())
+
+    suspend fun submitBatch(
+        model: String,
+        effort: String?,
+        items: Sequence<BatchRequestItem>,
+        sampling: SamplingConfig,
+    ): String = submitBatch(model, effort, items)
+
+    suspend fun submitBatch(
+        model: String,
+        effort: String? = null,
+        items: List<BatchRequestItem>,
+    ): String = submitBatch(model, effort, items.asSequence())
+
+    suspend fun submitBatch(
+        model: String,
+        effort: String?,
+        items: List<BatchRequestItem>,
+        sampling: SamplingConfig,
+    ): String = submitBatch(model, effort, items.asSequence(), sampling)
 
     suspend fun pollBatch(batchId: String): BatchStatus
 
@@ -58,9 +81,16 @@ class OpenAiBatchClient(
 ) : BatchProviderClient {
     private val base = (baseUrl ?: "https://api.openai.com/v1").removeSuffix("/")
 
-    override suspend fun submitBatch(model: String, effort: String?, items: Sequence<BatchRequestItem>): String = withContext(Dispatchers.IO) {
+    override suspend fun submitBatch(
+        model: String,
+        effort: String?,
+        items: Sequence<BatchRequestItem>,
+        sampling: SamplingConfig,
+    ): String = withContext(Dispatchers.IO) {
         val iterator = items.iterator()
         require(iterator.hasNext()) { "items cannot be empty" }
+        val temp = sampling.temperature?.takeIf { it.isFinite() }
+        val topP = sampling.topP?.takeIf { it.isFinite() }
 
         val jsonlBody = streamingRequestBody(MEDIA_TYPE_JSONL) { sink ->
             val writer = JsonSinkWriter(sink)
@@ -82,6 +112,8 @@ class OpenAiBatchClient(
                     writer.writeStringField("effort", effort)
                     writer.writeByte('}'.code)
                 }
+                if (temp != null) writer.writeDoubleField("temperature", temp, leadingComma = true)
+                if (topP != null) writer.writeDoubleField("top_p", topP, leadingComma = true)
                 writer.writeRaw("}}")
             }
         }
@@ -240,9 +272,16 @@ class AnthropicBatchClient(
 ) : BatchProviderClient {
     private val base = (baseUrl ?: "https://api.anthropic.com").removeSuffix("/v1").removeSuffix("/")
 
-    override suspend fun submitBatch(model: String, effort: String?, items: Sequence<BatchRequestItem>): String = withContext(Dispatchers.IO) {
+    override suspend fun submitBatch(
+        model: String,
+        effort: String?,
+        items: Sequence<BatchRequestItem>,
+        sampling: SamplingConfig,
+    ): String = withContext(Dispatchers.IO) {
         val iterator = items.iterator()
         require(iterator.hasNext()) { "items cannot be empty" }
+        val temp = if (effort == null) sampling.temperature?.takeIf { it.isFinite() }?.coerceIn(0.0, 1.0) else null
+        val topP = if (effort == null && temp == null) sampling.topP?.takeIf { it.isFinite() }?.coerceIn(0.0, 1.0) else null
 
         val body = streamingRequestBody(JSON_TYPE) { sink ->
             val writer = JsonSinkWriter(sink)
@@ -265,6 +304,10 @@ class AnthropicBatchClient(
                     writer.writeRaw(",\"output_config\":{")
                     writer.writeStringField("effort", effort)
                     writer.writeByte('}'.code)
+                } else if (temp != null) {
+                    writer.writeDoubleField("temperature", temp, leadingComma = true)
+                } else if (topP != null) {
+                    writer.writeDoubleField("top_p", topP, leadingComma = true)
                 }
                 writer.writeRaw("}}")
             }
@@ -378,10 +421,17 @@ class GeminiBatchClient(
         return "$base/v1beta/$clean"
     }
 
-    override suspend fun submitBatch(model: String, effort: String?, items: Sequence<BatchRequestItem>): String = withContext(Dispatchers.IO) {
+    override suspend fun submitBatch(
+        model: String,
+        effort: String?,
+        items: Sequence<BatchRequestItem>,
+        sampling: SamplingConfig,
+    ): String = withContext(Dispatchers.IO) {
         val iterator = items.iterator()
         require(iterator.hasNext()) { "items cannot be empty" }
         val cleanModel = model.removePrefix("models/")
+        val temp = sampling.temperature?.takeIf { it.isFinite() }
+        val topP = sampling.topP?.takeIf { it.isFinite() }
 
         val body = streamingRequestBody(JSON_TYPE) { sink ->
             val writer = JsonSinkWriter(sink)
@@ -398,10 +448,23 @@ class GeminiBatchClient(
                 writer.writeRaw("}]},\"contents\":[{\"role\":\"user\",\"parts\":[{")
                 writer.writeStringField("text", item.userText)
                 writer.writeRaw("}]}]")
-                if (effort != null) {
-                    writer.writeRaw(",\"generationConfig\":{\"thinkingConfig\":{")
-                    writer.writeStringField("thinkingLevel", effort)
-                    writer.writeRaw("}}")
+                if (effort != null || temp != null || topP != null) {
+                    writer.writeRaw(",\"generationConfig\":{")
+                    var needComma = false
+                    if (effort != null) {
+                        writer.writeRaw("\"thinkingConfig\":{")
+                        writer.writeStringField("thinkingLevel", effort)
+                        writer.writeByte('}'.code)
+                        needComma = true
+                    }
+                    if (temp != null) {
+                        writer.writeDoubleField("temperature", temp, leadingComma = needComma)
+                        needComma = true
+                    }
+                    if (topP != null) {
+                        writer.writeDoubleField("topP", topP, leadingComma = needComma)
+                    }
+                    writer.writeByte('}'.code)
                 }
                 writer.writeRaw("}}")
             }

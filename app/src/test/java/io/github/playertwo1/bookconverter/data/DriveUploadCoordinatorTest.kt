@@ -366,6 +366,7 @@ class DriveUploadCoordinatorTest {
         chunks: List<TranslationChunk> = listOf(sampleCompletedChunk()),
         scheduleWorker: (Boolean) -> Unit = {},
         cancelWorker: () -> Unit = {},
+        isWorkerRunning: suspend () -> Boolean = { false },
         clearAttentionNotification: () -> Unit = {},
         now: () -> Long = { 5000L },
     ): DriveUploadCoordinator = DriveUploadCoordinator(
@@ -377,6 +378,7 @@ class DriveUploadCoordinatorTest {
         exportsDir = tmp.newFolder("exports-${System.nanoTime()}"),
         scheduleWorker = scheduleWorker,
         cancelWorker = cancelWorker,
+        isWorkerRunning = isWorkerRunning,
         clearAttentionNotification = clearAttentionNotification,
         now = now,
     )
@@ -665,6 +667,38 @@ class DriveUploadCoordinatorTest {
         coordinator.reconcilePendingUploads()
         assertEquals(DriveUploadStatus.PENDING, driveDao.rows[0].status)
         assertTrue(scheduled)
+    }
+
+    @Test
+    fun reconcilePendingUploadsKeepsUploadingRowIntactWhileWorkerIsRunning() = runBlocking {
+        val driveDao = InMemoryDriveUploadDao()
+        driveDao.insertOrIgnore(
+            DriveUploadTask(
+                jobId = 10L,
+                bookId = 1L,
+                bookTitle = "Duna",
+                fileName = "Duna-pt-BR.epub",
+                outputRevisionKey = "rev-active",
+                accountEmail = "user@gmail.com",
+                targetFolderId = "fold-1",
+                targetFolderName = "BookConverter",
+                status = DriveUploadStatus.UPLOADING,
+                createdAt = 1000L,
+                updatedAt = 1000L,
+            ),
+        )
+        var scheduled = false
+        val coordinator = newCoordinator(
+            driveDao = driveDao,
+            backend = FakeBackend(isConnected = true, accountEmail = "user@gmail.com"),
+            scheduleWorker = { scheduled = true },
+            isWorkerRunning = { true },
+            now = { 9000L },
+        )
+
+        coordinator.reconcilePendingUploads()
+        assertEquals(DriveUploadStatus.UPLOADING, driveDao.rows[0].status)
+        assertFalse(scheduled)
     }
 
     @Test

@@ -18,10 +18,15 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -39,6 +44,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -53,13 +59,13 @@ import io.github.playertwo1.bookconverter.core.epub.BilingualStyleConfig
 import io.github.playertwo1.bookconverter.core.epub.BilingualStyleCss
 import io.github.playertwo1.bookconverter.core.epub.BilingualStylePreset
 import io.github.playertwo1.bookconverter.ui.components.AdaptiveControlsDefaults
-import io.github.playertwo1.bookconverter.ui.components.AdaptiveFormDialog
 import io.github.playertwo1.bookconverter.ui.components.AdaptiveOutlinedButton
 import io.github.playertwo1.bookconverter.ui.components.AdaptiveSelectablePill
 import io.github.playertwo1.bookconverter.ui.theme.BookconverterTheme
 import io.github.playertwo1.bookconverter.ui.theme.DarkBookconverterColors
 import io.github.playertwo1.bookconverter.ui.theme.LightBookconverterColors
 import io.github.playertwo1.bookconverter.ui.theme.PrimaryButton
+import io.github.playertwo1.bookconverter.ui.theme.Serif
 import io.github.playertwo1.bookconverter.ui.theme.bookconverterTextFieldColors
 import kotlin.math.max
 import kotlin.math.min
@@ -311,46 +317,70 @@ internal fun BilingualStyleSummaryRow(
     }
 }
 
+private const val SHORT_VIEWPORT_HEIGHT_DP = 520
+
 @Composable
 internal fun BilingualStyleDialog(
     style: BilingualStyleConfig,
     enabled: Boolean,
-    onSelectPlacement: (BilingualPlacement) -> Unit,
-    onSelectPreset: (BilingualStylePreset) -> Unit,
-    onSelectOriginalColor: (String?) -> Unit,
-    onSelectTranslatedColor: (String?) -> Unit,
-    onCustomCssChange: (String) -> Unit,
-    onSelectColumnGapPercent: (Int) -> Unit = {},
-    onReset: () -> Unit,
+    onApply: (BilingualStyleConfig) -> Unit,
     onDismiss: () -> Unit,
 ) {
-    AdaptiveFormDialog(
-        title = "Estilo do EPUB bilíngue",
+    var draft by remember(style) { mutableStateOf(style) }
+    val colors = BookconverterTheme.colors
+    val isShortViewport = LocalConfiguration.current.screenHeightDp < SHORT_VIEWPORT_HEIGHT_DP
+
+    AlertDialog(
         onDismissRequest = onDismiss,
-        confirmButton = {
-            PrimaryButton(
+        containerColor = colors.surface,
+        titleContentColor = colors.textPrimary,
+        textContentColor = colors.textSecondary,
+        shape = RoundedCornerShape(16.dp),
+        title = {
+            Text(
+                text = "Estilo do EPUB bilíngue",
+                fontFamily = Serif,
+                fontWeight = FontWeight.Bold,
+                color = colors.textPrimary,
+            )
+        },
+        text = {
+            BilingualStylePanel(
+                style = draft,
+                enabled = enabled,
+                pinPreview = !isShortViewport,
+                onSelectPlacement = { draft = draft.copy(placement = it) },
+                onSelectPreset = { draft = draft.copy(preset = it) },
+                onSelectOriginalColor = { draft = draft.copy(originalColorHex = it) },
+                onSelectTranslatedColor = { draft = draft.copy(translatedColorHex = it) },
+                onCustomCssChange = { draft = draft.copy(customCss = it) },
+                onSelectColumnGapPercent = {
+                    draft = draft.copy(columnGapPercent = BilingualStyleConfig.clampColumnGapPercent(it))
+                },
+                onReset = { draft = BilingualStyleConfig() },
+            )
+        },
+        dismissButton = {
+            TextButton(
                 onClick = onDismiss,
-                minHeight = AdaptiveControlsDefaults.MinTouchTargetHeight,
-                shape = RoundedCornerShape(8.dp),
-                modifier = Modifier.semantics { contentDescription = "Concluir edição do estilo bilíngue" },
+                colors = ButtonDefaults.textButtonColors(contentColor = colors.textSecondary),
+                modifier = Modifier.defaultMinSize(minHeight = AdaptiveControlsDefaults.MinTouchTargetHeight),
             ) {
-                Text("Concluir", fontWeight = FontWeight.SemiBold)
+                Text("Cancelar")
             }
         },
-        dismissButton = null,
-    ) {
-        BilingualStylePanel(
-            style = style,
-            enabled = enabled,
-            onSelectPlacement = onSelectPlacement,
-            onSelectPreset = onSelectPreset,
-            onSelectOriginalColor = onSelectOriginalColor,
-            onSelectTranslatedColor = onSelectTranslatedColor,
-            onCustomCssChange = onCustomCssChange,
-            onSelectColumnGapPercent = onSelectColumnGapPercent,
-            onReset = onReset,
-        )
-    }
+        confirmButton = {
+            PrimaryButton(
+                onClick = { onApply(draft) },
+                enabled = enabled,
+                minHeight = AdaptiveControlsDefaults.MinTouchTargetHeight,
+                shape = RoundedCornerShape(8.dp),
+                modifier = Modifier.semantics { contentDescription = "Aplicar estilo do EPUB bilíngue" },
+            ) {
+                Text("Aplicar", fontWeight = FontWeight.SemiBold)
+            }
+        },
+    )
 }
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -366,6 +396,7 @@ internal fun BilingualStylePanel(
     onSelectColumnGapPercent: (Int) -> Unit = {},
     onReset: () -> Unit,
     modifier: Modifier = Modifier,
+    pinPreview: Boolean = true,
 ) {
     val isDefault = style == BilingualStyleConfig()
     var cssExpanded by rememberSaveable { mutableStateOf(style.customCss.isNotBlank()) }
@@ -373,25 +404,29 @@ internal fun BilingualStylePanel(
         BilingualStyleCss.validateCustomCss(style.customCss)
     }
 
-    Column(
-        modifier = modifier
+    val panelModifier = if (pinPreview) {
+        modifier
             .fillMaxWidth()
             .testTag("bilingual_style_panel")
-            .clip(RoundedCornerShape(12.dp))
-            .background(BookconverterTheme.colors.field.copy(alpha = 0.65f))
-            .border(1.dp, BookconverterTheme.colors.stroke, RoundedCornerShape(12.dp))
-            .padding(12.dp),
-    ) {
+    } else {
+        modifier
+            .fillMaxWidth()
+            .testTag("bilingual_style_panel")
+            .verticalScroll(rememberScrollState())
+    }
+
+    Column(modifier = panelModifier) {
+        // Pinned preview header row: "Prévia no leitor" + "Restaurar padrão"
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
-                text = "Estilo do EPUB bilíngue",
-                fontSize = 13.sp,
+                text = "Prévia no leitor",
+                fontSize = 12.sp,
                 fontWeight = FontWeight.SemiBold,
-                color = BookconverterTheme.colors.textPrimary,
+                color = BookconverterTheme.colors.textSecondary,
                 modifier = Modifier.weight(1f, fill = false),
             )
             TextButton(
@@ -412,172 +447,176 @@ internal fun BilingualStylePanel(
             }
         }
 
-        Spacer(Modifier.height(6.dp))
-
-        // Placement
-        Text(
-            text = "Posição da tradução",
-            fontSize = 12.sp,
-            color = BookconverterTheme.colors.textSecondary,
-        )
-        Spacer(Modifier.height(6.dp))
-        FlowRow(
-            modifier = Modifier
-                .fillMaxWidth()
-                .selectableGroup(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            BilingualPlacement.entries.forEach { placement ->
-                AdaptiveSelectablePill(
-                    label = placement.displayLabel(),
-                    selected = style.placement == placement,
-                    onClick = { onSelectPlacement(placement) },
-                    enabled = enabled,
-                    shape = RoundedCornerShape(8.dp),
-                    unselectedContainerColor = BookconverterTheme.colors.surface,
-                    fontSize = 13.sp,
-                    selectedTextColor = BookconverterTheme.colors.textPrimary,
-                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
-                )
-            }
-        }
-
-        if (style.placement.isSideBySide) {
-            Spacer(Modifier.height(10.dp))
-            BilingualColumnGapSection(
-                selectedGapPercent = style.columnGapPercent,
-                enabled = enabled,
-                onSelectGapPercent = onSelectColumnGapPercent,
-            )
-        }
-
-        Spacer(Modifier.height(10.dp))
-
-        // Curated style presets
-        Text(
-            text = "Estilo visual",
-            fontSize = 12.sp,
-            color = BookconverterTheme.colors.textSecondary,
-        )
-        Spacer(Modifier.height(6.dp))
-        FlowRow(
-            modifier = Modifier
-                .fillMaxWidth()
-                .selectableGroup(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            BilingualStylePreset.entries.forEach { preset ->
-                AdaptiveSelectablePill(
-                    label = preset.displayLabel(),
-                    selected = style.preset == preset,
-                    onClick = { onSelectPreset(preset) },
-                    enabled = enabled,
-                    shape = RoundedCornerShape(8.dp),
-                    unselectedContainerColor = BookconverterTheme.colors.surface,
-                    fontSize = 13.sp,
-                    selectedTextColor = BookconverterTheme.colors.textPrimary,
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
-                )
-            }
-        }
-
-        Spacer(Modifier.height(10.dp))
-
-        // Color swatches
-        BilingualColorSwatchSection(
-            title = "Cor da tradução",
-            options = TRANSLATED_COLOR_SWATCHES,
-            selectedHex = BilingualStyleCss.sanitizeHexColor(style.translatedColorHex),
-            enabled = enabled,
-            onSelect = onSelectTranslatedColor,
-        )
-
-        Spacer(Modifier.height(8.dp))
-
-        BilingualColorSwatchSection(
-            title = "Cor do original",
-            options = ORIGINAL_COLOR_SWATCHES,
-            selectedHex = BilingualStyleCss.sanitizeHexColor(style.originalColorHex),
-            enabled = enabled,
-            onSelect = onSelectOriginalColor,
-        )
-
-        Spacer(Modifier.height(12.dp))
-
-        // Live two-paragraph preview
-        Text(
-            text = "Prévia no leitor",
-            fontSize = 12.sp,
-            color = BookconverterTheme.colors.textSecondary,
-        )
-        Spacer(Modifier.height(6.dp))
         BilingualLivePreview(style = style)
 
         Spacer(Modifier.height(10.dp))
+        HorizontalDivider(color = BookconverterTheme.colors.stroke)
+        Spacer(Modifier.height(10.dp))
 
-        // Collapsible custom CSS
-        Row(
-            modifier = Modifier
+        val controlsModifier = if (pinPreview) {
+            Modifier
                 .fillMaxWidth()
-                .defaultMinSize(minHeight = AdaptiveControlsDefaults.MinTouchTargetHeight)
-                .clip(RoundedCornerShape(8.dp))
-                .semantics {
-                    stateDescription = if (cssExpanded) "Expandido" else "Recolhido"
-                }
-                .clickable(enabled = enabled, role = Role.Button) { cssExpanded = !cssExpanded }
-                .padding(horizontal = 4.dp, vertical = 6.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text(
-                text = "CSS personalizado (avançado)",
-                fontSize = 12.sp,
-                fontWeight = FontWeight.Medium,
-                color = BookconverterTheme.colors.textPrimary,
-            )
-            Text(
-                text = if (cssExpanded) "Ocultar" else "Expandir",
-                fontSize = 12.sp,
-                fontWeight = FontWeight.SemiBold,
-                color = BookconverterTheme.colors.accentText,
-            )
+                .weight(1f, fill = false)
+                .verticalScroll(rememberScrollState())
+        } else {
+            Modifier.fillMaxWidth()
         }
 
-        if (cssExpanded) {
-            Spacer(Modifier.height(4.dp))
-            OutlinedTextField(
-                value = style.customCss,
-                onValueChange = onCustomCssChange,
-                enabled = enabled,
+        Column(modifier = controlsModifier) {
+            // Placement
+            Text(
+                text = "Posição da tradução",
+                fontSize = 12.sp,
+                color = BookconverterTheme.colors.textSecondary,
+            )
+            Spacer(Modifier.height(6.dp))
+            FlowRow(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .testTag("bilingual_custom_css_field"),
-                placeholder = {
-                    Text(
-                        text = "Ex.: font-style: italic; letter-spacing: 0.02em;",
-                        fontSize = 12.sp,
-                        color = BookconverterTheme.colors.textTertiary,
+                    .selectableGroup(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                BilingualPlacement.entries.forEach { placement ->
+                    AdaptiveSelectablePill(
+                        label = placement.displayLabel(),
+                        selected = style.placement == placement,
+                        onClick = { onSelectPlacement(placement) },
+                        enabled = enabled,
+                        shape = RoundedCornerShape(8.dp),
+                        unselectedContainerColor = BookconverterTheme.colors.field,
+                        fontSize = 13.sp,
+                        selectedTextColor = BookconverterTheme.colors.textPrimary,
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
                     )
-                },
-                colors = bookconverterTextFieldColors(),
-                maxLines = 4,
-                shape = RoundedCornerShape(8.dp),
-            )
-            Spacer(Modifier.height(4.dp))
+                }
+            }
+
+            if (style.placement.isSideBySide) {
+                Spacer(Modifier.height(10.dp))
+                BilingualColumnGapSection(
+                    selectedGapPercent = style.columnGapPercent,
+                    enabled = enabled,
+                    onSelectGapPercent = onSelectColumnGapPercent,
+                )
+            }
+
+            Spacer(Modifier.height(10.dp))
+
+            // Curated style presets
             Text(
-                text = "Declarações aplicadas apenas aos parágrafos traduzidos, sem alterar o restante do livro.",
-                fontSize = 11.sp,
-                color = BookconverterTheme.colors.textTertiary,
+                text = "Estilo visual",
+                fontSize = 12.sp,
+                color = BookconverterTheme.colors.textSecondary,
             )
-            if (cssWarning != null) {
+            Spacer(Modifier.height(6.dp))
+            FlowRow(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .selectableGroup(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                BilingualStylePreset.entries.forEach { preset ->
+                    AdaptiveSelectablePill(
+                        label = preset.displayLabel(),
+                        selected = style.preset == preset,
+                        onClick = { onSelectPreset(preset) },
+                        enabled = enabled,
+                        shape = RoundedCornerShape(8.dp),
+                        unselectedContainerColor = BookconverterTheme.colors.field,
+                        fontSize = 13.sp,
+                        selectedTextColor = BookconverterTheme.colors.textPrimary,
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                    )
+                }
+            }
+
+            Spacer(Modifier.height(10.dp))
+
+            // Color swatches
+            BilingualColorSwatchSection(
+                title = "Cor da tradução",
+                options = TRANSLATED_COLOR_SWATCHES,
+                selectedHex = BilingualStyleCss.sanitizeHexColor(style.translatedColorHex),
+                enabled = enabled,
+                onSelect = onSelectTranslatedColor,
+            )
+
+            Spacer(Modifier.height(8.dp))
+
+            BilingualColorSwatchSection(
+                title = "Cor do original",
+                options = ORIGINAL_COLOR_SWATCHES,
+                selectedHex = BilingualStyleCss.sanitizeHexColor(style.originalColorHex),
+                enabled = enabled,
+                onSelect = onSelectOriginalColor,
+            )
+
+            Spacer(Modifier.height(10.dp))
+
+            // Collapsible custom CSS
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .defaultMinSize(minHeight = AdaptiveControlsDefaults.MinTouchTargetHeight)
+                    .clip(RoundedCornerShape(8.dp))
+                    .semantics {
+                        stateDescription = if (cssExpanded) "Expandido" else "Recolhido"
+                    }
+                    .clickable(enabled = enabled, role = Role.Button) { cssExpanded = !cssExpanded }
+                    .padding(horizontal = 4.dp, vertical = 6.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = "CSS personalizado (avançado)",
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = BookconverterTheme.colors.textPrimary,
+                )
+                Text(
+                    text = if (cssExpanded) "Ocultar" else "Expandir",
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = BookconverterTheme.colors.accentText,
+                )
+            }
+
+            if (cssExpanded) {
+                Spacer(Modifier.height(4.dp))
+                OutlinedTextField(
+                    value = style.customCss,
+                    onValueChange = onCustomCssChange,
+                    enabled = enabled,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("bilingual_custom_css_field"),
+                    placeholder = {
+                        Text(
+                            text = "Ex.: font-style: italic; letter-spacing: 0.02em;",
+                            fontSize = 12.sp,
+                            color = BookconverterTheme.colors.textTertiary,
+                        )
+                    },
+                    colors = bookconverterTextFieldColors(),
+                    maxLines = 4,
+                    shape = RoundedCornerShape(8.dp),
+                )
                 Spacer(Modifier.height(4.dp))
                 Text(
-                    text = cssWarning,
+                    text = "Declarações aplicadas apenas aos parágrafos traduzidos, sem alterar o restante do livro.",
                     fontSize = 11.sp,
-                    color = BookconverterTheme.colors.warning,
+                    color = BookconverterTheme.colors.textTertiary,
                 )
+                if (cssWarning != null) {
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        text = cssWarning,
+                        fontSize = 11.sp,
+                        color = BookconverterTheme.colors.warning,
+                    )
+                }
             }
         }
     }

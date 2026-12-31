@@ -52,6 +52,8 @@ internal data class PreparedTranslationJobConfig(
     val budgetCurrency: String? = null,
     val inputPricePerMillion: Double? = null,
     val outputPricePerMillion: Double? = null,
+    val temperature: Double? = null,
+    val topP: Double? = null,
 )
 
 internal data class PreparedJobResult(
@@ -317,6 +319,8 @@ internal object TranslationJobPreparer {
             budgetCurrency = config.budgetCurrency,
             inputPricePerMillion = config.inputPricePerMillion,
             outputPricePerMillion = config.outputPricePerMillion,
+            temperature = config.temperature,
+            topP = config.topP,
         )
 
         val jobId = translationDao.createJobWithChunks(job, chunkEntities)

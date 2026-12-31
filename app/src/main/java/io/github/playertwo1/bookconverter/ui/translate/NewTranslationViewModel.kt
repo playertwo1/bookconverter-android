@@ -58,6 +58,7 @@ import io.github.playertwo1.bookconverter.data.defaultAppliedFields
 import io.github.playertwo1.bookconverter.data.maxChunkChars
 import io.github.playertwo1.bookconverter.data.modelPriceRate
 import io.github.playertwo1.bookconverter.data.setModelPriceRate
+import io.github.playertwo1.bookconverter.data.tuning
 import io.github.playertwo1.bookconverter.ui.runSuspendCatching
 import io.github.playertwo1.bookconverter.ui.series.BookMetadataLookupUiState
 import io.github.playertwo1.bookconverter.ui.series.buildMetadataLookupUiState
@@ -2076,6 +2077,7 @@ class NewTranslationViewModel internal constructor(
                     val useMoneyCap = !s.batchMode && s.budgetMode == BudgetMode.CURRENCY && s.modelPriceRate != null && s.parsedMoneyBudget != null
                     val tokenBudget = if (s.batchMode || useMoneyCap) null else s.budget.toLongOrNull()?.takeIf { it > 0 }
                     val moneyBudget = if (useMoneyCap) s.parsedMoneyBudget else null
+                    val providerTuning = settings.tuning(provider)
                     val seriesSnapshot = TranslationJobPreparer.loadSeriesSnapshot(db.series(), s.selectedSeriesId)
                     val result = TranslationJobPreparer.prepareAndCreateJob(
                         book = book,
@@ -2095,6 +2097,8 @@ class NewTranslationViewModel internal constructor(
                             budgetCurrency = s.modelPriceRate?.let { s.pricingCurrency },
                             inputPricePerMillion = s.modelPriceRate?.inputPerMillion,
                             outputPricePerMillion = s.modelPriceRate?.outputPerMillion,
+                            temperature = if (provider == Provider.CHATGPT) null else providerTuning.temperature,
+                            topP = if (provider == Provider.CHATGPT) null else providerTuning.topP,
                         ),
                         seriesSnapshot = seriesSnapshot,
                         now = now,

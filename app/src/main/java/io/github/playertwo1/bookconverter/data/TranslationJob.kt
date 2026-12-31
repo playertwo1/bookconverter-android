@@ -102,4 +102,6 @@ data class TranslationJob(
     val budgetCurrency: String? = null,
     val inputPricePerMillion: Double? = null,
     val outputPricePerMillion: Double? = null,
+    val temperature: Double? = null,
+    val topP: Double? = null,
 )

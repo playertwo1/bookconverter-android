@@ -146,4 +146,63 @@ class ProviderSettingsTuningTest {
             ),
         )
     }
+
+    @Test
+    fun codecRoundTripsClampsAndClearsSamplingSettings() {
+        val intPrefs = mutableMapOf<String, Int>()
+        val longPrefs = mutableMapOf<String, Long>()
+        val stringPrefs = mutableMapOf<String, String>()
+
+        val samplingTuning = ProviderTuning(
+            temperature = 0.3,
+            topP = 0.9,
+        )
+        assertFalse(samplingTuning.isDefault)
+        ProviderTuningPreferencesCodec.write(
+            provider = Provider.OPENAI,
+            tuning = samplingTuning,
+            putInt = { k, v -> intPrefs[k] = v },
+            putLong = { k, v -> longPrefs[k] = v },
+            putString = { k, v -> if (v == null) stringPrefs.remove(k) else stringPrefs[k] = v },
+        )
+        val restored = ProviderTuningPreferencesCodec.read(
+            provider = Provider.OPENAI,
+            getInt = { k, d -> intPrefs[k] ?: d },
+            getLong = { k, d -> longPrefs[k] ?: d },
+            getString = { k -> stringPrefs[k] },
+        )
+        assertEquals(0.3, restored.temperature ?: -1.0, 1e-9)
+        assertEquals(0.9, restored.topP ?: -1.0, 1e-9)
+
+        // Out-of-range values on disk are clamped on read.
+        stringPrefs[ProviderTuningPreferencesCodec.temperatureKey(Provider.OPENAI)] = "5.0"
+        stringPrefs[ProviderTuningPreferencesCodec.topPKey(Provider.OPENAI)] = "-0.2"
+        val clamped = ProviderTuningPreferencesCodec.read(
+            provider = Provider.OPENAI,
+            getInt = { k, d -> intPrefs[k] ?: d },
+            getLong = { k, d -> longPrefs[k] ?: d },
+            getString = { k -> stringPrefs[k] },
+        )
+        assertEquals(ProviderTuning.MAX_TEMPERATURE, clamped.temperature ?: -1.0, 1e-9)
+        assertEquals(ProviderTuning.MIN_TOP_P, clamped.topP ?: -1.0, 1e-9)
+
+        // Reset removes sampling keys.
+        ProviderTuningPreferencesCodec.reset(
+            provider = Provider.OPENAI,
+            remove = { key ->
+                intPrefs.remove(key)
+                longPrefs.remove(key)
+                stringPrefs.remove(key)
+            },
+        )
+        val afterReset = ProviderTuningPreferencesCodec.read(
+            provider = Provider.OPENAI,
+            getInt = { k, d -> intPrefs[k] ?: d },
+            getLong = { k, d -> longPrefs[k] ?: d },
+            getString = { k -> stringPrefs[k] },
+        )
+        assertTrue(afterReset.isDefault)
+        assertEquals(null, afterReset.temperature)
+        assertEquals(null, afterReset.topP)
+    }
 }

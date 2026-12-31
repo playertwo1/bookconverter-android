@@ -7,12 +7,16 @@ import android.net.Uri
 import androidx.core.content.FileProvider
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import io.github.playertwo1.bookconverter.core.epub.Epub
+import io.github.playertwo1.bookconverter.core.epub.PdfEpubPackager
 import io.github.playertwo1.bookconverter.core.provider.Provider
 import io.github.playertwo1.bookconverter.core.provider.ProviderError
 import io.github.playertwo1.bookconverter.core.provider.translationModels
+import io.github.playertwo1.bookconverter.data.AppDatabase
 import io.github.playertwo1.bookconverter.data.ChatGptPdfImageTranscriber
 import io.github.playertwo1.bookconverter.data.EditablePdfReport
 import io.github.playertwo1.bookconverter.data.ExportCacheDirs
+import io.github.playertwo1.bookconverter.data.MetadataEnrichmentCoordinator
 import io.github.playertwo1.bookconverter.data.PdfAgentConsent
 import io.github.playertwo1.bookconverter.data.PdfAgentId
 import io.github.playertwo1.bookconverter.data.PdfAgentRegistry
@@ -30,6 +34,7 @@ import io.github.playertwo1.bookconverter.data.ScannedPdfRepository
 import io.github.playertwo1.bookconverter.data.ScannedPdfSession
 import io.github.playertwo1.bookconverter.data.ScannedPdfSessionStore
 import io.github.playertwo1.bookconverter.data.StagedScannedPdf
+import io.github.playertwo1.bookconverter.data.importEpub
 import io.github.playertwo1.bookconverter.ui.runSuspendCatching
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
@@ -57,6 +62,7 @@ import java.io.Closeable
 import java.io.File
 import java.io.IOException
 import java.util.Collections
+import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
@@ -691,6 +697,68 @@ class ScannedPdfViewModel(app: Application) : AndroidViewModel(app) {
                     Intent.createChooser(intent, "Compartilhar PDF editável")
                 },
                 onReady = onReady,
+            )
+        }
+    }
+
+    fun importAsEpubToLibrary(onImported: (Long) -> Unit) {
+        val state = _uiState.value
+        if (!canStartScannedPdfExport(state, exportJob)) return
+        persistence.flushPendingSaveAsync()
+        val reviewed = buildReviewedPagesOrReportError(state) ?: return
+        val generation = activeImportGeneration.get()
+        _uiState.update {
+            if (activeImportGeneration.get() != generation) return@update it
+            it.copy(
+                isBusy = true,
+                errorMessage = null,
+                statusText = "Gerando EPUB e adicionando à biblioteca…",
+            )
+        }
+        val safeName = state.title.trim().replace(Regex("[^a-zA-Z0-9._-]"), "_").ifBlank { "pdf_escaneado" }
+        val exportContext = ScannedPdfExportContext(
+            generation = generation,
+            activeGeneration = activeImportGeneration,
+            uiState = _uiState,
+            exportsDir = exportsDir,
+            activeExportDirs = activeExportDirs,
+        )
+        exportJob = viewModelScope.launch {
+            performScannedPdfEpubLibraryImport(
+                context = exportContext,
+                safeFileName = safeName,
+                flushPendingSave = { persistence.flushPendingSave() },
+                packageEpub = { tempEpub ->
+                    packageReviewedPagesAsEpub(
+                        pages = reviewed,
+                        title = state.title,
+                        output = tempEpub,
+                    )
+                },
+                importIntoLibrary = { tempEpub, fileName ->
+                    val app = getApplication<Application>()
+                    val db = AppDatabase.get(app)
+                    val result = tempEpub.inputStream().buffered().use { input ->
+                        importEpub(
+                            input = input,
+                            sourceName = fileName,
+                            booksDir = File(app.filesDir, "books"),
+                            dao = db.books(),
+                            seriesDao = db.series(),
+                            bookAuthorDao = db.bookAuthors(),
+                            coversDir = File(app.filesDir, "covers"),
+                        )
+                    }
+                    if (!result.alreadyInLibrary) {
+                        MetadataEnrichmentCoordinator.scheduleBookEnrichment(
+                            context = app,
+                            bookId = result.book.id,
+                            metadataRevision = result.book.metadataRevision,
+                        )
+                    }
+                    result.book.id
+                },
+                onImported = onImported,
             )
         }
     }
@@ -1550,6 +1618,105 @@ internal class SessionPersistenceController(
             pendingOps.removeAll { it is PersistenceOp.Save && it.generation != generation }
             pendingOps.addLast(PersistenceOp.Delete(docHash, beforeDelete, afterDelete))
             wakeup.trySend(Unit)
+        }
+    }
+}
+
+internal fun packageReviewedPagesAsEpub(
+    pages: List<ReviewedPdfPage>,
+    title: String,
+    output: File,
+    language: String? = null,
+) {
+    val ordered = pages.sortedBy { it.sourcePage }
+    val incompletePages = mutableSetOf<Int>()
+    val pageTexts = ordered.mapIndexed { idx, page ->
+        val body = page.text.trim()
+        if (body.isNotEmpty()) {
+            body
+        } else {
+            val marker = page.unreadableMarker?.trim().orEmpty()
+            if (marker.isNotEmpty()) {
+                "[$marker]"
+            } else {
+                incompletePages += idx
+                ""
+            }
+        }
+    }
+    PdfEpubPackager.write(
+        output = output,
+        pageCount = ordered.size,
+        title = title.trim().ifBlank { "PDF escaneado" },
+        language = language,
+        incompletePages = incompletePages,
+        readPage = { idx -> pageTexts[idx] },
+    )
+    Epub.open(output).use { it.verify() }
+}
+
+@Suppress("LongParameterList")
+internal suspend fun performScannedPdfEpubLibraryImport(
+    context: ScannedPdfExportContext,
+    safeFileName: String,
+    flushPendingSave: suspend () -> Unit,
+    packageEpub: (File) -> Unit,
+    importIntoLibrary: suspend (File, String) -> Long,
+    onImported: (Long) -> Unit,
+    ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+) {
+    val tempDirName = "epub-import-${UUID.randomUUID()}"
+    val tempDir = File(context.exportsDir, tempDirName)
+    val fileName = if (safeFileName.endsWith(".epub", ignoreCase = true)) safeFileName else "$safeFileName.epub"
+    val tempEpub = File(tempDir, fileName)
+    context.activeExportDirs += tempDirName
+    try {
+        val result = io.github.playertwo1.bookconverter.ui.runSuspendCatching {
+            flushPendingSave()
+            currentCoroutineContext().ensureActive()
+            withContext(ioDispatcher) {
+                if (!tempDir.exists() && !tempDir.mkdirs() && !tempDir.isDirectory) {
+                    throw IOException("Não foi possível criar pasta temporária para o EPUB")
+                }
+                packageEpub(tempEpub)
+                importIntoLibrary(tempEpub, fileName)
+            }
+        }
+        result.onSuccess { bookId ->
+            if (context.activeGeneration.get() != context.generation) return@onSuccess
+            context.uiState.update {
+                if (context.activeGeneration.get() != context.generation) return@update it
+                it.copy(
+                    isBusy = false,
+                    statusText = null,
+                    errorMessage = null,
+                )
+            }
+            onImported(bookId)
+        }.onFailure { error ->
+            if (context.activeGeneration.get() == context.generation) {
+                context.uiState.update {
+                    if (context.activeGeneration.get() != context.generation) return@update it
+                    it.copy(
+                        isBusy = false,
+                        statusText = null,
+                        errorMessage = error.message ?: "Não foi possível adicionar o EPUB à biblioteca",
+                    )
+                }
+            }
+        }
+    } catch (cancel: CancellationException) {
+        if (context.activeGeneration.get() == context.generation) {
+            context.uiState.update {
+                if (context.activeGeneration.get() != context.generation) return@update it
+                it.copy(isBusy = false, statusText = null)
+            }
+        }
+        throw cancel
+    } finally {
+        withContext(NonCancellable + ioDispatcher) {
+            runCatching { tempDir.deleteRecursively() }
+            context.activeExportDirs -= tempDirName
         }
     }
 }

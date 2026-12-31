@@ -14,6 +14,7 @@ import androidx.compose.ui.test.assertIsSelectable
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.assertTextEquals
+import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
@@ -523,6 +524,7 @@ class ReviewExportScreenTest {
                     uiState = state,
                     onBack = {},
                     onSetExportMode = { mode -> state = state.copy(exportMode = mode) },
+                    onApplyBilingualStyle = { updated -> state = state.copy(bilingualStyle = updated) },
                 )
             }
         }
@@ -530,16 +532,34 @@ class ReviewExportScreenTest {
         composeRule.onNodeWithTag("review_tab_exportar").performClick()
         composeRule.onNodeWithText("Bilíngue").performClick()
 
-        // Primary Save EPUB button stays visible without inline bilingual style swatches/CSS.
-        composeRule.onNodeWithTag("export_save_epub_button").assertIsDisplayed()
-        composeRule.onNodeWithTag("bilingual_style_summary_row").assertIsDisplayed()
+        // Summary row is rendered above Save and Share EPUB buttons.
+        val summaryBounds = composeRule.onNodeWithTag("bilingual_style_summary_row")
+            .assertIsDisplayed()
+            .getUnclippedBoundsInRoot()
+        val saveBounds = composeRule.onNodeWithTag("export_save_epub_button")
+            .assertIsDisplayed()
+            .getUnclippedBoundsInRoot()
+        assertTrue(
+            "Expected bilingual_style_summary_row (${summaryBounds.top}) above export_save_epub_button (${saveBounds.top})",
+            summaryBounds.top < saveBounds.top,
+        )
         composeRule.onNodeWithTag("bilingual_style_panel").assertDoesNotExist()
 
-        // Opening the style editor shows the full panel inside a dialog.
+        // Opening the style editor shows the pinned preview and a single title; Cancel discards edits.
         composeRule.onNodeWithTag("bilingual_style_open_button").performClick()
         composeRule.onNodeWithTag("bilingual_style_panel").assertIsDisplayed()
-        composeRule.onNodeWithText("Concluir").performClick()
+        composeRule.onNodeWithTag("bilingual_style_preview").assertIsDisplayed()
+        composeRule.onNodeWithText("Lado a lado").performClick()
+        composeRule.onNodeWithText("Cancelar").performClick()
         composeRule.onNodeWithTag("bilingual_style_panel").assertDoesNotExist()
+        assertEquals(BilingualStyleConfig(), state.bilingualStyle)
+
+        // Applying persists the draft configuration.
+        composeRule.onNodeWithTag("bilingual_style_open_button").performClick()
+        composeRule.onNodeWithText("Lado a lado").performClick()
+        composeRule.onNodeWithText("Aplicar").performClick()
+        composeRule.onNodeWithTag("bilingual_style_panel").assertDoesNotExist()
+        assertTrue(state.bilingualStyle.placement.isSideBySide)
     }
 
     @Test

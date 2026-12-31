@@ -196,6 +196,10 @@ fun AppScaffold(
                     onInitialUriConsumed = { pendingScannedPdfUri = null },
                     onBack = closeScannedPdf,
                     onOpenProviders = { showProviders = true },
+                    onOpenBook = { id ->
+                        closeScannedPdf()
+                        pushDetail(DetailDestination.Book(id))
+                    },
                 )
             }
             reviewing != null -> {
