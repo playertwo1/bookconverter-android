@@ -95,9 +95,20 @@ class DestructiveConfirmDialogContractTest {
             Regex("""onConfirm\s*=\s*\{[^}]*onEvent\(ScannedPdfEvent\.DiscardSession\)""", RegexOption.DOT_MATCHES_ALL)
                 .containsMatchIn(reviewBody),
         )
+        val exportedDialogCount = Regex("""DestructiveConfirmDialog\s*\(""").findAll(exportedBody).count()
+        assertEquals("ExportedStep must use DestructiveConfirmDialog for Converter outro PDF", 1, exportedDialogCount)
         assertTrue(
-            "ExportedStep must continue dispatching DiscardSession directly on Converter outro PDF",
-            Regex("""label\s*=\s*"Converter outro PDF"[^)]*onClick\s*=\s*\{\s*onEvent\(ScannedPdfEvent\.DiscardSession\)\s*\}""", RegexOption.DOT_MATCHES_ALL)
+            "ExportedStep must persist discard dialog state with rememberSaveable",
+            exportedBody.contains("var showDiscardConfirmDialog by rememberSaveable"),
+        )
+        assertFalse(
+            "ExportedStep Converter outro PDF button must not dispatch DiscardSession directly",
+            Regex("""label\s*=\s*"Converter outro PDF"[^)]*ScannedPdfEvent\.DiscardSession""", RegexOption.DOT_MATCHES_ALL)
+                .containsMatchIn(exportedBody),
+        )
+        assertTrue(
+            "ExportedStep DestructiveConfirmDialog must dispatch DiscardSession on confirm",
+            Regex("""onConfirm\s*=\s*\{[^}]*onEvent\(ScannedPdfEvent\.DiscardSession\)""", RegexOption.DOT_MATCHES_ALL)
                 .containsMatchIn(exportedBody),
         )
     }
@@ -107,8 +118,8 @@ class DestructiveConfirmDialogContractTest {
         val screenSrc = resolveSource("io/github/playertwo1/bookconverter/ui/library/ScannedPdfScreen.kt")
         val dialogCount = Regex("""DestructiveConfirmDialog\s*\(""").findAll(screenSrc).count()
         assertEquals(
-            "ScannedPdfScreen.kt must use DestructiveConfirmDialog for discard and active-transcription exit",
-            2,
+            "ScannedPdfScreen.kt must use DestructiveConfirmDialog for review discard, exported discard, and active-transcription exit",
+            3,
             dialogCount,
         )
         assertFalse(

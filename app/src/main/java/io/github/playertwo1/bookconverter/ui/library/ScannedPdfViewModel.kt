@@ -10,9 +10,11 @@ import androidx.lifecycle.viewModelScope
 import io.github.playertwo1.bookconverter.core.provider.Provider
 import io.github.playertwo1.bookconverter.core.provider.ProviderError
 import io.github.playertwo1.bookconverter.core.provider.translationModels
+import io.github.playertwo1.bookconverter.data.AppDatabase
 import io.github.playertwo1.bookconverter.data.ChatGptPdfImageTranscriber
 import io.github.playertwo1.bookconverter.data.EditablePdfReport
 import io.github.playertwo1.bookconverter.data.ExportCacheDirs
+import io.github.playertwo1.bookconverter.data.MetadataEnrichmentCoordinator
 import io.github.playertwo1.bookconverter.data.PdfAgentConsent
 import io.github.playertwo1.bookconverter.data.PdfAgentId
 import io.github.playertwo1.bookconverter.data.PdfAgentRegistry
@@ -30,6 +32,7 @@ import io.github.playertwo1.bookconverter.data.ScannedPdfRepository
 import io.github.playertwo1.bookconverter.data.ScannedPdfSession
 import io.github.playertwo1.bookconverter.data.ScannedPdfSessionStore
 import io.github.playertwo1.bookconverter.data.StagedScannedPdf
+import io.github.playertwo1.bookconverter.data.importEpub
 import io.github.playertwo1.bookconverter.ui.runSuspendCatching
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
@@ -64,6 +67,7 @@ import java.util.concurrent.atomic.AtomicLong
 class ScannedPdfViewModel(app: Application) : AndroidViewModel(app) {
 
     private val settings = ProviderSettings(app)
+    private val database by lazy { AppDatabase.get(app) }
     private val repository = ScannedPdfRepository(app)
     private val sessionStore = ScannedPdfSessionStore(File(app.filesDir, "scanned_pdf_sessions"))
     private val exportsDir = ExportCacheDirs.scannedPdf(app.cacheDir)
@@ -691,6 +695,73 @@ class ScannedPdfViewModel(app: Application) : AndroidViewModel(app) {
                     Intent.createChooser(intent, "Compartilhar PDF editável")
                 },
                 onReady = onReady,
+            )
+        }
+    }
+
+    fun addToLibrary(onImported: (Long) -> Unit) {
+        val state = _uiState.value
+        if (!canStartScannedPdfExport(state, exportJob)) return
+        persistence.flushPendingSaveAsync()
+        if (state.pageCount <= 0 || state.pages.none { it.text.isNotBlank() || it.unreadableMarker.isNotBlank() }) {
+            _uiState.update {
+                it.copy(errorMessage = "Transcreva ou preencha o texto de ao menos uma página antes de exportar.")
+            }
+            return
+        }
+        buildReviewedPagesOrReportError(state) ?: return
+        val generation = activeImportGeneration.get()
+        val resolvedTitle = state.title.trim()
+        val epubFileName = PdfConversionViewModel.suggestedEpubFileName(resolvedTitle)
+        _uiState.update {
+            if (activeImportGeneration.get() != generation) return@update it
+            it.copy(
+                isBusy = true,
+                errorMessage = null,
+                statusText = "Gerando EPUB e adicionando à biblioteca…",
+            )
+        }
+        val exportContext = ScannedPdfExportContext(
+            generation = generation,
+            activeGeneration = activeImportGeneration,
+            uiState = _uiState,
+            exportsDir = exportsDir,
+            activeExportDirs = activeExportDirs,
+        )
+        exportJob = viewModelScope.launch {
+            performScannedPdfEpubImport(
+                context = exportContext,
+                epubFileName = epubFileName,
+                flushPendingSave = { persistence.flushPendingSave() },
+                packageAndImport = { tempEpub ->
+                    packageScannedPdfToEpub(
+                        output = tempEpub,
+                        title = resolvedTitle,
+                        pageCount = state.pageCount,
+                        pages = state.pages,
+                    )
+                    val app = getApplication<Application>()
+                    val result = tempEpub.inputStream().buffered().use { input ->
+                        importEpub(
+                            input = input,
+                            sourceName = epubFileName,
+                            booksDir = File(app.filesDir, "books"),
+                            dao = database.books(),
+                            seriesDao = database.series(),
+                            bookAuthorDao = database.bookAuthors(),
+                            coversDir = File(app.filesDir, "covers"),
+                        )
+                    }
+                    if (!result.alreadyInLibrary) {
+                        MetadataEnrichmentCoordinator.scheduleBookEnrichment(
+                            context = app,
+                            bookId = result.book.id,
+                            metadataRevision = result.book.metadataRevision,
+                        )
+                    }
+                    result.book.id
+                },
+                onImported = onImported,
             )
         }
     }

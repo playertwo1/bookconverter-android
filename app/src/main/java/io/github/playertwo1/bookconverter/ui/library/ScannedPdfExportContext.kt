@@ -1,5 +1,7 @@
 package io.github.playertwo1.bookconverter.ui.library
 
+import io.github.playertwo1.bookconverter.core.epub.Epub
+import io.github.playertwo1.bookconverter.core.epub.PdfEpubPackager
 import io.github.playertwo1.bookconverter.data.EditablePdfReport
 import io.github.playertwo1.bookconverter.data.ScannedPdfSession
 import io.github.playertwo1.bookconverter.data.StagedScannedPdf
@@ -16,6 +18,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.io.IOException
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
@@ -265,6 +268,113 @@ internal suspend fun <T> performScannedPdfShareExport(
                 }
             } else {
                 context.activeExportDirs.remove(dirToClean.name)
+            }
+        }
+    }
+}
+
+internal fun packageScannedPdfToEpub(
+    output: File,
+    title: String,
+    pageCount: Int,
+    pages: List<ScannedPageUi>,
+) {
+    val pagesByNumber = pages.associateBy { it.pageNumber }
+    val incompletePages = mutableSetOf<Int>()
+    val pageTexts = Array(pageCount) { index ->
+        val page = pagesByNumber[index + 1]
+        val bodyText = page?.text?.trim().orEmpty()
+        val rawMarker = page?.unreadableMarker?.trim().orEmpty()
+        val formattedMarker = when {
+            rawMarker.isEmpty() -> ""
+            rawMarker.startsWith("[") && rawMarker.endsWith("]") -> rawMarker
+            else -> "[$rawMarker]"
+        }
+        val combined = listOf(bodyText, formattedMarker)
+            .filter { it.isNotEmpty() }
+            .joinToString("\n\n")
+        if (combined.isEmpty()) {
+            incompletePages += index
+        }
+        combined
+    }
+
+    PdfEpubPackager.write(
+        output = output,
+        pageCount = pageCount,
+        title = title.trim(),
+        language = null,
+        incompletePages = incompletePages,
+        readPage = { index -> pageTexts[index] },
+    )
+    val (spineSize, verification) = Epub.open(output).use { epub ->
+        epub.spine.size to epub.verify()
+    }
+    if (spineSize != pageCount || verification.tocBroken > 0 || verification.blocks == 0) {
+        output.delete()
+        throw IOException("O EPUB gerado não passou na verificação de capítulos, índice e texto")
+    }
+}
+
+internal suspend fun performScannedPdfEpubImport(
+    context: ScannedPdfExportContext,
+    epubFileName: String,
+    flushPendingSave: suspend () -> Unit,
+    packageAndImport: suspend (File) -> Long,
+    onImported: (Long) -> Unit,
+) {
+    var runDir: File? = null
+    try {
+        runSuspendCatching {
+            flushPendingSave()
+            currentCoroutineContext().ensureActive()
+            if (context.activeGeneration.get() != context.generation) return
+
+            val bookId = withContext(context.ioDispatcher) {
+                val isolatedDir = allocateIsolatedExportDir(
+                    exportsDir = context.exportsDir,
+                    prefix = "epub",
+                    activeExportDirs = context.activeExportDirs,
+                )
+                runDir = isolatedDir
+                val tempEpub = File(isolatedDir, epubFileName)
+                packageAndImport(tempEpub)
+            }
+            currentCoroutineContext().ensureActive()
+            if (context.activeGeneration.get() != context.generation) return
+
+            context.uiState.update { state ->
+                if (context.activeGeneration.get() != context.generation) return@update state
+                state.copy(
+                    isBusy = false,
+                    statusText = null,
+                    errorMessage = null,
+                )
+            }
+            if (context.activeGeneration.get() != context.generation) return
+
+            onImported(bookId)
+        }.onFailure { e ->
+            if (context.activeGeneration.get() == context.generation) {
+                context.uiState.update { state ->
+                    if (context.activeGeneration.get() != context.generation) return@update state
+                    state.copy(
+                        isBusy = false,
+                        statusText = null,
+                        errorMessage = e.message ?: "Falha ao adicionar livro à biblioteca",
+                    )
+                }
+            }
+        }
+    } finally {
+        val dirToClean = runDir
+        if (dirToClean != null) {
+            withContext(NonCancellable + context.ioDispatcher) {
+                try {
+                    runCatching { dirToClean.deleteRecursively() }
+                } finally {
+                    context.activeExportDirs.remove(dirToClean.name)
+                }
             }
         }
     }

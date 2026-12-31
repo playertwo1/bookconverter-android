@@ -1,6 +1,8 @@
 package io.github.playertwo1.bookconverter.ui.library
 
 import android.graphics.Bitmap
+import io.github.playertwo1.bookconverter.core.epub.Epub
+import io.github.playertwo1.bookconverter.core.epub.EpubException
 import io.github.playertwo1.bookconverter.core.provider.ErrorKind
 import io.github.playertwo1.bookconverter.core.provider.ProviderError
 import io.github.playertwo1.bookconverter.data.ChatGptPdfImageTranscriber
@@ -2807,6 +2809,230 @@ class ScannedPdfViewModelTest {
             ioDispatcher = Dispatchers.IO,
         )
         assertEquals(listOf("close-preview", "commit"), events)
+    }
+
+    @Test
+    fun packageScannedPdfToEpubPackagesTextMarkersAndIncompletePagesIntoVerifiedEpub() {
+        val output = File(tempFolder.newFolder("epub-package"), "livro.epub")
+        val pages = listOf(
+            ScannedPageUi(
+                pageNumber = 1,
+                stableId = "p1",
+                status = ScannedPageStatus.APPROVED,
+                text = "Primeiro parágrafo.\n\nSegundo parágrafo.",
+            ),
+            ScannedPageUi(
+                pageNumber = 2,
+                stableId = "p2",
+                status = ScannedPageStatus.APPROVED,
+                text = "",
+                unreadableMarker = "trecho manchado",
+            ),
+            ScannedPageUi(
+                pageNumber = 3,
+                stableId = "p3",
+                status = ScannedPageStatus.PENDING,
+                text = "",
+                unreadableMarker = "",
+            ),
+        )
+
+        packageScannedPdfToEpub(
+            output = output,
+            title = "Livro Escaneado",
+            pageCount = 3,
+            pages = pages,
+        )
+
+        assertTrue(output.isFile)
+        Epub.open(output).use { epub ->
+            assertEquals("Livro Escaneado", epub.title)
+            assertEquals(3, epub.spine.size)
+            val verification = epub.verify()
+            assertEquals(0, verification.tocBroken)
+            assertTrue(verification.blocks > 0)
+
+            val page1Html = String(epub.readEntry("OEBPS/text/page-1.xhtml")!!, Charsets.UTF_8)
+            val page2Html = String(epub.readEntry("OEBPS/text/page-2.xhtml")!!, Charsets.UTF_8)
+            val page3Html = String(epub.readEntry("OEBPS/text/page-3.xhtml")!!, Charsets.UTF_8)
+            assertTrue(page1Html.contains("Primeiro parágrafo."))
+            assertTrue(page1Html.contains("Segundo parágrafo."))
+            assertTrue(page2Html.contains("[trecho manchado]"))
+            assertTrue(page3Html.contains("[Página sem texto extraível]"))
+        }
+    }
+
+    @Test
+    fun packageScannedPdfToEpubFailsWhenNoPageHasTextOrMarker() {
+        val output = File(tempFolder.newFolder("epub-empty"), "vazio.epub")
+        val pages = listOf(
+            ScannedPageUi(pageNumber = 1, stableId = "p1", status = ScannedPageStatus.PENDING),
+            ScannedPageUi(pageNumber = 2, stableId = "p2", status = ScannedPageStatus.PENDING),
+        )
+
+        try {
+            packageScannedPdfToEpub(
+                output = output,
+                title = "Sem Texto",
+                pageCount = 2,
+                pages = pages,
+            )
+            fail("Expected EpubException when no page contains text or unreadableMarker")
+        } catch (expected: EpubException) {
+            assertFalse(output.exists())
+        }
+    }
+
+    @Test
+    fun performScannedPdfEpubImportSucceedsOpensBookAndDeletesTempDirectory() = runBlocking {
+        val exportsDir = tempFolder.newFolder("epub-import-ok")
+        val activeExportDirs = ConcurrentHashMap.newKeySet<String>()
+        val activeGen = AtomicLong(1L)
+        val pages = listOf(
+            ScannedPageUi(pageNumber = 1, stableId = "p1", status = ScannedPageStatus.APPROVED, text = "Texto 1"),
+        )
+        val uiState = MutableStateFlow(
+            ScannedPdfUiState(
+                step = ScannedPdfStep.EXPORTED,
+                isBusy = true,
+                statusText = "Gerando EPUB…",
+                title = "Livro Teste",
+                pageCount = 1,
+                pages = pages,
+            ),
+        )
+        var capturedTempFile: File? = null
+        var importedBookId: Long? = null
+        var flushed = false
+
+        performScannedPdfEpubImport(
+            context = ScannedPdfExportContext(
+                generation = 1L,
+                activeGeneration = activeGen,
+                uiState = uiState,
+                exportsDir = exportsDir,
+                activeExportDirs = activeExportDirs,
+            ),
+            epubFileName = "Livro Teste.epub",
+            flushPendingSave = { flushed = true },
+            packageAndImport = { tempEpub ->
+                capturedTempFile = tempEpub
+                packageScannedPdfToEpub(
+                    output = tempEpub,
+                    title = "Livro Teste",
+                    pageCount = 1,
+                    pages = pages,
+                )
+                assertTrue(tempEpub.isFile)
+                assertEquals(exportsDir, tempEpub.parentFile?.parentFile)
+                assertTrue(tempEpub.parentFile!!.name in activeExportDirs)
+                42L
+            },
+            onImported = { importedBookId = it },
+        )
+
+        assertTrue(flushed)
+        assertEquals(42L, importedBookId)
+        assertFalse(uiState.value.isBusy)
+        assertNull(uiState.value.statusText)
+        assertNull(uiState.value.errorMessage)
+        assertNotNull(capturedTempFile)
+        assertFalse("Temp EPUB file must be deleted in finally", capturedTempFile!!.exists())
+        assertFalse("Isolated export directory must be deleted in finally", capturedTempFile!!.parentFile!!.exists())
+        assertTrue(activeExportDirs.isEmpty())
+    }
+
+    @Test
+    fun performScannedPdfEpubImportFailureClearsBusyDeletesTempFileAndPreservesSession() = runBlocking {
+        val exportsDir = tempFolder.newFolder("epub-import-fail")
+        val activeExportDirs = ConcurrentHashMap.newKeySet<String>()
+        val activeGen = AtomicLong(1L)
+        val pages = listOf(
+            ScannedPageUi(pageNumber = 1, stableId = "p1", status = ScannedPageStatus.APPROVED, text = "Texto preservado"),
+        )
+        val uiState = MutableStateFlow(
+            ScannedPdfUiState(
+                step = ScannedPdfStep.REVIEW,
+                isBusy = true,
+                statusText = "Gerando EPUB…",
+                title = "Livro Teste",
+                pageCount = 1,
+                pages = pages,
+            ),
+        )
+        var capturedTempFile: File? = null
+        var importedCalled = false
+
+        performScannedPdfEpubImport(
+            context = ScannedPdfExportContext(
+                generation = 1L,
+                activeGeneration = activeGen,
+                uiState = uiState,
+                exportsDir = exportsDir,
+                activeExportDirs = activeExportDirs,
+            ),
+            epubFileName = "Livro Teste.epub",
+            flushPendingSave = {},
+            packageAndImport = { tempEpub ->
+                capturedTempFile = tempEpub
+                tempEpub.writeText("partial")
+                throw IOException("Falha simulada na importação")
+            },
+            onImported = { importedCalled = true },
+        )
+
+        assertFalse(importedCalled)
+        assertFalse(uiState.value.isBusy)
+        assertNull(uiState.value.statusText)
+        assertEquals("Falha simulada na importação", uiState.value.errorMessage)
+        assertEquals(ScannedPdfStep.REVIEW, uiState.value.step)
+        assertEquals(pages, uiState.value.pages)
+        assertNotNull(capturedTempFile)
+        assertFalse("Temp EPUB file must be deleted on failure", capturedTempFile!!.exists())
+        assertFalse("Isolated export directory must be deleted on failure", capturedTempFile!!.parentFile!!.exists())
+        assertTrue(activeExportDirs.isEmpty())
+    }
+
+    @Test
+    fun performScannedPdfEpubImportSkipsCallbackWhenGenerationBecomesStaleAndCleansTempDir() = runBlocking {
+        val exportsDir = tempFolder.newFolder("epub-import-stale")
+        val activeExportDirs = ConcurrentHashMap.newKeySet<String>()
+        val activeGen = AtomicLong(1L)
+        val uiState = MutableStateFlow(
+            ScannedPdfUiState(
+                step = ScannedPdfStep.EXPORTED,
+                isBusy = true,
+                title = "Livro Antigo",
+            ),
+        )
+        var capturedTempFile: File? = null
+        var importedCalled = false
+
+        performScannedPdfEpubImport(
+            context = ScannedPdfExportContext(
+                generation = 1L,
+                activeGeneration = activeGen,
+                uiState = uiState,
+                exportsDir = exportsDir,
+                activeExportDirs = activeExportDirs,
+            ),
+            epubFileName = "Livro Antigo.epub",
+            flushPendingSave = {},
+            packageAndImport = { tempEpub ->
+                capturedTempFile = tempEpub
+                tempEpub.writeText("epub")
+                activeGen.set(2L)
+                99L
+            },
+            onImported = { importedCalled = true },
+        )
+
+        assertFalse(importedCalled)
+        assertTrue("Stale import must not mutate newer state", uiState.value.isBusy)
+        assertNotNull(capturedTempFile)
+        assertFalse(capturedTempFile!!.exists())
+        assertFalse(capturedTempFile!!.parentFile!!.exists())
+        assertTrue(activeExportDirs.isEmpty())
     }
 
     private fun allocateTestBitmap(): Bitmap {
