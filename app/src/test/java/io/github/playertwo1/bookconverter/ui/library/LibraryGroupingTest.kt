@@ -9,6 +9,8 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.math.BigDecimal
+import java.util.concurrent.Callable
+import java.util.concurrent.Executors
 
 class LibraryGroupingTest {
 
@@ -197,6 +199,80 @@ class LibraryGroupingTest {
         // Original special labels remain intact on the Book instances.
         assertEquals("Prólogo", sorted.last().seriesPosition)
         assertEquals("1,5", sorted[2].seriesPosition)
+    }
+
+    @Test
+    fun sortBooksBySeriesVolumeMatchesSeriesVolumeComparatorAcrossEdgeCases() {
+        val books = listOf(
+            testBook(id = 10L, title = "Volume Dez", seriesPosition = "10"),
+            testBook(id = 2L, title = "Volume Dois", seriesPosition = "2"),
+            testBook(id = 99L, title = "Prólogo", seriesPosition = "Prólogo"),
+            testBook(id = 15L, title = "Interlúdio", seriesPosition = "1,5"),
+            testBook(id = 16L, title = "Interludio", seriesPosition = "1.50"),
+            testBook(id = 50L, title = "Extra B", seriesPosition = "Extra"),
+            testBook(id = 1L, title = "Volume Um", seriesPosition = "1"),
+            testBook(id = 30L, title = "Água", seriesPosition = null),
+            testBook(id = 31L, title = "Agua", seriesPosition = null),
+            testBook(id = 32L, title = "  água  ", seriesPosition = ""),
+            testBook(id = 33L, title = "Bola", seriesPosition = "   "),
+            testBook(id = 0L, title = "Volume Zero", seriesPosition = "0"),
+            testBook(id = 5L, title = "Extra A", seriesPosition = "Extra"),
+            testBook(id = 7L, title = "Coração", seriesPosition = "Especial"),
+            testBook(id = 6L, title = "Coracao", seriesPosition = "Especial"),
+            testBook(id = 4L, title = "Mesmo Título", seriesPosition = "3"),
+            testBook(id = 3L, title = "mesmo   título", seriesPosition = "3.0"),
+        )
+
+        val expectedIds = books.sortedWith(SeriesVolumeComparator).map { it.id }
+        val actualBookIds = sortBooksBySeriesVolume(books).map { it.id }
+        val actualItemIds = sortBookItemsBySeriesVolume(books.map { testItem(it) }).map { it.book.id }
+
+        assertEquals(expectedIds, actualBookIds)
+        assertEquals(expectedIds, actualItemIds)
+    }
+
+    @Test
+    fun sortBooksBySeriesVolumeIsSafeAcrossConcurrentThreads() {
+        val baseBooks = (1L..120L).map { id ->
+            val position = when ((id % 8L).toInt()) {
+                0 -> null
+                1 -> "1"
+                2 -> "1,5"
+                3 -> "2.5"
+                4 -> "10"
+                5 -> "Prólogo"
+                6 -> "Extra"
+                else -> "0"
+            }
+            val title = when ((id % 5L).toInt()) {
+                0 -> "Árvore $id"
+                1 -> "Arvore ${id / 2}"
+                2 -> "Coração $id"
+                3 -> "Épico   $id"
+                else -> "épico $id"
+            }
+            testBook(id = id, title = title, seriesPosition = position)
+        }
+
+        val expectedIds = baseBooks.sortedWith(SeriesVolumeComparator).map { it.id }
+        val executor = Executors.newFixedThreadPool(8)
+        try {
+            val tasks = (0 until 32).map { index ->
+                Callable {
+                    val rotated = baseBooks.drop(index % baseBooks.size) + baseBooks.take(index % baseBooks.size)
+                    val sortedByHelper = sortBooksBySeriesVolume(rotated).map { it.id }
+                    val sortedByComparator = rotated.sortedWith(SeriesVolumeComparator).map { it.id }
+                    sortedByHelper to sortedByComparator
+                }
+            }
+            val results = executor.invokeAll(tasks).map { it.get() }
+            for ((helperIds, comparatorIds) in results) {
+                assertEquals(expectedIds, helperIds)
+                assertEquals(expectedIds, comparatorIds)
+            }
+        } finally {
+            executor.shutdownNow()
+        }
     }
 
     @Test

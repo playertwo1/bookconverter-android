@@ -128,9 +128,17 @@ fun LibraryScreen(
     val visibleItems by vm.visibleBookItems.collectAsStateWithLifecycle()
     val authorsByBookId by vm.authorsByBookId.collectAsStateWithLifecycle()
     val seriesById by vm.seriesById.collectAsStateWithLifecycle()
-    val authorGroups by vm.authorGroups.collectAsStateWithLifecycle()
-    val seriesGroups by vm.seriesGroups.collectAsStateWithLifecycle()
     val viewMode by vm.viewMode.collectAsStateWithLifecycle()
+    val authorGroups = if (viewMode == LibraryViewMode.AUTORES) {
+        vm.authorGroups.collectAsStateWithLifecycle().value
+    } else {
+        emptyList()
+    }
+    val seriesGroups = if (viewMode == LibraryViewMode.SERIES) {
+        vm.seriesGroups.collectAsStateWithLifecycle().value
+    } else {
+        emptyList()
+    }
     val expandedAuthorKeys by vm.expandedAuthorKeys.collectAsStateWithLifecycle()
     val expandedSeriesKeys by vm.expandedSeriesKeys.collectAsStateWithLifecycle()
     val filter by vm.filter.collectAsStateWithLifecycle()
