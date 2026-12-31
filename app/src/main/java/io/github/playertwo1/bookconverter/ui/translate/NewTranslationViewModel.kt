@@ -24,12 +24,11 @@ import io.github.playertwo1.bookconverter.core.metadata.parsePendingReview
 import io.github.playertwo1.bookconverter.core.provider.Provider
 import io.github.playertwo1.bookconverter.core.provider.ProviderError
 import io.github.playertwo1.bookconverter.core.translate.Chunk
-import io.github.playertwo1.bookconverter.core.translate.CostEstimate
+import io.github.playertwo1.bookconverter.core.translate.DEFAULT_PRICING_CURRENCY
 import io.github.playertwo1.bookconverter.core.translate.DEFAULT_SLIDING_WINDOW_ENABLED
 import io.github.playertwo1.bookconverter.core.translate.DEFAULT_SLIDING_WINDOW_PARAGRAPHS
 import io.github.playertwo1.bookconverter.core.translate.Estimate
 import io.github.playertwo1.bookconverter.core.translate.GlossaryTerm
-import io.github.playertwo1.bookconverter.core.translate.ModelPriceRate
 import io.github.playertwo1.bookconverter.core.translate.ModelPricing
 import io.github.playertwo1.bookconverter.core.translate.PreviewResult
 import io.github.playertwo1.bookconverter.core.translate.Prompt
@@ -38,9 +37,11 @@ import io.github.playertwo1.bookconverter.core.translate.chunk
 import io.github.playertwo1.bookconverter.core.translate.clampSlidingWindowParagraphs
 import io.github.playertwo1.bookconverter.core.translate.computePrecedingContextsForChunks
 import io.github.playertwo1.bookconverter.core.translate.estimate
-import io.github.playertwo1.bookconverter.core.translate.estimateCost
+import io.github.playertwo1.bookconverter.core.translate.formatMoney
+import io.github.playertwo1.bookconverter.core.translate.parsePositiveMonetaryAmount
 import io.github.playertwo1.bookconverter.core.translate.preview
 import io.github.playertwo1.bookconverter.core.translate.sampleChunk
+import io.github.playertwo1.bookconverter.core.translate.supportsPerModelPricing
 import io.github.playertwo1.bookconverter.data.AppDatabase
 import io.github.playertwo1.bookconverter.data.Book
 import io.github.playertwo1.bookconverter.data.BookContextBuilder
@@ -56,8 +57,9 @@ import io.github.playertwo1.bookconverter.data.applyMetadataToBook
 import io.github.playertwo1.bookconverter.data.buildNewGlossaryEntries
 import io.github.playertwo1.bookconverter.data.defaultAppliedFields
 import io.github.playertwo1.bookconverter.data.maxChunkChars
-import io.github.playertwo1.bookconverter.data.modelPriceRate
-import io.github.playertwo1.bookconverter.data.setModelPriceRate
+import io.github.playertwo1.bookconverter.data.modelPricing
+import io.github.playertwo1.bookconverter.data.pricingCurrency
+import io.github.playertwo1.bookconverter.data.setModelPricing
 import io.github.playertwo1.bookconverter.ui.runSuspendCatching
 import io.github.playertwo1.bookconverter.ui.series.BookMetadataLookupUiState
 import io.github.playertwo1.bookconverter.ui.series.buildMetadataLookupUiState
@@ -85,11 +87,6 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.File
-
-enum class BudgetMode {
-    TOKENS,
-    CURRENCY,
-}
 
 sealed interface Models {
     data object Idle : Models
@@ -128,6 +125,11 @@ fun Book.hasEnrichedMetadata(): Boolean = !metadataSourcesJson.isNullOrBlank() |
     !charactersJson.isNullOrBlank() ||
     !locationsJson.isNullOrBlank()
 
+enum class BudgetMode {
+    TOKENS,
+    MONETARY,
+}
+
 data class NewTranslationState(
     val book: Book? = null,
     /** Null while the EPUB is being read. */
@@ -157,10 +159,9 @@ data class NewTranslationState(
     /** Token ceiling typed by the user (D11/D12); digits only. Stored on the job in P2. */
     val budget: String = "",
     val budgetMode: BudgetMode = BudgetMode.TOKENS,
-    /** Monetary ceiling typed by the user when [budgetMode] is [BudgetMode.CURRENCY]. */
-    val moneyBudget: String = "",
-    val pricingCurrency: String = ModelPricing.DEFAULT_CURRENCY,
-    val modelPriceRate: ModelPriceRate? = null,
+    val costBudget: String = "",
+    val pricingCurrency: String = DEFAULT_PRICING_CURRENCY,
+    val modelPricing: ModelPricing? = null,
     val starting: Boolean = false,
     val startError: String? = null,
     val seriesList: List<SeriesSummary> = emptyList(),
@@ -242,52 +243,49 @@ data class NewTranslationState(
             !contentFilterReloading
     val batchMode: Boolean get() = useBatchMode && supportsBatch
 
-    val supportsModelPricing: Boolean
-        get() = provider != null && provider != Provider.LOCAL && provider != Provider.CHATGPT && model != null
+    val supportsPricing: Boolean
+        get() = provider?.supportsPerModelPricing() == true
 
-    val parsedMoneyBudget: Double?
-        get() = moneyBudget.trim().replace(',', '.').toDoubleOrNull()?.takeIf { it.isFinite() && it > 0.0 }
-
-    val costEstimate: CostEstimate?
-        get() {
-            val done = preview as? PreviewState.Done ?: return null
-            val est = done.estimate ?: return null
-            val rate = modelPriceRate ?: return null
-            return estimateCost(done.result, est, rate, pricingCurrency)
+    val activeBudgetKey: String
+        get() = when (budgetMode) {
+            BudgetMode.TOKENS -> budget
+            BudgetMode.MONETARY -> "money:${costBudget.trim()}"
         }
 
-    val sampleCost: Double?
-        get() {
-            val done = preview as? PreviewState.Done ?: return null
-            val rate = modelPriceRate ?: return null
-            val inTok = done.result.inputTokens ?: return null
-            val outTok = done.result.outputTokens ?: return null
-            return rate.costFor(inTok, outTok)
-        }
-
-    val activeBudgetCeilingKey: String
-        get() = if (budgetMode == BudgetMode.CURRENCY && modelPriceRate != null) {
-            parsedMoneyBudget?.let { "money:$pricingCurrency:${moneyBudget.trim()}" }.orEmpty()
-        } else {
-            budget
+    val hasPositiveActiveBudget: Boolean
+        get() = when (budgetMode) {
+            BudgetMode.TOKENS -> (budget.toLongOrNull() ?: 0L) > 0L
+            BudgetMode.MONETARY -> modelPricing != null && (parsePositiveMonetaryAmount(costBudget) ?: 0.0) > 0.0
         }
 
     /** Batch sends every pending block at once and cannot stop at the ceiling: the user must choose. */
     val batchCeilingConflict: Boolean
-        get() = if (budgetMode == BudgetMode.CURRENCY && modelPriceRate != null) {
-            batchMode && parsedMoneyBudget != null && batchWithoutCeilingFor != activeBudgetCeilingKey
-        } else {
-            hasBatchCeilingConflict(batchMode, budget, batchWithoutCeilingFor)
+        get() = when (budgetMode) {
+            BudgetMode.TOKENS -> hasBatchCeilingConflict(batchMode, budget, batchWithoutCeilingFor)
+            BudgetMode.MONETARY -> batchMode && hasPositiveActiveBudget && batchWithoutCeilingFor != activeBudgetKey
+        }
+
+    val batchCeilingConflictLabel: String?
+        get() = when (budgetMode) {
+            BudgetMode.TOKENS -> budget.toLongOrNull()?.takeIf { it > 0L }?.let {
+                "${io.github.playertwo1.bookconverter.ui.count(it)} tokens"
+            }
+            BudgetMode.MONETARY -> parsePositiveMonetaryAmount(costBudget)?.let {
+                formatMoney(it, pricingCurrency)
+            }
         }
 
     /** Upper estimate above the ceiling: the screen warns before the user starts. */
     val overBudget: Boolean
-        get() = if (budgetMode == BudgetMode.CURRENCY && modelPriceRate != null) {
-            val highCost = costEstimate?.highCost ?: return false
-            parsedMoneyBudget?.let { highCost > it } ?: false
-        } else {
-            val high = ((preview as? PreviewState.Done)?.estimate ?: return false).high.total
-            budget.toLongOrNull()?.let { high > it } ?: false
+        get() {
+            val est = (preview as? PreviewState.Done)?.estimate ?: return false
+            return when (budgetMode) {
+                BudgetMode.TOKENS -> budget.toLongOrNull()?.let { est.high.total > it } ?: false
+                BudgetMode.MONETARY -> {
+                    val highCost = est.cost(modelPricing, pricingCurrency)?.high ?: return false
+                    parsePositiveMonetaryAmount(costBudget)?.let { highCost > it } ?: false
+                }
+            }
         }
 
     val normalizedCustomInstructions: String?
@@ -1057,8 +1055,6 @@ class NewTranslationViewModel internal constructor(
                         rejectedEfforts = emptySet(),
                         preview = PreviewState.Idle,
                         maxChunkChars = providerMaxChunkChars,
-                        modelPriceRate = null,
-                        budgetMode = BudgetMode.TOKENS,
                     )
                 }
                 if (chunkSizeChanged) {
@@ -1067,20 +1063,12 @@ class NewTranslationViewModel internal constructor(
             },
             onModelsStateChanged = { result -> _state.update { it.copy(models = result) } },
             onModelSelected = { id, rejected ->
-                val currentProvider = _state.value.provider
-                val rate = if (currentProvider != null) {
-                    settings.modelPriceRate(currentProvider, id)
-                } else {
-                    null
-                }
                 _state.update {
                     it.copy(
                         model = id,
                         rejectedEfforts = rejected,
                         effort = resolveEffortForModel(it.effort, rejected),
                         preview = PreviewState.Idle,
-                        modelPriceRate = rate,
-                        budgetMode = if (rate == null) BudgetMode.TOKENS else it.budgetMode,
                     )
                 }
             },
@@ -1176,6 +1164,15 @@ class NewTranslationViewModel internal constructor(
         }
         loadBook()
         initialProvider?.let(::selectProvider)
+
+        viewModelScope.launch {
+            state
+                .map { it.provider to it.model }
+                .distinctUntilChanged()
+                .collectLatest { (p, m) ->
+                    refreshModelPricingFor(p, m)
+                }
+        }
 
         viewModelScope.launch {
             var previousSig: CacheLookupSignature? = null
@@ -1312,25 +1309,11 @@ class NewTranslationViewModel internal constructor(
         bookLoadRunner.retryLoadBook()
     }
 
-    /** Call when returning from the providers screen: a key, chunk size, or model pricing may have changed. */
+    /** Call when returning from the providers screen: a key, chunk size, or pricing may have changed. */
     fun refreshProviders() {
         providerModelCoordinator.refreshProviders()
-        val currency = settings.pricingCurrency
         val current = _state.value
-        val provider = current.provider
-        val model = current.model
-        val rate = if (provider != null && model != null) {
-            settings.modelPriceRate(provider, model)
-        } else {
-            null
-        }
-        _state.update {
-            it.copy(
-                pricingCurrency = currency,
-                modelPriceRate = rate,
-                budgetMode = if (rate == null) BudgetMode.TOKENS else it.budgetMode,
-            )
-        }
+        refreshModelPricingFor(current.provider, current.model)
     }
 
     fun selectProvider(p: Provider) = providerModelCoordinator.selectProvider(p)
@@ -1400,58 +1383,65 @@ class NewTranslationViewModel internal constructor(
     }
 
     /** Keeps the typed ceiling on screen; the Batch job is created without it. */
-    fun confirmBatchWithoutCeiling() = _state.update { it.copy(batchWithoutCeilingFor = it.activeBudgetCeilingKey) }
+    fun confirmBatchWithoutCeiling() = _state.update { it.copy(batchWithoutCeilingFor = it.activeBudgetKey) }
 
     fun setBudget(text: String) = _state.update { it.copy(budget = text.filter(Char::isDigit).take(12)) }
 
     fun setBudgetMode(mode: BudgetMode) = _state.update { st ->
-        if (mode == BudgetMode.CURRENCY && st.modelPriceRate == null) {
+        if (mode == BudgetMode.MONETARY && (!st.supportsPricing || st.modelPricing == null)) {
             st
         } else {
             st.copy(budgetMode = mode, batchWithoutCeilingFor = null)
         }
     }
 
-    fun setMoneyBudget(text: String) = _state.update { st ->
-        val filtered = text.filter { it.isDigit() || it == '.' || it == ',' }.take(10)
-        st.copy(moneyBudget = filtered)
+    fun setCostBudget(text: String) {
+        val filtered = text.filter { it.isDigit() || it == '.' || it == ',' }.take(12)
+        _state.update { it.copy(costBudget = filtered) }
     }
 
-    fun saveInlineModelPriceRate(inputPerMillion: String, outputPerMillion: String): String? {
+    fun saveInlineModelPricing(pricing: ModelPricing) {
         val st = _state.value
-        val provider = st.provider
-        val model = st.model
-        val input = inputPerMillion.trim().replace(',', '.').toDoubleOrNull()
-        val output = outputPerMillion.trim().replace(',', '.').toDoubleOrNull()
-        val validated = if (input != null && output != null) {
-            ModelPricing.validateRate(input, output)
+        val p = st.provider ?: return
+        val m = st.model?.takeIf { it.isNotBlank() } ?: return
+        if (!p.supportsPerModelPricing()) return
+        settings.setModelPricing(p, m, pricing)
+        _state.update { cur ->
+            cur.copy(
+                pricingCurrency = settings.pricingCurrency,
+                modelPricing = pricing,
+            )
+        }
+    }
+
+    fun clearInlineModelPricing() {
+        val st = _state.value
+        val p = st.provider ?: return
+        val m = st.model?.takeIf { it.isNotBlank() } ?: return
+        settings.setModelPricing(p, m, null)
+        _state.update { cur ->
+            cur.copy(
+                modelPricing = null,
+                budgetMode = BudgetMode.TOKENS,
+                costBudget = "",
+                batchWithoutCeilingFor = null,
+            )
+        }
+    }
+
+    private fun refreshModelPricingFor(provider: Provider?, model: String?) {
+        val currency = settings.pricingCurrency
+        val pricing = if (provider != null && provider.supportsPerModelPricing() && !model.isNullOrBlank()) {
+            settings.modelPricing(provider, model)
         } else {
             null
         }
-        return when {
-            provider == null -> "Selecione um provedor."
-            model == null -> "Selecione um modelo."
-            validated == null -> "Informe valores numéricos maiores ou iguais a zero."
-            validated.inputPerMillion == 0.0 && validated.outputPerMillion == 0.0 ->
-                "Informe ao menos um valor maior que zero."
-            else -> {
-                settings.setModelPriceRate(provider, model, validated)
-                _state.update { it.copy(modelPriceRate = validated) }
-                null
-            }
-        }
-    }
-
-    fun clearInlineModelPriceRate() {
-        val st = _state.value
-        val provider = st.provider ?: return
-        val model = st.model ?: return
-        settings.setModelPriceRate(provider, model, null)
-        _state.update {
-            it.copy(
-                modelPriceRate = null,
-                budgetMode = BudgetMode.TOKENS,
-                moneyBudget = "",
+        _state.update { st ->
+            val nextMode = if (pricing == null) BudgetMode.TOKENS else st.budgetMode
+            st.copy(
+                pricingCurrency = currency,
+                modelPricing = pricing,
+                budgetMode = nextMode,
             )
         }
     }
@@ -2073,9 +2063,21 @@ class NewTranslationViewModel internal constructor(
                     val db = AppDatabase.get(getApplication())
                     val now = System.currentTimeMillis()
                     // Batch cannot apply a ceiling; it only gets here after "Batch sem teto".
-                    val useMoneyCap = !s.batchMode && s.budgetMode == BudgetMode.CURRENCY && s.modelPriceRate != null && s.parsedMoneyBudget != null
-                    val tokenBudget = if (s.batchMode || useMoneyCap) null else s.budget.toLongOrNull()?.takeIf { it > 0 }
-                    val moneyBudget = if (useMoneyCap) s.parsedMoneyBudget else null
+                    val tokenBudget = if (s.batchMode || s.budgetMode != BudgetMode.TOKENS) {
+                        null
+                    } else {
+                        s.budget.toLongOrNull()?.takeIf { it > 0 }
+                    }
+                    val snapshottedPricing = if (provider.supportsPerModelPricing()) {
+                        s.modelPricing ?: settings.modelPricing(provider, model)
+                    } else {
+                        null
+                    }
+                    val costBudget = if (s.batchMode || s.budgetMode != BudgetMode.MONETARY || snapshottedPricing == null) {
+                        null
+                    } else {
+                        parsePositiveMonetaryAmount(s.costBudget)
+                    }
                     val seriesSnapshot = TranslationJobPreparer.loadSeriesSnapshot(db.series(), s.selectedSeriesId)
                     val result = TranslationJobPreparer.prepareAndCreateJob(
                         book = book,
@@ -2091,10 +2093,9 @@ class NewTranslationViewModel internal constructor(
                             useTranslationCache = s.useTranslationCache,
                             useSlidingWindowContext = s.useSlidingWindowContext,
                             slidingWindowParagraphLimit = s.slidingWindowParagraphLimit,
-                            moneyBudget = moneyBudget,
-                            budgetCurrency = s.modelPriceRate?.let { s.pricingCurrency },
-                            inputPricePerMillion = s.modelPriceRate?.inputPerMillion,
-                            outputPricePerMillion = s.modelPriceRate?.outputPerMillion,
+                            costBudget = costBudget,
+                            pricingCurrency = snapshottedPricing?.let { s.pricingCurrency },
+                            modelPricing = snapshottedPricing,
                         ),
                         seriesSnapshot = seriesSnapshot,
                         now = now,
