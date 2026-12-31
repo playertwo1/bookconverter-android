@@ -360,7 +360,7 @@ internal fun ReviewExportContent(
     var showBilingualStyleDialog by rememberSaveable { mutableStateOf(false) }
     var showChapterDialog by rememberSaveable { mutableStateOf(false) }
     var showEnginePickerSheet by rememberSaveable { mutableStateOf(false) }
-    var pendingBatchTargets by remember { mutableStateOf<List<ReviewBlockKey>?>(null) }
+    var pendingBatchRequest by remember { mutableStateOf<PendingBatchRetranslateRequest?>(null) }
 
     var editingChunkId by rememberSaveable { mutableStateOf<Long?>(null) }
     var editingBlockIndex by rememberSaveable { mutableIntStateOf(0) }
@@ -506,8 +506,12 @@ internal fun ReviewExportContent(
                                     if (uiState.totalBlocksCount > 0) {
                                         item(key = "filter_summary") {
                                             val filteredCount = uiState.filteredBlocks.size
-                                            val canStartBatch = filteredCount > 0 && !uiState.isBusy
-                                            val hasChapterOrSearchFilter = uiState.selectedSpineIndex != null || uiState.searchQuery.isNotBlank()
+                                            val canShowBatchActions =
+                                                !uiState.isBusy &&
+                                                    !uiState.isBackgroundTranslationActive &&
+                                                    uiState.blocks.isNotEmpty()
+                                            val hasChapterOrSearchFilter =
+                                                uiState.selectedSpineIndex != null || uiState.effectiveSearchQuery.isNotBlank()
 
                                             Column(
                                                 modifier = Modifier.fillMaxWidth(),
@@ -543,47 +547,15 @@ internal fun ReviewExportContent(
                                                     }
                                                 }
 
-                                                if (canStartBatch) {
-                                                    val buttonLabel = batchRetranslateButtonLabel(
-                                                        filter = uiState.filter,
-                                                        count = filteredCount,
+                                                if (canShowBatchActions) {
+                                                    ReviewBatchRetranslateActions(
+                                                        uiState = uiState,
+                                                        filteredCount = filteredCount,
+                                                        selectedChapterTitle = selectedChapterTitle,
                                                         hasChapterOrSearchFilter = hasChapterOrSearchFilter,
+                                                        onRequestBatch = { request -> pendingBatchRequest = request },
+                                                        onStartSingleBatch = onStartBatchRetranslation,
                                                     )
-                                                    val buttonContentDescription = if (filteredCount == 1) {
-                                                        "Retraduzir 1 bloco filtrado"
-                                                    } else {
-                                                        "Retraduzir $filteredCount blocos filtrados em lote"
-                                                    }
-                                                    AdaptiveOutlinedButton(
-                                                        onClick = {
-                                                            val targets = uiState.filteredBlocks.map {
-                                                                ReviewBlockKey(it.chunkId, it.blockInChunkIndex)
-                                                            }
-                                                            if (targets.size > 1) {
-                                                                pendingBatchTargets = targets
-                                                            } else {
-                                                                onStartBatchRetranslation(targets)
-                                                            }
-                                                        },
-                                                        modifier = Modifier
-                                                            .fillMaxWidth()
-                                                            .semantics { contentDescription = buttonContentDescription },
-                                                        minHeight = AdaptiveControlsDefaults.MinTouchTargetHeight,
-                                                        border = BorderStroke(1.dp, BookconverterTheme.colors.accent),
-                                                        colors = ButtonDefaults.outlinedButtonColors(
-                                                            containerColor = BookconverterTheme.colors.accentSoft,
-                                                            contentColor = BookconverterTheme.colors.accentText,
-                                                        ),
-                                                        shape = RoundedCornerShape(10.dp),
-                                                    ) {
-                                                        Text(
-                                                            text = buttonLabel,
-                                                            color = BookconverterTheme.colors.accentText,
-                                                            fontSize = 13.sp,
-                                                            fontWeight = FontWeight.SemiBold,
-                                                            textAlign = TextAlign.Center,
-                                                        )
-                                                    }
                                                 }
                                             }
                                         }
@@ -595,7 +567,7 @@ internal fun ReviewExportContent(
                                         item(key = "batch_retranslate_banner") {
                                             BatchRetranslateBanner(
                                                 state = batchState,
-                                                retryEnabled = !uiState.isBusy,
+                                                retryEnabled = !uiState.isBusy && !uiState.isBackgroundTranslationActive,
                                                 onCancel = onCancelBatchRetranslation,
                                                 onRetryFailed = onRetryFailedBatchBlocks,
                                                 onDismiss = onDismissBatchSummary,
@@ -813,21 +785,36 @@ internal fun ReviewExportContent(
         }
 
         // Batch Retranslate Confirmation Dialog
-        pendingBatchTargets?.let { targets ->
-            val scopeDescription = describeActiveFilterScope(
-                filter = uiState.filter,
-                selectedChapterTitle = selectedChapterTitle,
-                searchQuery = uiState.searchQuery,
+        pendingBatchRequest?.let { request ->
+            val targets = request.targets
+            val isRetranslateAll = request.isRetranslateAll
+            val dialogTitle = batchRetranslateDialogTitle(
+                targetCount = targets.size,
+                isRetranslateAll = isRetranslateAll,
             )
+            val scopeDescription = request.scopeDescription
+            val dialogBody = batchRetranslateDialogBody(
+                targetCount = targets.size,
+                isRetranslateAll = isRetranslateAll,
+                translatedBlocksCount = uiState.translatedBlocksCount,
+            )
+            val confirmLabel = batchRetranslateConfirmLabel(isRetranslateAll)
+            val confirmContentDescription = when {
+                isRetranslateAll && targets.size <= 1 -> "Confirmar retradução do único bloco do livro"
+                isRetranslateAll -> "Confirmar retradução de todos os ${targets.size} blocos do livro"
+                targets.size <= 1 -> "Confirmar retradução de 1 bloco"
+                else -> "Confirmar retradução em lote de ${targets.size} blocos"
+            }
+            val canConfirmBatch = !uiState.isBusy && !uiState.isBackgroundTranslationActive
             AlertDialog(
-                onDismissRequest = { pendingBatchTargets = null },
+                onDismissRequest = { pendingBatchRequest = null },
                 containerColor = BookconverterTheme.colors.surface,
                 titleContentColor = BookconverterTheme.colors.textPrimary,
                 textContentColor = BookconverterTheme.colors.textSecondary,
                 shape = RoundedCornerShape(16.dp),
                 title = {
                     Text(
-                        text = "Retraduzir ${targets.size} blocos?",
+                        text = dialogTitle,
                         fontWeight = FontWeight.SemiBold,
                         fontSize = 18.sp,
                     )
@@ -892,7 +879,7 @@ internal fun ReviewExportContent(
                             }
                         }
                         Text(
-                            text = "Os ${targets.size} blocos serão retraduzidos em sequência. Cada bloco concluído é salvo automaticamente e você pode cancelar a qualquer momento.",
+                            text = dialogBody,
                             color = BookconverterTheme.colors.textSecondary,
                             fontSize = 13.sp,
                         )
@@ -901,22 +888,24 @@ internal fun ReviewExportContent(
                 confirmButton = {
                     PrimaryButton(
                         onClick = {
-                            if (uiState.isBusy) return@PrimaryButton
-                            pendingBatchTargets = null
+                            if (!canConfirmBatch) return@PrimaryButton
+                            pendingBatchRequest = null
                             onStartBatchRetranslation(targets)
                         },
-                        enabled = !uiState.isBusy,
-                        modifier = Modifier.semantics {
-                            contentDescription = "Confirmar retradução em lote de ${targets.size} blocos"
-                        },
+                        enabled = canConfirmBatch,
+                        modifier = Modifier
+                            .testTag("review_batch_confirm_button")
+                            .semantics {
+                                contentDescription = confirmContentDescription
+                            },
                         shape = RoundedCornerShape(8.dp),
                     ) {
-                        Text("Retraduzir", fontWeight = FontWeight.SemiBold)
+                        Text(confirmLabel, fontWeight = FontWeight.SemiBold)
                     }
                 },
                 dismissButton = {
                     TextButton(
-                        onClick = { pendingBatchTargets = null },
+                        onClick = { pendingBatchRequest = null },
                         modifier = Modifier
                             .defaultMinSize(minHeight = AdaptiveControlsDefaults.MinTouchTargetHeight)
                             .semantics { contentDescription = "Cancelar confirmação de retradução em lote" },
@@ -2092,6 +2081,221 @@ internal fun missingReviewResourceCopy(
         title = "Registro indisponível",
         message = "Não foi possível carregar os dados desta tradução. Volte à biblioteca para continuar.",
     )
+}
+
+internal fun retranslateAllButtonLabel(totalCount: Int): String = "Retraduzir tudo ($totalCount)"
+
+internal fun batchRetranslateDialogTitle(
+    targetCount: Int,
+    isRetranslateAll: Boolean,
+): String = when {
+    isRetranslateAll && targetCount <= 1 -> "Retraduzir tudo (1 bloco)?"
+    isRetranslateAll -> "Retraduzir tudo ($targetCount blocos)?"
+    targetCount <= 1 -> "Retraduzir 1 bloco?"
+    else -> "Retraduzir $targetCount blocos?"
+}
+
+internal fun batchRetranslateDialogScope(
+    isRetranslateAll: Boolean,
+    totalBlocksCount: Int,
+    filter: ReviewFilter,
+    selectedChapterTitle: String?,
+    searchQuery: String,
+): String = if (isRetranslateAll) {
+    "Todos os blocos do livro ($totalBlocksCount)"
+} else {
+    describeActiveFilterScope(
+        filter = filter,
+        selectedChapterTitle = selectedChapterTitle,
+        searchQuery = searchQuery,
+    )
+}
+
+internal fun batchRetranslateDialogBody(
+    targetCount: Int,
+    isRetranslateAll: Boolean,
+    translatedBlocksCount: Int,
+): String = when {
+    isRetranslateAll && targetCount <= 1 && translatedBlocksCount > 0 ->
+        "O bloco do livro (já traduzido) será retraduzido. Ele é salvo automaticamente e você pode cancelar a qualquer momento."
+    isRetranslateAll && targetCount <= 1 ->
+        "O bloco do livro será retraduzido. Ele é salvo automaticamente e você pode cancelar a qualquer momento."
+    isRetranslateAll && translatedBlocksCount > 0 ->
+        "Todos os $targetCount blocos do livro — incluindo $translatedBlocksCount já traduzido(s) — serão retraduzidos em sequência. Cada bloco concluído é salvo automaticamente e você pode cancelar a qualquer momento."
+    isRetranslateAll ->
+        "Todos os $targetCount blocos do livro serão retraduzidos em sequência. Cada bloco concluído é salvo automaticamente e você pode cancelar a qualquer momento."
+    targetCount <= 1 ->
+        "O bloco selecionado será retraduzido. Ele é salvo automaticamente e você pode cancelar a qualquer momento."
+    else ->
+        "Os $targetCount blocos serão retraduzidos em sequência. Cada bloco concluído é salvo automaticamente e você pode cancelar a qualquer momento."
+}
+
+internal fun batchRetranslateConfirmLabel(isRetranslateAll: Boolean): String = if (isRetranslateAll) "Retraduzir tudo" else "Retraduzir"
+
+@Composable
+private fun ReviewBatchRetranslateActions(
+    uiState: ReviewExportUiState,
+    filteredCount: Int,
+    selectedChapterTitle: String?,
+    hasChapterOrSearchFilter: Boolean,
+    onRequestBatch: (PendingBatchRetranslateRequest) -> Unit,
+    onStartSingleBatch: (List<ReviewBlockKey>) -> Unit,
+) {
+    val retranslateAllLabel = retranslateAllButtonLabel(uiState.totalBlocksCount)
+    val retranslateAllDescription = if (uiState.totalBlocksCount <= 1) {
+        "Retraduzir o único bloco do livro"
+    } else {
+        "Retraduzir todos os ${uiState.totalBlocksCount} blocos do livro"
+    }
+    val requestRetranslateAll: () -> Unit = {
+        val allTargets = uiState.blocks.map { ReviewBlockKey(it.chunkId, it.blockInChunkIndex) }
+        if (allTargets.isNotEmpty()) {
+            onRequestBatch(
+                PendingBatchRetranslateRequest(
+                    targets = allTargets,
+                    isRetranslateAll = true,
+                    scopeDescription = batchRetranslateDialogScope(
+                        isRetranslateAll = true,
+                        totalBlocksCount = uiState.totalBlocksCount,
+                        filter = uiState.filter,
+                        selectedChapterTitle = selectedChapterTitle,
+                        searchQuery = uiState.effectiveSearchQuery,
+                    ),
+                ),
+            )
+        }
+    }
+
+    if (!uiState.hasActiveFilters) {
+        AdaptiveOutlinedButton(
+            onClick = requestRetranslateAll,
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("review_retranslate_all_button")
+                .semantics { contentDescription = retranslateAllDescription },
+            minHeight = AdaptiveControlsDefaults.MinTouchTargetHeight,
+            border = BorderStroke(1.dp, BookconverterTheme.colors.accent),
+            colors = ButtonDefaults.outlinedButtonColors(
+                containerColor = BookconverterTheme.colors.accentSoft,
+                contentColor = BookconverterTheme.colors.accentText,
+            ),
+            shape = RoundedCornerShape(10.dp),
+        ) {
+            Text(
+                text = retranslateAllLabel,
+                color = BookconverterTheme.colors.accentText,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.SemiBold,
+                textAlign = TextAlign.Center,
+            )
+        }
+    } else if (filteredCount > 0) {
+        val filteredLabel = batchRetranslateButtonLabel(
+            filter = uiState.filter,
+            count = filteredCount,
+            hasChapterOrSearchFilter = hasChapterOrSearchFilter,
+        )
+        val filteredDescription = if (filteredCount == 1) {
+            "Retraduzir 1 bloco filtrado"
+        } else {
+            "Retraduzir $filteredCount blocos filtrados em lote"
+        }
+        val filteredActionEnabled = !uiState.isSearchFilterPending
+        AdaptiveTwoColumnRow(
+            first = { itemModifier ->
+                AdaptiveOutlinedButton(
+                    onClick = {
+                        if (uiState.isSearchFilterPending) return@AdaptiveOutlinedButton
+                        val targets = uiState.filteredBlocks.map {
+                            ReviewBlockKey(it.chunkId, it.blockInChunkIndex)
+                        }
+                        if (targets.size > 1) {
+                            onRequestBatch(
+                                PendingBatchRetranslateRequest(
+                                    targets = targets,
+                                    isRetranslateAll = false,
+                                    scopeDescription = batchRetranslateDialogScope(
+                                        isRetranslateAll = false,
+                                        totalBlocksCount = uiState.totalBlocksCount,
+                                        filter = uiState.filter,
+                                        selectedChapterTitle = selectedChapterTitle,
+                                        searchQuery = uiState.effectiveSearchQuery,
+                                    ),
+                                ),
+                            )
+                        } else if (targets.isNotEmpty()) {
+                            onStartSingleBatch(targets)
+                        }
+                    },
+                    enabled = filteredActionEnabled,
+                    modifier = itemModifier
+                        .testTag("review_retranslate_filtered_button")
+                        .semantics { contentDescription = filteredDescription },
+                    minHeight = AdaptiveControlsDefaults.MinTouchTargetHeight,
+                    border = BorderStroke(1.dp, BookconverterTheme.colors.accent),
+                    colors = ButtonDefaults.outlinedButtonColors(
+                        containerColor = BookconverterTheme.colors.accentSoft,
+                        contentColor = BookconverterTheme.colors.accentText,
+                    ),
+                    shape = RoundedCornerShape(10.dp),
+                ) {
+                    Text(
+                        text = filteredLabel,
+                        color = BookconverterTheme.colors.accentText,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        textAlign = TextAlign.Center,
+                    )
+                }
+            },
+            second = { itemModifier ->
+                AdaptiveOutlinedButton(
+                    onClick = requestRetranslateAll,
+                    modifier = itemModifier
+                        .testTag("review_retranslate_all_button")
+                        .semantics { contentDescription = retranslateAllDescription },
+                    minHeight = AdaptiveControlsDefaults.MinTouchTargetHeight,
+                    border = BorderStroke(1.dp, BookconverterTheme.colors.stroke),
+                    colors = ButtonDefaults.outlinedButtonColors(
+                        containerColor = BookconverterTheme.colors.field,
+                        contentColor = BookconverterTheme.colors.textPrimary,
+                    ),
+                    shape = RoundedCornerShape(10.dp),
+                ) {
+                    Text(
+                        text = retranslateAllLabel,
+                        color = BookconverterTheme.colors.textPrimary,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        textAlign = TextAlign.Center,
+                    )
+                }
+            },
+        )
+    } else {
+        AdaptiveOutlinedButton(
+            onClick = requestRetranslateAll,
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("review_retranslate_all_button")
+                .semantics { contentDescription = retranslateAllDescription },
+            minHeight = AdaptiveControlsDefaults.MinTouchTargetHeight,
+            border = BorderStroke(1.dp, BookconverterTheme.colors.stroke),
+            colors = ButtonDefaults.outlinedButtonColors(
+                containerColor = BookconverterTheme.colors.field,
+                contentColor = BookconverterTheme.colors.textPrimary,
+            ),
+            shape = RoundedCornerShape(10.dp),
+        ) {
+            Text(
+                text = retranslateAllLabel,
+                color = BookconverterTheme.colors.textPrimary,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.SemiBold,
+                textAlign = TextAlign.Center,
+            )
+        }
+    }
 }
 
 @Composable

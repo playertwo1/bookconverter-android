@@ -28,6 +28,7 @@ import io.github.playertwo1.bookconverter.core.epub.BilingualPlacement
 import io.github.playertwo1.bookconverter.core.epub.BilingualStyleConfig
 import io.github.playertwo1.bookconverter.core.epub.BilingualStylePreset
 import io.github.playertwo1.bookconverter.data.Book
+import io.github.playertwo1.bookconverter.data.JobStatus
 import io.github.playertwo1.bookconverter.data.TranslationJob
 import io.github.playertwo1.bookconverter.ui.components.AdaptiveControlsDefaults
 import io.github.playertwo1.bookconverter.ui.theme.AppThemeMode
@@ -584,5 +585,239 @@ class ReviewExportScreenTest {
         composeRule.onNodeWithTag("drive_disconnected_prompt").assertDoesNotExist()
         composeRule.onNodeWithTag("export_drive_epub_button").assertExists()
         composeRule.onNodeWithTag("export_drive_pdf_button").assertExists()
+    }
+
+    @Test
+    fun retranslateAll_withoutFilters_opensWholeBookDialogAndDispatchesAllBlockKeys() {
+        val blocks = listOf(
+            ReviewBlockItem(
+                chunkId = 1L,
+                chunkIndex = 0,
+                spineIndex = 0,
+                blockInChunkIndex = 0,
+                globalIndex = 1,
+                originalText = "Call me Ishmael.",
+                translatedText = "Chame-me de Ismael.",
+                status = "COMPLETED",
+            ),
+            ReviewBlockItem(
+                chunkId = 2L,
+                chunkIndex = 1,
+                spineIndex = 0,
+                blockInChunkIndex = 0,
+                globalIndex = 2,
+                originalText = "Some years ago.",
+                translatedText = null,
+                status = "PENDING",
+            ),
+            ReviewBlockItem(
+                chunkId = 3L,
+                chunkIndex = 2,
+                spineIndex = 1,
+                blockInChunkIndex = 1,
+                globalIndex = 3,
+                originalText = "Whenever I find myself growing grim.",
+                translatedText = "Sempre que me vejo ficando sombrio.",
+                status = "COMPLETED",
+            ),
+        )
+        var dispatchedTargets: List<ReviewBlockKey>? = null
+
+        composeRule.setContent {
+            BookconverterTheme(themeMode = AppThemeMode.AMOLED) {
+                ReviewExportContent(
+                    uiState = baseUiState(blocks),
+                    onBack = {},
+                    onStartBatchRetranslation = { targets -> dispatchedTargets = targets },
+                )
+            }
+        }
+
+        composeRule.onNodeWithTag("review_retranslate_all_button")
+            .assertIsDisplayed()
+            .assertTextContains("Retraduzir tudo (3)")
+            .performClick()
+
+        composeRule.onNodeWithText("Retraduzir tudo (3 blocos)?").assertIsDisplayed()
+        composeRule.onNodeWithText("Escopo ativo: Todos os blocos do livro (3)").assertIsDisplayed()
+        composeRule.onNodeWithText("incluindo 2 já traduzido(s)", substring = true).assertIsDisplayed()
+
+        composeRule.onNodeWithTag("review_batch_confirm_button")
+            .assertIsDisplayed()
+            .assertTextContains("Retraduzir tudo")
+            .performClick()
+
+        assertEquals(
+            listOf(
+                ReviewBlockKey(1L, 0),
+                ReviewBlockKey(2L, 0),
+                ReviewBlockKey(3L, 1),
+            ),
+            dispatchedTargets,
+        )
+    }
+
+    @Test
+    fun retranslateAll_withActiveFilterSubsetAndEmpty_staysVisibleAndDispatchesAllBlockKeys() {
+        val b1 = ReviewBlockItem(
+            chunkId = 1L,
+            chunkIndex = 0,
+            spineIndex = 0,
+            blockInChunkIndex = 0,
+            globalIndex = 1,
+            originalText = "First translated.",
+            translatedText = "Primeiro traduzido.",
+            status = "COMPLETED",
+        )
+        val b2 = ReviewBlockItem(
+            chunkId = 2L,
+            chunkIndex = 1,
+            spineIndex = 0,
+            blockInChunkIndex = 0,
+            globalIndex = 2,
+            originalText = "Second pending.",
+            translatedText = null,
+            status = "PENDING",
+        )
+        val b3 = ReviewBlockItem(
+            chunkId = 3L,
+            chunkIndex = 2,
+            spineIndex = 1,
+            blockInChunkIndex = 0,
+            globalIndex = 3,
+            originalText = "Third translated.",
+            translatedText = "Terceiro traduzido.",
+            status = "COMPLETED",
+        )
+        val allBlocks = listOf(b1, b2, b3)
+        val allKeys = listOf(
+            ReviewBlockKey(1L, 0),
+            ReviewBlockKey(2L, 0),
+            ReviewBlockKey(3L, 0),
+        )
+        var state by mutableStateOf(
+            baseUiState(allBlocks).copy(
+                filter = ReviewFilter.TRADUZIDOS,
+                filteredBlocks = listOf(b1, b3),
+            ),
+        )
+        val dispatchedBatches = mutableListOf<List<ReviewBlockKey>>()
+
+        composeRule.setContent {
+            BookconverterTheme(themeMode = AppThemeMode.AMOLED) {
+                ReviewExportContent(
+                    uiState = state,
+                    onBack = {},
+                    onStartBatchRetranslation = { targets -> dispatchedBatches.add(targets) },
+                )
+            }
+        }
+
+        // With filtered subset active, both filtered and Retraduzir tudo buttons are visible.
+        composeRule.onNodeWithTag("review_retranslate_filtered_button")
+            .assertIsDisplayed()
+            .assertTextContains("Retraduzir filtrados (2)")
+            .performClick()
+
+        composeRule.onNodeWithText("Retraduzir 2 blocos?").assertIsDisplayed()
+        composeRule.onNodeWithText("Escopo ativo: Apenas traduzidos").assertIsDisplayed()
+        composeRule.onNodeWithTag("review_batch_confirm_button").performClick()
+
+        assertEquals(
+            listOf(listOf(ReviewBlockKey(1L, 0), ReviewBlockKey(3L, 0))),
+            dispatchedBatches,
+        )
+
+        composeRule.onNodeWithTag("review_retranslate_all_button")
+            .assertIsDisplayed()
+            .assertTextContains("Retraduzir tudo (3)")
+            .performClick()
+
+        composeRule.onNodeWithText("Escopo ativo: Todos os blocos do livro (3)").assertIsDisplayed()
+        composeRule.onNodeWithTag("review_batch_confirm_button").performClick()
+
+        assertEquals(
+            listOf(
+                listOf(ReviewBlockKey(1L, 0), ReviewBlockKey(3L, 0)),
+                allKeys,
+            ),
+            dispatchedBatches,
+        )
+
+        // With active filter yielding an empty list, Retraduzir tudo remains visible and dispatches all keys.
+        state = baseUiState(allBlocks).copy(
+            filter = ReviewFilter.PENDENTES,
+            searchQuery = "inexistente",
+            filteredBlocks = emptyList(),
+        )
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("review_retranslate_filtered_button").assertDoesNotExist()
+        composeRule.onNodeWithTag("review_retranslate_all_button")
+            .assertIsDisplayed()
+            .assertTextContains("Retraduzir tudo (3)")
+            .performClick()
+
+        composeRule.onNodeWithText("Escopo ativo: Todos os blocos do livro (3)").assertIsDisplayed()
+        composeRule.onNodeWithTag("review_batch_confirm_button").performClick()
+
+        assertEquals(
+            listOf(
+                listOf(ReviewBlockKey(1L, 0), ReviewBlockKey(3L, 0)),
+                allKeys,
+                allKeys,
+            ),
+            dispatchedBatches,
+        )
+    }
+
+    @Test
+    fun retranslateAll_singleBlockUsesSingularCopyAndHidesWhenBusyOrJobRunning() {
+        val singleBlock = ReviewBlockItem(
+            chunkId = 7L,
+            chunkIndex = 0,
+            spineIndex = 0,
+            blockInChunkIndex = 0,
+            globalIndex = 1,
+            originalText = "Call me Ishmael.",
+            translatedText = "Chame-me de Ismael.",
+            status = "COMPLETED",
+        )
+        var state by mutableStateOf(baseUiState(listOf(singleBlock)))
+        val dispatched = mutableListOf<List<ReviewBlockKey>>()
+
+        composeRule.setContent {
+            BookconverterTheme(themeMode = AppThemeMode.AMOLED) {
+                ReviewExportContent(
+                    uiState = state,
+                    onBack = {},
+                    onStartBatchRetranslation = { targets -> dispatched.add(targets) },
+                )
+            }
+        }
+
+        composeRule.onNodeWithContentDescription("Retraduzir o único bloco do livro")
+            .assertIsDisplayed()
+            .performClick()
+
+        composeRule.onNodeWithText("Retraduzir tudo (1 bloco)?").assertIsDisplayed()
+        composeRule.onNodeWithText("O bloco do livro (já traduzido) será retraduzido", substring = true)
+            .assertIsDisplayed()
+        composeRule.onNodeWithContentDescription("Confirmar retradução do único bloco do livro")
+            .performClick()
+
+        assertEquals(listOf(listOf(ReviewBlockKey(7L, 0))), dispatched)
+
+        // Hidden while local busy operation is active.
+        state = baseUiState(listOf(singleBlock)).copy(isExporting = true)
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("review_retranslate_all_button").assertDoesNotExist()
+
+        // Hidden while background translation job is actively running.
+        state = baseUiState(listOf(singleBlock)).copy(
+            job = sampleJob(1).copy(status = JobStatus.RUNNING),
+        )
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("review_retranslate_all_button").assertDoesNotExist()
     }
 }
