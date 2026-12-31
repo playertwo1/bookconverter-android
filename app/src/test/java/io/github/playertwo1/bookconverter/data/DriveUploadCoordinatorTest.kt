@@ -367,6 +367,7 @@ class DriveUploadCoordinatorTest {
         scheduleWorker: (Boolean) -> Unit = {},
         cancelWorker: () -> Unit = {},
         clearAttentionNotification: () -> Unit = {},
+        isWorkerRunning: suspend () -> Boolean = { false },
         now: () -> Long = { 5000L },
     ): DriveUploadCoordinator = DriveUploadCoordinator(
         driveUploads = driveDao,
@@ -378,6 +379,7 @@ class DriveUploadCoordinatorTest {
         scheduleWorker = scheduleWorker,
         cancelWorker = cancelWorker,
         clearAttentionNotification = clearAttentionNotification,
+        isWorkerRunning = isWorkerRunning,
         now = now,
     )
 
@@ -665,6 +667,36 @@ class DriveUploadCoordinatorTest {
         coordinator.reconcilePendingUploads()
         assertEquals(DriveUploadStatus.PENDING, driveDao.rows[0].status)
         assertTrue(scheduled)
+    }
+
+    @Test
+    fun reconcilePendingUploadsKeepsActiveUploadingIntactWhileWorkerIsRunning() = runBlocking {
+        val driveDao = InMemoryDriveUploadDao()
+        driveDao.insertOrIgnore(
+            queuedTask(
+                jobId = 10L,
+                accountEmail = "user@gmail.com",
+                status = DriveUploadStatus.UPLOADING,
+            ),
+        )
+        var workerRunning = true
+        var scheduleCalls = 0
+        val coordinator = newCoordinator(
+            driveDao = driveDao,
+            backend = FakeBackend(isConnected = true, accountEmail = "user@gmail.com"),
+            scheduleWorker = { scheduleCalls++ },
+            isWorkerRunning = { workerRunning },
+            now = { 9000L },
+        )
+
+        coordinator.reconcilePendingUploads()
+        assertEquals(DriveUploadStatus.UPLOADING, driveDao.rows[0].status)
+        assertEquals(0, scheduleCalls)
+
+        workerRunning = false
+        coordinator.reconcilePendingUploads()
+        assertEquals(DriveUploadStatus.PENDING, driveDao.rows[0].status)
+        assertEquals(1, scheduleCalls)
     }
 
     @Test

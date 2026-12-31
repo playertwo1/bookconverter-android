@@ -17,6 +17,7 @@ import androidx.work.CoroutineWorker
 import androidx.work.ExistingWorkPolicy
 import androidx.work.NetworkType
 import androidx.work.OneTimeWorkRequestBuilder
+import androidx.work.WorkInfo
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import io.github.playertwo1.bookconverter.MainActivity
@@ -24,6 +25,7 @@ import io.github.playertwo1.bookconverter.data.DriveProcessOutcome
 import io.github.playertwo1.bookconverter.data.DriveProcessReport
 import io.github.playertwo1.bookconverter.data.DriveUploadCoordinator
 import io.github.playertwo1.bookconverter.data.DriveUploadStatus
+import kotlinx.coroutines.CancellationException
 import java.util.concurrent.TimeUnit
 
 internal data class DriveNotificationContent(
@@ -177,6 +179,22 @@ class DriveUploadWorker(
 
         fun cancel(context: Context) {
             WorkManager.getInstance(context.applicationContext).cancelUniqueWork(UNIQUE_WORK_NAME)
+        }
+
+        @Suppress("TooGenericExceptionCaught")
+        fun isRunning(context: Context): Boolean = try {
+            WorkManager.getInstance(context.applicationContext)
+                .getWorkInfosForUniqueWork(UNIQUE_WORK_NAME)
+                .get()
+                .any { it.state == WorkInfo.State.RUNNING }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: InterruptedException) {
+            Thread.currentThread().interrupt()
+            false
+        } catch (e: Exception) {
+            Log.w(TAG, "Falha ao verificar status do worker do Google Drive: ${e.message}")
+            false
         }
     }
 }
