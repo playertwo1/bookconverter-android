@@ -21,7 +21,10 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -29,11 +32,14 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -46,15 +52,23 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import io.github.playertwo1.bookconverter.core.epub.Verification
+import io.github.playertwo1.bookconverter.core.metadata.EnrichmentStatus
+import io.github.playertwo1.bookconverter.core.metadata.MetadataField
+import io.github.playertwo1.bookconverter.core.metadata.PendingMetadataReview
 import io.github.playertwo1.bookconverter.data.Book
 import io.github.playertwo1.bookconverter.data.BookCoverManager
 import io.github.playertwo1.bookconverter.data.JobStatus
@@ -63,6 +77,7 @@ import io.github.playertwo1.bookconverter.data.TranslationJob
 import io.github.playertwo1.bookconverter.data.resolveAuthorNames
 import io.github.playertwo1.bookconverter.data.suggestSeriesName
 import io.github.playertwo1.bookconverter.ui.PtBr
+import io.github.playertwo1.bookconverter.ui.components.AdaptiveCheckboxRow
 import io.github.playertwo1.bookconverter.ui.components.AdaptiveControlsDefaults
 import io.github.playertwo1.bookconverter.ui.components.AdaptiveFormDialog
 import io.github.playertwo1.bookconverter.ui.components.AdaptiveInsetContainer
@@ -94,13 +109,17 @@ fun VerificationScreen(
     onStartTranslation: (Long) -> Unit,
     onReviewExport: (Long) -> Unit = {},
     onOpenActivity: () -> Unit = {},
+    onOpenSeries: (Long) -> Unit = {},
     onBookDeleted: (String) -> Unit = {},
 ) {
     val app = LocalContext.current.applicationContext as Application
     val vm: VerificationViewModel = viewModel(key = "verify-$bookId") { VerificationViewModel(app, bookId) }
     val state by vm.state.collectAsStateWithLifecycle()
+    val allSeries by vm.allSeries.collectAsStateWithLifecycle()
     val deleting by vm.deleting.collectAsStateWithLifecycle()
     val deleteError by vm.deleteError.collectAsStateWithLifecycle()
+    val enrichmentBusy by vm.enrichmentBusy.collectAsStateWithLifecycle()
+    val enrichmentError by vm.enrichmentError.collectAsStateWithLifecycle()
 
     val spacing = BookconverterTheme.spacing
     val colors = BookconverterTheme.colors
@@ -150,15 +169,25 @@ fun VerificationScreen(
                     book = s.book,
                     v = s.v,
                     series = s.series,
+                    allSeries = allSeries,
                     jobs = s.jobs,
                     authors = s.authors,
+                    enrichmentStatus = s.enrichmentStatus,
+                    pendingReview = s.pendingReview,
+                    enrichmentBusy = enrichmentBusy,
+                    enrichmentError = enrichmentError,
                     deleting = deleting,
                     deleteError = deleteError,
                     onBack = onBack,
                     onStartTranslation = onStartTranslation,
                     onReviewExport = onReviewExport,
                     onOpenActivity = onOpenActivity,
+                    onOpenSeries = onOpenSeries,
+                    onLinkToSeries = vm::linkBookToSeries,
                     onCreateSeries = vm::createSeriesForBook,
+                    onApplyPendingReview = vm::applyPendingReview,
+                    onDismissPendingReview = vm::dismissPendingReview,
+                    onRetryEnrichment = vm::retryEnrichment,
                     onDeleteBook = { onFinished ->
                         vm.deleteBook(onDeleted = onBookDeleted, onFinished = onFinished)
                     },
@@ -244,7 +273,7 @@ private fun DetailTopBar(
                     )
                     if (!hasSeries) {
                         DropdownMenuItem(
-                            text = { Text("Criar série com este livro") },
+                            text = { Text("Vincular a uma série") },
                             enabled = !deleting,
                             onClick = {
                                 menuExpanded = false
@@ -277,15 +306,25 @@ private fun ReadyContent(
     book: Book,
     v: Verification,
     series: Series?,
+    allSeries: List<Series>,
     jobs: List<TranslationJob>,
     authors: List<String>,
+    enrichmentStatus: EnrichmentStatus,
+    pendingReview: PendingMetadataReview?,
+    enrichmentBusy: Boolean,
+    enrichmentError: String?,
     deleting: Boolean,
     deleteError: String?,
     onBack: () -> Unit,
     onStartTranslation: (Long) -> Unit,
     onReviewExport: (Long) -> Unit,
     onOpenActivity: () -> Unit,
+    onOpenSeries: (Long) -> Unit,
+    onLinkToSeries: (Long) -> Unit,
     onCreateSeries: (String, String?) -> Unit,
+    onApplyPendingReview: (Set<MetadataField>) -> Unit,
+    onDismissPendingReview: () -> Unit,
+    onRetryEnrichment: () -> Unit,
     onDeleteBook: (onFinished: () -> Unit) -> Unit,
 ) {
     val colors = BookconverterTheme.colors
@@ -293,6 +332,7 @@ private fun ReadyContent(
     val typography = BookconverterTheme.typography
     val reducedMotion = rememberReducedMotionEnabled()
 
+    var showLinkSeriesSheet by rememberSaveable(book.id) { mutableStateOf(false) }
     var showCreateSeriesDialog by rememberSaveable(book.id) { mutableStateOf(false) }
     var showDeleteBookDialog by rememberSaveable(book.id) { mutableStateOf(false) }
     var checksExpanded by rememberSaveable(book.id) { mutableStateOf(false) }
@@ -327,7 +367,7 @@ private fun ReadyContent(
         hasSeries = series != null,
         deleting = deleting,
         onStartTranslation = { onStartTranslation(book.id) },
-        onRequestCreateSeries = { showCreateSeriesDialog = true },
+        onRequestCreateSeries = { showLinkSeriesSheet = true },
         onRequestDelete = { showDeleteBookDialog = true },
         showActions = true,
     )
@@ -368,7 +408,7 @@ private fun ReadyContent(
         )
     }
     if (series != null) {
-        Spacer(Modifier.height(spacing.xxs + 2.dp))
+        Spacer(Modifier.height(spacing.md))
         val seriesLine = buildString {
             append(series.name)
             val pos = book.seriesPosition?.trim()?.takeIf { it.isNotEmpty() }
@@ -377,23 +417,73 @@ private fun ReadyContent(
                 append(pos)
             }
         }
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(spacing.xxs + 2.dp),
-            modifier = Modifier.semantics(mergeDescendants = true) {},
+        M3Surface(
+            modifier = Modifier
+                .fillMaxWidth()
+                .defaultMinSize(minHeight = spacing.touchTarget)
+                .clip(BookconverterTheme.radii.pill)
+                .clickable(
+                    role = Role.Button,
+                    onClickLabel = "Abrir série ${series.name}",
+                    onClick = { onOpenSeries(series.id) },
+                )
+                .semantics(mergeDescendants = true) {
+                    contentDescription = "Abrir série $seriesLine"
+                },
+            color = colors.accentSoft,
+            shape = BookconverterTheme.radii.pill,
+            border = BorderStroke(1.dp, colors.accent.copy(alpha = 0.25f)),
         ) {
-            Icon(
-                imageVector = EditorialIcons.SeriesLayers,
-                contentDescription = null,
-                tint = colors.textSecondary,
-                modifier = Modifier.size(16.dp),
-            )
-            Text(
-                text = seriesLine,
-                style = typography.metadataText,
-                color = colors.textSecondary,
-            )
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = spacing.md, vertical = spacing.xs),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(spacing.xs),
+            ) {
+                Icon(
+                    imageVector = EditorialIcons.SeriesLayers,
+                    contentDescription = null,
+                    tint = colors.accentText,
+                    modifier = Modifier
+                        .size(20.dp)
+                        .clearAndSetSemantics {},
+                )
+                Text(
+                    text = seriesLine,
+                    style = typography.authorText,
+                    color = colors.accentText,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                Icon(
+                    imageVector = EditorialIcons.ChevronRight,
+                    contentDescription = null,
+                    tint = colors.accentText,
+                    modifier = Modifier
+                        .size(20.dp)
+                        .clearAndSetSemantics {},
+                )
+            }
         }
+    }
+
+    val showMetadataReviewCard = enrichmentStatus == EnrichmentStatus.NEEDS_REVIEW ||
+        enrichmentStatus == EnrichmentStatus.FAILED ||
+        enrichmentStatus == EnrichmentStatus.WAITING_NETWORK
+    if (showMetadataReviewCard) {
+        Spacer(Modifier.height(spacing.md))
+        MetadataReviewCard(
+            bookId = book.id,
+            enrichmentStatus = enrichmentStatus,
+            pendingReview = pendingReview,
+            busy = enrichmentBusy,
+            errorMessage = enrichmentError,
+            onApplySelected = onApplyPendingReview,
+            onDismiss = onDismissPendingReview,
+            onRetry = onRetryEnrichment,
+        )
     }
 
     EditorialDivider(modifier = Modifier.padding(vertical = spacing.md))
@@ -487,11 +577,11 @@ private fun ReadyContent(
     if (series == null) {
         Spacer(Modifier.height(spacing.xs))
         EditorialActionPillButton(
-            label = "Criar série com este livro",
+            label = "Vincular a uma série",
             icon = EditorialIcons.SeriesLayers,
             isPrimary = false,
             enabled = !deleting,
-            onClick = { showCreateSeriesDialog = true },
+            onClick = { showLinkSeriesSheet = true },
             modifier = Modifier.fillMaxWidth(),
         )
     }
@@ -640,6 +730,21 @@ private fun ReadyContent(
         }
     }
 
+    if (showLinkSeriesSheet) {
+        LinkBookToSeriesSheet(
+            existingSeries = allSeries,
+            onSelectSeries = { seriesId ->
+                showLinkSeriesSheet = false
+                onLinkToSeries(seriesId)
+            },
+            onCreateNewSeries = {
+                showLinkSeriesSheet = false
+                showCreateSeriesDialog = true
+            },
+            onDismiss = { showLinkSeriesSheet = false },
+        )
+    }
+
     if (showCreateSeriesDialog) {
         CreateBookSeriesDialog(
             initialName = suggestSeriesName(book.title),
@@ -703,6 +808,118 @@ private fun DetailTranslationStatusPill(jobs: List<TranslationJob>) {
     }
 
     EditorialStatusPill(label = label, tone = tone, icon = icon)
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun LinkBookToSeriesSheet(
+    existingSeries: List<Series>,
+    onSelectSeries: (Long) -> Unit,
+    onCreateNewSeries: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val colors = BookconverterTheme.colors
+    val spacing = BookconverterTheme.spacing
+    val typography = BookconverterTheme.typography
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        containerColor = colors.surface,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = spacing.xl)
+                .padding(bottom = spacing.xl),
+        ) {
+            Text(
+                text = "Vincular a uma série",
+                style = typography.sectionHeading,
+                color = colors.textPrimary,
+                modifier = Modifier.semantics { heading() },
+            )
+            Spacer(Modifier.height(spacing.xxs))
+            Text(
+                text = if (existingSeries.isNotEmpty()) {
+                    "Escolha uma série existente ou crie uma nova para este livro."
+                } else {
+                    "Nenhuma série cadastrada ainda. Crie uma nova série para organizar volumes e glossário."
+                },
+                style = typography.metadataText,
+                color = colors.textSecondary,
+            )
+            if (existingSeries.isNotEmpty()) {
+                Spacer(Modifier.height(spacing.sm))
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f, fill = false),
+                ) {
+                    items(existingSeries, key = { it.id }) { item ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .defaultMinSize(minHeight = spacing.touchTarget)
+                                .clip(RoundedCornerShape(BookconverterTheme.radii.control))
+                                .clickable(
+                                    role = Role.Button,
+                                    onClickLabel = "Vincular à série ${item.name}",
+                                    onClick = { onSelectSeries(item.id) },
+                                )
+                                .padding(horizontal = spacing.xs, vertical = spacing.xs),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(spacing.sm),
+                        ) {
+                            Icon(
+                                imageVector = EditorialIcons.SeriesLayers,
+                                contentDescription = null,
+                                tint = colors.accentText,
+                                modifier = Modifier
+                                    .size(20.dp)
+                                    .clearAndSetSemantics {},
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = item.name,
+                                    style = typography.sectionHeading,
+                                    color = colors.textPrimary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                item.author?.trim()?.takeIf { it.isNotEmpty() }?.let { author ->
+                                    Text(
+                                        text = author,
+                                        style = typography.metadataText,
+                                        color = colors.textSecondary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                            }
+                            Icon(
+                                imageVector = EditorialIcons.ChevronRight,
+                                contentDescription = null,
+                                tint = colors.textSecondary,
+                                modifier = Modifier
+                                    .size(18.dp)
+                                    .clearAndSetSemantics {},
+                            )
+                        }
+                    }
+                }
+                EditorialDivider(modifier = Modifier.padding(vertical = spacing.sm))
+            } else {
+                Spacer(Modifier.height(spacing.md))
+            }
+            EditorialActionPillButton(
+                label = "Criar nova série",
+                icon = EditorialIcons.Add,
+                isPrimary = existingSeries.isEmpty(),
+                onClick = onCreateNewSeries,
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
+    }
 }
 
 @Composable
@@ -869,6 +1086,252 @@ private fun BookTranslationJobCard(
                                 style = BookconverterTheme.typography.authorText,
                             )
                         }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun MetadataReviewCard(
+    bookId: Long,
+    enrichmentStatus: EnrichmentStatus,
+    pendingReview: PendingMetadataReview?,
+    busy: Boolean,
+    errorMessage: String?,
+    onApplySelected: (Set<MetadataField>) -> Unit,
+    onDismiss: () -> Unit,
+    onRetry: () -> Unit,
+) {
+    val colors = BookconverterTheme.colors
+    val spacing = BookconverterTheme.spacing
+    val typography = BookconverterTheme.typography
+    val diffs = pendingReview?.diffs.orEmpty()
+    var selectedFields by remember(bookId, pendingReview?.revision, diffs) {
+        mutableStateOf(diffs.map { it.field }.toSet())
+    }
+
+    val borderColor = when (enrichmentStatus) {
+        EnrichmentStatus.FAILED -> colors.danger.copy(alpha = 0.45f)
+        else -> colors.warning.copy(alpha = 0.45f)
+    }
+    val iconTint = when (enrichmentStatus) {
+        EnrichmentStatus.FAILED -> colors.danger
+        else -> colors.warning
+    }
+    val headerIcon = when (enrichmentStatus) {
+        EnrichmentStatus.WAITING_NETWORK -> EditorialIcons.Clock
+        else -> EditorialIcons.WarningCircle
+    }
+    val titleText = when (enrichmentStatus) {
+        EnrichmentStatus.NEEDS_REVIEW -> "Revisar metadados"
+        EnrichmentStatus.FAILED -> "Falha ao buscar metadados"
+        EnrichmentStatus.WAITING_NETWORK -> "Aguardando rede"
+        else -> "Revisar metadados"
+    }
+    val subtitleText = when (enrichmentStatus) {
+        EnrichmentStatus.NEEDS_REVIEW -> pendingReview?.reason?.takeIf { it.isNotBlank() }
+            ?: "Encontramos sugestões online. Selecione os campos que deseja aplicar."
+        EnrichmentStatus.FAILED ->
+            "Não foi possível concluir a busca online de metadados. Você pode tentar novamente ou ignorar."
+        EnrichmentStatus.WAITING_NETWORK ->
+            "Sem conexão no momento. Você pode tentar agora ou ignorar esta sugestão."
+        else -> ""
+    }
+
+    M3Surface(
+        modifier = Modifier.fillMaxWidth(),
+        color = colors.surface,
+        shape = RoundedCornerShape(BookconverterTheme.radii.card),
+        border = BorderStroke(1.dp, borderColor),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(spacing.md),
+            verticalArrangement = Arrangement.spacedBy(spacing.sm),
+        ) {
+            Row(
+                verticalAlignment = Alignment.Top,
+                horizontalArrangement = Arrangement.spacedBy(spacing.xs),
+            ) {
+                Icon(
+                    imageVector = headerIcon,
+                    contentDescription = null,
+                    tint = iconTint,
+                    modifier = Modifier
+                        .padding(top = 2.dp)
+                        .size(20.dp),
+                )
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(spacing.xxs),
+                ) {
+                    Text(
+                        text = titleText,
+                        style = typography.sectionHeading,
+                        color = colors.textPrimary,
+                        modifier = Modifier.semantics { heading() },
+                    )
+                    if (subtitleText.isNotBlank()) {
+                        Text(
+                            text = subtitleText,
+                            style = typography.metadataText,
+                            color = colors.textSecondary,
+                        )
+                    }
+                }
+            }
+
+            if (enrichmentStatus == EnrichmentStatus.NEEDS_REVIEW && diffs.isNotEmpty()) {
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    EditorialDivider()
+                    diffs.forEachIndexed { index, diff ->
+                        val checked = diff.field in selectedFields
+                        val currentLabel = diff.localValue?.trim()?.takeIf { it.isNotEmpty() } ?: "—"
+                        val comparisonText = buildAnnotatedString {
+                            withStyle(SpanStyle(color = colors.textSecondary)) {
+                                append("Atual: ")
+                            }
+                            withStyle(SpanStyle(color = colors.textTertiary)) {
+                                append(currentLabel)
+                                append(" → ")
+                            }
+                            withStyle(SpanStyle(color = colors.textSecondary)) {
+                                append("Sugestão: ")
+                            }
+                            withStyle(SpanStyle(color = colors.textPrimary, fontWeight = FontWeight.Medium)) {
+                                append(diff.proposedValue)
+                            }
+                        }
+                        AdaptiveCheckboxRow(
+                            checked = checked,
+                            onCheckedChange = { isChecked ->
+                                selectedFields = if (isChecked) {
+                                    selectedFields + diff.field
+                                } else {
+                                    selectedFields - diff.field
+                                }
+                            },
+                            enabled = !busy,
+                            modifier = Modifier.fillMaxWidth(),
+                            contentPadding = PaddingValues(vertical = spacing.xs),
+                            spacing = spacing.xs,
+                        ) {
+                            Column(
+                                modifier = Modifier.weight(1f),
+                                verticalArrangement = Arrangement.spacedBy(2.dp),
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Text(
+                                        text = diff.field.labelPtBr,
+                                        style = typography.authorText,
+                                        color = colors.textPrimary,
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .padding(end = spacing.xs),
+                                    )
+                                    Text(
+                                        text = diff.source.displayName,
+                                        style = typography.captionText,
+                                        color = colors.textTertiary,
+                                    )
+                                }
+                                Text(
+                                    text = comparisonText,
+                                    style = typography.metadataText,
+                                    maxLines = 3,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+                        if (index < diffs.lastIndex) {
+                            EditorialDivider()
+                        }
+                    }
+                    EditorialDivider()
+                }
+            }
+
+            if (!errorMessage.isNullOrBlank()) {
+                Text(
+                    text = errorMessage,
+                    style = typography.metadataText,
+                    color = colors.danger,
+                )
+            }
+
+            if (enrichmentStatus == EnrichmentStatus.NEEDS_REVIEW && diffs.isNotEmpty()) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(spacing.xs),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    PrimaryButton(
+                        onClick = { onApplySelected(selectedFields) },
+                        enabled = !busy && selectedFields.isNotEmpty(),
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        if (busy) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(16.dp),
+                                strokeWidth = 2.dp,
+                                color = colors.onAccent,
+                            )
+                            Spacer(Modifier.width(spacing.xs))
+                            Text("Aplicando…")
+                        } else {
+                            Text("Aplicar selecionados")
+                        }
+                    }
+                    TextButton(
+                        onClick = onDismiss,
+                        enabled = !busy,
+                        modifier = Modifier.defaultMinSize(minHeight = spacing.touchTarget),
+                        colors = ButtonDefaults.textButtonColors(contentColor = colors.textSecondary),
+                    ) {
+                        Text("Ignorar")
+                    }
+                }
+            } else {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(spacing.xs),
+                    verticalArrangement = Arrangement.spacedBy(spacing.xs),
+                ) {
+                    val retryLabel = if (enrichmentStatus == EnrichmentStatus.WAITING_NETWORK) {
+                        "Tentar agora"
+                    } else {
+                        "Tentar de novo"
+                    }
+                    AdaptiveOutlinedButton(
+                        onClick = onRetry,
+                        enabled = !busy,
+                    ) {
+                        if (busy) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(16.dp),
+                                strokeWidth = 2.dp,
+                                color = colors.accent,
+                            )
+                            Spacer(Modifier.width(spacing.xs))
+                            Text("Tentando…")
+                        } else {
+                            Text(retryLabel)
+                        }
+                    }
+                    TextButton(
+                        onClick = onDismiss,
+                        enabled = !busy,
+                        modifier = Modifier.defaultMinSize(minHeight = spacing.touchTarget),
+                        colors = ButtonDefaults.textButtonColors(contentColor = colors.textSecondary),
+                    ) {
+                        Text("Ignorar")
                     }
                 }
             }

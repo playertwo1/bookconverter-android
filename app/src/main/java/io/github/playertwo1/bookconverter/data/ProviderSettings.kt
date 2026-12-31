@@ -342,6 +342,7 @@ internal object BilingualStylePreferencesCodec {
     const val KEY_ORIGINAL_COLOR = "bilingual.original_color"
     const val KEY_TRANSLATED_COLOR = "bilingual.translated_color"
     const val KEY_CUSTOM_CSS = "bilingual.custom_css"
+    const val KEY_COLUMN_GAP_PERCENT = "bilingual.column_gap_percent"
 
     fun read(getString: (String) -> String?): BilingualStyleConfig {
         val placement = getString(KEY_PLACEMENT)
@@ -353,12 +354,17 @@ internal object BilingualStylePreferencesCodec {
         val originalColor = BilingualStyleCss.sanitizeHexColor(getString(KEY_ORIGINAL_COLOR))
         val translatedColor = BilingualStyleCss.sanitizeHexColor(getString(KEY_TRANSLATED_COLOR))
         val customCss = getString(KEY_CUSTOM_CSS).orEmpty()
+        val columnGapPercent = getString(KEY_COLUMN_GAP_PERCENT)
+            ?.toIntOrNull()
+            ?.let(BilingualStyleConfig::clampColumnGapPercent)
+            ?: BilingualStyleConfig.DEFAULT_COLUMN_GAP_PERCENT
         return BilingualStyleConfig(
             placement = placement,
             preset = preset,
             originalColorHex = originalColor,
             translatedColorHex = translatedColor,
             customCss = customCss,
+            columnGapPercent = columnGapPercent,
         )
     }
 
@@ -374,6 +380,12 @@ internal object BilingualStylePreferencesCodec {
         val trans = BilingualStyleCss.sanitizeHexColor(config.translatedColorHex)
         if (trans != null) putString(KEY_TRANSLATED_COLOR, trans) else remove(KEY_TRANSLATED_COLOR)
         if (config.customCss.isNotBlank()) putString(KEY_CUSTOM_CSS, config.customCss) else remove(KEY_CUSTOM_CSS)
+        val clampedGap = BilingualStyleConfig.clampColumnGapPercent(config.columnGapPercent)
+        if (clampedGap != BilingualStyleConfig.DEFAULT_COLUMN_GAP_PERCENT) {
+            putString(KEY_COLUMN_GAP_PERCENT, clampedGap.toString())
+        } else {
+            remove(KEY_COLUMN_GAP_PERCENT)
+        }
     }
 }
 

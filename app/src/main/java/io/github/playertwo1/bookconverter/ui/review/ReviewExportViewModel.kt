@@ -2452,6 +2452,11 @@ class ReviewExportViewModel(private val app: Application) : AndroidViewModel(app
         updateBilingualStyle { it.copy(customCss = customCss) }
     }
 
+    fun setBilingualColumnGapPercent(columnGapPercent: Int) {
+        val clamped = BilingualStyleConfig.clampColumnGapPercent(columnGapPercent)
+        updateBilingualStyle { it.copy(columnGapPercent = clamped) }
+    }
+
     fun resetBilingualStyle() {
         val defaultStyle = BilingualStyleConfig()
         actionRunner.setBilingualStyle(defaultStyle)

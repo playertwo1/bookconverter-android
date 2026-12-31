@@ -58,9 +58,63 @@ class BilingualStyleConfigTest {
             BilingualStylePreferencesCodec.KEY_PRESET to "UNKNOWN_PRESET",
             BilingualStylePreferencesCodec.KEY_ORIGINAL_COLOR to "not-a-color",
             BilingualStylePreferencesCodec.KEY_TRANSLATED_COLOR to "javascript:alert(1)",
+            BilingualStylePreferencesCodec.KEY_COLUMN_GAP_PERCENT to "not-an-int",
         )
         val restored = BilingualStylePreferencesCodec.read { k -> corrupt[k] }
         assertEquals(BilingualStyleConfig(), restored)
+    }
+
+    @Test
+    fun preferencesCodecRoundTripsSideBySidePlacementAndColumnGapWithClamping() {
+        val store = mutableMapOf<String, String>()
+        val rightConfig = BilingualStyleConfig(
+            placement = BilingualPlacement.RIGHT,
+            preset = BilingualStylePreset.MINIMAL,
+            columnGapPercent = 8,
+        )
+        BilingualStylePreferencesCodec.write(
+            config = rightConfig,
+            putString = { k, v -> store[k] = v },
+            remove = { k -> store.remove(k) },
+        )
+        assertEquals("8", store[BilingualStylePreferencesCodec.KEY_COLUMN_GAP_PERCENT])
+        val restoredRight = BilingualStylePreferencesCodec.read { k -> store[k] }
+        assertEquals(BilingualPlacement.RIGHT, restoredRight.placement)
+        assertEquals(8, restoredRight.columnGapPercent)
+
+        // Out-of-range values are clamped on both write and read.
+        val leftOutOfRange = BilingualStyleConfig(
+            placement = BilingualPlacement.LEFT,
+            columnGapPercent = 99,
+        )
+        BilingualStylePreferencesCodec.write(
+            config = leftOutOfRange,
+            putString = { k, v -> store[k] = v },
+            remove = { k -> store.remove(k) },
+        )
+        assertEquals(
+            BilingualStyleConfig.MAX_COLUMN_GAP_PERCENT.toString(),
+            store[BilingualStylePreferencesCodec.KEY_COLUMN_GAP_PERCENT],
+        )
+        assertEquals(
+            BilingualStyleConfig.MAX_COLUMN_GAP_PERCENT,
+            BilingualStylePreferencesCodec.read { k -> store[k] }.columnGapPercent,
+        )
+
+        store[BilingualStylePreferencesCodec.KEY_COLUMN_GAP_PERCENT] = "-5"
+        assertEquals(
+            BilingualStyleConfig.MIN_COLUMN_GAP_PERCENT,
+            BilingualStylePreferencesCodec.read { k -> store[k] }.columnGapPercent,
+        )
+
+        // Reset removes optional column gap key when returning to default.
+        BilingualStylePreferencesCodec.write(
+            config = BilingualStyleConfig(),
+            putString = { k, v -> store[k] = v },
+            remove = { k -> store.remove(k) },
+        )
+        assertFalse(store.containsKey(BilingualStylePreferencesCodec.KEY_COLUMN_GAP_PERCENT))
+        assertEquals(BilingualStyleConfig(), BilingualStylePreferencesCodec.read { k -> store[k] })
     }
 
     @Test
@@ -178,6 +232,20 @@ class BilingualStyleConfigTest {
             customCss = "letter-spacing: 0.02em;",
         ).summaryLabel()
         assertEquals("Itálico · Acima do original · Cores personalizadas · CSS ativo", customSummary)
+
+        val rightSummary = BilingualStyleConfig(
+            placement = BilingualPlacement.RIGHT,
+            preset = BilingualStylePreset.CLASSIC_BORDER,
+            columnGapPercent = 6,
+        ).summaryLabel()
+        assertEquals("Clássico · À direita do original · Espaço 6%", rightSummary)
+
+        val leftSummary = BilingualStyleConfig(
+            placement = BilingualPlacement.LEFT,
+            preset = BilingualStylePreset.MINIMAL,
+        ).summaryLabel()
+        assertEquals("Minimal · À esquerda do original · Espaço 4%", leftSummary)
+        assertTrue(BilingualPlacement.entries.all { it.displayLabel().isNotBlank() })
     }
 
     @Test

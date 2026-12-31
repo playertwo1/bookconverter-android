@@ -37,6 +37,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -83,12 +84,17 @@ enum class Tab(val label: String) {
 
 @Composable
 fun AppScaffold(
+    initialTab: Tab = Tab.Biblioteca,
+    requestedTab: Tab? = null,
+    onRequestedTabConsumed: () -> Unit = {},
     initialRestoreMessage: String? = null,
     onRestoreCompleted: (String) -> Unit = {},
 ) {
     val screenStores: ScreenStoreRegistry = viewModel()
-    var tab by rememberSaveable { mutableStateOf(Tab.Biblioteca) }
-    var openBookId by rememberSaveable { mutableStateOf<Long?>(null) }
+    var tab by rememberSaveable { mutableStateOf(initialTab) }
+    var detailBackStack by rememberSaveable(stateSaver = DetailBackStackSaver) {
+        mutableStateOf<List<DetailDestination>>(emptyList())
+    }
     var translateBookId by rememberSaveable { mutableStateOf<Long?>(null) }
     var translateBookIds by rememberSaveable(
         stateSaver = listSaver(
@@ -97,7 +103,6 @@ fun AppScaffold(
         ),
     ) { mutableStateOf<List<Long>>(emptyList()) }
     var reviewJobId by rememberSaveable { mutableStateOf<Long?>(null) }
-    var openSeriesId by rememberSaveable { mutableStateOf<Long?>(null) }
     var showProviders by rememberSaveable { mutableStateOf(false) }
     var showQuickTranslate by rememberSaveable { mutableStateOf(false) }
     var showPdfConversion by rememberSaveable { mutableStateOf(false) }
@@ -105,23 +110,46 @@ fun AppScaffold(
     var pendingScannedPdfUri by rememberSaveable { mutableStateOf<String?>(null) }
     var restoreBannerMessage by rememberSaveable { mutableStateOf(initialRestoreMessage) }
     var libraryStatusMessage by rememberSaveable { mutableStateOf<String?>(null) }
-    val verifyTransition = updateTransition(targetState = openBookId, label = "library-detail-transition")
+    LaunchedEffect(requestedTab) {
+        if (requestedTab != null) {
+            detailBackStack = emptyList()
+            translateBookId = null
+            translateBookIds = emptyList()
+            reviewJobId = null
+            showProviders = false
+            showQuickTranslate = false
+            showPdfConversion = false
+            showScannedPdf = false
+            pendingScannedPdfUri = null
+            tab = requestedTab
+            onRequestedTabConsumed()
+        }
+    }
+
+    val pushDetail: (DetailDestination) -> Unit = { destination ->
+        detailBackStack = pushDetailDestination(detailBackStack, destination)
+    }
+    val popDetail: () -> Unit = {
+        detailBackStack = popDetailDestination(detailBackStack)
+    }
+    val currentDetail = detailBackStack.lastOrNull()
+    val detailTransition = updateTransition(targetState = currentDetail, label = "detail-navigation-transition")
     val activeStoreKeys = remember(
-        openBookId,
-        verifyTransition.currentState,
-        verifyTransition.targetState,
+        detailBackStack,
+        detailTransition.currentState,
+        detailTransition.targetState,
         translateBookId,
         translateBookIds,
         reviewJobId,
     ) {
-        buildSet {
-            openBookId?.let { add(ScreenStoreKeys.verify(it)) }
-            verifyTransition.currentState?.let { add(ScreenStoreKeys.verify(it)) }
-            verifyTransition.targetState?.let { add(ScreenStoreKeys.verify(it)) }
-            translateBookId?.let { add(ScreenStoreKeys.translate(it)) }
-            translateBookIds.takeIf { it.isNotEmpty() }?.let { add(ScreenStoreKeys.batchTranslate(it)) }
-            reviewJobId?.let { add(ScreenStoreKeys.review(it)) }
-        }
+        activeDetailStoreKeys(
+            detailBackStack = detailBackStack,
+            transitionCurrent = detailTransition.currentState,
+            transitionTarget = detailTransition.targetState,
+            translateBookId = translateBookId,
+            translateBookIds = translateBookIds,
+            reviewJobId = reviewJobId,
+        )
     }
     SideEffect {
         screenStores.syncActiveKeys(activeStoreKeys)
@@ -133,14 +161,13 @@ fun AppScaffold(
         val translating = translateBookId
         val translatingBatch = translateBookIds
         val reviewing = reviewJobId
-        val openingSeries = openSeriesId
         when {
             showPdfConversion -> {
                 PdfConversionScreen(
                     onBack = { showPdfConversion = false },
                     onOpenBook = { id ->
                         showPdfConversion = false
-                        openBookId = id
+                        pushDetail(DetailDestination.Book(id))
                     },
                     onOpenScannedPdf = { uri ->
                         showPdfConversion = false
@@ -181,7 +208,7 @@ fun AppScaffold(
                         onBack = { reviewJobId = null },
                         onOpenSettings = {
                             reviewJobId = null
-                            openBookId = null
+                            detailBackStack = emptyList()
                             tab = Tab.Ajustes
                         },
                         onOpenProviders = { showProviders = true },
@@ -198,12 +225,12 @@ fun AppScaffold(
                         onOpenProviders = { showProviders = true },
                         onStarted = {
                             translateBookIds = emptyList()
-                            openBookId = null
+                            detailBackStack = emptyList()
                             tab = Tab.Atividade
                         },
                         onOpenActivity = {
                             translateBookIds = emptyList()
-                            openBookId = null
+                            detailBackStack = emptyList()
                             tab = Tab.Atividade
                         },
                     )
@@ -220,20 +247,14 @@ fun AppScaffold(
                         onOpenProviders = { showProviders = true },
                         onStarted = {
                             translateBookId = null
-                            openBookId = null
+                            detailBackStack = emptyList()
                             tab = Tab.Atividade
                         },
                     )
                 }
             }
-            openingSeries != null -> {
-                SeriesDetailRoute(
-                    seriesId = openingSeries,
-                    onBack = { openSeriesId = null },
-                )
-            }
             else -> {
-                verifyTransition.AnimatedContent(
+                detailTransition.AnimatedContent(
                     transitionSpec = {
                         val navMs = motion.durationOrZero(motion.navigationMs, reducedMotion)
                         val fadeMs = motion.durationOrZero(motion.stateChangeMs, reducedMotion)
@@ -245,94 +266,110 @@ fun AppScaffold(
                                 .togetherWith(slideOutHorizontally(tween(navMs)) { it / 12 } + fadeOut(tween(navMs)))
                         }
                     },
-                ) { bookId ->
-                    if (bookId != null) {
-                        // Back from the translation returns here, since openBookId is kept.
-                        BackHandler { openBookId = null }
-                        CompositionLocalProvider(
-                            LocalViewModelStoreOwner provides screenStores.ownerFor(ScreenStoreKeys.verify(bookId)),
-                        ) {
-                            VerificationScreen(
-                                bookId,
-                                onBack = { openBookId = null },
-                                onStartTranslation = { translateBookId = it },
-                                onReviewExport = { reviewJobId = it },
-                                onOpenActivity = {
-                                    openBookId = null
-                                    tab = Tab.Atividade
-                                },
-                                onBookDeleted = { message ->
-                                    openBookId = null
-                                    tab = Tab.Biblioteca
-                                    libraryStatusMessage = message
-                                },
+                ) { destination ->
+                    when (destination) {
+                        is DetailDestination.Series -> {
+                            SeriesDetailRoute(
+                                seriesId = destination.seriesId,
+                                onBack = popDetail,
+                                onOpenBook = { pushDetail(DetailDestination.Book(it)) },
                             )
                         }
-                    } else {
-                        Box(Modifier.fillMaxSize()) {
-                            Crossfade(
-                                targetState = tab,
-                                animationSpec = tween(
-                                    durationMillis = motion.durationOrZero(motion.stateChangeMs, reducedMotion),
+                        is DetailDestination.Book -> {
+                            // Back from translation returns here, since the detail stack is kept.
+                            BackHandler(onBack = popDetail)
+                            CompositionLocalProvider(
+                                LocalViewModelStoreOwner provides screenStores.ownerFor(
+                                    ScreenStoreKeys.verify(destination.bookId),
                                 ),
-                                label = "main-tab-crossfade",
-                            ) { currentTab ->
-                                saveableStateHolder.SaveableStateProvider("tab-${currentTab.name}") {
-                                    when (currentTab) {
-                                        Tab.Biblioteca -> LibraryScreen(
-                                            onOpenBook = { openBookId = it },
-                                            onBatchTranslate = { ids -> translateBookIds = ids },
-                                            onReviewExport = { reviewJobId = it },
-                                            onOpenActivity = {
-                                                openBookId = null
-                                                tab = Tab.Atividade
-                                            },
-                                            onOpenQuickTranslate = { showQuickTranslate = true },
-                                            onConvertPdf = { showPdfConversion = true },
-                                            onOpenScannedPdf = {
-                                                pendingScannedPdfUri = null
-                                                showScannedPdf = true
-                                            },
-                                            onOpenProviders = { showProviders = true },
-                                            restoreBannerMessage = restoreBannerMessage,
-                                            onDismissRestoreBanner = { restoreBannerMessage = null },
-                                            externalMessage = libraryStatusMessage,
-                                            onConsumeExternalMessage = { libraryStatusMessage = null },
-                                        )
-                                        Tab.Series -> SeriesScreen(
-                                            onOpenSeries = { openSeriesId = it },
-                                        )
-                                        Tab.Atividade -> ActivityScreen(
-                                            onReviewExport = { reviewJobId = it },
-                                            onOpenProviders = { showProviders = true },
-                                            onOpenLibrary = { tab = Tab.Biblioteca },
-                                            onStartNewTranslation = { translateBookId = it },
-                                        )
-                                        Tab.Ajustes -> SettingsScreen(
-                                            onOpenProviders = { showProviders = true },
-                                            onRestoreCompleted = { message ->
-                                                openBookId = null
-                                                translateBookId = null
-                                                translateBookIds = emptyList()
-                                                reviewJobId = null
-                                                openSeriesId = null
-                                                showProviders = false
-                                                showQuickTranslate = false
-                                                showPdfConversion = false
-                                                showScannedPdf = false
-                                                pendingScannedPdfUri = null
-                                                tab = Tab.Biblioteca
-                                                onRestoreCompleted(message)
-                                            },
-                                        )
+                            ) {
+                                VerificationScreen(
+                                    destination.bookId,
+                                    onBack = popDetail,
+                                    onStartTranslation = { translateBookId = it },
+                                    onReviewExport = { reviewJobId = it },
+                                    onOpenActivity = {
+                                        detailBackStack = emptyList()
+                                        tab = Tab.Atividade
+                                    },
+                                    onOpenSeries = { pushDetail(DetailDestination.Series(it)) },
+                                    onBookDeleted = { message ->
+                                        detailBackStack = emptyList()
+                                        tab = Tab.Biblioteca
+                                        libraryStatusMessage = message
+                                    },
+                                )
+                            }
+                        }
+                        null -> {
+                            Box(Modifier.fillMaxSize()) {
+                                Crossfade(
+                                    targetState = tab,
+                                    animationSpec = tween(
+                                        durationMillis = motion.durationOrZero(motion.stateChangeMs, reducedMotion),
+                                    ),
+                                    label = "main-tab-crossfade",
+                                ) { currentTab ->
+                                    saveableStateHolder.SaveableStateProvider("tab-${currentTab.name}") {
+                                        when (currentTab) {
+                                            Tab.Biblioteca -> LibraryScreen(
+                                                onOpenBook = { pushDetail(DetailDestination.Book(it)) },
+                                                onOpenSeries = { pushDetail(DetailDestination.Series(it)) },
+                                                onBatchTranslate = { ids -> translateBookIds = ids },
+                                                onReviewExport = { reviewJobId = it },
+                                                onOpenActivity = {
+                                                    detailBackStack = emptyList()
+                                                    tab = Tab.Atividade
+                                                },
+                                                onOpenQuickTranslate = { showQuickTranslate = true },
+                                                onConvertPdf = { showPdfConversion = true },
+                                                onOpenScannedPdf = {
+                                                    pendingScannedPdfUri = null
+                                                    showScannedPdf = true
+                                                },
+                                                onOpenProviders = { showProviders = true },
+                                                restoreBannerMessage = restoreBannerMessage,
+                                                onDismissRestoreBanner = { restoreBannerMessage = null },
+                                                externalMessage = libraryStatusMessage,
+                                                onConsumeExternalMessage = { libraryStatusMessage = null },
+                                            )
+                                            Tab.Series -> SeriesScreen(
+                                                onOpenSeries = { pushDetail(DetailDestination.Series(it)) },
+                                                onOpenBook = { pushDetail(DetailDestination.Book(it)) },
+                                            )
+                                            Tab.Atividade -> ActivityScreen(
+                                                onReviewExport = { reviewJobId = it },
+                                                onOpenProviders = { showProviders = true },
+                                                onOpenLibrary = { tab = Tab.Biblioteca },
+                                                onOpenSettings = { tab = Tab.Ajustes },
+                                                onStartNewTranslation = { translateBookId = it },
+                                            )
+                                            Tab.Ajustes -> SettingsScreen(
+                                                onOpenProviders = { showProviders = true },
+                                                onOpenActivity = { tab = Tab.Atividade },
+                                                onRestoreCompleted = { message ->
+                                                    detailBackStack = emptyList()
+                                                    translateBookId = null
+                                                    translateBookIds = emptyList()
+                                                    reviewJobId = null
+                                                    showProviders = false
+                                                    showQuickTranslate = false
+                                                    showPdfConversion = false
+                                                    showScannedPdf = false
+                                                    pendingScannedPdfUri = null
+                                                    tab = Tab.Biblioteca
+                                                    onRestoreCompleted(message)
+                                                },
+                                            )
+                                        }
                                     }
                                 }
+                                FloatingNav(
+                                    selected = tab,
+                                    onSelect = { tab = it },
+                                    modifier = Modifier.align(Alignment.BottomCenter),
+                                )
                             }
-                            FloatingNav(
-                                selected = tab,
-                                onSelect = { tab = it },
-                                modifier = Modifier.align(Alignment.BottomCenter),
-                            )
                         }
                     }
                 }
