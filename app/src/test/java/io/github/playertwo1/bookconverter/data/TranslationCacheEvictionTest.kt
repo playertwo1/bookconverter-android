@@ -567,6 +567,8 @@ class TranslationCacheEvictionTest {
         override suspend fun clearJobBatchIdAndUpdateStatus(jobId: Long, status: String, failureReason: String?, updatedAt: Long) = Unit
         override suspend fun updateJobEffort(jobId: Long, effort: String?, updatedAt: Long) = Unit
         override suspend fun updateJobBudget(jobId: Long, tokenBudget: Long?, updatedAt: Long) = Unit
+        override suspend fun updateJobCostBudget(jobId: Long, costBudget: Double?, updatedAt: Long) = Unit
+        override suspend fun clearJobBudgets(jobId: Long, updatedAt: Long) = Unit
         override suspend fun deleteJob(jobId: Long) = Unit
         override suspend fun cancelActiveJobsForBook(bookId: Long, updatedAt: Long): Int = 0
         override suspend fun reconcileInProgress(jobId: Long, updatedAt: Long) = Unit

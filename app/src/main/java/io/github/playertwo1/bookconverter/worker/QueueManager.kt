@@ -152,6 +152,21 @@ object QueueManager {
         )
     }
 
+    suspend fun resumeJobWithCostBudget(
+        context: Context,
+        jobId: Long,
+        newCostBudget: Double,
+        retryFailed: Boolean = false,
+    ) {
+        require(newCostBudget.isFinite() && newCostBudget > 0.0) { "O novo teto de gasto deve ser maior que zero." }
+        val dao = AppDatabase.get(context).translations()
+        val now = System.currentTimeMillis()
+        resumeJobWith(
+            resumeInStore = { dao.resumeJobWithCostBudget(jobId, newCostBudget, now, retryFailed = retryFailed) },
+            enqueue = { enqueue(context) },
+        )
+    }
+
     internal suspend fun resumeJobWith(
         resumeInStore: suspend () -> Unit,
         enqueue: () -> Unit,

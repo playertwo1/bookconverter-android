@@ -56,6 +56,8 @@ data class JobProgress(
     val done: Int,
     val total: Int,
     val tokensUsed: Long,
+    val inputTokens: Long = 0L,
+    val outputTokens: Long = 0L,
 )
 
 typealias Effort = String
@@ -66,7 +68,13 @@ sealed interface JobOutcome {
     data object Cancelled : JobOutcome
     data class WaitingNetwork(val message: String) : JobOutcome
     data class WaitingRateLimit(val retryAfterMs: Long, val message: String) : JobOutcome
-    data class PausedBudget(val tokensUsed: Long, val budget: Long) : JobOutcome
+    data class PausedBudget(
+        val tokensUsed: Long,
+        val budget: Long,
+        val costUsed: Double? = null,
+        val costBudget: Double? = null,
+        val currency: String? = null,
+    ) : JobOutcome
     data class Failed(val message: String) : JobOutcome
 }
 
@@ -114,6 +122,8 @@ class TranslationEngine(
             override val chunkId: Long,
             val tokensUsed: Long,
             val progress: JobProgress?,
+            val inputTokens: Long = 0L,
+            val outputTokens: Long = 0L,
         ) : WorkerEvent
 
         data class ChunkFailed(
@@ -242,6 +252,7 @@ class TranslationEngine(
         maxConcurrency: Int = DEFAULT_MAX_CONCURRENCY,
         requestIntervalMs: Long = 0L,
         customInstructions: String? = null,
+        monetaryBudget: MonetaryBudget? = null,
     ): JobOutcome = coroutineScope {
         val promptAssembler = TranslationPromptAssembler(
             glossary = glossary,
@@ -260,6 +271,7 @@ class TranslationEngine(
                 model = model,
                 initialEffort = effort,
                 tokenBudget = tokenBudget,
+                monetaryBudget = monetaryBudget,
                 store = store,
                 promptAssembler = promptAssembler,
                 onProgress = onProgress,
@@ -275,6 +287,7 @@ class TranslationEngine(
         val model: String,
         val initialEffort: Effort?,
         val tokenBudget: Long?,
+        val monetaryBudget: MonetaryBudget?,
         val store: TranslationStore,
         val promptAssembler: TranslationPromptAssembler,
         val onProgress: suspend (JobProgress) -> Unit,
@@ -295,6 +308,7 @@ class TranslationEngine(
         private val client get() = config.client
         private val model get() = config.model
         private val tokenBudget get() = config.tokenBudget
+        private val monetaryBudget get() = config.monetaryBudget
         private val store get() = config.store
         private val promptAssembler get() = config.promptAssembler
         private val onProgress get() = config.onProgress
@@ -313,11 +327,13 @@ class TranslationEngine(
         private var failedChunksThisRun = 0
         private var consecutiveChunkFailures = 0
         private var observedMaxChunkTokens = 0L
+        private var observedMaxChunkCost = 0.0
         private var lastReportedDone = -1
 
         private val activeJobs = mutableMapOf<Long, Job>()
         private val inFlightChunks = mutableSetOf<Long>()
         private val inFlightReservations = mutableMapOf<Long, Long>()
+        private val inFlightCostReservations = mutableMapOf<Long, Double>()
         private val completions = Channel<WorkerEvent>(Channel.UNLIMITED)
 
         // Dedicated child scope for shared rate-limit cooldown jobs so graceful stop can cancel them
@@ -386,22 +402,50 @@ class TranslationEngine(
             if (!effortVerified) {
                 allowedConcurrency = 1
             }
-            val budget = tokenBudget ?: return allowedConcurrency
+            val budget = tokenBudget
+            val moneyBudget = monetaryBudget
+            if (budget == null && moneyBudget == null) return allowedConcurrency
+
             val progress = storeMutex.withLock { store.currentProgress(jobId) }
-            if (progress.tokensUsed >= budget) {
+            if (budget != null && progress.tokensUsed >= budget) {
                 requestStop(JobOutcome.PausedBudget(tokensUsed = progress.tokensUsed, budget = budget))
                 return null
             }
+            if (moneyBudget != null) {
+                val currentCost = moneyBudget.costOf(progress.inputTokens, progress.outputTokens)
+                if (currentCost >= moneyBudget.maxCost) {
+                    requestStop(
+                        JobOutcome.PausedBudget(
+                            tokensUsed = progress.tokensUsed,
+                            budget = budget ?: 0L,
+                            costUsed = currentCost,
+                            costBudget = moneyBudget.maxCost,
+                            currency = moneyBudget.currency,
+                        ),
+                    )
+                    return null
+                }
+            }
             if (completedChunksCount == 0) {
-                // Calibrate real per-chunk token usage on the first chunk before fanning out.
+                // Calibrate real per-chunk usage on the first chunk before fanning out.
                 allowedConcurrency = 1
             } else {
-                val safetyMargin = observedMaxChunkTokens.coerceAtLeast(1L)
-                val reserved = inFlightReservations.values.sum()
-                val remaining = budget - (progress.tokensUsed + reserved)
-                if (remaining <= safetyMargin) {
-                    // Throttle to serial near the ceiling so budget enforcement matches serial boundaries.
-                    allowedConcurrency = 1
+                if (budget != null) {
+                    val safetyMargin = observedMaxChunkTokens.coerceAtLeast(1L)
+                    val reserved = inFlightReservations.values.sum()
+                    val remaining = budget - (progress.tokensUsed + reserved)
+                    if (remaining <= safetyMargin) {
+                        allowedConcurrency = 1
+                    }
+                }
+                if (moneyBudget != null) {
+                    val currentCost = moneyBudget.costOf(progress.inputTokens, progress.outputTokens)
+                    val safetyMargin = maxOf(observedMaxChunkCost, 1e-9)
+                    val reserved = inFlightCostReservations.values.sum()
+                    val remaining = moneyBudget.maxCost - (currentCost + reserved)
+                    if (remaining <= safetyMargin) {
+                        allowedConcurrency = 1
+                    }
                 }
             }
             return allowedConcurrency
@@ -419,6 +463,12 @@ class TranslationEngine(
             if (tokenBudget != null) {
                 val reservation = maxOf(observedMaxChunkTokens, estimateTokensFromText(chunk.sourceText))
                 inFlightReservations[chunk.id] = reservation
+            }
+            val moneyBudget = monetaryBudget
+            if (moneyBudget != null) {
+                val estTokens = estimateTokensFromText(chunk.sourceText)
+                val estCost = moneyBudget.costOf(estTokens / 2, estTokens - estTokens / 2)
+                inFlightCostReservations[chunk.id] = maxOf(observedMaxChunkCost, estCost)
             }
             activeJobs[chunk.id] = launchWorker(chunk)
             return true
@@ -451,11 +501,15 @@ class TranslationEngine(
         }
 
         private suspend fun resolveFinalOutcome(): JobOutcome {
-            // If pausing due to budget, re-read final tokensUsed after in-flight completions persisted.
+            // If pausing due to budget, re-read final usage after in-flight completions persisted.
             val finalOutcome = when (val outcome = terminalOutcome) {
                 is JobOutcome.PausedBudget -> {
                     val finalProgress = storeMutex.withLock { store.currentProgress(jobId) }
-                    JobOutcome.PausedBudget(tokensUsed = finalProgress.tokensUsed, budget = outcome.budget)
+                    val finalCost = monetaryBudget?.costOf(finalProgress.inputTokens, finalProgress.outputTokens)
+                    outcome.copy(
+                        tokensUsed = finalProgress.tokensUsed,
+                        costUsed = if (outcome.costBudget != null) finalCost else outcome.costUsed,
+                    )
                 }
                 null -> checkAllDoneOutcome()
                 else -> outcome
@@ -511,12 +565,20 @@ class TranslationEngine(
         private suspend fun handleEvent(event: WorkerEvent) {
             activeJobs.remove(event.chunkId)
             inFlightReservations.remove(event.chunkId)
+            inFlightCostReservations.remove(event.chunkId)
             when (event) {
                 is WorkerEvent.Completed -> {
                     completedChunksCount++
                     consecutiveChunkFailures = 0
                     if (event.tokensUsed > observedMaxChunkTokens) {
                         observedMaxChunkTokens = event.tokensUsed
+                    }
+                    val moneyBudget = monetaryBudget
+                    if (moneyBudget != null) {
+                        val chunkCost = moneyBudget.costOf(event.inputTokens, event.outputTokens)
+                        if (chunkCost > observedMaxChunkCost) {
+                            observedMaxChunkCost = chunkCost
+                        }
                     }
                     effortVerified = true
                     if (event.progress != null && !stopping.get()) {
@@ -809,7 +871,15 @@ class TranslationEngine(
                     )
                     inFlightChunks.remove(chunkId)
                     val progress = if (parentActive && !stopping.get()) updatedProgress else null
-                    completions.trySend(WorkerEvent.Completed(chunkId, inTokens + outTokens, progress))
+                    completions.trySend(
+                        WorkerEvent.Completed(
+                            chunkId = chunkId,
+                            tokensUsed = inTokens + outTokens,
+                            progress = progress,
+                            inputTokens = inTokens,
+                            outputTokens = outTokens,
+                        ),
+                    )
                 }
             }
         }

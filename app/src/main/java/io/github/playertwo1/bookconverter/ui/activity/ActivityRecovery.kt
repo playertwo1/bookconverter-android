@@ -1,10 +1,15 @@
 package io.github.playertwo1.bookconverter.ui.activity
 
+import io.github.playertwo1.bookconverter.core.translate.DEFAULT_PRICING_CURRENCY
+import io.github.playertwo1.bookconverter.core.translate.ModelPricing
+import io.github.playertwo1.bookconverter.core.translate.formatMoney
+import io.github.playertwo1.bookconverter.core.translate.parsePositiveMonetaryAmount
 import io.github.playertwo1.bookconverter.data.JobStatus
 import io.github.playertwo1.bookconverter.data.JobWithBook
 import io.github.playertwo1.bookconverter.ui.count
 import io.github.playertwo1.bookconverter.worker.TranslationWorker
 import java.util.Locale
+import kotlin.math.roundToLong
 
 enum class FailedJobRecoveryKind {
     CREDENTIAL,
@@ -97,6 +102,59 @@ fun validateNewTokenBudget(rawInput: String, usedTokens: Long): BudgetValidation
         )
     } else {
         BudgetValidationResult.Valid(parsed)
+    }
+}
+
+sealed interface CostBudgetValidationResult {
+    data class Valid(val newBudget: Double) : CostBudgetValidationResult
+    data class Invalid(val message: String) : CostBudgetValidationResult
+}
+
+data class CostBudgetIncrementPreset(
+    val label: String,
+    val targetBudget: Double,
+)
+
+fun jobEstimatedSpend(job: JobWithBook): Double? {
+    val inPrice = job.inputPricePerMillion ?: return null
+    val outPrice = job.outputPricePerMillion ?: return null
+    return ModelPricing(inPrice, outPrice).cost(job.inputTokens, job.outputTokens)
+}
+
+fun costBudgetIncrementPresets(
+    usedCost: Double,
+    currentBudget: Double?,
+    currency: String = DEFAULT_PRICING_CURRENCY,
+): List<CostBudgetIncrementPreset> {
+    val base = maxOf(usedCost.coerceAtLeast(0.0), (currentBudget ?: 0.0).coerceAtLeast(0.0))
+    val increments = listOf(1.0, 5.0, 10.0)
+    return increments.map { delta ->
+        val target = ((base + delta) * 100.0).roundToLong() / 100.0
+        CostBudgetIncrementPreset(
+            label = "+${formatMoney(delta, currency)}",
+            targetBudget = target,
+        )
+    }
+}
+
+fun validateNewCostBudget(
+    rawInput: String,
+    usedCost: Double,
+    currency: String = DEFAULT_PRICING_CURRENCY,
+): CostBudgetValidationResult {
+    val trimmed = rawInput.trim()
+    val safeUsed = usedCost.coerceAtLeast(0.0)
+    if (trimmed.isEmpty()) {
+        return CostBudgetValidationResult.Invalid("Informe um novo teto de gasto.")
+    }
+    val parsed = parsePositiveMonetaryAmount(trimmed)
+        ?: return CostBudgetValidationResult.Invalid("Digite um valor numérico positivo para o teto de gasto.")
+    return if (parsed <= safeUsed) {
+        CostBudgetValidationResult.Invalid(
+            "O novo teto deve ser maior que ${formatMoney(safeUsed, currency)} já gastos.",
+        )
+    } else {
+        CostBudgetValidationResult.Valid(parsed)
     }
 }
 
