@@ -16,6 +16,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 fun ScannedPdfRoute(
     onBack: () -> Unit,
     onOpenProviders: () -> Unit,
+    onOpenBook: (Long) -> Unit = {},
     initialUri: Uri? = null,
     onInitialUriConsumed: () -> Unit = {},
 ) {
@@ -63,6 +64,9 @@ fun ScannedPdfRoute(
             vm.prepareShareIntent { chooser ->
                 context.startActivity(chooser)
             }
+        },
+        onAddToLibrary = {
+            vm.addToLibrary(onOpenBook)
         },
         onEvent = { event ->
             if (event == ScannedPdfEvent.OpenProviders) {

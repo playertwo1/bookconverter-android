@@ -18,6 +18,8 @@ import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.SemanticsNodeInteraction
 import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertIsSelectable
 import androidx.compose.ui.test.assertIsToggleable
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
@@ -284,7 +286,7 @@ class ScannedPdfScreenTest {
     }
 
     @Test
-    fun exportedStep_convertAnotherPdfDispatchesDiscardImmediatelyWithoutDialog() {
+    fun exportedStep_convertAnotherPdfRequiresConfirmationAndCancelLeavesSessionUntouched() {
         val events = mutableListOf<ScannedPdfEvent>()
         val state = ScannedPdfUiState(
             step = ScannedPdfStep.EXPORTED,
@@ -310,9 +312,75 @@ class ScannedPdfScreenTest {
             }
         }
 
+        // First tap opens confirmation dialog without dispatching DiscardSession
         composeRule.onNodeWithText("Converter outro PDF").performScrollTo().performClick()
+        composeRule.onNodeWithText("Descartar sessão?").assertIsDisplayed()
+        assertTrue("DiscardSession must not fire before confirmation", events.isEmpty())
+
+        // Cancel dismisses dialog and keeps session intact
+        composeRule.onNodeWithText("Cancelar").performClick()
+        composeRule.onNodeWithText("Descartar sessão?").assertDoesNotExist()
+        assertTrue("DiscardSession must not fire on cancel", events.isEmpty())
+
+        // Confirm dispatches DiscardSession
+        composeRule.onNodeWithText("Converter outro PDF").performScrollTo().performClick()
+        composeRule.onNodeWithText("Descartar sessão?").assertIsDisplayed()
+        composeRule.onNodeWithText("Descartar").performClick()
         composeRule.onNodeWithText("Descartar sessão?").assertDoesNotExist()
         assertEquals(listOf(ScannedPdfEvent.DiscardSession), events)
+    }
+
+    @Test
+    fun reviewAndExportedSteps_directEpubImportRespectsPrerequisitesAndTriggersCallback() {
+        var addToLibraryClicks = 0
+        var step by mutableStateOf(ScannedPdfStep.REVIEW)
+        var partialExportConfirmed by mutableStateOf(false)
+
+        composeRule.setContent {
+            BookconverterTheme(themeMode = AppThemeMode.AMOLED) {
+                ScannedPdfScreen(
+                    uiState = ScannedPdfUiState(
+                        step = step,
+                        displayName = "livro.pdf",
+                        title = "Livro Escaneado",
+                        pageCount = 4,
+                        activeReviewPage = 1,
+                        partialExportConfirmed = partialExportConfirmed,
+                        canShareOrSave = true,
+                        pages = samplePages(4),
+                    ),
+                    previewState = ScannedPreviewState.Idle,
+                    onBack = {},
+                    onPickPdf = {},
+                    onExportToSaf = {},
+                    onSharePdf = {},
+                    onAddToLibrary = { addToLibraryClicks++ },
+                    onEvent = {},
+                )
+            }
+        }
+
+        // Missing pages + partialExportConfirmed = false keeps EPUB import disabled with hint
+        composeRule.onNodeWithTag("review_export_hint").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithText("Adicionar à biblioteca (EPUB)").performScrollTo().assertIsNotEnabled()
+
+        // Confirming partial export enables EPUB import on ReviewStep
+        partialExportConfirmed = true
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Adicionar à biblioteca (EPUB)")
+            .performScrollTo()
+            .assertIsEnabled()
+            .performClick()
+        assertEquals(1, addToLibraryClicks)
+
+        // ExportedStep also triggers direct EPUB import
+        step = ScannedPdfStep.EXPORTED
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Adicionar à biblioteca (EPUB)")
+            .performScrollTo()
+            .assertIsEnabled()
+            .performClick()
+        assertEquals(2, addToLibraryClicks)
     }
 
     @Test

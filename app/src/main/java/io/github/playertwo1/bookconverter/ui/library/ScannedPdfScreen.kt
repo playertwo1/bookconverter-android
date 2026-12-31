@@ -87,6 +87,7 @@ fun ScannedPdfScreen(
     onPickPdf: () -> Unit,
     onExportToSaf: () -> Unit,
     onSharePdf: () -> Unit,
+    onAddToLibrary: () -> Unit = {},
     onEvent: (ScannedPdfEvent) -> Unit,
 ) {
     var showExitTranscribingDialog by rememberSaveable { mutableStateOf(false) }
@@ -176,6 +177,7 @@ fun ScannedPdfScreen(
                                 previewState = previewState,
                                 onExportToSaf = onExportToSaf,
                                 onSharePdf = onSharePdf,
+                                onAddToLibrary = onAddToLibrary,
                                 onEvent = onEvent,
                             )
                             ScannedPdfStep.EXPORTED -> ExportedStep(
@@ -183,6 +185,7 @@ fun ScannedPdfScreen(
                                 onBack = onBack,
                                 onExportToSaf = onExportToSaf,
                                 onSharePdf = onSharePdf,
+                                onAddToLibrary = onAddToLibrary,
                                 onEvent = onEvent,
                             )
                         }
@@ -574,6 +577,7 @@ private fun ReviewStep(
     previewState: ScannedPreviewState,
     onExportToSaf: () -> Unit,
     onSharePdf: () -> Unit,
+    onAddToLibrary: () -> Unit,
     onEvent: (ScannedPdfEvent) -> Unit,
 ) {
     val pagesByNumber = remember(uiState.pages) { uiState.pages.associateBy { it.pageNumber } }
@@ -836,9 +840,17 @@ private fun ReviewStep(
         Spacer(Modifier.height(8.dp))
     }
     ScannedButton(
+        label = "Adicionar à biblioteca (EPUB)",
+        modifier = Modifier.fillMaxWidth(),
+        enabled = exportEnabled,
+        onClick = onAddToLibrary,
+    )
+    Spacer(Modifier.height(8.dp))
+    ScannedButton(
         label = "Salvar PDF editável",
         modifier = Modifier.fillMaxWidth(),
         enabled = exportEnabled,
+        secondary = true,
         onClick = onExportToSaf,
     )
     Spacer(Modifier.height(8.dp))
@@ -886,8 +898,29 @@ private fun ExportedStep(
     onBack: () -> Unit,
     onExportToSaf: () -> Unit,
     onSharePdf: () -> Unit,
+    onAddToLibrary: () -> Unit,
     onEvent: (ScannedPdfEvent) -> Unit,
 ) {
+    var showDiscardConfirmDialog by rememberSaveable { mutableStateOf(false) }
+    val savedPagesCount = uiState.pages.count {
+        it.status == ScannedPageStatus.TRANSCRIBED || it.status == ScannedPageStatus.APPROVED
+    }
+    val hasPending = uiState.pages.any {
+        it.status == ScannedPageStatus.PENDING || it.status == ScannedPageStatus.FAILED
+    }
+    val hasAnyContent = uiState.pages.any {
+        it.text.isNotBlank() || it.unreadableMarker.isNotBlank()
+    }
+    val epubImportEnabled = hasAnyContent &&
+        !uiState.isBusy &&
+        (!hasPending || uiState.partialExportConfirmed)
+    val epubImportHint = reviewExportPrerequisiteHint(
+        hasAnyContent = hasAnyContent,
+        hasPending = hasPending,
+        partialExportConfirmed = uiState.partialExportConfirmed,
+        isBusy = uiState.isBusy,
+    )
+
     ScannedCard {
         SectionTitle("PDF editável gerado")
         BodyText(
@@ -895,32 +928,64 @@ private fun ExportedStep(
                 ?: "Exportação concluída. O arquivo original não foi alterado.",
         )
     }
+    Spacer(Modifier.height(16.dp))
+    ScannedCard(
+        borderColor = BookconverterTheme.colors.accent.copy(alpha = 0.5f),
+        modifier = Modifier.testTag("exported_direct_epub_card"),
+    ) {
+        SectionTitle("Pronto para traduzir na biblioteca")
+        BodyText(
+            "Gere o EPUB direto do texto revisado e abra o livro na sua biblioteca. " +
+                "Funciona no Android 14 e Android 15+.",
+        )
+        if (epubImportHint != null) {
+            Spacer(Modifier.height(8.dp))
+            PrerequisiteHint(epubImportHint, modifier = Modifier.testTag("exported_epub_hint"))
+        }
+        Spacer(Modifier.height(16.dp))
+        ScannedButton(
+            label = "Adicionar à biblioteca (EPUB)",
+            modifier = Modifier.fillMaxWidth(),
+            enabled = epubImportEnabled,
+            onClick = onAddToLibrary,
+        )
+    }
     if (!uiState.textLayerVerificationSupported) {
         Spacer(Modifier.height(12.dp))
         ScannedCard(modifier = Modifier.testTag("android14_exported_verification_notice")) {
             SectionTitle("Verificação manual recomendada")
             BodyText(
-                "Neste aparelho (Android 14), a verificação automática da camada de texto não está " +
-                    "disponível. Abra o arquivo em um editor de PDF para conferir o texto exportado.",
+                "Neste aparelho (Android 14), a verificação automática da camada de texto do PDF não está " +
+                    "disponível, mas a importação direta para a biblioteca em EPUB funciona normalmente. " +
+                    "Se quiser conferir o PDF, abra-o em um editor de PDF.",
             )
         }
     }
     Spacer(Modifier.height(16.dp))
-    ScannedButton(
-        label = "Salvar cópia",
-        modifier = Modifier.fillMaxWidth(),
-        enabled = uiState.canShareOrSave && !uiState.isBusy,
-        onClick = onExportToSaf,
+    Text(
+        text = "Arquivo PDF",
+        color = BookconverterTheme.colors.textSecondary,
+        fontSize = 13.sp,
+        fontWeight = FontWeight.Medium,
     )
     Spacer(Modifier.height(8.dp))
-    ScannedButton(
-        label = "Compartilhar PDF",
-        modifier = Modifier.fillMaxWidth(),
-        enabled = uiState.canShareOrSave && !uiState.isBusy,
-        secondary = true,
-        onClick = onSharePdf,
-    )
-    Spacer(Modifier.height(8.dp))
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        ScannedButton(
+            label = "Salvar cópia",
+            modifier = Modifier.weight(1f),
+            enabled = uiState.canShareOrSave && !uiState.isBusy,
+            secondary = true,
+            onClick = onExportToSaf,
+        )
+        ScannedButton(
+            label = "Compartilhar PDF",
+            modifier = Modifier.weight(1f),
+            enabled = uiState.canShareOrSave && !uiState.isBusy,
+            secondary = true,
+            onClick = onSharePdf,
+        )
+    }
+    Spacer(Modifier.height(16.dp))
     ScannedButton(
         label = "Voltar",
         modifier = Modifier.fillMaxWidth(),
@@ -928,11 +993,35 @@ private fun ExportedStep(
         onClick = onBack,
     )
     Spacer(Modifier.height(8.dp))
-    ScannedTextButton(
-        label = "Converter outro PDF",
-        enabled = !uiState.isBusy,
-        onClick = { onEvent(ScannedPdfEvent.DiscardSession) },
-    )
+    Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+        ScannedTextButton(
+            label = "Converter outro PDF",
+            enabled = !uiState.isBusy,
+            onClick = { showDiscardConfirmDialog = true },
+        )
+    }
+
+    if (showDiscardConfirmDialog) {
+        val message = when {
+            savedPagesCount == 1 ->
+                "O PDF preparado e as edições salvas de 1 página transcrita ou aprovada serão excluídos deste aparelho."
+            savedPagesCount > 1 ->
+                "O PDF preparado e as edições salvas de $savedPagesCount páginas transcritas ou aprovadas serão excluídos deste aparelho."
+            else ->
+                "O PDF preparado e as edições salvas das páginas serão excluídos deste aparelho."
+        }
+        DestructiveConfirmDialog(
+            title = "Descartar sessão?",
+            message = message,
+            secondaryMessage = "Esta ação não pode ser desfeita. O arquivo PDF original não será alterado.",
+            confirmLabel = "Descartar",
+            onConfirm = {
+                showDiscardConfirmDialog = false
+                onEvent(ScannedPdfEvent.DiscardSession)
+            },
+            onDismiss = { showDiscardConfirmDialog = false },
+        )
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1053,12 +1142,16 @@ private fun ReviewTextFields(
 // ---------------------------------------------------------------------------
 
 @Composable
-private fun ScannedCard(modifier: Modifier = Modifier, content: @Composable () -> Unit) {
+private fun ScannedCard(
+    modifier: Modifier = Modifier,
+    borderColor: Color = BookconverterTheme.colors.stroke,
+    content: @Composable () -> Unit,
+) {
     M3Surface(
         modifier = modifier.fillMaxWidth(),
         color = BookconverterTheme.colors.surface,
         shape = RoundedCornerShape(16.dp),
-        border = BorderStroke(1.dp, BookconverterTheme.colors.stroke),
+        border = BorderStroke(1.dp, borderColor),
     ) {
         Column(Modifier.defaultMinSize(minHeight = 64.dp).padding(16.dp)) { content() }
     }
