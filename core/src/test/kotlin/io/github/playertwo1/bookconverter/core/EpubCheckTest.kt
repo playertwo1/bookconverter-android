@@ -5,11 +5,14 @@ import com.adobe.epubcheck.util.DefaultReportImpl
 import io.github.playertwo1.bookconverter.core.epub.BilingualPlacement
 import io.github.playertwo1.bookconverter.core.epub.BilingualStyleConfig
 import io.github.playertwo1.bookconverter.core.epub.BilingualStylePreset
+import io.github.playertwo1.bookconverter.core.epub.ContentFilterRules
 import io.github.playertwo1.bookconverter.core.epub.Epub
 import io.github.playertwo1.bookconverter.core.epub.EpubExportMode
 import io.github.playertwo1.bookconverter.core.epub.EpubExporter
 import io.github.playertwo1.bookconverter.core.epub.MobiEpubPackager
 import io.github.playertwo1.bookconverter.core.epub.PdfEpubPackager
+import io.github.playertwo1.bookconverter.core.epub.TextEpubPackager
+import io.github.playertwo1.bookconverter.core.epub.TextInputFormat
 import org.jsoup.Jsoup
 import org.jsoup.parser.Parser
 import org.junit.Assert.assertEquals
@@ -428,5 +431,84 @@ class EpubCheckTest {
                 assertEquals("W3C EPUBCheck errors for $version/$tag", 0, errors(output))
             }
         }
+    }
+
+    @Test
+    fun packagedTxtAndMarkdownEpub3AndExportsPassEpubCheck() {
+        val txtOut = File(tmp.root, "sample-txt.epub")
+        val txtContent = "\uFEFFChapter One\r\n\r\nFirst paragraph with <escaped> & \"quoted\" text.\r\n\r\nSecond paragraph to trigger partitioning."
+        TextEpubPackager.write(
+            input = txtContent.byteInputStream(Charsets.UTF_8),
+            output = txtOut,
+            format = TextInputFormat.TXT,
+            fallbackTitle = "Sample TXT Book",
+            maxChapterChars = 60,
+        )
+        assertEquals("W3C EPUBCheck errors for packaged TXT EPUB 3", 0, errors(txtOut))
+
+        val mdOut = File(tmp.root, "sample-md.epub")
+        val mdContent = """
+            ---
+            title: "Markdown Technical Book"
+            author: "Grace Hopper"
+            language: en
+            ---
+
+            # Overview
+
+            Intro paragraph with **bold**, *italic*, `code()`, and [link](https://example.com/docs?a=1&b=2).
+
+            > Quoted note for readers.
+
+            - Unordered item A
+            - Unordered item B
+
+            1. Ordered step 1
+            2. Ordered step 2
+
+            | Key | Value |
+            | --- | --- |
+            | Format | EPUB 3 |
+            | Code | Untranslated |
+
+            ```python
+            def greet(name: str) -> str:
+                return f"Hello, {name}!"
+            ```
+
+            # Next Section
+
+            Final paragraph with [relative link](local.md) rendered safely.
+        """.trimIndent()
+        TextEpubPackager.write(
+            input = mdContent.byteInputStream(Charsets.UTF_8),
+            output = mdOut,
+            format = TextInputFormat.MARKDOWN,
+            fallbackTitle = "fallback",
+        )
+        assertEquals("W3C EPUBCheck errors for packaged Markdown EPUB 3", 0, errors(mdOut))
+
+        val translations = Epub.open(mdOut).use { src ->
+            src.extractBlocks(ContentFilterRules.DEFAULT).blocks.associate { it.id to "Traduzido: ${it.text}" }
+        }
+        val monoOut = File(tmp.root, "sample-md-mono.epub")
+        val monoReport = EpubExporter.exportPtBr(
+            originalFile = mdOut,
+            outputFile = monoOut,
+            translatedByBlockId = translations,
+            mode = EpubExportMode.MONOLINGUAL,
+        )
+        assertTrue("Monolingual Markdown export issues: ${monoReport.issues}", monoReport.valid)
+        assertEquals("W3C EPUBCheck errors for monolingual Markdown export", 0, errors(monoOut))
+
+        val bilingualOut = File(tmp.root, "sample-md-bilingual.epub")
+        val bilingualReport = EpubExporter.exportPtBr(
+            originalFile = mdOut,
+            outputFile = bilingualOut,
+            translatedByBlockId = translations,
+            mode = EpubExportMode.BILINGUAL,
+        )
+        assertTrue("Bilingual Markdown export issues: ${bilingualReport.issues}", bilingualReport.valid)
+        assertEquals("W3C EPUBCheck errors for bilingual Markdown export", 0, errors(bilingualOut))
     }
 }

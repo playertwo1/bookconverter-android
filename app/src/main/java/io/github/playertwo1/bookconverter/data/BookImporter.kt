@@ -5,6 +5,8 @@ import io.github.playertwo1.bookconverter.core.epub.Epub
 import io.github.playertwo1.bookconverter.core.epub.EpubException
 import io.github.playertwo1.bookconverter.core.epub.MobiEpubPackager
 import io.github.playertwo1.bookconverter.core.epub.MobiSniffer
+import io.github.playertwo1.bookconverter.core.epub.TextEpubPackager
+import io.github.playertwo1.bookconverter.core.epub.TextInputFormat
 import io.github.playertwo1.bookconverter.core.epub.Verification
 import io.github.playertwo1.bookconverter.core.metadata.trimToBriefSummary
 import kotlinx.coroutines.Dispatchers
@@ -31,17 +33,31 @@ private const val ENRICHMENT_LOCAL_ONLY = "LOCAL_ONLY"
 private const val ENRICHMENT_NEEDS_REVIEW = "NEEDS_REVIEW"
 private const val COVER_SOURCE_LOCAL = "LOCAL_EMBEDDED"
 private val ALLOWED_COVER_EXTENSIONS = setOf("jpg", "jpeg", "png", "webp", "gif")
+private val MARKDOWN_EXTENSIONS = setOf("md", "markdown")
+private val EBOOK_BINARY_EXTENSIONS = setOf("mobi", "azw3", "azw")
 
-private enum class FileFormat { EPUB, MOBI }
+private enum class FileFormat { EPUB, MOBI, TXT, MARKDOWN }
 
-/** Decide by the file's bytes, not its extension or MIME type (the picker lets anything through). */
-private fun sniff(head: ByteArray): FileFormat {
+/** Decide by the file's bytes first, then validate UTF-8 text and distinguish Markdown by extension. */
+private fun sniff(file: File, sourceName: String): FileFormat {
+    val head = file.inputStream().use { it.readNBytes(68) }
     fun at(offset: Int, magic: String) = head.size >= offset + magic.length && String(head, offset, magic.length, Charsets.ISO_8859_1) == magic
+    val ext = sourceName.substringAfterLast('.', "").lowercase(Locale.ROOT)
+    val rejectionMessage = when {
+        at(0, "%PDF") -> "PDF não é suportado: o app lê EPUB, MOBI, AZW3, TXT e Markdown"
+        at(60, "BOOKMOBI") || at(0, "PK\u0003\u0004") -> null
+        ext == "epub" -> "Não é um EPUB válido: o arquivo não é um ZIP"
+        ext in EBOOK_BINARY_EXTENSIONS -> "Arquivo MOBI/AZW3 inválido ou corrompido"
+        else -> null
+    }
+    if (rejectionMessage != null) throw EpubException(rejectionMessage)
     return when {
-        at(0, "%PDF") -> throw EpubException("PDF não é suportado: o app lê EPUB, MOBI e AZW3")
         at(60, "BOOKMOBI") -> FileFormat.MOBI
         at(0, "PK\u0003\u0004") -> FileFormat.EPUB
-        else -> throw EpubException("Não é um EPUB: o arquivo não é um ZIP")
+        else -> {
+            TextEpubPackager.validateUtf8TextFile(file)
+            if (ext in MARKDOWN_EXTENSIONS) FileFormat.MARKDOWN else FileFormat.TXT
+        }
     }
 }
 
@@ -413,6 +429,62 @@ private suspend fun importMobiFile(
     }.getOrThrow()
 }
 
+@Suppress("LongParameterList")
+private suspend fun importTextFile(
+    tmp: File,
+    sha: String,
+    size: Long,
+    sourceName: String,
+    textFormat: TextInputFormat,
+    booksDir: File,
+    dao: BookDao,
+    now: Long,
+    seriesDao: SeriesDao?,
+    bookAuthorDao: BookAuthorDao?,
+    coversDir: File,
+): ImportResult {
+    dao.bySha(sha)?.let { existing ->
+        val verification = Epub.open(File(existing.privatePath)).use { it.verify() }
+        return ImportResult(existing, alreadyInLibrary = true, verification)
+    }
+
+    val target = File(booksDir, "$sha.epub")
+    val fallbackTitle = sourceName.substringBeforeLast('.').ifBlank { sourceName }
+    val persistedFormat = if (textFormat == TextInputFormat.MARKDOWN) "MD" else "TXT"
+    return runCatching {
+        val packagedMeta = tmp.inputStream().buffered().use { input ->
+            TextEpubPackager.write(
+                input = input,
+                output = target,
+                format = textFormat,
+                fallbackTitle = fallbackTitle,
+            )
+        }
+        val epubMeta = readExtractedEpubMeta(target)
+        if (epubMeta.verification.blocks == 0) {
+            throw EpubException("Arquivo de texto sem conteúdo traduzível extraível")
+        }
+        persistImportedBook(
+            meta = epubMeta,
+            fallbackTitle = packagedMeta.title,
+            fallbackAuthor = packagedMeta.author,
+            fallbackLanguage = packagedMeta.language,
+            format = persistedFormat,
+            sha = sha,
+            target = target,
+            sourceName = sourceName,
+            sizeBytes = size,
+            now = now,
+            dao = dao,
+            seriesDao = seriesDao,
+            bookAuthorDao = bookAuthorDao,
+            coversDir = coversDir,
+        )
+    }.onFailure {
+        target.delete()
+    }.getOrThrow()
+}
+
 /**
  * Copies [input] into [booksDir] as `<sha256>.epub` and records it, but only after [Epub.open]
  * accepts it (readable, DRM-free, safe ZIP). Throws [EpubException] with a pt-BR message otherwise.
@@ -435,9 +507,11 @@ suspend fun importEpub(
     val tmp = File.createTempFile("import-", ".tmp", booksDir)
     try {
         val (sha, size) = copyStreamWithSha(input, tmp)
-        when (sniff(tmp.inputStream().use { it.readNBytes(68) })) {
+        when (sniff(tmp, sourceName)) {
             FileFormat.EPUB -> importEpubFile(tmp, sha, size, sourceName, booksDir, dao, now, seriesDao, bookAuthorDao, resolvedCoversDir)
             FileFormat.MOBI -> importMobiFile(tmp, sha, size, sourceName, booksDir, dao, now, mobiToEpub, seriesDao, bookAuthorDao, resolvedCoversDir)
+            FileFormat.TXT -> importTextFile(tmp, sha, size, sourceName, TextInputFormat.TXT, booksDir, dao, now, seriesDao, bookAuthorDao, resolvedCoversDir)
+            FileFormat.MARKDOWN -> importTextFile(tmp, sha, size, sourceName, TextInputFormat.MARKDOWN, booksDir, dao, now, seriesDao, bookAuthorDao, resolvedCoversDir)
         }
     } finally {
         tmp.delete() // no-op once renamed

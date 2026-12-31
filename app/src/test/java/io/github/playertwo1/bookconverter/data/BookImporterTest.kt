@@ -653,6 +653,90 @@ class BookImporterTest {
         assertEquals("O Hobbit", suggestSeriesName("O Hobbit"))
         assertEquals("1984", suggestSeriesName("1984"))
     }
+
+    @Test fun importsTxtFileAndDeduplicatesBySha256() = runBlocking {
+        val dir = tmp.newFolder("books-txt")
+        val dao = FakeDao()
+        val txtBytes = "\uFEFFFirst paragraph of the web novel.\r\n\r\nSecond paragraph with dialogue.".toByteArray(Charsets.UTF_8)
+        val expectedSha = sha256Of(txtBytes)
+
+        val first = importBook(txtBytes.inputStream(), "my_novel.txt", dir, dao)
+        assertFalse(first.alreadyInLibrary)
+        assertEquals("TXT", first.book.format)
+        assertEquals("my_novel", first.book.title)
+        assertEquals(expectedSha, first.book.sha256)
+        assertEquals(txtBytes.size.toLong(), first.book.sizeBytes)
+        assertEquals(File(dir, "$expectedSha.epub").absolutePath, first.book.privatePath)
+        assertTrue(first.verification.blocks >= 2)
+        assertEquals(listOf("$expectedSha.epub"), dir.list()!!.toList())
+
+        val second = importBook(txtBytes.inputStream(), "copy_novel.txt", dir, dao)
+        assertTrue(second.alreadyInLibrary)
+        assertEquals(first.book.id, second.book.id)
+        assertEquals(1, dao.rows.size)
+        assertEquals(1, dir.list()!!.size)
+    }
+
+    @Test fun importsMarkdownFileWithFrontmatterAndDeduplicatesBySha256() = runBlocking {
+        val dir = tmp.newFolder("books-md")
+        val dao = FakeDao()
+        val mdContent = """
+            ---
+            title: "Guia Prático"
+            author: "Maria Silva"
+            language: pt-BR
+            ---
+
+            # Capítulo 1
+
+            Texto introdutório com **ênfase**.
+
+            ```kotlin
+            val ignored = 42
+            ```
+        """.trimIndent()
+        val mdBytes = mdContent.toByteArray(Charsets.UTF_8)
+        val expectedSha = sha256Of(mdBytes)
+
+        val first = importBook(mdBytes.inputStream(), "guia.md", dir, dao)
+        assertFalse(first.alreadyInLibrary)
+        assertEquals("MD", first.book.format)
+        assertEquals("Guia Prático", first.book.title)
+        assertEquals("Maria Silva", first.book.author)
+        assertEquals("pt-BR", first.book.language)
+        assertEquals(expectedSha, first.book.sha256)
+        assertEquals(File(dir, "$expectedSha.epub").absolutePath, first.book.privatePath)
+        assertTrue(first.verification.blocks >= 2)
+
+        val second = importBook(mdBytes.inputStream(), "guia_copia.markdown", dir, dao)
+        assertTrue(second.alreadyInLibrary)
+        assertEquals(first.book.id, second.book.id)
+        assertEquals(1, dao.rows.size)
+    }
+
+    @Test fun rejectsBinaryAndWhitespaceOnlyFilesGracefully() = runBlocking {
+        val pngBytes = byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00)
+        val nulTextBytes = "hello\u0000world".toByteArray(Charsets.UTF_8)
+        val whitespaceBytes = "   \n\t\r\n  ".toByteArray(Charsets.UTF_8)
+        val cases = listOf(
+            "photo.png" to pngBytes,
+            "binary.txt" to nulTextBytes,
+            "blank.txt" to whitespaceBytes,
+        )
+
+        for ((name, bytes) in cases) {
+            val dir = tmp.newFolder("reject-$name")
+            val dao = FakeDao()
+            try {
+                importBook(bytes.inputStream(), name, dir, dao)
+                fail("expected EpubException for $name")
+            } catch (e: EpubException) {
+                assertTrue("Expected non-blank pt-BR error message", !e.message.isNullOrBlank())
+            }
+            assertEquals(0, dao.rows.size)
+            assertEquals(0, dir.list()!!.size)
+        }
+    }
 }
 
 private fun writeEmptyEpub(output: File) {
