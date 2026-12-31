@@ -16,7 +16,15 @@ class PreviewResult(
     val effortRejected: Boolean,
     val inputTokens: Long?,
     val outputTokens: Long?,
-)
+) {
+    /** Exact monetary cost of this preview sample, or null if tokens or pricing are unavailable. */
+    fun sampleCost(pricing: ModelPricing?): Double? {
+        if (pricing == null) return null
+        val input = inputTokens ?: return null
+        val output = outputTokens ?: return null
+        return pricing.cost(input, output)
+    }
+}
 
 /** Translates the sample once. An effort the model refuses is dropped, never forced (AC06); other errors propagate. */
 fun preview(
@@ -57,11 +65,25 @@ fun preview(
     return PreviewResult(sample, Prompt.decode(t.text, sample.blocks.size), t.model, effort.takeUnless { rejected }, rejected, t.inputTokens, t.outputTokens)
 }
 
-/** Point estimate for the whole book (D12: tokens only). Shown with [MARGIN] and labelled "estimado". */
+/** Point estimate for the whole book. Shown with [MARGIN] and labelled "estimado". */
 data class Estimate(val calls: Int, val inputTokens: Long, val outputTokens: Long) {
     val low get() = Estimate(calls, (inputTokens * (1 - MARGIN)).toLong(), (outputTokens * (1 - MARGIN)).toLong())
     val high get() = Estimate(calls, (inputTokens * (1 + MARGIN)).toLong(), (outputTokens * (1 + MARGIN)).toLong())
     val total get() = inputTokens + outputTokens
+
+    /** Low, point, and high monetary cost estimates, or null when no model pricing is configured. */
+    fun cost(pricing: ModelPricing?, currency: String = DEFAULT_PRICING_CURRENCY): CostEstimate? {
+        if (pricing == null) return null
+        val normalizedCurrency = normalizeCurrencyCode(currency) ?: DEFAULT_PRICING_CURRENCY
+        val lowEst = low
+        val highEst = high
+        return CostEstimate(
+            currency = normalizedCurrency,
+            low = pricing.cost(lowEst.inputTokens, lowEst.outputTokens),
+            point = pricing.cost(inputTokens, outputTokens),
+            high = pricing.cost(highEst.inputTokens, highEst.outputTokens),
+        )
+    }
 
     companion object {
         const val MARGIN = 0.3

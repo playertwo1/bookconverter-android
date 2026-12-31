@@ -1,5 +1,7 @@
 package io.github.playertwo1.bookconverter.ui.activity
 
+import io.github.playertwo1.bookconverter.data.DriveUploadStatus
+import io.github.playertwo1.bookconverter.data.DriveUploadTask
 import io.github.playertwo1.bookconverter.data.JobStatus
 import io.github.playertwo1.bookconverter.data.JobWithBook
 import io.github.playertwo1.bookconverter.data.TranslationJob
@@ -24,6 +26,7 @@ class ActivityStateControllerTest {
     private class FakeQueueActions : ActivityQueueActions {
         val calls = mutableListOf<String>()
         var failureToThrow: Throwable? = null
+        var driveMutationApplied = true
 
         private fun maybeThrow() {
             failureToThrow?.let { throw it }
@@ -44,6 +47,11 @@ class ActivityStateControllerTest {
             maybeThrow()
         }
 
+        override suspend fun resumeJobWithCostBudget(jobId: Long, newCostBudget: Double) {
+            calls += "resumeCostBudget:$jobId:$newCostBudget"
+            maybeThrow()
+        }
+
         override fun retryJobNow() {
             calls += "retryNow"
             maybeThrow()
@@ -56,6 +64,23 @@ class ActivityStateControllerTest {
 
         override suspend fun deleteJob(jobId: Long) {
             calls += "delete:$jobId"
+            maybeThrow()
+        }
+
+        override suspend fun retryDriveUpload(taskId: Long): Boolean {
+            calls += "retryDrive:$taskId"
+            maybeThrow()
+            return driveMutationApplied
+        }
+
+        override suspend fun dismissDriveUpload(taskId: Long): Boolean {
+            calls += "dismissDrive:$taskId"
+            maybeThrow()
+            return driveMutationApplied
+        }
+
+        override suspend fun recreateDriveFolder() {
+            calls += "recreateDriveFolder"
             maybeThrow()
         }
     }
@@ -201,6 +226,139 @@ class ActivityStateControllerTest {
             controller.pauseJob(1L)
             yield()
             assertNull(controller.uiState.value.feedback)
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun observesDriveUploadQueueAndRunsDriveRecoveryMutations() = runBlocking {
+        val actions = FakeQueueActions()
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        val driveUploads = MutableStateFlow(
+            listOf(
+                DriveUploadTask(
+                    id = 42L,
+                    jobId = 10L,
+                    bookId = 100L,
+                    bookTitle = "O Problema dos Três Corpos",
+                    fileName = "tres-corpos.epub",
+                    outputRevisionKey = "rev-1",
+                    accountEmail = "user@gmail.com",
+                    targetFolderId = "fold-1",
+                    targetFolderName = "BookConverter",
+                    status = DriveUploadStatus.FAILED_PERMANENT,
+                    lastError = "Arquivo original do livro não encontrado no aparelho.",
+                    createdAt = 1000L,
+                    updatedAt = 2000L,
+                ),
+            ),
+        )
+        val completedUploads = MutableStateFlow(
+            listOf(
+                DriveUploadTask(
+                    id = 43L,
+                    jobId = 1L,
+                    bookId = 10L,
+                    bookTitle = "Fundação",
+                    fileName = "fundacao.epub",
+                    outputRevisionKey = "rev-2",
+                    accountEmail = "user@gmail.com",
+                    targetFolderId = "fold-1",
+                    targetFolderName = "BookConverter",
+                    status = DriveUploadStatus.COMPLETED,
+                    createdAt = 1000L,
+                    updatedAt = 3000L,
+                ),
+            ),
+        )
+        val controller = ActivityStateController(
+            jobsFlow = MutableStateFlow(emptyList()),
+            driveUploadsFlow = driveUploads,
+            completedDriveUploadsFlow = completedUploads,
+            actions = actions,
+            scope = scope,
+            started = SharingStarted.Eagerly,
+        )
+        try {
+            val state = controller.uiState.value
+            assertFalse(state.isEmpty)
+            assertEquals(1, state.driveUploads.size)
+            assertEquals("O Problema dos Três Corpos", state.driveUploads.first().bookTitle)
+            assertEquals(DriveUploadStatus.FAILED_PERMANENT, state.driveUploads.first().status)
+            assertEquals(
+                "Arquivo original do livro não encontrado no aparelho.",
+                state.driveUploads.first().lastError,
+            )
+            assertEquals("BookConverter", state.completedDriveFoldersByJobId[1L])
+
+            controller.retryDriveUpload(42L)
+            yield()
+            assertEquals("Envio reagendado para o Google Drive.", controller.uiState.value.feedback?.message)
+
+            controller.dismissDriveUpload(42L)
+            yield()
+            assertEquals("Item removido da fila do Google Drive.", controller.uiState.value.feedback?.message)
+
+            controller.recreateDriveFolder()
+            yield()
+            assertEquals("Pasta BookConverter recriada e envios retomados.", controller.uiState.value.feedback?.message)
+
+            assertEquals(
+                listOf("retryDrive:42", "dismissDrive:42", "recreateDriveFolder"),
+                actions.calls,
+            )
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun driveMutationsReportWhenNothingChangedAndFlagUploadsFromAnotherAccount() = runBlocking {
+        val actions = FakeQueueActions().apply { driveMutationApplied = false }
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        val driveUploads = MutableStateFlow(
+            listOf(
+                DriveUploadTask(
+                    id = 42L,
+                    jobId = 10L,
+                    bookId = 100L,
+                    bookTitle = "Duna",
+                    fileName = "duna.epub",
+                    outputRevisionKey = "rev-1",
+                    accountEmail = "user@gmail.com",
+                    targetFolderId = "fold-1",
+                    targetFolderName = "BookConverter",
+                    createdAt = 1000L,
+                    updatedAt = 2000L,
+                ),
+            ),
+        )
+        var connectedAccount = "user@gmail.com"
+        val controller = ActivityStateController(
+            jobsFlow = MutableStateFlow(emptyList()),
+            driveUploadsFlow = driveUploads,
+            connectedDriveAccount = { connectedAccount },
+            actions = actions,
+            scope = scope,
+            started = SharingStarted.Eagerly,
+        )
+        try {
+            assertNull(controller.uiState.value.driveUploads.single().requiredAccountEmail)
+
+            controller.retryDriveUpload(42L)
+            yield()
+            assertEquals(true, controller.uiState.value.feedback?.isError)
+            controller.dismissFeedback()
+
+            controller.dismissDriveUpload(42L)
+            yield()
+            assertEquals(true, controller.uiState.value.feedback?.isError)
+
+            connectedAccount = "outra@example.com"
+            driveUploads.value = driveUploads.value.map { it.copy(updatedAt = 3000L) }
+            yield()
+            assertEquals("user@gmail.com", controller.uiState.value.driveUploads.single().requiredAccountEmail)
         } finally {
             scope.cancel()
         }

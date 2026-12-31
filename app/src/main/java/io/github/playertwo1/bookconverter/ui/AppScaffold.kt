@@ -37,6 +37,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -83,11 +84,14 @@ enum class Tab(val label: String) {
 
 @Composable
 fun AppScaffold(
+    initialTab: Tab = Tab.Biblioteca,
+    requestedTab: Tab? = null,
+    onRequestedTabConsumed: () -> Unit = {},
     initialRestoreMessage: String? = null,
     onRestoreCompleted: (String) -> Unit = {},
 ) {
     val screenStores: ScreenStoreRegistry = viewModel()
-    var tab by rememberSaveable { mutableStateOf(Tab.Biblioteca) }
+    var tab by rememberSaveable { mutableStateOf(initialTab) }
     var detailBackStack by rememberSaveable(stateSaver = DetailBackStackSaver) {
         mutableStateOf<List<DetailDestination>>(emptyList())
     }
@@ -106,6 +110,21 @@ fun AppScaffold(
     var pendingScannedPdfUri by rememberSaveable { mutableStateOf<String?>(null) }
     var restoreBannerMessage by rememberSaveable { mutableStateOf(initialRestoreMessage) }
     var libraryStatusMessage by rememberSaveable { mutableStateOf<String?>(null) }
+    LaunchedEffect(requestedTab) {
+        if (requestedTab != null) {
+            detailBackStack = emptyList()
+            translateBookId = null
+            translateBookIds = emptyList()
+            reviewJobId = null
+            showProviders = false
+            showQuickTranslate = false
+            showPdfConversion = false
+            showScannedPdf = false
+            pendingScannedPdfUri = null
+            tab = requestedTab
+            onRequestedTabConsumed()
+        }
+    }
 
     val pushDetail: (DetailDestination) -> Unit = { destination ->
         detailBackStack = pushDetailDestination(detailBackStack, destination)
@@ -322,10 +341,12 @@ fun AppScaffold(
                                                 onReviewExport = { reviewJobId = it },
                                                 onOpenProviders = { showProviders = true },
                                                 onOpenLibrary = { tab = Tab.Biblioteca },
+                                                onOpenSettings = { tab = Tab.Ajustes },
                                                 onStartNewTranslation = { translateBookId = it },
                                             )
                                             Tab.Ajustes -> SettingsScreen(
                                                 onOpenProviders = { showProviders = true },
+                                                onOpenActivity = { tab = Tab.Atividade },
                                                 onRestoreCompleted = { message ->
                                                     detailBackStack = emptyList()
                                                     translateBookId = null

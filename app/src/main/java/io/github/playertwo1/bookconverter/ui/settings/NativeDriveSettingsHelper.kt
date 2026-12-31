@@ -39,6 +39,8 @@ internal class NativeDriveSettingsHelper(
                 } else {
                     tasks
                 }
+                val permanentFailuresCount = relevant.count { t -> t.status == DriveUploadStatus.FAILED_PERMANENT }
+                fun titlesWith(status: String) = relevant.filter { it.status == status }.map { it.bookTitle }.distinct()
                 uiState.update {
                     it.copy(
                         drivePendingUploadsCount = relevant.count { t ->
@@ -47,6 +49,10 @@ internal class NativeDriveSettingsHelper(
                         driveNeedsReconnectCount = relevant.count { t -> t.status == DriveUploadStatus.NEEDS_RECONNECT },
                         driveFolderInaccessibleCount = relevant.count { t -> t.status == DriveUploadStatus.FOLDER_INACCESSIBLE },
                         driveFailedUploadsCount = relevant.count { t -> t.status == DriveUploadStatus.FAILED_RETRYABLE },
+                        drivePermanentFailuresCount = permanentFailuresCount,
+                        driveReconnectBookTitles = titlesWith(DriveUploadStatus.NEEDS_RECONNECT),
+                        driveFolderInaccessibleBookTitles = titlesWith(DriveUploadStatus.FOLDER_INACCESSIBLE),
+                        drivePermanentFailureBookTitles = titlesWith(DriveUploadStatus.FAILED_PERMANENT),
                     )
                 }
             }

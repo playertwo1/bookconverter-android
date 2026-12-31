@@ -184,4 +184,74 @@ class ActivityRecoveryTest {
         val higherBudgetPresets = budgetIncrementPresets(usedTokens = 50_000L, currentBudget = 100_000L)
         assertEquals(listOf(150_000L, 200_000L, 350_000L), higherBudgetPresets.map { it.targetBudget })
     }
+
+    @Test
+    fun detectsBatchBudgetBlockedJobsWithCostBudget() {
+        val blockedBatchCost = JobWithBook(
+            job = TranslationJob(
+                id = 2L,
+                bookId = 10L,
+                status = JobStatus.PAUSED_BUDGET,
+                provider = "OPENAI",
+                modelId = "gpt-4.1-mini",
+                blockTotal = 100,
+                blockDone = 0,
+                costBudget = 2.0,
+                pricingCurrency = "USD",
+                inputPricePerMillion = 0.4,
+                outputPricePerMillion = 1.6,
+                createdAt = 1_000L,
+                updatedAt = 2_000L,
+                executionMode = "BATCH",
+                remoteBatchId = null,
+            ),
+            bookTitle = "Dom Casmurro",
+            bookAuthor = "Machado de Assis",
+        )
+        assertTrue(isBatchBudgetBlocked(blockedBatchCost))
+    }
+
+    @Test
+    fun costBudgetValidationAndPresetsWorkForMonetaryCaps() {
+        assertTrue(validateNewCostBudget("", usedCost = 1.50, currency = "USD") is CostBudgetValidationResult.Invalid)
+        assertTrue(validateNewCostBudget("abc", usedCost = 1.50, currency = "USD") is CostBudgetValidationResult.Invalid)
+        assertTrue(validateNewCostBudget("0", usedCost = 0.0, currency = "USD") is CostBudgetValidationResult.Invalid)
+        assertTrue(validateNewCostBudget("1.50", usedCost = 1.50, currency = "USD") is CostBudgetValidationResult.Invalid)
+        assertTrue(validateNewCostBudget("1.20", usedCost = 1.50, currency = "USD") is CostBudgetValidationResult.Invalid)
+
+        val valid = validateNewCostBudget("2,75", usedCost = 1.50, currency = "BRL")
+        assertTrue(valid is CostBudgetValidationResult.Valid)
+        assertEquals(2.75, (valid as CostBudgetValidationResult.Valid).newBudget, 1e-9)
+
+        val presets = costBudgetIncrementPresets(usedCost = 2.25, currentBudget = 2.00, currency = "USD")
+        assertEquals(3, presets.size)
+        assertEquals(listOf(3.25, 7.25, 12.25), presets.map { it.targetBudget })
+        assertTrue(presets.all { it.targetBudget > 2.25 })
+    }
+
+    @Test
+    fun jobEstimatedSpendReturnsNullWhenUnpricedAndComputesWhenPriced() {
+        assertNull(jobEstimatedSpend(jobWithBook()))
+        val priced = JobWithBook(
+            job = TranslationJob(
+                id = 3L,
+                bookId = 10L,
+                status = JobStatus.RUNNING,
+                provider = "OPENAI",
+                modelId = "gpt-4.1-mini",
+                blockTotal = 10,
+                blockDone = 5,
+                inputTokens = 500_000L,
+                outputTokens = 250_000L,
+                pricingCurrency = "USD",
+                inputPricePerMillion = 1.0,
+                outputPricePerMillion = 4.0,
+                createdAt = 0L,
+                updatedAt = 0L,
+            ),
+            bookTitle = "Livro",
+            bookAuthor = null,
+        )
+        assertEquals(1.5, jobEstimatedSpend(priced)!!, 1e-9)
+    }
 }
