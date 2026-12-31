@@ -2463,6 +2463,18 @@ class ReviewExportViewModel(private val app: Application) : AndroidViewModel(app
         settings.resetBilingualStyleConfig()
     }
 
+    fun applyBilingualStyle(config: BilingualStyleConfig) {
+        val normalized = config.copy(
+            columnGapPercent = BilingualStyleConfig.clampColumnGapPercent(config.columnGapPercent),
+        )
+        actionRunner.setBilingualStyle(normalized)
+        if (normalized == BilingualStyleConfig()) {
+            settings.resetBilingualStyleConfig()
+        } else {
+            settings.bilingualStyleConfig = normalized
+        }
+    }
+
     fun setSearchQuery(query: String) {
         filterController.setSearchQuery(query)
     }

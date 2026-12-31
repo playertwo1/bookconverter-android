@@ -6,6 +6,7 @@ import io.github.playertwo1.bookconverter.data.Series
 import io.github.playertwo1.bookconverter.data.effectiveAuthorNames
 import io.github.playertwo1.bookconverter.data.normalizeAuthorName
 import java.math.BigDecimal
+import java.text.CollationKey
 import java.text.Collator
 import java.util.Locale
 
@@ -44,10 +45,59 @@ internal const val UNASSIGNED_SERIES_LABEL = "Sem série"
 private val WHITESPACE_RUN = Regex("\\s+")
 private val NON_NEGATIVE_DECIMAL = Regex("^\\d+(?:\\.\\d+)?$")
 
-private val ptBrCollator: Collator
-    get() = Collator.getInstance(Locale.forLanguageTag("pt-BR")).apply {
+private val ptBrCollatorThreadLocal: ThreadLocal<Collator> = ThreadLocal.withInitial {
+    Collator.getInstance(Locale.forLanguageTag("pt-BR")).apply {
         strength = Collator.TERTIARY
     }
+}
+
+private val ptBrCollator: Collator
+    get() = ptBrCollatorThreadLocal.get()!!
+
+private data class SeriesVolumeSortKey(
+    val position: BigDecimal?,
+    val normalizedTitle: String,
+    val titleCollationKey: CollationKey,
+    val bookId: Long,
+) : Comparable<SeriesVolumeSortKey> {
+    override fun compareTo(other: SeriesVolumeSortKey): Int {
+        val positionCmp = when {
+            position != null && other.position != null -> position.compareTo(other.position)
+            position != null -> -1
+            other.position != null -> 1
+            else -> 0
+        }
+        if (positionCmp != 0) return positionCmp
+
+        val collatorCmp = titleCollationKey.compareTo(other.titleCollationKey)
+        if (collatorCmp != 0) return collatorCmp
+
+        val rawTitleCmp = normalizedTitle.compareTo(other.normalizedTitle)
+        return if (rawTitleCmp != 0) rawTitleCmp else bookId.compareTo(other.bookId)
+    }
+}
+
+private fun <T> sortBySeriesVolume(items: List<T>, bookOf: (T) -> Book): List<T> {
+    if (items.size <= 1) return items.toList()
+    val collator = ptBrCollator
+    return items
+        .map { item ->
+            val book = bookOf(item)
+            val normalizedTitle = normalizeTitleForTieBreak(book.title)
+            item to SeriesVolumeSortKey(
+                position = parseSeriesPosition(book.seriesPosition),
+                normalizedTitle = normalizedTitle,
+                titleCollationKey = collator.getCollationKey(normalizedTitle),
+                bookId = book.id,
+            )
+        }
+        .sortedBy { it.second }
+        .map { it.first }
+}
+
+fun sortBooksBySeriesVolume(books: List<Book>): List<Book> = sortBySeriesVolume(books) { it }
+
+fun sortBookItemsBySeriesVolume(items: List<LibraryBookItem>): List<LibraryBookItem> = sortBySeriesVolume(items) { it.book }
 
 private fun normalizeTitleForTieBreak(title: String): String = title.trim().replace(WHITESPACE_RUN, " ").lowercase(Locale.ROOT)
 
@@ -79,10 +129,6 @@ object SeriesVolumeComparator : Comparator<Book> {
         val rawTitleCmp = titleA.compareTo(titleB)
         return if (rawTitleCmp != 0) rawTitleCmp else a.id.compareTo(b.id)
     }
-}
-
-private val SeriesVolumeItemComparator = Comparator<LibraryBookItem> { a, b ->
-    SeriesVolumeComparator.compare(a.book, b.book)
 }
 
 fun groupBooksByAuthor(
@@ -158,7 +204,7 @@ fun groupBooksBySeries(
     val collator = ptBrCollator
     val assignedGroups = bySeriesId.entries.map { (seriesId, items) ->
         val series = seriesById.getValue(seriesId)
-        val sortedBooks = items.sortedWith(SeriesVolumeItemComparator)
+        val sortedBooks = sortBookItemsBySeriesVolume(items)
         val coverPath = sortedBooks.firstNotNullOfOrNull { it.book.coverPath?.takeIf { path -> path.isNotBlank() } }
         SeriesGroup(
             key = "series:$seriesId",

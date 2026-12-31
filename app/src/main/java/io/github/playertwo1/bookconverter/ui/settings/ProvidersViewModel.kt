@@ -67,6 +67,8 @@ data class ProviderRow(
     val maxConcurrency: Int = ProviderTuning.DEFAULT_MAX_CONCURRENCY,
     val requestIntervalMs: Long = ProviderTuning.DEFAULT_REQUEST_INTERVAL_MS,
     val maxChunkChars: Int = ProviderTuning.DEFAULT_MAX_CHUNK_CHARS,
+    val temperature: Double? = null,
+    val topP: Double? = null,
     val loaded: Boolean = false,
     /** True when an encrypted API key is explicitly stored (distinguishes optional key on LOCAL from base URL config). */
     val hasStoredKey: Boolean = hasKey,
@@ -77,6 +79,8 @@ data class ProviderRow(
             maxConcurrency = maxConcurrency,
             requestIntervalMs = requestIntervalMs,
             maxChunkChars = maxChunkChars,
+            temperature = temperature,
+            topP = topP,
         )
 }
 
@@ -86,6 +90,8 @@ enum class ProviderFieldErrorTarget {
     CONCURRENCY,
     INTERVAL_MS,
     CHUNK_CHARS,
+    TEMPERATURE,
+    TOP_P,
 }
 
 data class ProviderValidationError(
@@ -95,7 +101,9 @@ data class ProviderValidationError(
     val isTuningError: Boolean
         get() = target == ProviderFieldErrorTarget.CONCURRENCY ||
             target == ProviderFieldErrorTarget.INTERVAL_MS ||
-            target == ProviderFieldErrorTarget.CHUNK_CHARS
+            target == ProviderFieldErrorTarget.CHUNK_CHARS ||
+            target == ProviderFieldErrorTarget.TEMPERATURE ||
+            target == ProviderFieldErrorTarget.TOP_P
 }
 
 data class ProviderSaveConfirmation(
@@ -125,35 +133,66 @@ internal fun validateProviderTuning(
     concurrencyInput: String,
     intervalMsInput: String,
     chunkCharsInput: String,
+    temperatureInput: String = "",
+    topPInput: String = "",
 ): ProviderTuningValidation {
     val concurrency = concurrencyInput.trim().toIntOrNull()
-    if (concurrency == null || concurrency !in ProviderTuning.MIN_CONCURRENCY..ProviderTuning.MAX_CONCURRENCY) {
-        return ProviderTuningValidation.Invalid(
+        ?.takeIf { it in ProviderTuning.MIN_CONCURRENCY..ProviderTuning.MAX_CONCURRENCY }
+    val intervalMs = intervalMsInput.trim().toLongOrNull()
+        ?.takeIf { it in ProviderTuning.MIN_REQUEST_INTERVAL_MS..ProviderTuning.MAX_REQUEST_INTERVAL_MS }
+    val chunkChars = chunkCharsInput.trim().toIntOrNull()
+        ?.takeIf { it in ProviderTuning.MIN_CHUNK_CHARS..ProviderTuning.MAX_CHUNK_CHARS }
+    val parsedTemperature = parseOptionalBoundedDouble(
+        raw = temperatureInput,
+        min = ProviderTuning.MIN_TEMPERATURE,
+        max = ProviderTuning.MAX_TEMPERATURE,
+    )
+    val parsedTopP = parseOptionalBoundedDouble(
+        raw = topPInput,
+        min = ProviderTuning.MIN_TOP_P,
+        max = ProviderTuning.MAX_TOP_P,
+    )
+    return when {
+        concurrency == null -> ProviderTuningValidation.Invalid(
             message = "A concorrência deve ficar entre ${ProviderTuning.MIN_CONCURRENCY} e ${ProviderTuning.MAX_CONCURRENCY}.",
             target = ProviderFieldErrorTarget.CONCURRENCY,
         )
-    }
-    val intervalMs = intervalMsInput.trim().toLongOrNull()
-    if (intervalMs == null || intervalMs !in ProviderTuning.MIN_REQUEST_INTERVAL_MS..ProviderTuning.MAX_REQUEST_INTERVAL_MS) {
-        return ProviderTuningValidation.Invalid(
+        intervalMs == null -> ProviderTuningValidation.Invalid(
             message = "O intervalo entre requisições deve ficar entre ${ProviderTuning.MIN_REQUEST_INTERVAL_MS} e ${ProviderTuning.MAX_REQUEST_INTERVAL_MS} ms.",
             target = ProviderFieldErrorTarget.INTERVAL_MS,
         )
-    }
-    val chunkChars = chunkCharsInput.trim().toIntOrNull()
-    if (chunkChars == null || chunkChars !in ProviderTuning.MIN_CHUNK_CHARS..ProviderTuning.MAX_CHUNK_CHARS) {
-        return ProviderTuningValidation.Invalid(
+        chunkChars == null -> ProviderTuningValidation.Invalid(
             message = "O tamanho do bloco deve ficar entre ${ProviderTuning.MIN_CHUNK_CHARS} e ${ProviderTuning.MAX_CHUNK_CHARS} caracteres.",
             target = ProviderFieldErrorTarget.CHUNK_CHARS,
         )
+        !parsedTemperature.valid -> ProviderTuningValidation.Invalid(
+            message = "A temperatura deve ficar entre 0.0 e 2.0 (ou em branco para padrão do modelo).",
+            target = ProviderFieldErrorTarget.TEMPERATURE,
+        )
+        !parsedTopP.valid -> ProviderTuningValidation.Invalid(
+            message = "O top-p deve ficar entre 0.0 e 1.0 (ou em branco para padrão do modelo).",
+            target = ProviderFieldErrorTarget.TOP_P,
+        )
+        else -> ProviderTuningValidation.Valid(
+            ProviderTuning(
+                maxConcurrency = concurrency,
+                requestIntervalMs = intervalMs,
+                maxChunkChars = chunkChars,
+                temperature = parsedTemperature.value,
+                topP = parsedTopP.value,
+            ).clamped(),
+        )
     }
-    return ProviderTuningValidation.Valid(
-        ProviderTuning(
-            maxConcurrency = concurrency,
-            requestIntervalMs = intervalMs,
-            maxChunkChars = chunkChars,
-        ).clamped(),
-    )
+}
+
+private data class ParsedOptionalDouble(val valid: Boolean, val value: Double?)
+
+private fun parseOptionalBoundedDouble(raw: String, min: Double, max: Double): ParsedOptionalDouble {
+    val trimmed = raw.trim()
+    if (trimmed.isEmpty()) return ParsedOptionalDouble(valid = true, value = null)
+    val parsed = trimmed.replace(',', '.').toDoubleOrNull()
+    val ok = parsed != null && parsed.isFinite() && parsed in min..max
+    return ParsedOptionalDouble(valid = ok, value = if (ok) parsed else null)
 }
 
 internal interface ProvidersSettingsGateway {
@@ -270,6 +309,8 @@ internal class ProvidersController(
             maxConcurrency = tuning.maxConcurrency,
             requestIntervalMs = tuning.requestIntervalMs,
             maxChunkChars = tuning.maxChunkChars,
+            temperature = tuning.temperature,
+            topP = tuning.topP,
             loaded = true,
             hasStoredKey = settings.hasStoredApiKey(p),
             modelPricings = pricing.allModelPricings(p),
@@ -395,6 +436,7 @@ internal class ProvidersController(
      * Blank [key] keeps the saved key when the provider already has one (so the user can change only the URL or tuning),
      * and returns a validation error when no key is saved yet.
      */
+    @Suppress("LongParameterList")
     fun save(
         p: Provider,
         key: String,
@@ -403,6 +445,8 @@ internal class ProvidersController(
         intervalMsInput: String? = null,
         chunkCharsInput: String? = null,
         updateBaseUrl: Boolean = true,
+        temperatureInput: String = "",
+        topPInput: String = "",
     ): String? {
         val currentRow = _rows.value.firstOrNull { it.provider == p }
         val parsedKeys = parseApiKeys(key)
@@ -416,7 +460,15 @@ internal class ProvidersController(
             )
         }
         val validatedTuning = if (concurrencyInput != null && intervalMsInput != null && chunkCharsInput != null) {
-            when (val validation = validateProviderTuning(concurrencyInput, intervalMsInput, chunkCharsInput)) {
+            when (
+                val validation = validateProviderTuning(
+                    concurrencyInput = concurrencyInput,
+                    intervalMsInput = intervalMsInput,
+                    chunkCharsInput = chunkCharsInput,
+                    temperatureInput = if (p == Provider.CHATGPT) "" else temperatureInput,
+                    topPInput = if (p == Provider.CHATGPT) "" else topPInput,
+                )
+            ) {
                 is ProviderTuningValidation.Invalid -> {
                     return recordValidationError(p = p, target = validation.target, message = validation.message)
                 }
@@ -740,6 +792,7 @@ class ProvidersViewModel(private val app: Application) : AndroidViewModel(app) {
     ): String? = controller.saveModelPricing(p, modelId, inputRateRaw, outputRateRaw)
     fun removeModelPricing(p: Provider, modelId: String) = controller.removeModelPricing(p, modelId)
 
+    @Suppress("LongParameterList")
     fun save(
         p: Provider,
         key: String,
@@ -748,7 +801,19 @@ class ProvidersViewModel(private val app: Application) : AndroidViewModel(app) {
         intervalMsInput: String? = null,
         chunkCharsInput: String? = null,
         updateBaseUrl: Boolean = true,
-    ): String? = controller.save(p, key, baseUrl, concurrencyInput, intervalMsInput, chunkCharsInput, updateBaseUrl)
+        temperatureInput: String = "",
+        topPInput: String = "",
+    ): String? = controller.save(
+        p = p,
+        key = key,
+        baseUrl = baseUrl,
+        concurrencyInput = concurrencyInput,
+        intervalMsInput = intervalMsInput,
+        chunkCharsInput = chunkCharsInput,
+        updateBaseUrl = updateBaseUrl,
+        temperatureInput = temperatureInput,
+        topPInput = topPInput,
+    )
     fun saveTuning(
         p: Provider,
         concurrencyInput: String,

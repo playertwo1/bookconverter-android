@@ -60,6 +60,7 @@ import io.github.playertwo1.bookconverter.data.maxChunkChars
 import io.github.playertwo1.bookconverter.data.modelPricing
 import io.github.playertwo1.bookconverter.data.pricingCurrency
 import io.github.playertwo1.bookconverter.data.setModelPricing
+import io.github.playertwo1.bookconverter.data.tuning
 import io.github.playertwo1.bookconverter.ui.runSuspendCatching
 import io.github.playertwo1.bookconverter.ui.series.BookMetadataLookupUiState
 import io.github.playertwo1.bookconverter.ui.series.buildMetadataLookupUiState
@@ -2078,6 +2079,7 @@ class NewTranslationViewModel internal constructor(
                     } else {
                         parsePositiveMonetaryAmount(s.costBudget)
                     }
+                    val providerTuning = settings.tuning(provider)
                     val seriesSnapshot = TranslationJobPreparer.loadSeriesSnapshot(db.series(), s.selectedSeriesId)
                     val result = TranslationJobPreparer.prepareAndCreateJob(
                         book = book,
@@ -2096,6 +2098,8 @@ class NewTranslationViewModel internal constructor(
                             costBudget = costBudget,
                             pricingCurrency = snapshottedPricing?.let { s.pricingCurrency },
                             modelPricing = snapshottedPricing,
+                            temperature = if (provider == Provider.CHATGPT) null else providerTuning.temperature,
+                            topP = if (provider == Provider.CHATGPT) null else providerTuning.topP,
                         ),
                         seriesSnapshot = seriesSnapshot,
                         now = now,

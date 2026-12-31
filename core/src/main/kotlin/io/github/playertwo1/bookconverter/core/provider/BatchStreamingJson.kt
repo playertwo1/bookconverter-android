@@ -81,6 +81,17 @@ internal class JsonSinkWriter(private val sink: BufferedSink) {
         writeKey(key)
         writeLong(value)
     }
+
+    fun writeDouble(value: Double) {
+        require(value.isFinite()) { "JSON number must be finite: $value" }
+        sink.writeUtf8(value.toString())
+    }
+
+    fun writeDoubleField(key: String, value: Double, leadingComma: Boolean = false) {
+        if (leadingComma) sink.writeByte(','.code)
+        writeKey(key)
+        writeDouble(value)
+    }
 }
 
 /**

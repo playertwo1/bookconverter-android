@@ -653,6 +653,57 @@ class BookImporterTest {
         assertEquals("O Hobbit", suggestSeriesName("O Hobbit"))
         assertEquals("1984", suggestSeriesName("1984"))
     }
+
+    @Test fun importsTxtAndDeduplicatesByOriginalSha() = runBlocking {
+        val dir = tmp.newFolder("books")
+        val dao = FakeDao()
+        val txt = "Primeiro parágrafo da história.\n\nSegundo parágrafo com detalhes.".toByteArray(Charsets.UTF_8)
+
+        val first = importEpub(txt.inputStream(), "minha_historia.txt", dir, dao)
+        assertFalse(first.alreadyInLibrary)
+        assertEquals("TXT", first.book.format)
+        assertEquals("minha_historia", first.book.title)
+        assertEquals(sha256Of(txt), first.book.sha256)
+        assertTrue(File(first.book.privatePath).isFile)
+        assertTrue(first.verification.blocks >= 2)
+
+        val second = importEpub(txt.inputStream(), "copia.txt", dir, dao)
+        assertTrue(second.alreadyInLibrary)
+        assertEquals(first.book.id, second.book.id)
+        assertEquals(1, dao.rows.size)
+    }
+
+    @Test fun importsMarkdownWithFrontmatterAndRejectsBinaryTxt() = runBlocking {
+        val dir = tmp.newFolder("books")
+        val dao = FakeDao()
+        val md = """
+            ---
+            title: Manual de Campo
+            author: Carla Silva
+            language: pt-BR
+            ---
+
+            # Abertura
+
+            Conteúdo em **Markdown** pronto para tradução.
+        """.trimIndent().toByteArray(Charsets.UTF_8)
+
+        val result = importEpub(md.inputStream(), "manual.md", dir, dao)
+        assertFalse(result.alreadyInLibrary)
+        assertEquals("MD", result.book.format)
+        assertEquals("Manual de Campo", result.book.title)
+        assertEquals("Carla Silva", result.book.author)
+        assertEquals("pt-BR", result.book.language)
+
+        // Binary bytes disguised with .txt extension must be rejected cleanly.
+        val pngBytes = byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00)
+        try {
+            importEpub(pngBytes.inputStream(), "fake.txt", dir, dao)
+            fail("Expected EpubException for binary file with .txt extension")
+        } catch (_: EpubException) {
+            assertEquals(1, dao.rows.size)
+        }
+    }
 }
 
 private fun writeEmptyEpub(output: File) {

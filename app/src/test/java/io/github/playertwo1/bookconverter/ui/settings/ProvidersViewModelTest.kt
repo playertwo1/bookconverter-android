@@ -675,4 +675,45 @@ class ProvidersViewModelTest {
             providersSrc.contains("EditorialTopBar("),
         )
     }
+
+    @Test
+    fun samplingValidationAcceptsCommaDecimalsRejectsOutOfRangeAndPersistsPerProvider() = runBlocking {
+        val ioExecutor = Executors.newSingleThreadExecutor { r -> Thread(r, "test-sampling-io") }
+        val ioDispatcher = ioExecutor.asCoroutineDispatcher()
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        try {
+            val settings = FakeProvidersSettings()
+            val controller = createController(scope, settings, ioDispatcher = ioDispatcher)
+            waitUntil { controller.rows.value.all { it.loaded } }
+
+            // Reject invalid / out-of-range temperature and top-p with specific error targets.
+            assertNotNull(controller.save(Provider.OPENAI, "sk-1", "", "4", "0", "3000", temperatureInput = "2.5", topPInput = ""))
+            assertEquals(ProviderFieldErrorTarget.TEMPERATURE, controller.validationErrors.value[Provider.OPENAI]?.target)
+            assertTrue(controller.validationErrors.value[Provider.OPENAI]?.isTuningError == true)
+
+            assertNotNull(controller.save(Provider.OPENAI, "sk-1", "", "4", "0", "3000", temperatureInput = "", topPInput = "1.1"))
+            assertEquals(ProviderFieldErrorTarget.TOP_P, controller.validationErrors.value[Provider.OPENAI]?.target)
+            assertTrue(controller.validationErrors.value[Provider.OPENAI]?.isTuningError == true)
+
+            assertNotNull(controller.save(Provider.OPENAI, "sk-1", "", "4", "0", "3000", temperatureInput = "abc", topPInput = ""))
+            assertEquals(ProviderFieldErrorTarget.TEMPERATURE, controller.validationErrors.value[Provider.OPENAI]?.target)
+
+            // Accept pt-BR comma decimals and persist sampling values.
+            assertNull(controller.save(Provider.OPENAI, "sk-1", "", "4", "0", "3000", temperatureInput = "0,3", topPInput = "0,9"))
+            waitUntil {
+                val row = controller.rows.value.first { it.provider == Provider.OPENAI }
+                row.temperature == 0.3 && row.topP == 0.9
+            }
+
+            // Clearing sampling fields restores model default (null) without losing API key.
+            assertNull(controller.save(Provider.OPENAI, "", "", "4", "0", "3000", temperatureInput = "", topPInput = ""))
+            waitUntil {
+                val row = controller.rows.value.first { it.provider == Provider.OPENAI }
+                row.hasKey && row.temperature == null && row.topP == null
+            }
+        } finally {
+            scope.cancel()
+            ioExecutor.shutdownNow()
+        }
+    }
 }

@@ -153,6 +153,7 @@ class DriveUploadCoordinator internal constructor(
     private val exportsDir: File,
     private val scheduleWorker: (newTask: Boolean) -> Unit,
     private val cancelWorker: () -> Unit,
+    private val isWorkerRunning: suspend () -> Boolean = { false },
     private val clearAttentionNotification: () -> Unit = {},
     private val now: () -> Long = System::currentTimeMillis,
 ) {
@@ -169,6 +170,7 @@ class DriveUploadCoordinator internal constructor(
         exportsDir = ExportCacheDirs.driveUploads(context.applicationContext.cacheDir),
         scheduleWorker = { newTask -> DriveUploadWorker.enqueue(context.applicationContext, newTask) },
         cancelWorker = { DriveUploadWorker.cancel(context.applicationContext) },
+        isWorkerRunning = { DriveUploadWorker.isRunning(context.applicationContext) },
         clearAttentionNotification = { DriveUploadWorker.clearAttentionNotification(context.applicationContext) },
     )
 
@@ -448,7 +450,9 @@ class DriveUploadCoordinator internal constructor(
     }
 
     suspend fun reconcilePendingUploads() {
-        driveUploads.resetStaleUploading(now())
+        if (!isWorkerRunning()) {
+            driveUploads.resetStaleUploading(now())
+        }
         if (!backend.isConnected) return
         val email = backend.accountEmail ?: return
         if (driveUploads.pendingForAccount(email).isNotEmpty()) {

@@ -12,6 +12,9 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -32,13 +35,19 @@ internal class NativeDriveSettingsHelper(
             }
         }
         scope.launch {
-            driveUploadQueue.observePendingTasks().collect { tasks ->
-                val activeEmail = uiState.value.driveEmail.takeIf { it.isNotBlank() && it != "Conectado" }
-                val relevant = if (activeEmail != null) {
+            val activeEmailFlow = uiState
+                .map { state -> state.driveEmail.takeIf { it.isNotBlank() && it != "Conectado" } }
+                .distinctUntilChanged()
+            combine(
+                driveUploadQueue.observePendingTasks(),
+                activeEmailFlow,
+            ) { tasks, activeEmail ->
+                if (activeEmail != null) {
                     tasks.filter { it.accountEmail.equals(activeEmail, ignoreCase = true) }
                 } else {
                     tasks
                 }
+            }.collect { relevant ->
                 val permanentFailuresCount = relevant.count { t -> t.status == DriveUploadStatus.FAILED_PERMANENT }
                 fun titlesWith(status: String) = relevant.filter { it.status == status }.map { it.bookTitle }.distinct()
                 uiState.update {

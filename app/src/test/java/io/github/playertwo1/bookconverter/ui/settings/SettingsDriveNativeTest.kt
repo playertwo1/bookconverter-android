@@ -348,4 +348,78 @@ class SettingsDriveNativeTest {
             formatAffectedBooksSummary(listOf("Duna", "Fundação", "Neuromancer")),
         )
     }
+
+    @Test
+    fun observePendingUploadsRefiltersImmediatelyWhenDriveEmailLoadsOrChanges() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        try {
+            val tasksFlow = MutableStateFlow(
+                listOf(
+                    DriveUploadTask(
+                        id = 1L,
+                        jobId = 10L,
+                        bookId = 1L,
+                        bookTitle = "Duna",
+                        fileName = "Duna-pt-BR.epub",
+                        outputRevisionKey = "rev-a",
+                        accountEmail = "alice@example.com",
+                        targetFolderId = "fold-a",
+                        targetFolderName = "BookConverter",
+                        status = DriveUploadStatus.PENDING,
+                        createdAt = 1000L,
+                        updatedAt = 1000L,
+                    ),
+                    DriveUploadTask(
+                        id = 2L,
+                        jobId = 11L,
+                        bookId = 2L,
+                        bookTitle = "Fundação",
+                        fileName = "Fundacao-pt-BR.epub",
+                        outputRevisionKey = "rev-b",
+                        accountEmail = "bob@example.com",
+                        targetFolderId = "fold-b",
+                        targetFolderName = "BookConverter",
+                        status = DriveUploadStatus.NEEDS_RECONNECT,
+                        createdAt = 1000L,
+                        updatedAt = 1000L,
+                    ),
+                ),
+            )
+            val queueGateway = object : DriveUploadQueueGateway {
+                override fun observePendingTasks(): Flow<List<DriveUploadTask>> = tasksFlow
+                override suspend fun reconcilePendingUploads() = Unit
+                override suspend fun requeueAndSchedulePending() = Unit
+                override suspend fun recreateFolderAndResume(): DriveFolder = DriveFolder("id", "BookConverter")
+                override suspend fun disconnectAndCancelPending() = Unit
+            }
+            val uiState = MutableStateFlow(SettingsUiState(isDriveConnected = true, driveEmail = ""))
+            val helper = NativeDriveSettingsHelper(
+                driveStore = FakeStore(),
+                driveNativeAuth = FakeNativeAuth(),
+                driveUploadQueue = queueGateway,
+                ioDispatcher = Dispatchers.Unconfined,
+            )
+
+            helper.observePendingUploads(scope, uiState)
+            waitUntil {
+                uiState.value.drivePendingUploadsCount == 1 && uiState.value.driveNeedsReconnectCount == 1
+            }
+
+            // Email finishes loading as alice@example.com without any new Room emission
+            uiState.value = uiState.value.copy(driveEmail = "alice@example.com")
+            waitUntil {
+                uiState.value.drivePendingUploadsCount == 1 && uiState.value.driveNeedsReconnectCount == 0
+            }
+
+            // Account switches to bob@example.com without any new Room emission
+            uiState.value = uiState.value.copy(driveEmail = "bob@example.com")
+            waitUntil {
+                uiState.value.drivePendingUploadsCount == 0 &&
+                    uiState.value.driveNeedsReconnectCount == 1 &&
+                    uiState.value.driveReconnectBookTitles == listOf("Fundação")
+            }
+        } finally {
+            scope.cancel()
+        }
+    }
 }

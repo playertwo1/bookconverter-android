@@ -87,6 +87,7 @@ fun ScannedPdfScreen(
     onPickPdf: () -> Unit,
     onExportToSaf: () -> Unit,
     onSharePdf: () -> Unit,
+    onImportAsEpub: () -> Unit = {},
     onEvent: (ScannedPdfEvent) -> Unit,
 ) {
     var showExitTranscribingDialog by rememberSaveable { mutableStateOf(false) }
@@ -176,6 +177,7 @@ fun ScannedPdfScreen(
                                 previewState = previewState,
                                 onExportToSaf = onExportToSaf,
                                 onSharePdf = onSharePdf,
+                                onImportAsEpub = onImportAsEpub,
                                 onEvent = onEvent,
                             )
                             ScannedPdfStep.EXPORTED -> ExportedStep(
@@ -183,6 +185,7 @@ fun ScannedPdfScreen(
                                 onBack = onBack,
                                 onExportToSaf = onExportToSaf,
                                 onSharePdf = onSharePdf,
+                                onImportAsEpub = onImportAsEpub,
                                 onEvent = onEvent,
                             )
                         }
@@ -574,6 +577,7 @@ private fun ReviewStep(
     previewState: ScannedPreviewState,
     onExportToSaf: () -> Unit,
     onSharePdf: () -> Unit,
+    onImportAsEpub: () -> Unit,
     onEvent: (ScannedPdfEvent) -> Unit,
 ) {
     val pagesByNumber = remember(uiState.pages) { uiState.pages.associateBy { it.pageNumber } }
@@ -836,9 +840,19 @@ private fun ReviewStep(
         Spacer(Modifier.height(8.dp))
     }
     ScannedButton(
+        label = "Adicionar à biblioteca (EPUB)",
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("review_import_epub_button"),
+        enabled = exportEnabled,
+        onClick = onImportAsEpub,
+    )
+    Spacer(Modifier.height(8.dp))
+    ScannedButton(
         label = "Salvar PDF editável",
         modifier = Modifier.fillMaxWidth(),
         enabled = exportEnabled,
+        secondary = true,
         onClick = onExportToSaf,
     )
     Spacer(Modifier.height(8.dp))
@@ -886,6 +900,7 @@ private fun ExportedStep(
     onBack: () -> Unit,
     onExportToSaf: () -> Unit,
     onSharePdf: () -> Unit,
+    onImportAsEpub: () -> Unit,
     onEvent: (ScannedPdfEvent) -> Unit,
 ) {
     ScannedCard {
@@ -898,18 +913,29 @@ private fun ExportedStep(
     if (!uiState.textLayerVerificationSupported) {
         Spacer(Modifier.height(12.dp))
         ScannedCard(modifier = Modifier.testTag("android14_exported_verification_notice")) {
-            SectionTitle("Verificação manual recomendada")
+            SectionTitle("Importação direta em EPUB disponível")
             BodyText(
-                "Neste aparelho (Android 14), a verificação automática da camada de texto não está " +
-                    "disponível. Abra o arquivo em um editor de PDF para conferir o texto exportado.",
+                "Neste aparelho (Android 14), a verificação automática da camada de texto do PDF " +
+                    "não está disponível, mas você pode adicionar o livro diretamente como EPUB à " +
+                    "biblioteca usando o botão abaixo.",
             )
         }
     }
     Spacer(Modifier.height(16.dp))
     ScannedButton(
+        label = "Adicionar à biblioteca (EPUB)",
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("exported_import_epub_button"),
+        enabled = !uiState.isBusy,
+        onClick = onImportAsEpub,
+    )
+    Spacer(Modifier.height(8.dp))
+    ScannedButton(
         label = "Salvar cópia",
         modifier = Modifier.fillMaxWidth(),
         enabled = uiState.canShareOrSave && !uiState.isBusy,
+        secondary = true,
         onClick = onExportToSaf,
     )
     Spacer(Modifier.height(8.dp))

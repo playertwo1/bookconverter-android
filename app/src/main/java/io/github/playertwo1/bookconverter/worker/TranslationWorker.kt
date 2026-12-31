@@ -354,6 +354,10 @@ class TranslationRunner(private val applicationContext: Context) {
                             model = job.modelId,
                             effort = job.effort,
                             tokenBudget = job.tokenBudget,
+                            sampling = io.github.playertwo1.bookconverter.core.provider.SamplingConfig(
+                                temperature = job.temperature,
+                                topP = job.topP,
+                            ),
                             store = store,
                             glossary = jobContext.glossary,
                             styleNotes = jobContext.styleNotes,
@@ -1123,7 +1127,15 @@ class TranslationRunner(private val applicationContext: Context) {
 
                 try {
                     withContext(NonCancellable) {
-                        val batchId = batchClient.submitBatch(job.modelId, job.effort, itemsSequence)
+                        val batchId = batchClient.submitBatch(
+                            model = job.modelId,
+                            effort = job.effort,
+                            items = itemsSequence,
+                            sampling = io.github.playertwo1.bookconverter.core.provider.SamplingConfig(
+                                temperature = job.temperature,
+                                topP = job.topP,
+                            ),
+                        )
                         updateJobBatchId(batchId, JobStatus.WAITING_BATCH, nowProvider())
                     }
                 } catch (ce: CancellationException) {

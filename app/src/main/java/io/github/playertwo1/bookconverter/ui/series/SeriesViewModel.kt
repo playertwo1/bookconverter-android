@@ -45,6 +45,7 @@ import io.github.playertwo1.bookconverter.data.applyMetadataToBook
 import io.github.playertwo1.bookconverter.data.applyMetadataToSeries
 import io.github.playertwo1.bookconverter.data.buildNewGlossaryEntries
 import io.github.playertwo1.bookconverter.data.unlinkMetadata
+import io.github.playertwo1.bookconverter.ui.library.sortBooksBySeriesVolume
 import io.github.playertwo1.bookconverter.ui.runSuspendCatching
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -55,8 +56,10 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.flow.stateIn
@@ -170,6 +173,12 @@ internal fun isSeriesErrorMessage(message: String): Boolean {
         trimmed.contains("inválid", ignoreCase = true)
 }
 
+private fun groupBooksBySeriesSorted(books: List<Book>): Map<Long, List<Book>> = books.filter { it.seriesId != null }
+    .groupBy { it.seriesId!! }
+    .mapValues { (_, list) -> sortBooksBySeriesVolume(list) }
+
+private fun filterBooksForSeriesSorted(books: List<Book>, seriesId: Long?): List<Book> = if (seriesId == null) emptyList() else sortBooksBySeriesVolume(books.filter { it.seriesId == seriesId })
+
 @OptIn(ExperimentalCoroutinesApi::class)
 class SeriesViewModel(app: Application) : AndroidViewModel(app) {
     private val db = AppDatabase.get(app)
@@ -201,8 +210,17 @@ class SeriesViewModel(app: Application) : AndroidViewModel(app) {
     val allBooks: StateFlow<List<Book>> = bookDao.all()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
+    val booksBySeriesId: StateFlow<Map<Long, List<Book>>> = allBooks
+        .map(::groupBooksBySeriesSorted)
+        .flowOn(Dispatchers.Default)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyMap())
+
     private val _selectedSeriesId = MutableStateFlow<Long?>(null)
     val selectedSeriesId: StateFlow<Long?> = _selectedSeriesId.asStateFlow()
+
+    val selectedSeriesBooks: StateFlow<List<Book>> = combine(allBooks, _selectedSeriesId, ::filterBooksForSeriesSorted)
+        .flowOn(Dispatchers.Default)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     val selectedSeriesLoadState: StateFlow<SeriesDetailLoadState> = observeSeriesDetailLoadState(
         selectedSeriesId = _selectedSeriesId,

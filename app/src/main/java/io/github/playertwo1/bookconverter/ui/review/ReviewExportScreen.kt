@@ -78,8 +78,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
-import io.github.playertwo1.bookconverter.core.epub.BilingualPlacement
-import io.github.playertwo1.bookconverter.core.epub.BilingualStylePreset
+import io.github.playertwo1.bookconverter.core.epub.BilingualStyleConfig
 import io.github.playertwo1.bookconverter.core.epub.EpubExportMode
 import io.github.playertwo1.bookconverter.core.provider.Provider
 import io.github.playertwo1.bookconverter.data.EpubExportPipeline
@@ -196,13 +195,7 @@ fun ReviewExportScreen(
         onOpenSettings = onOpenSettings,
         onOpenProviders = onOpenProviders,
         onSetExportMode = vm::setExportMode,
-        onSetBilingualPlacement = vm::setBilingualPlacement,
-        onSetBilingualPreset = vm::setBilingualPreset,
-        onSetBilingualOriginalColor = vm::setBilingualOriginalColor,
-        onSetBilingualTranslatedColor = vm::setBilingualTranslatedColor,
-        onSetBilingualCustomCss = vm::setBilingualCustomCss,
-        onSetBilingualColumnGapPercent = vm::setBilingualColumnGapPercent,
-        onResetBilingualStyle = vm::resetBilingualStyle,
+        onApplyBilingualStyle = vm::applyBilingualStyle,
         onSaveEpub = {
             createDocumentLauncher.launch(
                 ReviewEpubExportNaming.fileName(safeTitle, uiState.exportMode),
@@ -276,13 +269,7 @@ internal fun ReviewExportContent(
     onOpenSettings: () -> Unit = {},
     onOpenProviders: () -> Unit = onOpenSettings,
     onSetExportMode: (EpubExportMode) -> Unit = {},
-    onSetBilingualPlacement: (BilingualPlacement) -> Unit = {},
-    onSetBilingualPreset: (BilingualStylePreset) -> Unit = {},
-    onSetBilingualOriginalColor: (String?) -> Unit = {},
-    onSetBilingualTranslatedColor: (String?) -> Unit = {},
-    onSetBilingualCustomCss: (String) -> Unit = {},
-    onSetBilingualColumnGapPercent: (Int) -> Unit = {},
-    onResetBilingualStyle: () -> Unit = {},
+    onApplyBilingualStyle: (BilingualStyleConfig) -> Unit = {},
     onSaveEpub: () -> Unit = {},
     onShareEpub: () -> Unit = {},
     onUploadToDrive: (String) -> Unit = {},
@@ -736,13 +723,10 @@ internal fun ReviewExportContent(
             BilingualStyleDialog(
                 style = uiState.bilingualStyle,
                 enabled = exportActionsEnabled,
-                onSelectPlacement = onSetBilingualPlacement,
-                onSelectPreset = onSetBilingualPreset,
-                onSelectOriginalColor = onSetBilingualOriginalColor,
-                onSelectTranslatedColor = onSetBilingualTranslatedColor,
-                onCustomCssChange = onSetBilingualCustomCss,
-                onSelectColumnGapPercent = onSetBilingualColumnGapPercent,
-                onReset = onResetBilingualStyle,
+                onApply = { updated ->
+                    onApplyBilingualStyle(updated)
+                    showBilingualStyleDialog = false
+                },
                 onDismiss = { showBilingualStyleDialog = false },
             )
         }
@@ -1635,6 +1619,15 @@ private fun ExportTabContent(
                         },
                     )
 
+                    if (uiState.exportMode == EpubExportMode.BILINGUAL) {
+                        Spacer(Modifier.height(10.dp))
+                        BilingualStyleSummaryRow(
+                            style = uiState.bilingualStyle,
+                            enabled = exportActionsEnabled,
+                            onOpenEditor = onOpenBilingualStyle,
+                        )
+                    }
+
                     Spacer(Modifier.height(12.dp))
 
                     val saveEpubLabel = ReviewEpubExportNaming.saveButtonLabel(uiState.exportMode)
@@ -1683,15 +1676,6 @@ private fun ExportTabContent(
                             }
                         },
                     )
-
-                    if (uiState.exportMode == EpubExportMode.BILINGUAL) {
-                        Spacer(Modifier.height(10.dp))
-                        BilingualStyleSummaryRow(
-                            style = uiState.bilingualStyle,
-                            enabled = exportActionsEnabled,
-                            onOpenEditor = onOpenBilingualStyle,
-                        )
-                    }
 
                     if (uiState.isDriveConnected) {
                         Spacer(Modifier.height(10.dp))

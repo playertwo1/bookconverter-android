@@ -17,6 +17,7 @@ import androidx.work.CoroutineWorker
 import androidx.work.ExistingWorkPolicy
 import androidx.work.NetworkType
 import androidx.work.OneTimeWorkRequestBuilder
+import androidx.work.WorkInfo
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import io.github.playertwo1.bookconverter.MainActivity
@@ -177,6 +178,19 @@ class DriveUploadWorker(
 
         fun cancel(context: Context) {
             WorkManager.getInstance(context.applicationContext).cancelUniqueWork(UNIQUE_WORK_NAME)
+        }
+
+        @Suppress("TooGenericExceptionCaught")
+        fun isRunning(context: Context): Boolean = try {
+            val workInfos = WorkManager.getInstance(context.applicationContext)
+                .getWorkInfosForUniqueWork(UNIQUE_WORK_NAME)
+                .get()
+            workInfos.any { it.state == WorkInfo.State.RUNNING }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(TAG, "Falha ao verificar estado do DriveUploadWorker: ${e.message}")
+            false
         }
     }
 }
