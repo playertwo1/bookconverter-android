@@ -399,8 +399,8 @@ abstract class AppDatabase : RoomDatabase() {
 
         val MIGRATION_14_15 = object : Migration(14, 15) {
             override fun migrate(db: SupportSQLiteDatabase) {
-                db.execSQL("ALTER TABLE `TranslationJob` ADD COLUMN `moneyBudget` REAL DEFAULT NULL")
-                db.execSQL("ALTER TABLE `TranslationJob` ADD COLUMN `budgetCurrency` TEXT DEFAULT NULL")
+                db.execSQL("ALTER TABLE `TranslationJob` ADD COLUMN `costBudget` REAL DEFAULT NULL")
+                db.execSQL("ALTER TABLE `TranslationJob` ADD COLUMN `pricingCurrency` TEXT DEFAULT NULL")
                 db.execSQL("ALTER TABLE `TranslationJob` ADD COLUMN `inputPricePerMillion` REAL DEFAULT NULL")
                 db.execSQL("ALTER TABLE `TranslationJob` ADD COLUMN `outputPricePerMillion` REAL DEFAULT NULL")
             }

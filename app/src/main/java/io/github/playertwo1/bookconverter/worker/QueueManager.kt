@@ -152,17 +152,17 @@ object QueueManager {
         )
     }
 
-    suspend fun resumeJobWithMoneyBudget(
+    suspend fun resumeJobWithCostBudget(
         context: Context,
         jobId: Long,
-        newMoneyBudget: Double,
+        newCostBudget: Double,
         retryFailed: Boolean = false,
     ) {
-        require(newMoneyBudget.isFinite() && newMoneyBudget > 0.0) { "O novo teto de custo deve ser maior que zero." }
+        require(newCostBudget.isFinite() && newCostBudget > 0.0) { "O novo teto de gasto deve ser maior que zero." }
         val dao = AppDatabase.get(context).translations()
         val now = System.currentTimeMillis()
         resumeJobWith(
-            resumeInStore = { dao.resumeJobWithMoneyBudget(jobId, newMoneyBudget, now, retryFailed = retryFailed) },
+            resumeInStore = { dao.resumeJobWithCostBudget(jobId, newCostBudget, now, retryFailed = retryFailed) },
             enqueue = { enqueue(context) },
         )
     }

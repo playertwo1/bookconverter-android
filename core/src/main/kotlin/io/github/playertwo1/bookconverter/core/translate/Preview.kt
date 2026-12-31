@@ -16,7 +16,15 @@ class PreviewResult(
     val effortRejected: Boolean,
     val inputTokens: Long?,
     val outputTokens: Long?,
-)
+) {
+    /** Exact monetary cost of this preview sample, or null if tokens or pricing are unavailable. */
+    fun sampleCost(pricing: ModelPricing?): Double? {
+        if (pricing == null) return null
+        val input = inputTokens ?: return null
+        val output = outputTokens ?: return null
+        return pricing.cost(input, output)
+    }
+}
 
 /** Translates the sample once. An effort the model refuses is dropped, never forced (AC06); other errors propagate. */
 fun preview(
@@ -57,11 +65,25 @@ fun preview(
     return PreviewResult(sample, Prompt.decode(t.text, sample.blocks.size), t.model, effort.takeUnless { rejected }, rejected, t.inputTokens, t.outputTokens)
 }
 
-/** Point estimate for the whole book (D12: tokens only). Shown with [MARGIN] and labelled "estimado". */
+/** Point estimate for the whole book. Shown with [MARGIN] and labelled "estimado". */
 data class Estimate(val calls: Int, val inputTokens: Long, val outputTokens: Long) {
     val low get() = Estimate(calls, (inputTokens * (1 - MARGIN)).toLong(), (outputTokens * (1 - MARGIN)).toLong())
     val high get() = Estimate(calls, (inputTokens * (1 + MARGIN)).toLong(), (outputTokens * (1 + MARGIN)).toLong())
     val total get() = inputTokens + outputTokens
+
+    /** Low, point, and high monetary cost estimates, or null when no model pricing is configured. */
+    fun cost(pricing: ModelPricing?, currency: String = DEFAULT_PRICING_CURRENCY): CostEstimate? {
+        if (pricing == null) return null
+        val normalizedCurrency = normalizeCurrencyCode(currency) ?: DEFAULT_PRICING_CURRENCY
+        val lowEst = low
+        val highEst = high
+        return CostEstimate(
+            currency = normalizedCurrency,
+            low = pricing.cost(lowEst.inputTokens, lowEst.outputTokens),
+            point = pricing.cost(inputTokens, outputTokens),
+            high = pricing.cost(highEst.inputTokens, highEst.outputTokens),
+        )
+    }
 
     companion object {
         const val MARGIN = 0.3
@@ -93,26 +115,3 @@ fun estimate(
 }
 
 const val CHARS_PER_TOKEN = 4
-
-/**
- * Computes sample and full-selection low/point/high monetary cost estimates using [rate].
- * Returns null when [rate] is null or when [result] did not report token usage.
- */
-fun estimateCost(
-    result: PreviewResult,
-    estimate: Estimate,
-    rate: ModelPriceRate?,
-    currency: String = ModelPricing.DEFAULT_CURRENCY,
-): CostEstimate? {
-    val validRate = rate?.let { ModelPricing.validateRate(it.inputPerMillion, it.outputPerMillion) } ?: return null
-    val sampleIn = result.inputTokens ?: return null
-    val sampleOut = result.outputTokens ?: return null
-    val normalizedCurrency = ModelPricing.normalizeCurrencyCode(currency)
-    return CostEstimate(
-        currency = normalizedCurrency,
-        sampleCost = validRate.costFor(sampleIn, sampleOut),
-        lowCost = validRate.costFor(estimate.low.inputTokens, estimate.low.outputTokens),
-        pointCost = validRate.costFor(estimate.inputTokens, estimate.outputTokens),
-        highCost = validRate.costFor(estimate.high.inputTokens, estimate.high.outputTokens),
-    )
-}

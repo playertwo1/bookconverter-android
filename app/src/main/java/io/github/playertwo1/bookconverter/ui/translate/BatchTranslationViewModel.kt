@@ -18,6 +18,8 @@ import io.github.playertwo1.bookconverter.data.JobStatus
 import io.github.playertwo1.bookconverter.data.ProviderSettings
 import io.github.playertwo1.bookconverter.data.SeriesSummary
 import io.github.playertwo1.bookconverter.data.maxChunkChars
+import io.github.playertwo1.bookconverter.data.modelPricing
+import io.github.playertwo1.bookconverter.data.pricingCurrency
 import io.github.playertwo1.bookconverter.data.tuning
 import io.github.playertwo1.bookconverter.ui.runSuspendCatching
 import io.github.playertwo1.bookconverter.worker.QueueManager
@@ -585,6 +587,37 @@ class BatchTranslationViewModel internal constructor(
         _state.update { it.copy(askConsent = false) }
     }
 
+    private fun buildPreparedJobConfig(
+        claimed: BatchTranslationState,
+        provider: Provider,
+        model: String,
+    ): PreparedTranslationJobConfig {
+        val tokenBudget = if (claimed.batchMode) null else claimed.budget.toLongOrNull()?.takeIf { it > 0 }
+        val providerTuning = settings.tuning(provider)
+        val snapshottedPricing = if (provider != Provider.LOCAL && provider != Provider.CHATGPT) {
+            settings.modelPricing(provider, model)
+        } else {
+            null
+        }
+        return PreparedTranslationJobConfig(
+            provider = provider,
+            modelId = model,
+            effort = claimed.effort,
+            tokenBudget = tokenBudget,
+            seriesId = claimed.selectedSeriesId,
+            customInstructions = claimed.normalizedCustomInstructions,
+            useBatchMode = claimed.batchMode,
+            useTranslationCache = claimed.useTranslationCache,
+            maxChunkChars = providerTuning.maxChunkChars,
+            useSlidingWindowContext = claimed.useSlidingWindowContext,
+            slidingWindowParagraphLimit = claimed.slidingWindowParagraphLimit,
+            pricingCurrency = snapshottedPricing?.let { settings.pricingCurrency },
+            modelPricing = snapshottedPricing,
+            temperature = if (provider == Provider.CHATGPT) null else providerTuning.temperature,
+            topP = if (provider == Provider.CHATGPT) null else providerTuning.topP,
+        )
+    }
+
     fun enqueueAll(onStarted: () -> Unit) {
         val claimed = tryClaimBatchEnqueue(_state) ?: return
         val provider = claimed.provider ?: return
@@ -594,23 +627,7 @@ class BatchTranslationViewModel internal constructor(
         viewModelScope.launch {
             try {
                 runSuspendCatching {
-                    val tokenBudget = if (claimed.batchMode) null else claimed.budget.toLongOrNull()?.takeIf { it > 0 }
-                    val providerTuning = settings.tuning(provider)
-                    val config = PreparedTranslationJobConfig(
-                        provider = provider,
-                        modelId = model,
-                        effort = claimed.effort,
-                        tokenBudget = tokenBudget,
-                        seriesId = claimed.selectedSeriesId,
-                        customInstructions = claimed.normalizedCustomInstructions,
-                        useBatchMode = claimed.batchMode,
-                        useTranslationCache = claimed.useTranslationCache,
-                        maxChunkChars = providerTuning.maxChunkChars,
-                        useSlidingWindowContext = claimed.useSlidingWindowContext,
-                        slidingWindowParagraphLimit = claimed.slidingWindowParagraphLimit,
-                        temperature = if (provider == Provider.CHATGPT) null else providerTuning.temperature,
-                        topP = if (provider == Provider.CHATGPT) null else providerTuning.topP,
-                    )
+                    val config = buildPreparedJobConfig(claimed, provider, model)
                     val defaultFilterRules = settings.contentFilterRules
                     withContext(Dispatchers.IO) {
                         TranslationJobPreparer.enqueueBooksSequentially(

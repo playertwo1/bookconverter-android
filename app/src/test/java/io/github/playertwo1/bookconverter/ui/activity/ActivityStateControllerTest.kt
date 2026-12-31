@@ -47,6 +47,11 @@ class ActivityStateControllerTest {
             maybeThrow()
         }
 
+        override suspend fun resumeJobWithCostBudget(jobId: Long, newCostBudget: Double) {
+            calls += "resumeCostBudget:$jobId:$newCostBudget"
+            maybeThrow()
+        }
+
         override fun retryJobNow() {
             calls += "retryNow"
             maybeThrow()
@@ -128,7 +133,7 @@ class ActivityStateControllerTest {
 
             controller.resumeJob(1L, clearBudget = true)
             yield()
-            assertEquals("Tradução retomada sem teto.", controller.uiState.value.feedback?.message)
+            assertEquals("Tradução retomada sem teto de tokens.", controller.uiState.value.feedback?.message)
 
             controller.resumeJobWithBudget(1L, 120_000L)
             yield()

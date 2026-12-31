@@ -3,7 +3,8 @@ package io.github.playertwo1.bookconverter.ui.activity
 import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
-import io.github.playertwo1.bookconverter.core.translate.ModelPricing
+import io.github.playertwo1.bookconverter.core.translate.DEFAULT_PRICING_CURRENCY
+import io.github.playertwo1.bookconverter.core.translate.formatMoney
 import io.github.playertwo1.bookconverter.data.AppDatabase
 import io.github.playertwo1.bookconverter.data.DriveUploadCoordinator
 import io.github.playertwo1.bookconverter.data.DriveUploadStatus
@@ -98,7 +99,7 @@ internal interface ActivityQueueActions {
     suspend fun pauseJob(jobId: Long)
     suspend fun resumeJob(jobId: Long, clearBudget: Boolean)
     suspend fun resumeJobWithBudget(jobId: Long, newBudget: Long)
-    suspend fun resumeJobWithMoneyBudget(jobId: Long, newMoneyBudget: Double) {}
+    suspend fun resumeJobWithCostBudget(jobId: Long, newCostBudget: Double) = Unit
     fun retryJobNow()
     suspend fun cancelJob(jobId: Long)
     suspend fun deleteJob(jobId: Long)
@@ -159,7 +160,7 @@ internal class ActivityStateController(
 
     fun resumeJob(jobId: Long, clearBudget: Boolean = false) {
         val successMessage = if (clearBudget) {
-            "Tradução retomada sem teto."
+            "Tradução retomada sem teto de tokens."
         } else {
             "Tradução retomada e adicionada à fila."
         }
@@ -180,13 +181,16 @@ internal class ActivityStateController(
         }
     }
 
-    fun resumeJobWithMoneyBudget(jobId: Long, newMoneyBudget: Double, currency: String) {
-        val formatted = ModelPricing.formatMoney(newMoneyBudget, currency)
+    fun resumeJobWithCostBudget(
+        jobId: Long,
+        newCostBudget: Double,
+        currency: String = DEFAULT_PRICING_CURRENCY,
+    ) {
         runMutation(
-            successMessage = "Teto atualizado para $formatted e tradução retomada.",
+            successMessage = "Teto atualizado para ${formatMoney(newCostBudget, currency)} e tradução retomada.",
             errorPrefix = "Não foi possível atualizar o teto:",
         ) {
-            actions.resumeJobWithMoneyBudget(jobId, newMoneyBudget)
+            actions.resumeJobWithCostBudget(jobId, newCostBudget)
         }
     }
 
@@ -302,8 +306,8 @@ class ActivityViewModel(app: Application) : AndroidViewModel(app) {
                 QueueManager.resumeJobWithBudget(getApplication(), jobId, newBudget)
             }
 
-            override suspend fun resumeJobWithMoneyBudget(jobId: Long, newMoneyBudget: Double) {
-                QueueManager.resumeJobWithMoneyBudget(getApplication(), jobId, newMoneyBudget)
+            override suspend fun resumeJobWithCostBudget(jobId: Long, newCostBudget: Double) {
+                QueueManager.resumeJobWithCostBudget(getApplication(), jobId, newCostBudget)
             }
 
             override fun retryJobNow() {
@@ -339,7 +343,11 @@ class ActivityViewModel(app: Application) : AndroidViewModel(app) {
 
     fun resumeJobWithBudget(jobId: Long, newBudget: Long) = controller.resumeJobWithBudget(jobId, newBudget)
 
-    fun resumeJobWithMoneyBudget(jobId: Long, newMoneyBudget: Double, currency: String) = controller.resumeJobWithMoneyBudget(jobId, newMoneyBudget, currency)
+    fun resumeJobWithCostBudget(
+        jobId: Long,
+        newCostBudget: Double,
+        currency: String = DEFAULT_PRICING_CURRENCY,
+    ) = controller.resumeJobWithCostBudget(jobId, newCostBudget, currency)
 
     fun retryJobNow(isBatchCheck: Boolean = false) = controller.retryJobNow(isBatchCheck)
 

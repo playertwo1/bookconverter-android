@@ -2,7 +2,7 @@
   "formatVersion": 1,
   "database": {
     "version": 16,
-    "identityHash": "24a02c4a932270441a13da1b36e01bef",
+    "identityHash": "57ffff7c58116cf9c824c24427d65cc7",
     "entities": [
       {
         "tableName": "Book",
@@ -185,7 +185,7 @@
       },
       {
         "tableName": "TranslationJob",
-        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `bookId` INTEGER NOT NULL, `status` TEXT NOT NULL, `provider` TEXT NOT NULL, `modelId` TEXT NOT NULL, `effort` TEXT, `tokenBudget` INTEGER, `blockTotal` INTEGER NOT NULL, `blockDone` INTEGER NOT NULL, `inputTokens` INTEGER NOT NULL, `outputTokens` INTEGER NOT NULL, `failureReason` TEXT, `createdAt` INTEGER NOT NULL, `updatedAt` INTEGER NOT NULL, `seriesId` INTEGER, `glossaryVersion` INTEGER, `glossarySnapshot` TEXT, `styleNotesSnapshot` TEXT, `customInstructionsSnapshot` TEXT, `executionMode` TEXT NOT NULL DEFAULT 'SYNC', `remoteBatchId` TEXT, `useSlidingWindowContext` INTEGER NOT NULL DEFAULT 0, `slidingWindowParagraphLimit` INTEGER NOT NULL DEFAULT 3, `moneyBudget` REAL, `budgetCurrency` TEXT, `inputPricePerMillion` REAL, `outputPricePerMillion` REAL, `temperature` REAL, `topP` REAL, FOREIGN KEY(`bookId`) REFERENCES `Book`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE )",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `bookId` INTEGER NOT NULL, `status` TEXT NOT NULL, `provider` TEXT NOT NULL, `modelId` TEXT NOT NULL, `effort` TEXT, `tokenBudget` INTEGER, `blockTotal` INTEGER NOT NULL, `blockDone` INTEGER NOT NULL, `inputTokens` INTEGER NOT NULL, `outputTokens` INTEGER NOT NULL, `failureReason` TEXT, `createdAt` INTEGER NOT NULL, `updatedAt` INTEGER NOT NULL, `seriesId` INTEGER, `glossaryVersion` INTEGER, `glossarySnapshot` TEXT, `styleNotesSnapshot` TEXT, `customInstructionsSnapshot` TEXT, `executionMode` TEXT NOT NULL DEFAULT 'SYNC', `remoteBatchId` TEXT, `useSlidingWindowContext` INTEGER NOT NULL DEFAULT 0, `slidingWindowParagraphLimit` INTEGER NOT NULL DEFAULT 3, `costBudget` REAL, `pricingCurrency` TEXT, `inputPricePerMillion` REAL, `outputPricePerMillion` REAL, `temperature` REAL, `topP` REAL, FOREIGN KEY(`bookId`) REFERENCES `Book`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE )",
         "fields": [
           {
             "fieldPath": "id",
@@ -320,13 +320,13 @@
             "defaultValue": "3"
           },
           {
-            "fieldPath": "moneyBudget",
-            "columnName": "moneyBudget",
+            "fieldPath": "costBudget",
+            "columnName": "costBudget",
             "affinity": "REAL"
           },
           {
-            "fieldPath": "budgetCurrency",
-            "columnName": "budgetCurrency",
+            "fieldPath": "pricingCurrency",
+            "columnName": "pricingCurrency",
             "affinity": "TEXT"
           },
           {
@@ -1132,7 +1132,7 @@
     ],
     "setupQueries": [
       "CREATE TABLE IF NOT EXISTS room_master_table (id INTEGER PRIMARY KEY,identity_hash TEXT)",
-      "INSERT OR REPLACE INTO room_master_table (id,identity_hash) VALUES(42, '24a02c4a932270441a13da1b36e01bef')"
+      "INSERT OR REPLACE INTO room_master_table (id,identity_hash) VALUES(42, '57ffff7c58116cf9c824c24427d65cc7')"
     ]
   }
 }

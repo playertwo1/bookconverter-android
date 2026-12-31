@@ -1523,16 +1523,16 @@ class MigrationTest {
     }
 
     @Test
-    fun migration14To15AddsMonetaryBudgetColumnsAndPreservesJobs() {
+    fun migration14To15PreservesJobsAndAddsPricingColumns() {
         val dbName = "migration-test-14-15"
         helper.createDatabase(dbName, 14).apply {
             execSQL(
                 "INSERT INTO Book (id, title, author, language, format, sha256, privatePath, sourceName, sizeBytes, importedAt) " +
-                    "VALUES (1, 'Duna', 'Frank Herbert', 'en', 'EPUB', 'sha_duna_v14', '/data/duna.epub', 'duna.epub', 4096, 1000)",
+                    "VALUES (1, 'Neuromancer', 'William Gibson', 'en', 'EPUB', 'sha_neuro_v14', '/data/neuro.epub', 'neuro.epub', 4096, 1000)",
             )
             execSQL(
-                "INSERT INTO TranslationJob (id, bookId, status, provider, modelId, blockTotal, createdAt, updatedAt) " +
-                    "VALUES (10, 1, 'PAUSED', 'OPENAI', 'gpt-4o', 5, 1000, 1000)",
+                "INSERT INTO TranslationJob (id, bookId, status, provider, modelId, effort, tokenBudget, blockTotal, blockDone, inputTokens, outputTokens, failureReason, createdAt, updatedAt, executionMode, useSlidingWindowContext, slidingWindowParagraphLimit) " +
+                    "VALUES (1, 1, 'PAUSED_BUDGET', 'OPENAI', 'gpt-4.1-mini', NULL, 50000, 10, 4, 20000, 30000, NULL, 1000, 2000, 'SYNC', 0, 3)",
             )
             close()
         }
@@ -1562,17 +1562,35 @@ class MigrationTest {
             .build()
 
         runBlocking {
-            val job = db.translations().jobById(10L)
-            assertNotNull(job)
-            assertEquals("gpt-4o", job?.modelId)
-            assertEquals(null, job?.moneyBudget)
-            assertEquals(null, job?.budgetCurrency)
-            assertEquals(null, job?.inputPricePerMillion)
-            assertEquals(null, job?.outputPricePerMillion)
+            val legacyJob = db.translations().jobById(1L)
+            assertNotNull(legacyJob)
+            assertEquals(50_000L, legacyJob?.tokenBudget)
+            assertEquals(null, legacyJob?.costBudget)
+            assertEquals(null, legacyJob?.pricingCurrency)
+            assertEquals(null, legacyJob?.inputPricePerMillion)
+            assertEquals(null, legacyJob?.outputPricePerMillion)
 
-            db.translations().updateJobMoneyBudget(10L, 2.50, 2000L)
-            val updated = db.translations().jobById(10L)
-            assertEquals(2.50, updated?.moneyBudget ?: 0.0, 1e-6)
+            val pricedJobId = db.translations().insertJob(
+                TranslationJob(
+                    bookId = 1L,
+                    status = JobStatus.QUEUED,
+                    provider = Provider.OPENAI.name,
+                    modelId = "gpt-4.1-mini",
+                    costBudget = 2.50,
+                    pricingCurrency = "BRL",
+                    inputPricePerMillion = 0.40,
+                    outputPricePerMillion = 1.60,
+                    blockTotal = 5,
+                    createdAt = 3000L,
+                    updatedAt = 3000L,
+                ),
+            )
+            val persistedPricedJob = db.translations().jobById(pricedJobId)
+            assertNotNull(persistedPricedJob)
+            assertEquals(2.50, persistedPricedJob!!.costBudget!!, 1e-9)
+            assertEquals("BRL", persistedPricedJob.pricingCurrency)
+            assertEquals(0.40, persistedPricedJob.inputPricePerMillion!!, 1e-9)
+            assertEquals(1.60, persistedPricedJob.outputPricePerMillion!!, 1e-9)
         }
         db.close()
     }
